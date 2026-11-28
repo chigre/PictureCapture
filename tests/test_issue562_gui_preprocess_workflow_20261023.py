@@ -480,3 +480,47 @@ def test_manual_corners_are_owned_by_the_exact_page_after_reopen_and_reset(tmp_p
     app_module.clear_manual_perspective_quad(project.root, first)
     assert not legacy.exists()
     assert app_module.load_manual_perspective_quad(ProjectState.open(tmp_path).root, first) is None
+
+
+@pytest.mark.parametrize("stale", [False, True])
+def test_export_then_reopen_and_promote_checks_source_content(tmp_path, monkeypatch, stale):
+    from picture_capture.preprocess.storage import promote_processed_pages
+
+    page = tmp_path / "001.bmp"
+    _solid_page(page, "blue")
+    project = ProjectState.open(tmp_path)
+    view, run_batch, idle, _tasks = _export_view(project)
+    app_module.PictureCaptureApp.export_preprocess_images(view)
+    assert run_batch() is None
+    idle.pop(0)()
+    assert run_batch() is None
+    image, diagnostic = _processed_outputs(project, page)
+    payload = json.loads(diagnostic.read_text(encoding="utf-8"))
+    assert len(payload["export"]["source_sha256"]) == 64
+    assert len(payload["export"]["output_sha256"]) == 64
+
+    if stale:
+        stamp = page.stat()
+        _solid_page(page, "red")
+        os.utime(page, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        assert (page.stat().st_size, page.stat().st_mtime_ns) == (stamp.st_size, stamp.st_mtime_ns)
+    before = page.read_bytes()
+    reopened = ProjectState.open(tmp_path)
+    if stale:
+        errors = []
+        view.project = reopened
+        view._batch_active = False
+        view.current_page = reopened.images[0]
+        view.current_index = 0
+        view.view_scale = 1.0
+        view.show_error = lambda title, exc: errors.append((title, exc))
+        monkeypatch.setattr(app_module.messagebox, "askyesno", lambda *args, **kwargs: True)
+        owner.promote_preprocessed_working_images(view, app_module._preprocess_ui_deps())
+        assert errors and "重新执行" in str(errors[0][1])
+        assert page.read_bytes() == before
+        assert not (tmp_path / "__before__").exists()
+    else:
+        backup, promoted = promote_processed_pages(reopened.root, reopened.images)
+        assert promoted == (page,)
+        assert (backup / page.name).read_bytes() == before
+        assert ProjectState.open(tmp_path).images[0].read_bytes() == image.read_bytes()

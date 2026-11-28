@@ -13,6 +13,9 @@ from PIL import Image
 from ..persistence.file_lock import exclusive_file_lock
 from ..persistence.file_publication import publish_file_transaction, recover_journal
 from ..persistence.project_storage import image_preprocess_output_root
+from .export_proof import (
+    content_digest, record_export_proof, require_source_digest, verify_export_proof,
+)
 from .persistence import check_analysis_source_current
 
 if TYPE_CHECKING:
@@ -100,11 +103,15 @@ def publish_processed_page(
     staged_image = image_path.with_name(f".preprocess-image-{token}{image_path.suffix}")
     staged_diagnostic = diagnostic_path.with_name(f".preprocess-report-{token}.json")
     try:
+        source_digest = content_digest(page)
+        if analysis._source_digest is None or analysis._source_digest.hex() != source_digest:
+            raise OSError("预处理期间源图已变化或分析缺少内容指纹，请重新分析")
         save_image(page, analysis, staged_image, canvas=canvas)
         save_diagnostic(
             page, analysis, staged_diagnostic, output_path=image_path,
             canvas=canvas, settings=settings,
         )
+        record_export_proof(staged_diagnostic, page, staged_image, source_digest)
         with _publication_lock(directory):
             _recover_publications(directory, output_root)
             for target in (image_path, diagnostic_path):
@@ -113,6 +120,7 @@ def publish_processed_page(
             # Rendering and diagnostic serialization may take time. Check the
             # source again before replacing either published file.
             check_analysis_source_current(analysis, page)
+            require_source_digest(page, source_digest)
             publish_file_transaction(
                 [(staged_image, image_path), (staged_diagnostic, diagnostic_path)],
                 namespace="preprocess",
@@ -150,7 +158,18 @@ def promote_processed_pages(
         if not page.is_file():
             raise FileNotFoundError(page)
 
-    recover_incomplete_preprocess_publications(root)
+    if len(set(page_list)) != len(page_list):
+        raise ValueError("所选工作页面重复")
+    output_root = image_preprocess_output_root(root, create=False)
+    directory = _journal_directory(output_root)
+    with _publication_lock(directory):
+        _recover_publications(directory, output_root)
+        return _promote_verified_pages(root, page_list, backup_dirname=backup_dirname)
+
+
+def _promote_verified_pages(
+    root: Path, page_list: list[Path], *, backup_dirname: str,
+) -> tuple[Path, tuple[Path, ...]]:
     processed_root = processed_output_root(root)
     missing = [
         page.name
@@ -193,8 +212,8 @@ def promote_processed_pages(
     finalized_backups: list[tuple[Path, Path]] = []
     published: list[Path] = []
     try:
-        backup_stage.mkdir()
         new_stage.mkdir()
+        source_digests: dict[Path, str] = {}
 
         # Copy + decode-verify every selected processed image before touching any
         # corresponding working image.
@@ -204,12 +223,19 @@ def promote_processed_pages(
             shutil.copy2(source, staged)
             with Image.open(staged) as opened:
                 opened.verify()
+            source_digests[page] = verify_export_proof(processed_root.parent / "meta", page, staged)
+
+        # Preflight the entire batch before creating any original backup.
+        for page in page_list:
+            require_source_digest(page, source_digests[page])
+        backup_stage.mkdir()
 
         # Temporarily remove only the selected originals from the project root.
         for page in page_list:
             stored = backup_stage / page.name
             page.replace(stored)
             moved_originals.append((page, stored))
+            require_source_digest(stored, source_digests[page])
 
         # Publish processed pages under the same filenames. Unselected project
         # pages remain exactly where they are and are not modified.

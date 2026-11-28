@@ -1332,6 +1332,15 @@ def test_manual_perspective_quad_roundtrip(tmp_path: Path) -> None:
     assert load_manual_perspective_quad(tmp_path, page) is None
 
 
+def _record_promotion_fixture(page: Path, output: Path) -> None:
+    from picture_capture.preprocess.export_proof import content_digest, record_export_proof
+
+    report = output.parent / "meta" / f"{page.stem}.preprocess.json"
+    report.parent.mkdir(parents=True, exist_ok=True)
+    report.write_text(json.dumps({"page": page.name, "export": {"output_filename": page.name}}), encoding="utf-8")
+    record_export_proof(report, page, output / page.name, content_digest(page))
+
+
 def test_promote_processed_pages_supports_incremental_selected_ranges(
     tmp_path: Path,
 ) -> None:
@@ -1347,6 +1356,7 @@ def test_promote_processed_pages_supports_incremental_selected_ranges(
     output = image_preprocessing.processed_output_root(root)
     for index, value in enumerate((180, 220), start=1):
         Image.new("L", (32, 48), value).save(output / f"{index:04d}.tif")
+        _record_promotion_fixture(pages[index - 1], output)
 
     # Promote only body pages 1-2. Page 3 represents an appendix/table page and
     # must remain untouched even though the project contains it.
@@ -1371,6 +1381,7 @@ def test_promote_processed_pages_supports_incremental_selected_ranges(
     # A later, different page range may be promoted into the same __before__
     # directory without altering the originals already stored there.
     Image.new("L", (34, 50), 240).save(output / "0003.tif")
+    _record_promotion_fixture(pages[2], output)
     promote_processed_pages(root, [root / "0003.tif"])
 
     with Image.open(backup / "0001.tif") as opened:
@@ -1401,6 +1412,7 @@ def test_promote_processed_pages_requires_only_selected_exports_and_never_overwr
 
     output = image_preprocessing.processed_output_root(root)
     Image.new("RGB", (28, 38), "white").save(output / "0001.png")
+    _record_promotion_fixture(pages[0], output)
 
     # Requiring both pages still fails because page 2 is missing.
     try:
