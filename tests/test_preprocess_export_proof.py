@@ -94,3 +94,45 @@ def test_failed_batch_preserves_all_originals_and_existing_backup(tmp_path, monk
     assert list(backup.iterdir()) == [existing]
     assert not (tmp_path / ".__preprocess_before__.staging").exists()
     assert not (tmp_path / ".__preprocess_working__.staging").exists()
+
+
+@pytest.mark.parametrize("phase", ["publish", "finalize"])
+def test_failed_rollback_retains_original_and_blocks_reopen(tmp_path, monkeypatch, phase):
+    from picture_capture.models import ProjectState
+
+    first, _, _ = _page_pair(tmp_path, "001.bmp")
+    second, _, _ = _page_pair(tmp_path, "002.bmp")
+    backup = tmp_path / "__before__"
+    backup.mkdir()
+    existing = backup / "old.bmp"
+    existing.write_bytes(b"existing original")
+    before = first.read_bytes(), second.read_bytes(), existing.read_bytes()
+    real_replace = Path.replace
+    stage = tmp_path / ".__preprocess_before__.staging"
+    working = tmp_path / ".__preprocess_working__.staging"
+    stored = (stage if phase == "publish" else backup) / first.name
+
+    def fail(source, target):
+        target = Path(target)
+        if source.name == second.name and (
+            (phase == "publish" and source.parent == working)
+            or (phase == "finalize" and source.parent == stage and target.parent == backup)
+        ):
+            raise PermissionError("injected forward failure")
+        if source == stored and target == first:
+            raise PermissionError("injected restore failure")
+        return real_replace(source, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", fail)
+        with pytest.raises(RuntimeError, match="原图恢复未完成") as error:
+            promote_processed_pages(tmp_path, [first, second])
+    assert str(stored) in str(error.value)
+    assert stored.read_bytes() == before[0]
+    assert second.read_bytes() == before[1]
+    assert existing.read_bytes() == before[2]
+    assert stage.is_dir()
+    with pytest.raises(RuntimeError, match="未完成的预处理切换"):
+        ProjectState.open(tmp_path)
+    with pytest.raises(RuntimeError):
+        promote_processed_pages(tmp_path, [second])

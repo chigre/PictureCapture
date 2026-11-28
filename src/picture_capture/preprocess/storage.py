@@ -74,6 +74,20 @@ def recover_incomplete_preprocess_publications(project_root: Path) -> None:
     """Repair a previous interrupted export before a project is used."""
     output_root = image_preprocess_output_root(project_root, create=False)
     directory = _journal_directory(output_root)
+    # A failed or interrupted promotion can leave original scans outside the
+    # root. Do not open an incomplete page list as an ordinary project.
+    root = Path(project_root)
+    if any((root / name).exists() for name in (
+        ".__preprocess_before__.staging", ".__preprocess_working__.staging",
+    )):
+        with _publication_lock(directory):
+            if any((root / name).exists() for name in (
+                ".__preprocess_before__.staging", ".__preprocess_working__.staging",
+            )):
+                raise RuntimeError(
+                    f"发现未完成的预处理切换：{root}。请检查暂存目录及原图备份，"
+                    "恢复原图后再打开项目；请勿删除暂存目录。"
+                )
     if not any(directory.glob(".preprocess-publish-*.json")):
         return
     with _publication_lock(directory):
@@ -256,31 +270,28 @@ def _promote_verified_pages(
         shutil.rmtree(backup_stage, ignore_errors=True)
         shutil.rmtree(new_stage, ignore_errors=True)
         return backup, tuple(published)
-    except Exception:
-        # Remove newly published pages before restoring their originals.
-        for target in reversed(published):
-            try:
-                if target.exists():
-                    target.unlink()
-            except OSError:
-                pass
-
-        # Originals already merged into __before__ are restored first.
-        for original, final_backup in reversed(finalized_backups):
-            try:
-                if final_backup.exists() and not original.exists():
-                    final_backup.replace(original)
-            except OSError:
-                pass
-
-        # Originals still waiting in the transaction staging directory are also
-        # restored. Pre-existing __before__ contents are never touched.
+    except Exception as failure:
+        # Restore originals atomically over our own published working images.
+        # Never unlink a working image before its original is recoverable.
+        recovery_failures: list[Path] = []
+        finalized = dict(finalized_backups)
         for original, staged_backup in reversed(moved_originals):
+            stored = finalized.get(original, staged_backup)
             try:
-                if staged_backup.exists() and not original.exists():
-                    staged_backup.replace(original)
+                if original.exists() and original not in published:
+                    raise FileExistsError(original)
+                stored.replace(original)
             except OSError:
-                pass
+                recovery_failures.append(stored)
+
+        # An incomplete rollback must retain every surviving original and
+        # the staging directory as a marker that blocks subsequent promotion.
+        if recovery_failures:
+            locations = "、".join(str(path) for path in recovery_failures)
+            raise RuntimeError(
+                f"预处理切换失败，且原图恢复未完成；请勿删除暂存目录。"
+                f"原图恢复位置：{locations}"
+            ) from failure
 
         shutil.rmtree(backup_stage, ignore_errors=True)
         shutil.rmtree(new_stage, ignore_errors=True)
