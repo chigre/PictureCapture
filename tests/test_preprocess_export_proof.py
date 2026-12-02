@@ -132,7 +132,74 @@ def test_failed_rollback_retains_original_and_blocks_reopen(tmp_path, monkeypatc
     assert second.read_bytes() == before[1]
     assert existing.read_bytes() == before[2]
     assert stage.is_dir()
-    with pytest.raises(RuntimeError, match="未完成的预处理切换"):
-        ProjectState.open(tmp_path)
-    with pytest.raises(RuntimeError):
-        promote_processed_pages(tmp_path, [second])
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", fail)
+        with pytest.raises(RuntimeError, match="未完成的预处理切换"):
+            ProjectState.open(tmp_path)
+        with pytest.raises(RuntimeError):
+            promote_processed_pages(tmp_path, [second])
+    reopened = ProjectState.open(tmp_path)
+    assert set(reopened.images) == {first, second}
+    assert (first.read_bytes(), second.read_bytes(), existing.read_bytes()) == before
+    assert not stage.exists() and not working.exists()
+
+
+@pytest.mark.parametrize("point", ["move", "publish", "archive", "committed"])
+def test_process_exit_promotion_recovers_before_page_discovery(tmp_path, point):
+    import subprocess
+    import sys
+    from picture_capture.models import ProjectState
+
+    # Establish managed storage before creating paired exports.
+    for name in ("001.bmp", "002.bmp"):
+        Image.new("RGB", (40, 50), "red").save(tmp_path / name)
+    ProjectState.open(tmp_path)
+    first, first_export, _ = _page_pair(tmp_path, "001.bmp")
+    second, second_export, _ = _page_pair(tmp_path, "002.bmp")
+    backup = tmp_path / "__before__"
+    backup.mkdir()
+    existing = backup / "old.bmp"
+    existing.write_bytes(b"existing original")
+    before = first.read_bytes(), second.read_bytes()
+    after = first_export.read_bytes(), second_export.read_bytes()
+    child = subprocess.run([sys.executable, "-c", """
+import os
+import sys
+from pathlib import Path
+from picture_capture.models import ProjectState
+from picture_capture.preprocess.storage import promote_processed_pages
+
+root, point = Path(sys.argv[1]), sys.argv[2]
+project = ProjectState.open(root)
+real_replace = Path.replace
+
+def interrupt(source, target):
+    result = real_replace(source, target)
+    target = Path(target)
+    if (
+        (point == "move" and target.parent.name == ".__preprocess_before__.staging" and target.name == "002.bmp")
+        or (point == "publish" and source.parent.name == ".__preprocess_working__.staging")
+        or (point == "archive" and target.parent.name == "__before__")
+        or (point == "committed" and target.name == ".__preprocess_promotion__.json"
+            and '"state": "committed"' in target.read_text(encoding="utf-8"))
+    ):
+        os._exit(79)
+    return result
+
+Path.replace = interrupt
+promote_processed_pages(root, project.images)
+""", str(tmp_path), point], capture_output=True, text=True, timeout=60)
+    assert child.returncode == 79, child.stderr
+    assert (tmp_path / ".__preprocess_promotion__.json").is_file()
+    for _ in range(2):
+        reopened = ProjectState.open(tmp_path)
+        assert set(reopened.images) == {first, second}
+        assert (first.read_bytes(), second.read_bytes()) == (after if point == "committed" else before)
+        assert existing.read_bytes() == b"existing original"
+        assert not (tmp_path / ".__preprocess_promotion__.json").exists()
+        assert not (tmp_path / ".__preprocess_before__.staging").exists()
+        assert not (tmp_path / ".__preprocess_working__.staging").exists()
+        if point == "committed":
+            assert ((backup / first.name).read_bytes(), (backup / second.name).read_bytes()) == before
+        else:
+            assert list(backup.iterdir()) == [existing]

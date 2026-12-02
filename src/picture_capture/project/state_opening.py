@@ -16,6 +16,10 @@ def open_project_state(cls: type[Any], root: Path, *, deps: dict[str, Any]) -> A
     if not root.is_dir():
         raise NotADirectoryError(root)
 
+    # Promotion can temporarily remove every working scan. Recover before the
+    # page list and storage route are established.
+    from ..preprocess.storage import recover_incomplete_preprocess_promotions
+    recover_incomplete_preprocess_promotions(root)
     images = deps["project_page_images"](root)
 
     # Storage v2: a clean/new scan folder gets exactly one software-owned
