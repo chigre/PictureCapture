@@ -23,6 +23,7 @@ def normalize_page_rgb(image: Image.Image) -> Image.Image:
     For ordinary opaque RGB pages, pixel values are preserved exactly.
     """
     oriented = ImageOps.exif_transpose(image)
+    transferred = False
     try:
         has_alpha = "A" in oriented.getbands() or "transparency" in oriented.info
         if has_alpha:
@@ -37,10 +38,15 @@ def normalize_page_rgb(image: Image.Image) -> Image.Image:
                 if rgba is not oriented:
                     rgba.close()
         if oriented.mode == "RGB":
-            return oriented.copy()
+            if oriented is image:
+                return image.copy()
+            # exif_transpose already allocated a detached RGB image.
+            # Transfer ownership instead of copying every full-resolution page.
+            transferred = True
+            return oriented
         return oriented.convert("RGB")
     finally:
-        if oriented is not image:
+        if not transferred and oriented is not image:
             oriented.close()
 
 
