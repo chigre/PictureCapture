@@ -105,6 +105,47 @@ def test_save_snapshot_refuses_source_drift_during_decode(tmp_path, monkeypatch,
     assert [e.word for e in rows] == ["one", "two"]
 
 
+def test_history_shares_equal_payloads_without_replacing_row_order(tmp_path):
+    page, rows, review = _case(tmp_path)
+    cache = review.parent._paddle_cache_path()
+    cache.write_bytes(b"synthetic OCR payload" * 4096)
+    history = ReviewSessionHistory()
+    before, after = _save_words(page, rows, review, "ONE", "two")
+    assert history.record(before, after)
+    first = history.undo_stack[-1]
+    assert first.before.ocr_bytes is first.after.ocr_bytes
+    assert first.before.ocr_bytes == cache.read_bytes()
+    assert first.before.pdic_bytes != first.after.pdic_bytes
+
+    # A presentation reorder alone does not break the source chain.
+    # Preserve the new frame's exact Entry order rather than replacing its
+    # entire before-snapshot with the preceding frame's after-snapshot.
+    rows.reverse()
+    review.vars.reverse()
+    before, after = _save_words(page, rows, review, "TWO", "ONE")
+    assert history.record(before, after)
+    second = history.undo_stack[-1]
+    assert second.before.ocr_bytes is first.after.ocr_bytes
+    assert second.after.ocr_bytes is first.after.ocr_bytes
+    assert second.before.pdic_bytes is first.after.pdic_bytes
+    assert tuple(row[0] for row in second.before.entries) == tuple(rows)
+    assert second.before.entries != first.after.entries
+    assert history.undo(review)
+    assert pdic_path(page).read_bytes() == before.pdic_bytes
+    review.vars = [Var(row.word) for row in rows]
+    assert history.redo(review)
+    assert pdic_path(page).read_bytes() == after.pdic_bytes
+
+    # A separately valid save on a changed OCR source starts a new chain.
+    cache.write_bytes(b"foreign OCR revision")
+    review.vars = [Var(row.word) for row in rows]
+    before, after = _save_words(page, rows, review, "new", "ONE")
+    assert history.record(before, after)
+    assert len(history.undo_stack) == 1
+    assert history.undo_stack[0].before.ocr_bytes == b"foreign OCR revision"
+    assert history.undo_stack[0].before.ocr_bytes is not first.after.ocr_bytes
+
+
 def test_saved_text_undo_redo_roundtrip_preserves_exact_pdic_bytes(tmp_path):
     page, rows, review = _case(tmp_path)
     original = pdic_path(page).read_bytes()

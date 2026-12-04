@@ -9,7 +9,7 @@ page changes are never inferred as undoable operations.
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 import base64
 import json
@@ -705,6 +705,25 @@ def _same_live_state(current: SavedSnapshot, expected: SavedSnapshot) -> bool:
     )
 
 
+# These values contain only immutable bytes, strings and tuples. Entries are
+# deliberately excluded: their order and live object identities are replay data.
+_SHARED_HISTORY_FIELDS = (
+    "pdic_bytes", "manual_bytes", "simplified_bytes", "ocr_bytes",
+    "section_bytes", "profile_bytes", "candidates", "owner_ids",
+)
+
+
+def _share_history_payload(snapshot: SavedSnapshot, reference: SavedSnapshot) -> SavedSnapshot:
+    """Share only equal immutable payloads; never substitute a source witness."""
+    shared = {}
+    for name in _SHARED_HISTORY_FIELDS:
+        value = getattr(snapshot, name)
+        former = getattr(reference, name)
+        if value is not former and value == former:
+            shared[name] = former
+    return replace(snapshot, **shared) if shared else snapshot
+
+
 @dataclass
 class ReviewSessionHistory:
     undo_stack: list[SavedEdit] = field(default_factory=list)
@@ -719,19 +738,24 @@ class ReviewSessionHistory:
         if before is None or after is None or not _undoable_committed_change(before, after):
             self.invalidate()
             return False
-        # Chaining committed saves requires the complete frozen ownership
-        # of the previous post-state, not just equal PDIC/sidecar contents.
-        # A page or manual/OCR/SECTION/Profile *path* may change while bytes
-        # happen to match. A separately valid new save must drop the old
-        # cross-source Undo frame rather than inherit its unrelated history.
-        if self.undo_stack and not _same_live_state(
-            self.undo_stack[-1].after, before,
-        ):
-            self.invalidate()
-        self.undo_stack.append(SavedEdit(before, after))
+        self._append_verified_edit(before, after)
+        return True
+
+    def _append_verified_edit(self, before: SavedSnapshot, after: SavedSnapshot) -> SavedEdit:
+        # Only a fully verified transition can reach here. Keep source-path
+        # and row identity checks before sharing payloads across frames.
+        if self.undo_stack:
+            previous = self.undo_stack[-1].after
+            if not _same_live_state(previous, before):
+                self.invalidate()
+            else:
+                before = _share_history_payload(before, previous)
+        after = _share_history_payload(after, before)
+        frame = SavedEdit(before, after)
+        self.undo_stack.append(frame)
         del self.undo_stack[:-self.max_steps]
         self.redo_stack.clear()
-        return True
+        return frame
 
     def _apply(self, review: Any, *, redo: bool) -> bool:
         stack = self.redo_stack if redo else self.undo_stack

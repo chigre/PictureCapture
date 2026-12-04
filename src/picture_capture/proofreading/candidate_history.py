@@ -103,12 +103,7 @@ class CandidateReviewHistory(tx.ReviewSessionHistory):
                 or not _owned_delete(before, after, candidate, replay, plan)):
             self.invalidate()
             return False
-        if self.undo_stack and not tx._same_live_state(self.undo_stack[-1].after, before):
-            self.invalidate()
-        frame = tx.SavedEdit(before, after)
-        self.undo_stack.append(frame)
-        del self.undo_stack[:-self.max_steps]
-        self.redo_stack.clear()
+        frame = self._append_verified_edit(before, after)
         self._candidate_frames = {
             id(item): self._candidate_frames[id(item)]
             for item in self.undo_stack

@@ -81,6 +81,26 @@ def committed_delete(page, owned, review, candidate):
     return history, before, after
 
 
+def test_candidate_delete_history_shares_only_unchanged_payloads(tmp_path):
+    page, owned, review, candidate, manual = setup_case(tmp_path)
+    cache = review.parent._paddle_cache_path()
+    cache.write_bytes(b"synthetic OCR payload" * 4096)
+    history, before, after = committed_delete(page, owned, review, candidate)
+    frame = history.undo_stack[-1]
+    assert frame.before.ocr_bytes is frame.after.ocr_bytes
+    assert frame.before.ocr_bytes == cache.read_bytes()
+    assert frame.before.manual_bytes != frame.after.manual_bytes
+    assert frame.before.candidates != frame.after.candidates
+    assert frame.before.pdic_bytes != frame.after.pdic_bytes
+    assert history.undo(review)
+    assert pdic_path(page).read_bytes() == before.pdic_bytes
+    assert not manual.exists()
+    review.vars = [Var(e.word) for e in review.parent.entries]
+    assert history.redo(review)
+    assert pdic_path(page).read_bytes() == after.pdic_bytes
+    assert manual.read_bytes() == after.manual_bytes
+
+
 @pytest.mark.parametrize("legacy", [False, True])
 @pytest.mark.parametrize("count", [1, 3])
 def test_exact_owned_candidate_undo_redo_roundtrip(tmp_path, legacy, count):
