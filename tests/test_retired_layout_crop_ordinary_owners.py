@@ -1,7 +1,7 @@
 """Issue #562: physical owner and retired-import contracts, one source scan.
 
-Consolidates the Layout cohort, crop/overlay and ordinary ownership tests.
-Layout's historical last-component rule and the crop/ordinary relative-root
+Consolidates layout, crop/overlay, ordinary and evidence ownership checks.
+Layout's historical last-component rule and the other relative-root
 resolution rules are intentionally distinct; neither is relaxed here.
 """
 from __future__ import annotations
@@ -37,19 +37,38 @@ CROP_OVERLAY_OWNERS = {
 ORDINARY_OWNERS = {f"ordinary_{name}": f"ordinary/{name}.py" for name in ORDINARY_NAMES}
 
 
+EVIDENCE_OWNERS = {
+    "ordinary_bracket_pair": "ordinary/bracket_pair.py",
+    "ordinary_cpu_pool": "ordinary/cpu_pool.py",
+    "ordinary_evidence_fusion": "ordinary/evidence_fusion.py",
+    "ordinary_gpu_pipeline": "ordinary/gpu_pipeline.py",
+    "ordinary_indent_topology": "ordinary/indent_topology.py",
+    "ordinary_large_head_evidence": "ordinary/large_head_evidence.py",
+    "ordinary_large_head_role_guard": "ordinary/large_head_role_guard.py",
+    "ordinary_parallel": "ordinary/parallel.py",
+    "ordinary_visual": "ordinary/visual.py",
+    "entry_ocr_crop": "ocr/entry_crop.py",
+    "entry_ocr_visual_scale": "ocr/entry_visual_scale.py",
+    "page_understanding": "layout/page_understanding.py",
+    "page_understanding_fusion": "layout/page_understanding_fusion.py",
+    "large_head_visual_diagnostics": "ordinary/large_head_visual_diagnostics.py",
+    "layout_visualization_role_theme": "layout/visualization_role_theme.py",
+}
+
+
 def test_canonical_owners_exist_and_retired_roots_are_absent():
     owners = {
         **LAYOUT_OWNERS, **CROP_OVERLAY_OWNERS, **ORDINARY_OWNERS,
-        "layout_visualization_role_theme": "layout/visualization_role_theme.py",
+        **EVIDENCE_OWNERS,
     }
     for former, canonical in owners.items():
         assert (ROOT / canonical).is_file(), canonical
         assert not (ROOT / (former + ".py")).exists(), former
 
 
-def test_no_retired_layout_crop_overlay_or_ordinary_imports():
+def test_no_retired_layout_crop_overlay_ordinary_or_evidence_imports():
     layout = set(LAYOUT_OWNERS)
-    relative_root = set(CROP_OVERLAY_OWNERS) | set(ORDINARY_OWNERS)
+    relative_root = set(CROP_OVERLAY_OWNERS) | set(ORDINARY_OWNERS) | set(EVIDENCE_OWNERS)
     forbidden = layout | relative_root
     dotted = {"picture_capture." + old for old in forbidden}
     violations = []
