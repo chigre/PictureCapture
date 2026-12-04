@@ -198,6 +198,24 @@ def main() -> int:
                     app.update_idletasks()
                     app._page_index_grid.repaint()
                     lines = page_grid_segments(app.page_list)
+                    # Compare every horizontal divider to the original pixel
+                    # hit-test contract on the real native Tk viewport.
+                    tree = app.page_list
+                    width, height = tree.winfo_width(), tree.winfo_height()
+                    expected_rows = []
+                    previous = ""
+                    for y in range(height):
+                        current = str(tree.identify_row(y) or "")
+                        if previous and current != previous:
+                            expected_rows.append(y - 1)
+                        previous = current
+                    actual_rows = [y for x, y, w, h in lines
+                                   if x == 0 and w == width and h == 1]
+                    if actual_rows != expected_rows:
+                        raise RuntimeError(
+                            f"{label}: row dividers {actual_rows} do not match "
+                            f"native row hit-test boundaries {expected_rows}"
+                        )
                     vertical = [x for x, _y, w, _h in lines if w == 1]
                     visible_rows = app._visible_page_list_iids()
                     if not visible_rows:
