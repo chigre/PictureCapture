@@ -4016,7 +4016,23 @@ def test_round1_blocking_ui_paths_use_background_workers():
     package = source.parent
     metadata_source = (package / "project" / "metadata_cache.py").read_text(encoding="utf-8")
     preview_source = (package / "project" / "preview_cache.py").read_text(encoding="utf-8")
-    assert "recent_project_details(row)" in metadata_source
+    # Check the real background metadata owner's call, not the historical
+    # spelling of its argument list (which now carries a batch cache index).
+    import ast
+    metadata_worker = next(
+        node for node in ast.parse(metadata_source).body
+        if isinstance(node, ast.FunctionDef) and node.name == "details_with_cache"
+    )
+    assert any(
+        isinstance(node, ast.ListComp)
+        and isinstance(node.elt, ast.Call)
+        and isinstance(node.elt.func, ast.Name)
+        and node.elt.func.id == "recent_project_details"
+        and node.elt.args
+        and isinstance(node.elt.args[0], ast.Name)
+        and node.elt.args[0].id == "row"
+        for node in ast.walk(metadata_worker)
+    )
     assert "load_project_center_preview(root, Path(preview_text))" in preview_source
 
     picdic_start = text.index("    def build_picdic(", app_start)
