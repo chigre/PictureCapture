@@ -505,6 +505,101 @@ def test_optional_ocr_snapshot_cannot_block_review_save(tmp_path, audit_text):
         assert audit.read_text(encoding="utf-8") == audit_text
 
 
+@pytest.mark.parametrize("capture_enabled, notice_case", [
+    (False, "normal"), (True, "normal"),
+    (False, "auxiliary_warning"), (False, "dead_status_widget"),
+])
+def test_optional_history_fingerprint_failure_does_not_block_real_save(tmp_path, monkeypatch, capture_enabled, notice_case):
+    from hashlib import sha256
+
+    from picture_capture.io.formats import read_pdic
+    from picture_capture.proofreading import transactions as tx
+    from picture_capture.proofreading.candidate_history import CandidateReviewHistory
+    from picture_capture.proofreading.simplified_review import read_records
+    from picture_capture.ui import review_transaction_actions as actions
+
+    page, entry, review, app = _real_r3_two_view_fixture(tmp_path)
+    review.vars[0].set("saved before diagnostic failure")
+    assert review.save(redraw_main=False) is True
+    assert review._r3_saved_edit_history.undo_stack
+    image_sha = sha256(page.read_bytes()).hexdigest()
+    cache = app._paddle_cache_path()
+    cache.write_bytes(b'{"signature":"synthetic"}')
+    cache_before = cache.read_bytes()
+    calls = []
+
+    class BrokenHistoryCandidate(dict):
+        def __repr__(self):
+            calls.append("repr")
+            raise RuntimeError("unavailable optional replay witness")
+
+    app.ocr_review_candidates = [BrokenHistoryCandidate(candidate_id="diagnostic")]
+    app.settings.proofreading_event_capture = capture_enabled
+    before = actions.capture_review_before(review)
+    assert before is not None and not before.history_complete
+    assert before.ocr_bytes == cache_before
+    assert before.image_sha == image_sha
+    assert calls == ([] if capture_enabled else ["repr"])
+    assert tx.snapshot_review(review) is None
+
+    real_capture = actions.snapshot_review
+    captures = []
+    def counted_capture(*args, **kwargs):
+        captures.append(kwargs)
+        return real_capture(*args, **kwargs)
+    monkeypatch.setattr(actions, "snapshot_review", counted_capture)
+    from tkinter import TclError
+    notices = []
+
+    def track_notice(message):
+        notices.append(message)
+        if notice_case == "dead_status_widget" and "撤销历史无法确认" in message:
+            raise TclError("synthetic destroyed status widget")
+
+    app.status_var.set = track_notice
+    if notice_case == "auxiliary_warning":
+        def fail_auxiliary():
+            raise OSError("synthetic auxiliary refresh failure")
+        app._flush_proofreading_candidate_evidence = fail_auxiliary
+
+    review.vars[0].set("saved without optional history")
+    assert review.save(redraw_main=False) is True
+    assert len(captures) == 1  # no unusable post-save replay snapshot
+    if notice_case == "auxiliary_warning":
+        assert any("附属状态刷新失败" in message for message in notices)
+        assert not any("撤销历史无法确认" in message for message in notices)
+    elif not capture_enabled:
+        assert any("撤销历史无法确认" in message for message in notices)
+    assert entry.word == "saved without optional history"
+    assert read_pdic(pdic_path(page))[0].word == entry.word
+    assert read_records(simplified_review_path_for_image(page))["10,20"]["source_word"] == entry.word
+    assert not review._r3_saved_edit_history.undo_stack
+    assert not review._r3_saved_edit_history.redo_stack
+    assert not review._r3_autosave_unconfirmed
+    assert not review._simplified_dirty_pages
+    assert not _recovery_path(page).exists()
+    assert sha256(page.read_bytes()).hexdigest() == image_sha
+    assert cache.read_bytes() == cache_before
+    assert not CandidateReviewHistory().record(before, before)
+
+
+def test_incomplete_history_does_not_authorize_source_conflict(tmp_path):
+    from picture_capture.ui.review_transaction_actions import capture_review_before
+
+    page, entry, review = case(tmp_path)
+    review.parent.settings.proofreading_event_capture = True
+    source = capture_review_before(review)
+    assert source is not None and not source.history_complete
+    pdic_path(page).write_bytes(b"foreign human PDIC")
+    with pytest.raises(RuntimeError, match="指纹"):
+        with protect_review_pdic_commit(review):
+            review._commit_edits()
+            commit_review_bundle(review, source)
+    assert pdic_path(page).read_bytes() == b"foreign human PDIC"
+    assert entry.word == "old"
+    assert review.vars[0].get() == "new"
+
+
 def test_real_main_save_click_with_open_review_uses_paired_r3_transaction(tmp_path):
     from picture_capture.ui import main_pdic_persistence
     from picture_capture.proofreading.simplified_review import read_records

@@ -202,7 +202,7 @@ def _detached_sidecar_allows_original_only(review: Any, source, page: Path, simp
     return len(auto_seeds)
 
 
-def commit_review_bundle(review: Any, source) -> None:
+def commit_review_bundle(review: Any, source) -> bool:
     app = review.parent
     if app.__dict__.get("_deferred_save_uncertain", False):
         raise RuntimeError("R3 先前保存结果不确定，禁止覆盖，需重新加载核对")
@@ -337,6 +337,7 @@ def commit_review_bundle(review: Any, source) -> None:
         pins[page.stem] = (simplified.resolve(), target_sidecar)
     changed = source.pdic_bytes != target_pdic
     app._last_pdic_write_changed = changed
+    notice_reported = False
     try:
         app._flush_pending_manual_override()
         app._flush_proofreading_candidate_evidence()
@@ -348,7 +349,9 @@ def commit_review_bundle(review: Any, source) -> None:
             app._update_page_row(app.current_index)
     except (OSError, RuntimeError, ValueError) as exc:
         app.status_var.set(f"校对文件已提交，附属状态刷新失败：{exc}")
+        notice_reported = True
     if detached_sidecar:
+        notice_reported = True
         auto_notice = (
             "本页新增的自动简体仅为预览，未写入旧人工文件。"
             if unpersisted_auto_seeds else ""
@@ -364,3 +367,4 @@ def commit_review_bundle(review: Any, source) -> None:
                 + "历史简体人工副本来源不一致，原始字节完整保留，"
                 "未关联到新词条，请另行核对。" + auto_notice
             )
+    return notice_reported

@@ -250,13 +250,19 @@ def autosave_commit(self, deps: ReviewPageDeps) -> bool:
     try:
         with protect_review_pdic_commit(self):
             self._commit_edits()
-            commit_review_bundle(self, transaction_before)
+            bundle_notice = commit_review_bundle(self, transaction_before)
             self.parent.settings.review_zoom_percent = self._stored_review_zoom_percent()
     finally:
         self.__dict__.pop("_r3_detached_original_save_source", None)
     self._review_evidence_after_save(evidence_before)
-    record_review_after(self, transaction_before)
+    history_unavailable = record_review_after(self, transaction_before)
     self._r3_autosave_unconfirmed = False
+    if history_unavailable and not bundle_notice:
+        try:
+            self.parent.status_var.set("校对内容已保存，但本次撤销历史无法确认。")
+        except (TclError, RuntimeError):
+            # A dead status widget cannot reverse a confirmed file commit.
+            pass
     return True
 
 
@@ -495,7 +501,7 @@ def save(self, deps: ReviewPageDeps, *, redraw_main: bool = True) -> bool:
                     )
             with protect_review_pdic_commit(self):
                 self._commit_edits()
-                commit_review_bundle(self, transaction_before)
+                bundle_notice = commit_review_bundle(self, transaction_before)
                 self.parent.settings.review_zoom_percent = self._stored_review_zoom_percent()
         finally:
             self.__dict__.pop("_r3_detached_original_save_source", None)
@@ -516,8 +522,14 @@ def save(self, deps: ReviewPageDeps, *, redraw_main: bool = True) -> bool:
             )
         return False
     self._review_evidence_after_save(evidence_before)
-    record_review_after(self, transaction_before)
+    history_unavailable = record_review_after(self, transaction_before)
     self._r3_autosave_unconfirmed = False
+    if history_unavailable and not bundle_notice:
+        try:
+            self.parent.status_var.set("校对内容已保存，但本次撤销历史无法确认。")
+        except (TclError, RuntimeError):
+            # A dead status widget cannot reverse a confirmed file commit.
+            pass
     if self.parent.project:
         try:
             self.parent.settings.to_json(settings_path(self.parent.project.root))
