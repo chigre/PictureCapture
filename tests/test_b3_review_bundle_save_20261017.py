@@ -464,6 +464,47 @@ def test_real_r3_save_click_commits_both_original_and_simplified(tmp_path):
     assert not _recovery_path(page).exists()
 
 
+@pytest.mark.parametrize("audit_text", ["[]", "null", '"not an object"', "42", "{", None])
+def test_optional_ocr_snapshot_cannot_block_review_save(tmp_path, audit_text):
+    from hashlib import sha256
+
+    from picture_capture.io.formats import read_pdic
+    from picture_capture.ocr.final_decisions import final_decisions_path
+    from picture_capture.proofreading.simplified_review import read_records
+    from picture_capture.ui import review_page_lifecycle
+
+    page, entry, review, app = _real_r3_two_view_fixture(tmp_path)
+    app.settings.proofreading_event_capture = True
+    cache = app._paddle_cache_path()
+    cache.write_text('{"signature":"synthetic"}', encoding="utf-8")
+    audit = final_decisions_path(cache)
+    if audit_text is not None:
+        audit.write_text(audit_text, encoding="utf-8")
+    before_image = sha256(page.read_bytes()).hexdigest()
+    before_cache = cache.read_bytes()
+    deps = SimpleNamespace(pdic_path=pdic_path, read_pdic=read_pdic)
+    # Exercise the production pre-save evidence reader rather than the
+    # fixture's default no-op. Journal publication is a separate contract.
+    review._review_evidence_before_save = lambda: review_page_lifecycle._review_evidence_before_save(review, deps)
+    review.vars[0].set("human correction")
+    assert review.save(redraw_main=False) is True
+    assert entry.word == "human correction"
+    assert read_pdic(pdic_path(page))[0].word == "human correction"
+    record = read_records(simplified_review_path_for_image(page))["10,20"]
+    assert record["source_word"] == "human correction"
+    assert record["text"] == "manual"
+    assert not review._simplified_dirty_pages
+    assert not review._r3_autosave_unconfirmed
+    assert review._review_evidence_source_fingerprints is None
+    assert sha256(page.read_bytes()).hexdigest() == before_image
+    assert cache.read_bytes() == before_cache
+    assert not _recovery_path(page).exists()
+    if audit_text is None:
+        assert not audit.exists()
+    else:
+        assert audit.read_text(encoding="utf-8") == audit_text
+
+
 def test_real_main_save_click_with_open_review_uses_paired_r3_transaction(tmp_path):
     from picture_capture.ui import main_pdic_persistence
     from picture_capture.proofreading.simplified_review import read_records
