@@ -5,7 +5,7 @@ import os
 import tempfile
 
 from ..models import Entry, PolygonRegion
-from ..text.encoding import read_text_detected
+from ..text.encoding import decode_text_bytes, read_text_detected
 from ..persistence.project_storage import pdic_path_for_image, note_page_artifact_edit
 
 
@@ -93,10 +93,19 @@ def write_text_if_changed(path: Path, text: str, *, encoding: str = "utf-8") -> 
 
 
 def read_pdic(path: Path) -> list[Entry]:
-    entries: list[Entry] = []
     if not path.exists():
-        return entries
-    for number, raw in enumerate(read_text_detected(path)[0].splitlines(), 1):
+        return []
+    return _parse_pdic_text(path, read_text_detected(path)[0])
+
+
+def parse_pdic_bytes(path: Path, data: bytes) -> list[Entry]:
+    """Decode and parse the exact captured bytes without reopening the file."""
+    return _parse_pdic_text(path, decode_text_bytes(data)[0])
+
+
+def _parse_pdic_text(path: Path, text: str) -> list[Entry]:
+    entries: list[Entry] = []
+    for number, raw in enumerate(text.splitlines(), 1):
         if not raw.strip():
             continue
         fields = raw.split("#")

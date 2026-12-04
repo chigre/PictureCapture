@@ -18,7 +18,7 @@ import stat
 import tempfile
 from typing import Any
 
-from ..io.formats import pdic_path, read_pdic
+from ..io.formats import parse_pdic_bytes, pdic_path
 from ..persistence.project_storage import (
     note_page_artifact_edit,
     page_sections_read_path_for_image,
@@ -81,18 +81,16 @@ def snapshot_review(review: Any, *, allow_unbound: bool = False, allow_evidence:
         return None
     try:
         pdic = pdic_path(page)
-        digest = sha256_file(pdic)
-        if digest is None or _marker_present(_recovery_path(page)):
+        marker = _recovery_path(page)
+        if _marker_present(marker):
             return None
         raw = pdic.read_bytes()
-        if sha256_file(pdic) != digest:
-            return None
         ordered = tuple(
             (entry, str(entry.word), int(entry.x), int(entry.y))
             for entry in app.entries
         )
         from_disk = Counter(
-            (str(e.word), int(e.x), int(e.y)) for e in read_pdic(pdic)
+            (str(e.word), int(e.x), int(e.y)) for e in parse_pdic_bytes(pdic, raw)
         )
         from_live = Counter((word, x, y) for _, word, x, y in ordered)
         if (len({(x, y) for _, _, x, y in ordered}) != len(ordered)
@@ -102,6 +100,11 @@ def snapshot_review(review: Any, *, allow_unbound: bool = False, allow_evidence:
             bound = review._bound_row_entries()
             if {id(e) for e in bound} != {id(e) for e in app.entries}:
                 return None
+        # The decoded rows and the recovery bytes must describe the same
+        # version. Compare the complete file again after parsing/binding,
+        # not hashes of two independent reads around a third raw read.
+        if pdic.read_bytes() != raw or _marker_present(marker):
+            return None
         manual_fn = getattr(app, "_manual_selection_path", None)
         ocr_fn = getattr(app, "_paddle_cache_path", None)
         candidates = tuple(sorted(

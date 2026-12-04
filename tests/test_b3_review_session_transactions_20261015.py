@@ -60,6 +60,51 @@ def _save_words(page, rows, review, *words):
     return before, after
 
 
+def test_save_snapshot_reads_pdic_twice_and_binds_exact_bytes(tmp_path, monkeypatch):
+    page, rows, review = _case(tmp_path)
+    path = pdic_path(page)
+    original = path.read_bytes()
+    original_reader = Path.read_bytes
+    reads = []
+
+    def counted_reader(self):
+        if self == path:
+            reads.append(self)
+        return original_reader(self)
+
+    monkeypatch.setattr(Path, "read_bytes", counted_reader)
+    captured = snapshot_review(review)
+    assert captured is not None
+    assert captured.pdic_bytes == original
+    assert captured.entries == tuple((e, e.word, e.x, e.y) for e in rows)
+    assert len(reads) == 2
+
+
+@pytest.mark.parametrize("change", ["serialized_bytes", "recovery_marker"])
+def test_save_snapshot_refuses_source_drift_during_decode(tmp_path, monkeypatch, change):
+    from picture_capture.io.formats import parse_pdic_bytes
+
+    page, rows, review = _case(tmp_path)
+    path = pdic_path(page)
+    original = path.read_bytes()
+    marker = module._recovery_path(page)
+
+    def raced_parser(source_path, data):
+        parsed = parse_pdic_bytes(source_path, data)
+        if change == "serialized_bytes":
+            # A different serialized revision with identical parsed rows.
+            path.write_bytes(original + b"\n")
+        else:
+            marker.write_bytes(b"unresolved")
+        return parsed
+
+    monkeypatch.setattr(module, "parse_pdic_bytes", raced_parser)
+    assert snapshot_review(review) is None
+    assert path.read_bytes() == (original + b"\n" if change == "serialized_bytes" else original)
+    assert marker.exists() == (change == "recovery_marker")
+    assert [e.word for e in rows] == ["one", "two"]
+
+
 def test_saved_text_undo_redo_roundtrip_preserves_exact_pdic_bytes(tmp_path):
     page, rows, review = _case(tmp_path)
     original = pdic_path(page).read_bytes()
