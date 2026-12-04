@@ -27,13 +27,18 @@ def normalize_page_rgb(image: Image.Image) -> Image.Image:
     try:
         has_alpha = "A" in oriented.getbands() or "transparency" in oriented.info
         if has_alpha:
-            rgba = oriented.convert("RGBA")
+            rgba = oriented if oriented.mode == "RGBA" else oriented.convert("RGBA")
             try:
-                white = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+                # Over an opaque white background, RGB paste with the RGBA
+                # alpha mask has the same channel rounding as alpha_composite.
+                # Avoid a full RGBA copy, composite and final RGB conversion.
+                white = Image.new("RGB", rgba.size, (255, 255, 255))
                 try:
-                    return Image.alpha_composite(white, rgba).convert("RGB")
-                finally:
+                    white.paste(rgba, (0, 0), rgba)
+                except BaseException:
                     white.close()
+                    raise
+                return white
             finally:
                 if rgba is not oriented:
                     rgba.close()
