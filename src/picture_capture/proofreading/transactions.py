@@ -705,11 +705,11 @@ def _same_live_state(current: SavedSnapshot, expected: SavedSnapshot) -> bool:
     )
 
 
-# These values contain only immutable bytes, strings and tuples. Entries are
-# deliberately excluded: their order and live object identities are replay data.
+# Share only byte payloads. Keep row order and candidate/owner fingerprints
+# in the snapshot that captured them; tiny metadata is not the memory hotspot.
 _SHARED_HISTORY_FIELDS = (
     "pdic_bytes", "manual_bytes", "simplified_bytes", "ocr_bytes",
-    "section_bytes", "profile_bytes", "candidates", "owner_ids",
+    "section_bytes", "profile_bytes",
 )
 
 
@@ -744,13 +744,14 @@ class ReviewSessionHistory:
     def _append_verified_edit(self, before: SavedSnapshot, after: SavedSnapshot) -> SavedEdit:
         # Only a fully verified transition can reach here. Keep source-path
         # and row identity checks before sharing payloads across frames.
-        if self.undo_stack:
-            previous = self.undo_stack[-1].after
-            if not _same_live_state(previous, before):
-                self.invalidate()
-            else:
-                before = _share_history_payload(before, previous)
-        after = _share_history_payload(after, before)
+        if self.undo_stack and not _same_live_state(self.undo_stack[-1].after, before):
+            # A new source scope keeps its own original snapshot objects.
+            # Never share across an invalidated history chain.
+            self.invalidate()
+        else:
+            if self.undo_stack:
+                before = _share_history_payload(before, self.undo_stack[-1].after)
+            after = _share_history_payload(after, before)
         frame = SavedEdit(before, after)
         self.undo_stack.append(frame)
         del self.undo_stack[:-self.max_steps]
