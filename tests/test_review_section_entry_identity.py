@@ -19,6 +19,8 @@ class FakeEditor:
         self.text = text
     def get(self):
         return self.text
+    def set(self, text):
+        self.text = text
     def delete(self, start, stop):
         self.text = ""
     def insert(self, start, text):
@@ -92,7 +94,7 @@ def test_simplified_sidecar_uses_rendered_identity_after_section_reorder():
             entries=[original_a, original_b],
             _ordered_entries_reading_order=lambda: [original_b, original_a],
         ),
-        _simplified_display_from_value=lambda source, value, manual: source,
+        _simplified_display_from_value=lambda source, value, manual: value or source,
         _simplified_dirty_pages=set(),
     )
     ReviewWindow._capture_simplified_edits(fake, "page")

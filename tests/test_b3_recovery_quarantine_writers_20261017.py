@@ -39,7 +39,7 @@ def test_review_commit_refuses_marker_before_mutating_entry_or_canvas(tmp_path):
     )
     marker = _recovery_path(page)
     marker.write_bytes(b"unresolved")
-    with pytest.raises(RuntimeError, match="Unresolved R3 transaction"):
+    with pytest.raises(RuntimeError, match="Unresolved file transaction"):
         commit_proofread_entries(review)
     assert entry.word == "before"
     assert marker.exists()

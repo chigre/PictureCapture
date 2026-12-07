@@ -6,6 +6,7 @@ No real user records, scans, or persisted schema.
 from pathlib import Path
 from types import SimpleNamespace
 
+from picture_capture.models import Entry
 from picture_capture.proofreading import main_editor_sync
 from picture_capture.ui import main_pdic_persistence, review_page_lifecycle
 
@@ -19,11 +20,12 @@ class Value:
 
 
 def _ordinary_review(*, partial: bool):
-    row = SimpleNamespace(word="saved", x=12, y=24)
+    row = Entry("saved", 12, 24)
+    rows = [row, Entry("second", 12, 48)] if partial else [row]
     status, calls = [], []
     app = SimpleNamespace(
         project=object(), current_page=Path("synthetic.png"),
-        current_index=0, entries=[row],
+        current_index=0, entries=rows,
         _foreground_batch_state=lambda _index: "",
         status_var=SimpleNamespace(set=status.append),
         autosave_job="scheduled",
@@ -34,13 +36,12 @@ def _ordinary_review(*, partial: bool):
         toggle_autosave=lambda: calls.append("rearm"),
     )
     review = SimpleNamespace(
-        parent=app, row_entries=[row], vars=[Value("saved")],
-        _bound_row_entries=lambda: [row],
+        parent=app, row_entries=rows, vars=[Value(entry.word) for entry in rows],
+        _bound_row_entries=lambda: rows,
         _rendered_page_stem="synthetic",
         _filter_rows_active=False, _r3_autosave_unconfirmed=True,
         simplified_vars=[Value("human text not yet captured" if partial else "auto")],
-        # A partial redraw has recreated the visible simplified textbox
-        # before its actual/manual provenance arrays are fully re-bound.
+        # During a partial redraw the second visible simplified editor is missing.
         simplified_actual_values=[] if partial else ["auto"],
         simplified_manual_flags=[] if partial else [False],
         _simplified_dirty_pages=set(),

@@ -6540,8 +6540,8 @@ def test_v21122_hotfix5_review_rows_expose_x_delete_and_grave_shortcut():
     assert 'command=lambda i=index: self.delete_review_entry(i)' in REVIEW_WORKSPACE_SOURCE
     assert 'editor.bind("<KeyPress-grave>", lambda _e, i=index: self.delete_review_entry(i))' in REVIEW_WORKSPACE_SOURCE
     assert "def delete_review_entry(self, index: int) -> str:" in review
-    assert "commit_review_bundle(self, transaction_before)" in REVIEW_ENTRY_SOURCE
-    assert "protect_review_pdic_commit(self)" in REVIEW_ENTRY_SOURCE
+    assert "direct_save_review(self, delete_entry=entry)" in REVIEW_ENTRY_SOURCE
+    assert "delete_owned_review_candidate(self, int(index), row_entries)" in REVIEW_ENTRY_SOURCE
     assert "self.parent.save_pdic(silent=True, sync_editors=False)" not in REVIEW_ENTRY_SOURCE
     assert "self.parent.redraw()" in REVIEW_ENTRY_SOURCE
 
@@ -6896,8 +6896,8 @@ def test_v2124_review_simplified_is_editable_saved_and_has_network_button():
     assert 'text="网查"' in REVIEW_WORKSPACE_SOURCE
     assert 'command=lambda i=index: self.lookup_simplified_online(i)' in REVIEW_WORKSPACE_SOURCE
     assert 'def _persist_simplified_page' in review
-    assert 'guarded_write_records(' in REVIEW_SIMPLIFIED_SOURCE
-    assert 'writer=deps.write_simplified_records' in REVIEW_SIMPLIFIED_SOURCE
+    assert '_marker_present(_recovery_path(page))' in REVIEW_SIMPLIFIED_SOURCE
+    assert 'deps.write_simplified_records(path, stem, records)' in REVIEW_SIMPLIFIED_SOURCE
     assert 'def on_simplified_key' in review
 
 
@@ -6938,15 +6938,9 @@ def test_v2125_main_delete_path_removes_aligned_simplified_record():
 
 
 def test_v2125_automatic_simplified_value_is_materialized_for_persistence():
-    from pathlib import Path
-    import inspect
-    import picture_capture.app as app_module
-
-    text = Path(inspect.getsourcefile(app_module)).read_text(encoding="utf-8")
     body = REVIEW_WORKSPACE_SOURCE.split("def render_rows(", 1)[1]
-    assert "materialized_record = {" in body
-    assert '"text": "" if simplified_actual is None else str(simplified_actual)' in body
-    assert "if saved_simplified is None:" in body
+    assert "saved_simplified = automatic_record(self, entry, original)" in body
+    assert "simplified_records[simplified_key] = saved_simplified" in body
     assert "self._simplified_dirty_pages.add(current_stem)" in body
 
 
@@ -7334,20 +7328,14 @@ def test_v21210_cc_simplified_comparison_detects_match_and_mismatch(monkeypatch)
 
 
 
-def test_v21211_saved_automatic_simplified_record_is_not_regenerated_on_reopen_source_contract():
-    """A persisted manual=False value is still authoritative on page reopen."""
-    from pathlib import Path
-    import inspect
-    import picture_capture.app as app_module
-
+def test_v21211_saved_automatic_simplified_record_is_reused_for_the_same_original():
     text = REVIEW_WORKSPACE_SOURCE
     start = text.index("        saved_simplified = simplified_records.get(simplified_key)")
     end = text.index("        simplified_var = tk.StringVar(", start)
     body = text[start:end]
-    assert "auto_refresh = saved_simplified is None" in body
-    assert "if saved_simplified is not None:" in body
-    assert "simplified_actual = saved_text" in body
-    assert "self._auto_simplified_value(entry.word)" in body
+    assert 'regenerate = saved_simplified is None or saved_simplified.get("source_word") != original' in body
+    assert "if regenerate:" in body
+    assert 'simplified_actual = str(saved_simplified.get("text", ""))' in body
 
 
 def test_v21211_persisted_automatic_simplified_is_frozen_against_original_refresh(monkeypatch):
@@ -7470,12 +7458,12 @@ def test_v2140_regenerate_simplified_current_page_overwrites_saved_and_manual_re
     assert [var.get() for var in review.simplified_vars] == ["旧词", "测试"]
     assert review.simplified_actual_values == ["旧词", "测试"]
     assert review.simplified_manual_flags == [False, False]
-    assert review.simplified_auto_refresh_flags == [False, False]
+    assert review.simplified_auto_refresh_flags == [True, True]
     assert records["10,20"]["text"] == "旧词"
     assert records["10,20"]["manual"] is False
     assert records["30,40"]["text"] == "测试"
     assert persisted == ["0001"]
-    assert statuses and "覆盖 2 条简体结果" in statuses[-1]
+    assert statuses and "已重新简体化当前页：2 条" in statuses[-1]
 
 
 def test_v2140_review_window_defaults_to_sixty_percent_width_and_seventy_percent_height():
