@@ -86,10 +86,15 @@ def write_records(path: Path, page: str, records: dict[str, dict]) -> None:
     tmp.replace(path)
 
 
-def validate_source_for_rewrite(raw: bytes | None, stem: str) -> None:
+# Preserve injected/monkeypatched writer behavior: only the actual built-in
+# serializer may skip disposable proposal files.
+_CANONICAL_RECORD_WRITER = write_records
+
+
+def _validated_source_records(raw: bytes | None, stem: str) -> list[dict] | None:
     """Reject sidecars that display-only normalization would irreversibly lose."""
     if raw is None:
-        return
+        return None
     from .candidate_delete import _load_unambiguous_json
 
     try:
@@ -121,6 +126,12 @@ def validate_source_for_rewrite(raw: bytes | None, stem: str) -> None:
         if key in seen:
             raise RuntimeError("R3 简体人工行有重复原图坐标，拒绝覆盖")
         seen.add(key)
+    return doc["entries"]
+
+
+def validate_source_for_rewrite(raw: bytes | None, stem: str) -> None:
+    """Reject sidecars that display-only normalization would irreversibly lose."""
+    _validated_source_records(raw, stem)
 
 
 def source_word_conflicts(record: dict | None, current_word: str) -> bool:
@@ -139,8 +150,8 @@ def validate_source_word_binding(
     Historical/orphan coordinates are preserved without reassignment: only an
     existing PDIC coordinate with a different source_word is a conflict.
     """
-    validate_source_for_rewrite(raw, stem)
-    if raw is None:
+    records = _validated_source_records(raw, stem)
+    if records is None:
         return
     live: dict[tuple[int, int], str] = {}
     for word, x, y in rows:
@@ -148,8 +159,7 @@ def validate_source_word_binding(
         if coordinate in live:
             raise RuntimeError("R3 PDIC 同一原图坐标有多个词条，拒绝简体归属推断")
         live[coordinate] = str(word)
-    document = json.loads(raw.decode("utf-8"))
-    for record in document["entries"]:
+    for record in records:
         coordinate = (record["x"], record["y"])
         if coordinate in live and source_word_conflicts(record, live[coordinate]):
             raise RuntimeError("R3 简体记录来源词条与 PDIC 原图坐标不一致，拒绝覆盖")
@@ -175,7 +185,7 @@ def guarded_write_records(
         raise RuntimeError("R3 简体人工副本由其他人修改，拒绝覆盖")
     # A simplified-only save must not attach an old human correction to a
     # newly replaced PDIC word at the same source pixel coordinate.
-    from ..io.formats import pdic_path, read_pdic
+    from ..io.formats import native_text_bytes, pdic_path, read_pdic
     pdic_file = pdic_path(page)
     pdic_source = tx._bytes_or_absent(pdic_file)
     if pdic_source is None:
@@ -192,10 +202,14 @@ def guarded_write_records(
     if tx._bytes_or_absent(pdic_file) != pdic_source:
         raise RuntimeError("R3 读取 PDIC 原词期间来源发生变化，拒绝覆盖")
 
-    with TemporaryDirectory(prefix="pc-r3-simplified-") as directory:
-        proposal = Path(directory) / "proposal.json"
-        writer(proposal, stem, records)
-        target = proposal.read_bytes()
+    if writer is _CANONICAL_RECORD_WRITER:
+        target = native_text_bytes(serialize_records_text(stem, records))
+    else:
+        # Custom writers still own proposal serialization and failure behavior.
+        with TemporaryDirectory(prefix="pc-r3-simplified-") as directory:
+            proposal = Path(directory) / "proposal.json"
+            writer(proposal, stem, records)
+            target = proposal.read_bytes()
     if tx._bytes_or_absent(path) != expected:
         raise RuntimeError("R3 简体预览期间外部修改了人工副本")
     if pdic_rows is not None:

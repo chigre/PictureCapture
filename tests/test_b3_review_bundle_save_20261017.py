@@ -256,7 +256,9 @@ def test_unowned_human_sidecar_semantics_refuse_both_bundle_and_direct_save(
 
 
 def test_healthy_existing_human_sidecar_and_matching_pin_commits_without_loss(tmp_path):
-    from picture_capture.proofreading.simplified_review import read_records
+    from picture_capture.proofreading.simplified_review import (
+        guarded_write_records, read_records, write_records,
+    )
     page, entry, review = case(tmp_path)
     path = _seed_existing_sidecar(page, review)
     before = read_records(path)
@@ -275,6 +277,27 @@ def test_healthy_existing_human_sidecar_and_matching_pin_commits_without_loss(tm
         path.resolve(), path.read_bytes(),
     )
     assert not _recovery_path(page).exists()
+    # The direct-save built-in and custom writer paths must preserve exact
+    # native bytes and human text, including unchanged saves.
+    updated["10,20"]["text"] = "人工简体𠀀"
+    expected = path.read_bytes()
+    reference = tmp_path / "direct-reference.json"
+    write_records(reference, page.stem, updated)
+    direct = guarded_write_records(page, path, page.stem, updated, expected,
+                                   writer=write_records)
+    assert direct == reference.read_bytes() == path.read_bytes()
+    assert read_records(path)["10,20"]["text"] == "人工简体𠀀"
+    calls = []
+    def custom_writer(proposal, stem, records):
+        calls.append(proposal)
+        write_records(proposal, stem, records)
+    mtime = path.stat().st_mtime_ns
+    assert guarded_write_records(page, path, page.stem, updated, direct,
+                                 writer=custom_writer) == direct
+    assert len(calls) == 1 and calls[0] != path
+    assert path.stat().st_mtime_ns == mtime
+    assert not _recovery_path(page).exists()
+
 
 
 def test_missing_pin_does_not_allow_a_prepopulated_legacy_cache_to_be_saved(tmp_path):
