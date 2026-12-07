@@ -6,8 +6,6 @@ on:
     tags: ["v*"]
   pull_request:
     branches: [main, feat/integrated-ocr-runtime-monitor-20261014]
-  schedule:
-    - cron: "19 4 * * *"  # daily full test; 12:19 Asia/Singapore
   workflow_dispatch:
 
 permissions:
