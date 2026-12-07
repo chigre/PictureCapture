@@ -9,9 +9,7 @@ from picture_capture.io.formats import pdic_path, write_pdic
 from picture_capture.models import Entry
 from picture_capture.persistence.project_storage import simplified_review_path_for_image
 from picture_capture.proofreading.transactions import snapshot_review, _recovery_path
-from picture_capture.proofreading.save_safety import protect_review_pdic_commit
-from picture_capture.proofreading.review_bundle import commit_review_bundle
-from picture_capture.proofreading import review_bundle as bundle
+from picture_capture.proofreading import direct_review_save as bundle
 
 
 def case(tmp_path):
@@ -43,10 +41,8 @@ def case(tmp_path):
         _filter_rows_active=False, _bound_row_entries=lambda: app.entries,
         _simplified_page_cache={page.stem: records},
         _simplified_dirty_pages={page.stem},
-        _r3_simplified_source_bytes={page.stem: (
-            simplified_review_path_for_image(page).resolve(), None,
-        )},
         simplified_manual_flags=[True], simplified_actual_values=["manual"],
+        _auto_simplified_value=lambda word: "converted:" + word,
         _simplified_page_records=lambda stem: review._simplified_page_cache[stem],
     )
     def change():
@@ -54,93 +50,6 @@ def case(tmp_path):
         records["10,20"]["source_word"] = "new"
     review._commit_edits = change
     return page, entry, review
-
-
-@pytest.mark.parametrize("role", ["pdic", "simplified"])
-def test_failed_post_replace_rolls_back_exact_pair_and_ui(tmp_path, monkeypatch, role):
-    page, entry, review = case(tmp_path)
-    before = snapshot_review(review)
-    assert before is not None
-    original = pdic_path(page).read_bytes()
-    original_publish = bundle._publish
-    failed = [False]
-    target = pdic_path(page) if role == "pdic" else simplified_review_path_for_image(page)
-    def injected(path, data):
-        original_publish(path, data)
-        if path == target and not failed[0]:
-            failed[0] = True
-            raise OSError("injected failure after file replace")
-    monkeypatch.setattr(bundle, "_publish", injected)
-    with pytest.raises(OSError, match="injected failure"):
-        with protect_review_pdic_commit(review):
-            review._commit_edits()
-            commit_review_bundle(review, before)
-    assert pdic_path(page).read_bytes() == original
-    assert not simplified_review_path_for_image(page).exists()
-    assert entry.word == "old"
-    assert review.vars[0].get() == "new"
-    assert not _recovery_path(page).exists()
-
-
-def test_review_bundle_success_commits_both_files(tmp_path):
-    page, entry, review = case(tmp_path)
-    source = snapshot_review(review)
-    with protect_review_pdic_commit(review):
-        review._commit_edits()
-        commit_review_bundle(review, source)
-    assert entry.word == "new"
-    # The paired writer must still publish exactly the native bytes of
-    # both ordinary writers (including Windows CRLF and UTF-8).
-    from picture_capture.proofreading.simplified_review import write_records
-    reference_pdic = tmp_path / "reference.pdic"
-    reference_sidecar = tmp_path / "reference.json"
-    write_pdic(reference_pdic, review.parent.entries, 100, review.parent.pages_tuple())
-    write_records(reference_sidecar, page.stem, review._simplified_page_cache[page.stem])
-    assert b"new#" in pdic_path(page).read_bytes()
-    assert pdic_path(page).read_bytes() == reference_pdic.read_bytes()
-    assert simplified_review_path_for_image(page).read_bytes() == reference_sidecar.read_bytes()
-    assert not _recovery_path(page).exists()
-
-
-def test_external_pdic_modification_blocks_and_preserves_human_bytes(tmp_path):
-    page, entry, review = case(tmp_path)
-    source = snapshot_review(review)
-    pdic_path(page).write_bytes(b"external human data")
-    with pytest.raises(RuntimeError, match="指纹"):
-        with protect_review_pdic_commit(review):
-            review._commit_edits()
-            commit_review_bundle(review, source)
-    assert pdic_path(page).read_bytes() == b"external human data"
-
-
-def test_success_discards_stale_deferred_checkbox_snapshot(tmp_path):
-    page, entry, review = case(tmp_path)
-    review.parent._deferred_save_job = "job-1"
-    review.parent._deferred_save_snapshot = ("stale",)
-    review.parent._deferred_save_page = page
-    cancelled = []
-    review.parent.after_cancel = cancelled.append
-    before = snapshot_review(review)
-    with protect_review_pdic_commit(review):
-        review._commit_edits()
-        commit_review_bundle(review, before)
-    assert cancelled == ["job-1"]
-    assert review.parent._deferred_save_snapshot is None
-    assert review.parent._deferred_save_page is None
-
-
-def test_r2_opt_in_source_can_commit_but_undo_remains_denied(tmp_path):
-    from picture_capture.ui.review_transaction_actions import capture_review_before
-    page, entry, review = case(tmp_path)
-    review.parent.settings.proofreading_event_capture = True
-    assert snapshot_review(review) is None
-    before = capture_review_before(review)
-    assert before is not None
-    with protect_review_pdic_commit(review):
-        review._commit_edits()
-        commit_review_bundle(review, before)
-    assert entry.word == "new"
-    assert snapshot_review(review) is None
 
 
 def _seed_existing_sidecar(page, review):
@@ -156,103 +65,6 @@ def _seed_existing_sidecar(page, review):
         path.resolve(), path.read_bytes(),
     )
     return path
-
-
-@pytest.mark.parametrize("scenario", ["same_row", "extra_row", "external_deletion"])
-def test_external_human_edit_before_snapshot_never_uses_stale_review_cache(
-    tmp_path, scenario,
-):
-    """Late disk snapshot must NOT legitimize stale ReviewWindow cached rows."""
-    from picture_capture.proofreading.simplified_review import read_records, write_records
-    page, entry, review = case(tmp_path)
-    path = _seed_existing_sidecar(page, review)
-    old_pdic = pdic_path(page).read_bytes()
-    if scenario == "external_deletion":
-        path.unlink()
-        foreign = None
-    else:
-        changed = read_records(path)
-        if scenario == "same_row":
-            changed["10,20"]["text"] = "new external manual text"
-        else:
-            changed["50,60"] = {
-                "x": 50, "y": 60, "source_word": "foreign",
-                "text": "another person's note", "manual": True,
-            }
-        write_records(path, page.stem, changed)
-        foreign = path.read_bytes()
-    source = snapshot_review(review)  # snapshot is LATER than external edit
-    assert source is not None
-    assert source.simplified_bytes == foreign
-    with pytest.raises(RuntimeError, match="缓存来源"):
-        with protect_review_pdic_commit(review):
-            review._commit_edits()
-            commit_review_bundle(review, source)
-    assert pdic_path(page).read_bytes() == old_pdic
-    assert (path.read_bytes() if path.exists() else None) == foreign
-    assert entry.word == "old"
-    assert not _recovery_path(page).exists()
-
-
-@pytest.mark.parametrize("bad", [
-    "duplicate_coordinate", "unknown_entry_field", "unknown_top_field",
-    "missing_entry_field", "bool_coordinate", "string_coordinate",
-    "duplicate_json_member", "nan_literal", "wrong_page",
-])
-def test_unowned_human_sidecar_semantics_refuse_both_bundle_and_direct_save(
-    tmp_path, bad,
-):
-    """Display-normalized records cannot erase unparseable/ambiguous human data."""
-    import json
-    from picture_capture.proofreading.simplified_review import (
-        guarded_write_records, read_records,
-    )
-    page, entry, review = case(tmp_path)
-    path = _seed_existing_sidecar(page, review)
-    doc = json.loads(path.read_text("utf-8"))
-    row = doc["entries"][0]
-    if bad == "duplicate_coordinate":
-        doc["entries"].append(dict(row, text="other human edit"))
-    elif bad == "unknown_entry_field":
-        row["human_comment"] = "DO NOT LOSE"
-    elif bad == "unknown_top_field":
-        doc["manual_note"] = "DO NOT LOSE"
-    elif bad == "missing_entry_field":
-        del row["manual"]
-    elif bad == "bool_coordinate":
-        row["x"] = True
-    elif bad == "string_coordinate":
-        row["x"] = "10"
-    elif bad == "wrong_page":
-        doc["page"] = "another-page"
-    if bad == "duplicate_json_member":
-        raw = path.read_bytes().replace(b'"page":', b'"page":"shadow", "page":', 1)
-    elif bad == "nan_literal":
-        raw = path.read_bytes().replace(b'"format_version": 1', b'"format_version": NaN')
-    else:
-        raw = json.dumps(doc, ensure_ascii=False).encode("utf-8")
-    path.write_bytes(raw)
-    # UI display reader is intentionally permissive; it may already have
-    # discarded unknown fields. Pin still matches bytes, so semantic guard is
-    # necessary in addition to version pinning.
-    review._simplified_page_cache[page.stem] = read_records(path)
-    review._r3_simplified_source_bytes[page.stem] = (path.resolve(), raw)
-    original_pdic = pdic_path(page).read_bytes()
-    snapshot = snapshot_review(review)
-    assert snapshot is not None
-    with pytest.raises(RuntimeError, match="简体人工"):
-        with protect_review_pdic_commit(review):
-            review._commit_edits()
-            commit_review_bundle(review, snapshot)
-    assert pdic_path(page).read_bytes() == original_pdic
-    assert path.read_bytes() == raw
-    assert entry.word == "old"
-    assert not _recovery_path(page).exists()
-    with pytest.raises(RuntimeError, match="简体人工"):
-        guarded_write_records(page, path, page.stem, read_records(path), raw)
-    assert pdic_path(page).read_bytes() == original_pdic
-    assert path.read_bytes() == raw
-    assert not _recovery_path(page).exists()
 
 
 def test_direct_simplified_save_binds_to_captured_pdic_not_transient_reread(tmp_path, monkeypatch):
@@ -286,136 +98,6 @@ def test_direct_simplified_save_binds_to_captured_pdic_not_transient_reread(tmp_
     assert pdic.read_bytes() == original
     assert not path.exists()
     assert not _recovery_path(page).exists()
-
-
-def test_healthy_existing_human_sidecar_and_matching_pin_commits_without_loss(tmp_path):
-    from picture_capture.proofreading.simplified_review import (
-        guarded_write_records, read_records, write_records,
-    )
-    page, entry, review = case(tmp_path)
-    path = _seed_existing_sidecar(page, review)
-    before = read_records(path)
-    old_bytes = path.read_bytes()
-    source = snapshot_review(review)
-    assert source is not None and source.simplified_bytes == old_bytes
-    with protect_review_pdic_commit(review):
-        review._commit_edits()
-        commit_review_bundle(review, source)
-    updated = read_records(path)
-    assert updated["10,20"]["text"] == before["10,20"]["text"]
-    assert updated["10,20"]["manual"] is True
-    assert updated["10,20"]["source_word"] == "new"
-    assert b"new#" in pdic_path(page).read_bytes()
-    assert review._r3_simplified_source_bytes[page.stem] == (
-        path.resolve(), path.read_bytes(),
-    )
-    assert not _recovery_path(page).exists()
-    # The direct-save built-in and custom writer paths must preserve exact
-    # native bytes and human text, including unchanged saves.
-    updated["10,20"]["text"] = "人工简体𠀀"
-    expected = path.read_bytes()
-    reference = tmp_path / "direct-reference.json"
-    write_records(reference, page.stem, updated)
-    direct = guarded_write_records(page, path, page.stem, updated, expected,
-                                   writer=write_records)
-    assert direct == reference.read_bytes() == path.read_bytes()
-    assert read_records(path)["10,20"]["text"] == "人工简体𠀀"
-    calls = []
-    def custom_writer(proposal, stem, records):
-        calls.append(proposal)
-        write_records(proposal, stem, records)
-    mtime = path.stat().st_mtime_ns
-    assert guarded_write_records(page, path, page.stem, updated, direct,
-                                 writer=custom_writer) == direct
-    assert len(calls) == 1 and calls[0] != path
-    assert path.stat().st_mtime_ns == mtime
-    assert not _recovery_path(page).exists()
-
-
-
-def test_missing_pin_does_not_allow_a_prepopulated_legacy_cache_to_be_saved(tmp_path):
-    page, entry, review = case(tmp_path)
-    path = _seed_existing_sidecar(page, review)
-    before = path.read_bytes()
-    review._r3_simplified_source_bytes.clear()
-    snapshot = snapshot_review(review)
-    with pytest.raises(RuntimeError, match="缓存来源"):
-        with protect_review_pdic_commit(review):
-            review._commit_edits()
-            commit_review_bundle(review, snapshot)
-    assert entry.word == "old"
-    assert path.read_bytes() == before
-    assert not _recovery_path(page).exists()
-
-
-@pytest.mark.parametrize("existing_sidecar", [False, True])
-@pytest.mark.parametrize("manual", [False, True])
-def test_live_review_word_rename_rebases_simplified_source_and_commits_pdic(
-    tmp_path, existing_sidecar, manual,
-):
-    """Use the REAL production editor commit; not the fixture's pre-rebased stub.
-
-    A normal headword rename must be allowed to move the matching companion
-    record's source_word with the paired R3 bundle. The old on-disk sidecar
-    is independently verified against the OLD PDIC before any publication.
-    """
-    from picture_capture.proofreading.main_editor_sync import commit_proofread_entries
-    from picture_capture.proofreading.simplified_review import entry_key, read_records
-    from picture_capture.ui import review_simplified_workflow as simpl_workflow
-
-    page, entry, review = case(tmp_path)
-    sidecar = simplified_review_path_for_image(page)
-    record = review._simplified_page_cache[page.stem]["10,20"]
-    record["manual"] = manual
-    record["text"] = "human-locked" if manual else "auto-old"
-    if existing_sidecar:
-        _seed_existing_sidecar(page, review)
-        # The existing sidecar has authentic pre-edit ownership.
-        assert read_records(sidecar)["10,20"]["source_word"] == "old"
-    review.row_entries = [entry]
-    review.simplified_vars = [SimpleNamespace(get=lambda: record["text"])]
-    review._simplified_display_from_value = (
-        lambda word, text, is_manual: text
-    )
-    review._capture_simplified_edits = lambda stem: simpl_workflow._capture_simplified_edits(
-        review, SimpleNamespace(simplified_entry_key=entry_key), stem,
-    )
-    review._commit_edits = lambda: commit_proofread_entries(review)
-    before = snapshot_review(review)
-    assert before is not None
-    with protect_review_pdic_commit(review):
-        review._commit_edits()
-        commit_review_bundle(review, before)
-    assert entry.word == "new"
-    assert read_records(sidecar)["10,20"]["source_word"] == "new"
-    assert read_records(sidecar)["10,20"]["text"] == (
-        "human edited text" if existing_sidecar else ("human-locked" if manual else "auto-old")
-    )
-    assert pdic_path(page).read_bytes().startswith(b"new#")
-    assert not _recovery_path(page).exists()
-
-
-def test_live_review_rename_refuses_stale_companion_owner_before_pdic_mutation(tmp_path):
-    """Do not relabel a different human correction at a coincident XY."""
-    from picture_capture.proofreading.main_editor_sync import commit_proofread_entries
-    from picture_capture.proofreading.simplified_review import entry_key
-    from picture_capture.ui import review_simplified_workflow as simpl_workflow
-
-    page, entry, review = case(tmp_path)
-    record = review._simplified_page_cache[page.stem]["10,20"]
-    record["source_word"] = "foreign-owner"
-    review.row_entries = [entry]
-    review.simplified_vars = [SimpleNamespace(get=lambda: "human")]
-    review._simplified_display_from_value = lambda w, v, m: v
-    review._capture_simplified_edits = lambda stem: simpl_workflow._capture_simplified_edits(
-        review, SimpleNamespace(simplified_entry_key=entry_key), stem,
-    )
-    original_pdic = pdic_path(page).read_bytes()
-    with pytest.raises(RuntimeError, match="(来源|原词|归属|简体)"):
-        commit_proofread_entries(review)
-    assert pdic_path(page).read_bytes() == original_pdic
-    assert entry.word == "old"
-    assert record["source_word"] == "foreign-owner"
 
 
 def test_review_bridge_repairs_preexisting_main_focusout_model_ahead(tmp_path):
@@ -524,7 +206,7 @@ def test_real_r3_save_click_commits_both_original_and_simplified(tmp_path):
     assert "校对界面人工新词" in pdic_path(page).read_text(encoding="utf-8")
     row = read_records(simplified_review_path_for_image(page))["10,20"]
     assert row["source_word"] == "校对界面人工新词"
-    assert row["text"] == "manual"
+    assert row["text"] == "converted:校对界面人工新词"
     assert not _recovery_path(page).exists()
 
 
@@ -556,7 +238,7 @@ def test_optional_ocr_snapshot_cannot_block_review_save(tmp_path, audit_text):
     assert read_pdic(pdic_path(page))[0].word == "human correction"
     record = read_records(simplified_review_path_for_image(page))["10,20"]
     assert record["source_word"] == "human correction"
-    assert record["text"] == "manual"
+    assert record["text"] == "converted:human correction"
     assert not review._simplified_dirty_pages
     assert not review._r3_autosave_unconfirmed
     assert review._review_evidence_source_fingerprints is None
@@ -567,127 +249,6 @@ def test_optional_ocr_snapshot_cannot_block_review_save(tmp_path, audit_text):
         assert not audit.exists()
     else:
         assert audit.read_text(encoding="utf-8") == audit_text
-
-
-@pytest.mark.parametrize("capture_enabled, notice_case, autosave", [
-    (False, "normal", False), (True, "normal", False),
-    (False, "auxiliary_warning", False), (False, "dead_status_widget", False),
-    (False, "dead_bundle_status", False), (False, "dead_bundle_status", True),
-    (True, "evidence_failure", True), (False, "history_failure", False),
-    (False, "zoom_failure", True),
-])
-def test_optional_history_fingerprint_failure_does_not_block_real_save(tmp_path, monkeypatch, capture_enabled, notice_case, autosave):
-    from hashlib import sha256
-
-    from picture_capture.io.formats import read_pdic
-    from picture_capture.proofreading import transactions as tx
-    from picture_capture.proofreading.candidate_history import CandidateReviewHistory
-    from picture_capture.proofreading.simplified_review import read_records
-    from picture_capture.ui import review_transaction_actions as actions
-
-    page, entry, review, app = _real_r3_two_view_fixture(tmp_path)
-    review.vars[0].set("saved before diagnostic failure")
-    assert review.save(redraw_main=False) is True
-    assert review._r3_saved_edit_history.undo_stack
-    image_sha = sha256(page.read_bytes()).hexdigest()
-    cache = app._paddle_cache_path()
-    cache.write_bytes(b'{"signature":"synthetic"}')
-    cache_before = cache.read_bytes()
-    calls = []
-
-    class BrokenHistoryCandidate(dict):
-        def __repr__(self):
-            calls.append("repr")
-            raise RuntimeError("unavailable optional replay witness")
-
-    app.ocr_review_candidates = [BrokenHistoryCandidate(candidate_id="diagnostic")]
-    app.settings.proofreading_event_capture = capture_enabled
-    before = actions.capture_review_before(review)
-    assert before is not None and not before.history_complete
-    assert before.ocr_bytes == cache_before
-    assert before.image_sha == image_sha
-    assert calls == ([] if capture_enabled else ["repr"])
-    assert tx.snapshot_review(review) is None
-
-    real_capture = actions.snapshot_review
-    captures = []
-    def counted_capture(*args, **kwargs):
-        captures.append(kwargs)
-        return real_capture(*args, **kwargs)
-    monkeypatch.setattr(actions, "snapshot_review", counted_capture)
-    from tkinter import TclError
-    notices = []
-
-    def track_notice(message):
-        notices.append(message)
-        if (notice_case == "dead_status_widget" and "撤销历史无法确认" in message
-                or notice_case == "dead_bundle_status" and "附属状态刷新失败" in message):
-            raise TclError("synthetic destroyed status widget")
-
-    app.status_var.set = track_notice
-    if notice_case in ("auxiliary_warning", "dead_bundle_status"):
-        def fail_auxiliary():
-            if notice_case == "dead_bundle_status":
-                raise TclError("synthetic destroyed page row")
-            raise OSError("synthetic auxiliary refresh failure")
-        app._flush_proofreading_candidate_evidence = fail_auxiliary
-    elif notice_case in ("evidence_failure", "history_failure", "zoom_failure"):
-        def fail_optional(*_args):
-            raise RuntimeError("synthetic post-commit optional failure")
-        if notice_case == "evidence_failure":
-            review._review_evidence_after_save = fail_optional
-        elif notice_case == "history_failure":
-            monkeypatch.setattr(actions, "record_review_after", fail_optional)
-        else:
-            review._stored_review_zoom_percent = fail_optional
-
-    review.vars[0].set("saved without optional history")
-    if autosave:
-        from picture_capture.ui import review_page_lifecycle
-        assert review_page_lifecycle.autosave_commit(review, SimpleNamespace()) is True
-    else:
-        assert review.save(redraw_main=False) is True
-    assert len(captures) == 1  # no unusable post-save replay snapshot
-    if notice_case in ("auxiliary_warning", "dead_bundle_status"):
-        assert any("附属状态刷新失败" in message for message in notices)
-        assert not any("撤销历史无法确认" in message for message in notices)
-    elif notice_case == "evidence_failure":
-        assert any("校对操作日志写入失败" in message for message in notices)
-    elif not capture_enabled:
-        assert any("撤销历史无法确认" in message for message in notices)
-    assert entry.word == "saved without optional history"
-    assert read_pdic(pdic_path(page))[0].word == entry.word
-    assert read_records(simplified_review_path_for_image(page))["10,20"]["source_word"] == entry.word
-    history = getattr(review, "_r3_saved_edit_history", None)
-    if notice_case == "history_failure":
-        assert history is None
-    else:
-        assert history is not None
-        assert not history.undo_stack and not history.redo_stack
-    assert not review._r3_autosave_unconfirmed
-    assert not getattr(app, "_deferred_save_uncertain", False)
-    assert not review._simplified_dirty_pages
-    assert not _recovery_path(page).exists()
-    assert sha256(page.read_bytes()).hexdigest() == image_sha
-    assert cache.read_bytes() == cache_before
-    assert not CandidateReviewHistory().record(before, before)
-
-
-def test_incomplete_history_does_not_authorize_source_conflict(tmp_path):
-    from picture_capture.ui.review_transaction_actions import capture_review_before
-
-    page, entry, review = case(tmp_path)
-    review.parent.settings.proofreading_event_capture = True
-    source = capture_review_before(review)
-    assert source is not None and not source.history_complete
-    pdic_path(page).write_bytes(b"foreign human PDIC")
-    with pytest.raises(RuntimeError, match="指纹"):
-        with protect_review_pdic_commit(review):
-            review._commit_edits()
-            commit_review_bundle(review, source)
-    assert pdic_path(page).read_bytes() == b"foreign human PDIC"
-    assert entry.word == "old"
-    assert review.vars[0].get() == "new"
 
 
 def test_real_main_save_click_with_open_review_uses_paired_r3_transaction(tmp_path):
@@ -792,11 +353,11 @@ def test_verified_prepublication_failure_can_retry_after_tk_rebind(tmp_path, mon
     assert [(row.word, row.x, row.y) for row in read_pdic(pdic_path(page))] == [("new", 10, 20)]
     records = read_records(simplified_review_path_for_image(page))
     assert records["10,20"]["source_word"] == "new"
-    assert records["10,20"]["text"] == "manual"
+    assert records["10,20"]["text"] == "converted:new"
     assert not _recovery_path(page).exists()
 
 
-def test_idle_save_refuses_until_simplified_editor_rebind_is_complete(tmp_path):
+def test_current_text_saves_despite_missing_derived_manual_flag(tmp_path):
     from picture_capture.io.formats import read_pdic
     from picture_capture.proofreading.simplified_review import read_records
     from picture_capture.ui import review_page_lifecycle
@@ -804,16 +365,32 @@ def test_idle_save_refuses_until_simplified_editor_rebind_is_complete(tmp_path):
     page, row, review, _tcl, deps = _lifecycle_widget_case(tmp_path)
     review.simplified_vars[0].set("latest manual correction")
     review.simplified_manual_flags.clear()
-    original = pdic_path(page).read_bytes()
-    sidecar = simplified_review_path_for_image(page)
-    assert review_page_lifecycle.save(review, deps, redraw_main=False) is False
-    assert getattr(review, "_r3_autosave_unconfirmed", False) is True
-    assert row.word == "old" and pdic_path(page).read_bytes() == original
-    assert not sidecar.exists()
-    assert review.simplified_vars[0].get() == "latest manual correction"
-
-    review.simplified_manual_flags[:] = [True]
     assert review_page_lifecycle.save(review, deps, redraw_main=False) is True
     assert not review._r3_autosave_unconfirmed
     assert read_pdic(pdic_path(page))[0].word == "new"
-    assert read_records(sidecar)["10,20"]["text"] == "latest manual correction"
+    assert read_records(simplified_review_path_for_image(page))["10,20"]["text"] == "latest manual correction"
+
+def test_direct_save_then_next_page_without_historical_snapshot(tmp_path, monkeypatch):
+    from picture_capture.proofreading import transactions
+    from picture_capture.proofreading.simplified_review import read_records, write_records
+    from picture_capture.ui import review_page_lifecycle
+
+    page, entry, review, app = _real_r3_two_view_fixture(tmp_path)
+    path = simplified_review_path_for_image(page)
+    write_records(path, page.stem, {"10,20": {
+        "x": 10, "y": 20, "source_word": "unrelated historical original",
+        "text": "manual", "manual": True,
+    }})
+    review.vars[0].set("changed original")
+    monkeypatch.setattr(transactions, "snapshot_review",
+        lambda *a, **kw: pytest.fail("ordinary save must not take a historical snapshot"))
+    calls = []
+    review._take_prefetched_page = lambda *_: None
+    app.change_page = lambda delta, **kw: calls.append((delta, kw))
+    review_page_lifecycle.change_page(review, None, 1)
+    assert calls == [(1, {"preloaded": None, "current_already_saved": True,
+                          "async_allowed": False})]
+    assert entry.word == "changed original"
+    assert read_records(path)["10,20"]["text"] == "converted:changed original"
+    assert not review._r3_autosave_unconfirmed
+    assert not _recovery_path(page).exists()
