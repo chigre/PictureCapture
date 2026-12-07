@@ -145,6 +145,12 @@ def test_cross_platform_ci_and_release_packaging():
     assert "Risk-tier CI gate" in ci
     assert "schedule:" not in ci
     assert "workflow_dispatch:" in ci
+    # Cancel only superseded runs of the same PR and same workflow.
+    ocr_workflow = (root / ".github" / "workflows" / "ocr-platform-smoke.yml").read_text(encoding="utf-8")
+    for workflow in (ci, ocr_workflow):
+        assert "\nconcurrency:\n" in workflow
+        assert "group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}" in workflow
+        assert "cancel-in-progress: ${{ github.event_name == 'pull_request' }}" in workflow
     assert 'tags: ["v*"]' in ci
     assert "scripts/ci_platform_check.py" in ci
 

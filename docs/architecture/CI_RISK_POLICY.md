@@ -21,6 +21,9 @@ function bodies or dataclass semantics is not eligible for fast CI.
 ## Full-matrix independent coverage
 
 - CI is event-driven; no daily cron is configured (including for forks).
+- CI and CPU OCR smoke cancel superseded runs only for the same pull request
+  and workflow. Main pushes, release tags and manual dispatches use unique
+  run identities; no cross-PR or cross-workflow cancellation.
 - Tagged `v*` release pushes and manual workflow dispatch trigger full CI.
 - All high-risk PRs trigger full CI **before merge**.
 - Existing release/macOS app and dedicated CPU OCR dependency workflows remain.
