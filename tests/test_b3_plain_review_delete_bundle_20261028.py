@@ -8,7 +8,7 @@ import pytest
 from picture_capture.io.formats import pdic_path, read_pdic, write_pdic
 from picture_capture.models import Entry
 from picture_capture.persistence.project_storage import simplified_review_path_for_image
-from picture_capture.proofreading import review_bundle as bundle
+from picture_capture.proofreading import direct_review_save as bundle
 from picture_capture.proofreading import transactions as tx
 from picture_capture.proofreading.simplified_review import read_records, write_records
 from picture_capture.ui import review_entry_actions as entry_owner
@@ -69,8 +69,9 @@ def setup(tmp_path):
         simplified_actual_values=["hand-first", "hand-second"],
         simplified_manual_flags=[True, True], _filter_rows_active=False,
         _simplified_page_cache={page.stem: rows},
-        _simplified_dirty_pages=set(), _r3_simplified_source_bytes={
-            page.stem: (sidecar.resolve(), sidecar.read_bytes())},
+        _simplified_dirty_pages=set(),
+        _auto_simplified_value=lambda word: word,
+        _simplified_display_from_value=lambda original, actual, manual: actual,
         _bound_row_entries=lambda: list(original),
         _simplified_page_records=lambda stem: view._simplified_page_cache[stem],
         _request_render_rows=lambda **kw: None,
@@ -106,8 +107,7 @@ def test_ordinary_delete_commits_both_files_preserves_unrelated_human_bytes(tmp_
     actual = read_records(simplified_review_path_for_image(page))
     assert "10,20" not in actual and actual["30,40"]["text"] == "hand-second"
     assert actual["90,90"] == before_other
-    assert view._r3_simplified_source_bytes[page.stem][1] == (
-        simplified_review_path_for_image(page).read_bytes())
+    assert "_r3_simplified_source_bytes" not in view.__dict__
     assert not tx._marker_present(tx._recovery_path(page))
     assert messages[-1].startswith("已删除词条")
 
@@ -152,38 +152,25 @@ def test_publish_fault_rolls_back_both_sidecars_and_live_entry(tmp_path, monkeyp
     assert rows[0].word == "first"
     assert "10,20" in view._simplified_page_cache[page.stem]
     assert not tx._marker_present(tx._recovery_path(page))
-    assert "删除失败" in messages[-1]
+    assert "删除未完成" in messages[-1]
 
 
-@pytest.mark.parametrize("race", ["external_sidecar_after_pdic", "external_pdic_before_stage"])
-def test_external_human_bytes_cannot_be_overwritten(tmp_path, monkeypatch, race):
+def test_external_sidecar_change_during_write_is_reported(tmp_path, monkeypatch):
     page, rows, app, view, deps, messages = setup(tmp_path)
     path = simplified_review_path_for_image(page)
     old_pdic = pdic_path(page).read_bytes()
-    foreign = b"third-party manual correction bytes -- must remain exact"
-    if race == "external_pdic_before_stage":
-        def intervene():
-            pdic_path(page).write_bytes(foreign)
-            return True
-        app._claim_page_for_manual_edit = intervene
-        assert entry_owner.delete_review_entry(view, deps, 0) == "break"
-        assert pdic_path(page).read_bytes() == foreign
-        assert path.read_bytes() != foreign
-        assert app.entries == rows
-        assert not tx._marker_present(tx._recovery_path(page))
-    else:
-        original_publish = bundle._publish
-        def inject(p, data):
-            original_publish(p, data)
-            if p == pdic_path(page):
-                path.write_bytes(foreign)
-        monkeypatch.setattr(bundle, "_publish", inject)
-        assert entry_owner.delete_review_entry(view, deps, 0) == "break"
-        assert path.read_bytes() == foreign
-        assert tx._marker_present(tx._recovery_path(page))
-        # Unknown foreign bytes block replay; do not pretend a full rollback.
-        assert "删除失败" in messages[-1]
-    assert "已删除词条" not in messages[-1]
+    foreign = b"independent synthetic edit during publication"
+    original_publish = bundle._publish
+    def inject(p, data):
+        original_publish(p, data)
+        if p == pdic_path(page) and data != old_pdic:
+            path.write_bytes(foreign)
+    monkeypatch.setattr(bundle, "_publish", inject)
+    assert entry_owner.delete_review_entry(view, deps, 0) == "break"
+    assert path.read_bytes() == foreign
+    assert pdic_path(page).read_bytes() == old_pdic
+    assert app.entries == rows
+    assert "删除未完成" in messages[-1]
 
 
 def test_stale_page_source_refusal_preserves_cache_and_disk(tmp_path):
@@ -195,4 +182,4 @@ def test_stale_page_source_refusal_preserves_cache_and_disk(tmp_path):
     assert pdic_path(page).read_bytes() == initial
     assert simplified_review_path_for_image(page).read_bytes() == sidecar
     assert app.entries == rows
-    assert "未执行" in messages[-1]
+    assert "删除未完成" in messages[-1]

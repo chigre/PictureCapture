@@ -118,7 +118,7 @@ def test_independent_main_human_text_not_silently_clobbered(when):
     assert "冲突" in status.get() or "不同" in status.get()
 
 
-def test_auto_simplified_preview_keeps_frozen_source_until_original_commit():
+def test_auto_simplified_preview_refreshes_current_original():
     row = SimpleNamespace(word="原词", x=10, y=20)
     page = Path("000001.png")
     records = {
@@ -153,10 +153,10 @@ def test_auto_simplified_preview_keeps_frozen_source_until_original_commit():
     )
     simplified._refresh_simplified_for_index(review, deps, 0)
     assert review.simplified_vars[0].get() == "√"
-    assert records["10,20"]["source_word"] == "原词"  # pending rename
+    assert records["10,20"]["source_word"] == "新词"
     simplified._capture_simplified_edits(review, deps, page.stem)
     assert review.simplified_manual_flags == [False]
-    assert records["10,20"]["source_word"] == "原词"
+    assert records["10,20"]["source_word"] == "新词"
     main_editor_sync.commit_proofread_entries(review)
     assert row.word == "新词"
     assert records["10,20"]["source_word"] == "新词"
@@ -179,7 +179,7 @@ def test_live_main_preview_real_pdic_sidecar_save_and_foreign_race(
     from picture_capture.models import Entry
     from picture_capture.persistence.project_storage import simplified_review_path_for_image
     from picture_capture.proofreading.simplified_review import write_records, read_records
-    from picture_capture.proofreading import transactions, review_bundle, save_safety
+    from picture_capture.proofreading import transactions, direct_review_save
 
     page = tmp_path / "000001.png"
     original_image = b"pure synthetic immutable page witness"
@@ -229,9 +229,6 @@ def test_live_main_preview_real_pdic_sidecar_save_and_foreign_race(
         _rendered_page_stem=page.stem, _filter_rows_active=False,
         _simplified_dirty_pages=set(), active_index=-1,
         _simplified_page_cache={page.stem: records},
-        _r3_simplified_source_bytes={
-            page.stem: (sidecar.resolve(), original_sidecar),
-        },
         _simplified_page_records=lambda stem: records,
         _auto_simplified_value=lambda original, fallback=None: original,
         _simplified_display_from_value=lambda original, actual, manual:
@@ -251,39 +248,20 @@ def test_live_main_preview_real_pdic_sidecar_save_and_foreign_race(
     assert row.word == "原词"
     assert pdic_path(page).read_bytes() == original_pdic
     assert sidecar.read_bytes() == original_sidecar
-    assert records["10,20"]["source_word"] == "原词"
-    source = transactions.snapshot_review(review, allow_evidence=True)
-    assert source is not None
-
+    assert records["10,20"]["source_word"] == "校对词"
     if foreign_sidecar_race:
-        # Another writer owns this new human correction. Never replace it,
-        # retry stale snapshots, or acknowledge the local pending input.
-        foreign = {
-            "10,20": {
-                "x": 10, "y": 20, "source_word": "原词",
-                "text": "other independent human correction", "manual": True,
-            }
-        }
-        write_records(sidecar, page.stem, foreign)
-        foreign_bytes = sidecar.read_bytes()
-        with pytest.raises(RuntimeError, match="指纹|来源|变化"):
-            with save_safety.protect_review_pdic_commit(review):
-                main_editor_sync.commit_proofread_entries(review)
-                review_bundle.commit_review_bundle(review, source)
-        assert pdic_path(page).read_bytes() == original_pdic
-        assert sidecar.read_bytes() == foreign_bytes
-        assert row.word == "原词"
-        assert review.vars[0].get() == canvas.get() == "校对词"
-    else:
-        with save_safety.protect_review_pdic_commit(review):
-            main_editor_sync.commit_proofread_entries(review)
-            review_bundle.commit_review_bundle(review, source)
-        assert read_pdic(pdic_path(page))[0].word == "校对词"
-        assert read_records(sidecar)["10,20"] == {
-            "x": 10, "y": 20, "source_word": "校对词",
-            "text": "校对词", "manual": False,
-        }
-        assert row.word == review.vars[0].get() == canvas.get() == "校对词"
+        # Historical bytes are no longer save authority.
+        write_records(sidecar, page.stem, {"10,20": {
+            "x": 10, "y": 20, "source_word": "原词",
+            "text": "other historical human correction", "manual": True,
+        }})
+    assert direct_review_save.direct_save_review(review)
+    assert read_pdic(pdic_path(page))[0].word == "校对词"
+    assert read_records(sidecar)["10,20"] == {
+        "x": 10, "y": 20, "source_word": "校对词",
+        "text": "校对词", "manual": False,
+    }
+    assert row.word == review.vars[0].get() == canvas.get() == "校对词"
 
     assert page.read_bytes() == original_image
     assert not transactions._marker_present(transactions._recovery_path(page))

@@ -112,10 +112,10 @@ def test_review_delete_only_attempts_capture_after_successful_save():
     start = code.index("def delete_review_entry(")
     end = code.index("\ndef _save_digit_map(", start)
     block = code[start:end]
-    assert block.index("commit_review_bundle(self, transaction_before)") < block.index(
+    assert block.index("direct_save_review(self, delete_entry=entry)") < block.index(
         "capture_saved_review_deletion("
     )
-    assert "protect_review_pdic_commit" in block
+    assert "capture_review_before" not in block
     assert "self.parent.save_pdic(silent=True, sync_editors=False)" not in block
     assert "self._persist_simplified_page(self._rendered_page_stem)" not in block
     assert "proofreading_event_capture" in block
@@ -214,35 +214,20 @@ def test_two_proven_word_edits_are_recorded_but_mixed_coordinate_changes_refused
 
 
 def test_review_rename_capture_hooks_follow_both_save_paths():
-    app = (
-        Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "app.py"
-    ).read_text(encoding="utf-8")
-    review = (Path(__file__).resolve().parents[1] / "src/picture_capture/ui/review_page_lifecycle.py").read_text(encoding="utf-8")
-    for name in ("save(self, *, redraw_main: bool = True)", "autosave_commit(self)"):
-        begin = review.index("def " + name.replace("(self", "(self, deps: ReviewPageDeps"))
-        end = review.find("\ndef ", begin + 8)
-        snippet = review[begin:end if end != -1 else None]
-        assert snippet.index("_review_evidence_before_save()") < snippet.index(
-            "self._commit_edits()"
-        )
-        # ReviewWindow now publishes PDIC and simplified in one recoverable
-        # bundle; the old sequential parent.save_pdic call was unsafe.
-        assert snippet.index("commit_review_bundle(self, transaction_before)") < snippet.index(
-            "_finish_committed_review_save(self, transaction_before, evidence_before, bundle_notice)"
-        )
+    root = Path(__file__).resolve().parents[1] / "src/picture_capture"
+    review = (root / "ui/review_page_lifecycle.py").read_text(encoding="utf-8")
+    direct = review.split("def _commit_current_review(", 1)[1].split("\ndef ", 1)[0]
+    assert direct.index("_review_evidence_before_save()") < direct.index("direct_save_review(self)")
+    assert direct.index("direct_save_review(self)") < direct.index("_finish_committed_review_save(self, evidence_before)")
+    for name in ("save", "autosave_commit"):
+        snippet = review.split("def " + name + "(", 1)[1].split("\ndef ", 1)[0]
+        assert "_commit_current_review(self)" in snippet
+        assert "capture_review_before" not in snippet
     finish = review.split("def _finish_committed_review_save(", 1)[1].split("\ndef ", 1)[0]
     assert finish.index("self._r3_autosave_unconfirmed = False") < finish.index(
         "_review_evidence_after_save(evidence_before)"
     )
-    bundle = (
-        Path(__file__).resolve().parents[1] / "src" / "picture_capture"
-        / "proofreading/review_bundle.py"
-    ).read_text(encoding="utf-8")
-    assert "_stage_recovery(page, changes, rollback_required=True)" in bundle
-    assert "_rollback_failed_publish(page)" in bundle
-    assert "if not sources_match(published):" in bundle
-    assert "published[role] = new" in bundle
-    assert "_snapshot_sources_match(source, published=published)" in bundle
+    assert not (root / "proofreading/review_bundle.py").exists()
     assert "proofreading_event_capture" in review
 
 

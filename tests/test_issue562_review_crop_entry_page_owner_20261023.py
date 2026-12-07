@@ -195,8 +195,8 @@ def test_saved_before_page_switch_and_delete_evidence_markers_maintained():
     source = (SOURCE / "ui/review_page_lifecycle.py").read_text(encoding="utf-8")
     deleted = (SOURCE / "ui/review_entry_actions.py").read_text(encoding="utf-8")
     for marker in ("current_already_saved=True", "async_allowed=False", "_prefetch_closed",
-                   "capture_review_before", "record_review_after", "protect_review_pdic_commit"):
+                   "_commit_current_review(self)", "direct_save_review(self)"):
         assert marker in source
     for marker in ("candidate_id_unique", "capture_saved_review_deletion",
-                   "simplified_entry_key(entry.x, entry.y)", "record_review_after"):
+                   "direct_save_review(self, delete_entry=entry)", "invalidate_review_history"):
         assert marker in deleted
