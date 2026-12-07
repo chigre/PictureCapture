@@ -228,8 +228,12 @@ def test_review_rename_capture_hooks_follow_both_save_paths():
         # ReviewWindow now publishes PDIC and simplified in one recoverable
         # bundle; the old sequential parent.save_pdic call was unsafe.
         assert snippet.index("commit_review_bundle(self, transaction_before)") < snippet.index(
-            "_review_evidence_after_save(evidence_before)"
+            "_finish_committed_review_save(self, transaction_before, evidence_before, bundle_notice)"
         )
+    finish = review.split("def _finish_committed_review_save(", 1)[1].split("\ndef ", 1)[0]
+    assert finish.index("self._r3_autosave_unconfirmed = False") < finish.index(
+        "_review_evidence_after_save(evidence_before)"
+    )
     bundle = (
         Path(__file__).resolve().parents[1] / "src" / "picture_capture"
         / "proofreading/review_bundle.py"

@@ -505,11 +505,14 @@ def test_optional_ocr_snapshot_cannot_block_review_save(tmp_path, audit_text):
         assert audit.read_text(encoding="utf-8") == audit_text
 
 
-@pytest.mark.parametrize("capture_enabled, notice_case", [
-    (False, "normal"), (True, "normal"),
-    (False, "auxiliary_warning"), (False, "dead_status_widget"),
+@pytest.mark.parametrize("capture_enabled, notice_case, autosave", [
+    (False, "normal", False), (True, "normal", False),
+    (False, "auxiliary_warning", False), (False, "dead_status_widget", False),
+    (False, "dead_bundle_status", False), (False, "dead_bundle_status", True),
+    (True, "evidence_failure", True), (False, "history_failure", False),
+    (False, "zoom_failure", True),
 ])
-def test_optional_history_fingerprint_failure_does_not_block_real_save(tmp_path, monkeypatch, capture_enabled, notice_case):
+def test_optional_history_fingerprint_failure_does_not_block_real_save(tmp_path, monkeypatch, capture_enabled, notice_case, autosave):
     from hashlib import sha256
 
     from picture_capture.io.formats import read_pdic
@@ -553,29 +556,52 @@ def test_optional_history_fingerprint_failure_does_not_block_real_save(tmp_path,
 
     def track_notice(message):
         notices.append(message)
-        if notice_case == "dead_status_widget" and "撤销历史无法确认" in message:
+        if (notice_case == "dead_status_widget" and "撤销历史无法确认" in message
+                or notice_case == "dead_bundle_status" and "附属状态刷新失败" in message):
             raise TclError("synthetic destroyed status widget")
 
     app.status_var.set = track_notice
-    if notice_case == "auxiliary_warning":
+    if notice_case in ("auxiliary_warning", "dead_bundle_status"):
         def fail_auxiliary():
+            if notice_case == "dead_bundle_status":
+                raise TclError("synthetic destroyed page row")
             raise OSError("synthetic auxiliary refresh failure")
         app._flush_proofreading_candidate_evidence = fail_auxiliary
+    elif notice_case in ("evidence_failure", "history_failure", "zoom_failure"):
+        def fail_optional(*_args):
+            raise RuntimeError("synthetic post-commit optional failure")
+        if notice_case == "evidence_failure":
+            review._review_evidence_after_save = fail_optional
+        elif notice_case == "history_failure":
+            monkeypatch.setattr(actions, "record_review_after", fail_optional)
+        else:
+            review._stored_review_zoom_percent = fail_optional
 
     review.vars[0].set("saved without optional history")
-    assert review.save(redraw_main=False) is True
+    if autosave:
+        from picture_capture.ui import review_page_lifecycle
+        assert review_page_lifecycle.autosave_commit(review, SimpleNamespace()) is True
+    else:
+        assert review.save(redraw_main=False) is True
     assert len(captures) == 1  # no unusable post-save replay snapshot
-    if notice_case == "auxiliary_warning":
+    if notice_case in ("auxiliary_warning", "dead_bundle_status"):
         assert any("附属状态刷新失败" in message for message in notices)
         assert not any("撤销历史无法确认" in message for message in notices)
+    elif notice_case == "evidence_failure":
+        assert any("校对操作日志写入失败" in message for message in notices)
     elif not capture_enabled:
         assert any("撤销历史无法确认" in message for message in notices)
     assert entry.word == "saved without optional history"
     assert read_pdic(pdic_path(page))[0].word == entry.word
     assert read_records(simplified_review_path_for_image(page))["10,20"]["source_word"] == entry.word
-    assert not review._r3_saved_edit_history.undo_stack
-    assert not review._r3_saved_edit_history.redo_stack
+    history = getattr(review, "_r3_saved_edit_history", None)
+    if notice_case == "history_failure":
+        assert history is None
+    else:
+        assert history is not None
+        assert not history.undo_stack and not history.redo_stack
     assert not review._r3_autosave_unconfirmed
+    assert not getattr(app, "_deferred_save_uncertain", False)
     assert not review._simplified_dirty_pages
     assert not _recovery_path(page).exists()
     assert sha256(page.read_bytes()).hexdigest() == image_sha

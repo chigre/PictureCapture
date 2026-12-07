@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from tkinter import TclError
 from typing import Any
 
 from ..io.formats import pdic_path, write_pdic
@@ -202,6 +203,14 @@ def _detached_sidecar_allows_original_only(review: Any, source, page: Path, simp
     return len(auto_seeds)
 
 
+def _report_committed_status(app: Any, message: str) -> None:
+    """A destroyed status widget cannot revoke an already committed save."""
+    try:
+        app.status_var.set(message)
+    except (TclError, RuntimeError):
+        pass
+
+
 def commit_review_bundle(review: Any, source) -> bool:
     app = review.parent
     if app.__dict__.get("_deferred_save_uncertain", False):
@@ -347,9 +356,9 @@ def commit_review_bundle(review: Any, source) -> bool:
                 app.current_index, len(app.entries), persist=True,
             )
             app._update_page_row(app.current_index)
-    except (OSError, RuntimeError, ValueError) as exc:
-        app.status_var.set(f"校对文件已提交，附属状态刷新失败：{exc}")
+    except (OSError, RuntimeError, ValueError, TclError):
         notice_reported = True
+        _report_committed_status(app, "校对文件已提交，附属状态刷新失败，请核对页面状态。")
     if detached_sidecar:
         notice_reported = True
         auto_notice = (
@@ -357,13 +366,13 @@ def commit_review_bundle(review: Any, source) -> bool:
             if unpersisted_auto_seeds else ""
         )
         if review.__dict__.get("_r3_explicit_detached_source_rejoin") is source:
-            app.status_var.set(
-                "已按人工明确确认更新原词；旧人工简体副本原始字节完整保留，"
+            _report_committed_status(
+                app, "已按人工明确确认更新原词；旧人工简体副本原始字节完整保留，"
                 "来源重新匹配，请核对简体内容。" + auto_notice
             )
         else:
-            app.status_var.set(
-                ("原词 PDIC 已保存；" if changes else "本页文字无变化，未重复写盘；")
+            _report_committed_status(
+                app, ("原词 PDIC 已保存；" if changes else "本页文字无变化，未重复写盘；")
                 + "历史简体人工副本来源不一致，原始字节完整保留，"
                 "未关联到新词条，请另行核对。" + auto_notice
             )

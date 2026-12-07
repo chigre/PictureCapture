@@ -1075,7 +1075,7 @@ class ReviewWindow(tk.Toplevel):
     def _review_evidence_before_save(self) -> list[WordEntry] | None:
         return _review_page._review_evidence_before_save(self, _review_page_deps())
 
-    def _review_evidence_after_save(self, previous: list[WordEntry] | None) -> None:
+    def _review_evidence_after_save(self, previous: list[WordEntry] | None) -> bool:
         return _review_page._review_evidence_after_save(self, _review_page_deps(), previous)
 
     def _bound_row_entries(self) -> list[WordEntry]:

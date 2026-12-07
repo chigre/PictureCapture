@@ -143,6 +143,40 @@ def _refuse_uncertain_review_save(self) -> bool:
     return True
 
 
+def _finish_committed_review_save(self, transaction_before, evidence_before, bundle_notice: bool) -> None:
+    """Confirm canonical files first; optional presentation/history cannot veto them."""
+    from ..proofreading.review_bundle import _report_committed_status
+    from .review_transaction_actions import record_review_after
+
+    self._r3_autosave_unconfirmed = False
+    zoom_failed = False
+    try:
+        self.parent.settings.review_zoom_percent = self._stored_review_zoom_percent()
+    except Exception:
+        # Only a post-commit UI preference is involved here.
+        zoom_failed = True
+    evidence_failed = False
+    try:
+        evidence_failed = bool(self._review_evidence_after_save(evidence_before))
+    except Exception:
+        # An optional diagnostic failure must not change the durable result.
+        evidence_failed = True
+    try:
+        history_unavailable = record_review_after(self, transaction_before)
+    except Exception:
+        # A failed recorder might have changed part of the old history.
+        # Discard that session object instead of enabling unproved replay.
+        self.__dict__.pop("_r3_saved_edit_history", None)
+        history_unavailable = True
+    if not bundle_notice:
+        if evidence_failed:
+            _report_committed_status(self.parent, "校对内容已保存，但本地校对操作日志写入失败，请检查磁盘权限。")
+        elif history_unavailable:
+            _report_committed_status(self.parent, "校对内容已保存，但本次撤销历史无法确认。")
+        elif zoom_failed:
+            _report_committed_status(self.parent, "校对内容已保存，但窗口缩放设置未更新。")
+
+
 def autosave_commit(self, deps: ReviewPageDeps) -> bool:
     """Commit review edits for the shared main-window autosave timer."""
     if getattr(self, "_filter_rows_active", False):
@@ -241,7 +275,7 @@ def autosave_commit(self, deps: ReviewPageDeps) -> bool:
         # may now safely consume this no-op without a redundant PDIC write.
         self._r3_autosave_unconfirmed = False
         return True
-    from .review_transaction_actions import capture_review_before, record_review_after
+    from .review_transaction_actions import capture_review_before
     transaction_before = capture_review_before(self)
     evidence_before = self._review_evidence_before_save()
     from ..proofreading.save_safety import protect_review_pdic_commit
@@ -251,18 +285,9 @@ def autosave_commit(self, deps: ReviewPageDeps) -> bool:
         with protect_review_pdic_commit(self):
             self._commit_edits()
             bundle_notice = commit_review_bundle(self, transaction_before)
-            self.parent.settings.review_zoom_percent = self._stored_review_zoom_percent()
     finally:
         self.__dict__.pop("_r3_detached_original_save_source", None)
-    self._review_evidence_after_save(evidence_before)
-    history_unavailable = record_review_after(self, transaction_before)
-    self._r3_autosave_unconfirmed = False
-    if history_unavailable and not bundle_notice:
-        try:
-            self.parent.status_var.set("校对内容已保存，但本次撤销历史无法确认。")
-        except (TclError, RuntimeError):
-            # A dead status widget cannot reverse a confirmed file commit.
-            pass
+    _finish_committed_review_save(self, transaction_before, evidence_before, bundle_notice)
     return True
 
 
@@ -299,15 +324,15 @@ def _review_evidence_before_save(self, deps: ReviewPageDeps) -> list[WordEntry] 
         return None
 
 
-def _review_evidence_after_save(self, deps: ReviewPageDeps, previous: list[WordEntry] | None) -> None:
-    """Supplement a committed PDIC, never modify or roll back user edits."""
+def _review_evidence_after_save(self, deps: ReviewPageDeps, previous: list[WordEntry] | None) -> bool:
+    """Return whether optional evidence failed, without replacing save notices."""
     if previous is None:
-        return
+        return False
     page = getattr(self.parent, "current_page", None)
     project = getattr(self.parent, "project", None)
     owned_page = self.__dict__.pop("_review_evidence_source_page", None)
     if page is None or project is None or page != owned_page:
-        return
+        return False
     try:
         from ..proofreading.capture import capture_saved_review_rename
         source = self.__dict__.pop("_review_evidence_source_fingerprints", None)
@@ -317,9 +342,8 @@ def _review_evidence_after_save(self, deps: ReviewPageDeps, previous: list[WordE
             source_fingerprints=source, prior_pdic_sha256=prior_sha,
         )
     except (OSError, ValueError, TypeError):
-        self.parent.status_var.set(
-            "校对内容已保存，但本地校对操作日志写入失败，请检查磁盘权限。"
-        )
+        return True
+    return False
 
 
 def _safe_review_save_failure(error: Exception) -> str:
@@ -467,7 +491,7 @@ def save(self, deps: ReviewPageDeps, *, redraw_main: bool = True) -> bool:
             return True
         if not self.parent._claim_page_for_manual_edit():
             return False
-    from .review_transaction_actions import capture_review_before, record_review_after
+    from .review_transaction_actions import capture_review_before
     from ..proofreading.save_safety import protect_review_pdic_commit
     from ..proofreading.review_bundle import commit_review_bundle
     try:
@@ -502,7 +526,6 @@ def save(self, deps: ReviewPageDeps, *, redraw_main: bool = True) -> bool:
             with protect_review_pdic_commit(self):
                 self._commit_edits()
                 bundle_notice = commit_review_bundle(self, transaction_before)
-                self.parent.settings.review_zoom_percent = self._stored_review_zoom_percent()
         finally:
             self.__dict__.pop("_r3_detached_original_save_source", None)
             self.__dict__.pop("_r3_explicit_detached_source_rejoin", None)
@@ -521,15 +544,7 @@ def save(self, deps: ReviewPageDeps, *, redraw_main: bool = True) -> bool:
                 parent=self,
             )
         return False
-    self._review_evidence_after_save(evidence_before)
-    history_unavailable = record_review_after(self, transaction_before)
-    self._r3_autosave_unconfirmed = False
-    if history_unavailable and not bundle_notice:
-        try:
-            self.parent.status_var.set("校对内容已保存，但本次撤销历史无法确认。")
-        except (TclError, RuntimeError):
-            # A dead status widget cannot reverse a confirmed file commit.
-            pass
+    _finish_committed_review_save(self, transaction_before, evidence_before, bundle_notice)
     if self.parent.project:
         try:
             self.parent.settings.to_json(settings_path(self.parent.project.root))
