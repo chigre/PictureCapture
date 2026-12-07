@@ -110,8 +110,8 @@ def test_state_initialization_requires_no_visual_widgets_and_binds_traces_once(m
 
     # This is a pure quick-state/trace ownership contract, not a Tcl runtime
     # integration test. Hosted Windows Python 3.13 may intermittently fail
-    # reading its own init.tcl; native Tk construction remains covered by
-    # the existing cross-platform GUI smoke jobs.
+    # reading its own init.tcl; real Tcl/Tk stays covered by the separate
+    # Windows/macOS GUI and managed-project smoke jobs.
     class TraceVariable:
         def __init__(self, master=None, value=None):
             self.master = master
