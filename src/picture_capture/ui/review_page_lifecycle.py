@@ -88,23 +88,21 @@ def _finish_close_review(self, deps: ReviewPageDeps) -> None:
 
 
 def _has_unreported_simplified_input(self) -> bool:
-    """Detect live text edits even when Tk emits no KeyRelease/Paste callback.
-
-    This is a read-only gate; the existing guarded commit performs the actual
-    source binding, PDIC/manual and simplified-sidecar verification.
-    A stale/destroyed row must never be rebound by a numeric index.
-    """
-    from .review_simplified_workflow import _owned_rendered_simplified_rows
-
-    rows = _owned_rendered_simplified_rows(self)
-    if rows is None:
-        return False
-    for index, _entry in enumerate(rows):
-        actual = self.simplified_actual_values[index]
-        manual = bool(self.simplified_manual_flags[index])
-        original = self.vars[index].get().strip()
-        expected = self._simplified_display_from_value(original, actual, manual)
-        if self.simplified_vars[index].get().strip() != expected:
+    """Detect textbox edits without treating the automatic √ as human text."""
+    rows = self._bound_row_entries()
+    displays = getattr(self, "simplified_vars", ())
+    actuals = getattr(self, "simplified_actual_values", ())
+    flags = getattr(self, "simplified_manual_flags", ())
+    for i, row in enumerate(rows):
+        if i >= len(displays):
+            continue
+        actual = actuals[i] if i < len(actuals) else None
+        manual = bool(flags[i]) if i < len(flags) else False
+        expected = {
+            str(self._simplified_display_from_value(word, actual, manual)).strip()
+            for word in (str(row.word).strip(), self.vars[i].get().strip())
+        }
+        if str(displays[i].get()).strip() not in expected:
             return True
     return False
 
@@ -126,11 +124,9 @@ def _owns_rendered_original_rows(self, rows) -> bool:
 
 
 def _owns_rendered_simplified_rows(self, rows) -> bool:
+    """Only current visible column cardinality, not historical metadata."""
     variables = getattr(self, "simplified_vars", None)
-    if variables is None or (not rows and not variables):
-        return True
-    from .review_simplified_workflow import _owned_rendered_simplified_rows
-    return _owned_rendered_simplified_rows(self) is not None
+    return variables is None or len(variables) == len(rows)
 
 
 def _refuse_uncertain_review_save(self) -> bool:
@@ -144,37 +140,41 @@ def _refuse_uncertain_review_save(self) -> bool:
 
 
 def _finish_committed_review_save(self, transaction_before, evidence_before, bundle_notice: bool) -> None:
-    """Confirm canonical files first; optional presentation/history cannot veto them."""
+    """Optional Undo/evidence failure cannot revoke a direct save."""
     from ..proofreading.review_bundle import _report_committed_status
-    from .review_transaction_actions import record_review_after
+    from .review_transaction_actions import record_review_after, invalidate_review_history
 
     self._r3_autosave_unconfirmed = False
-    zoom_failed = False
     try:
         self.parent.settings.review_zoom_percent = self._stored_review_zoom_percent()
     except Exception:
-        # Only a post-commit UI preference is involved here.
-        zoom_failed = True
-    evidence_failed = False
+        pass
     try:
-        evidence_failed = bool(self._review_evidence_after_save(evidence_before))
+        if self._review_evidence_after_save(evidence_before):
+            _report_committed_status(self.parent, "校对内容已保存，但本地校对操作日志写入失败。")
     except Exception:
-        # An optional diagnostic failure must not change the durable result.
-        evidence_failed = True
+        _report_committed_status(self.parent, "校对内容已保存，但本地校对操作日志写入失败。")
     try:
-        history_unavailable = record_review_after(self, transaction_before)
+        if transaction_before is None:
+            # No ordinary history snapshot is required. A formerly saved
+            # replay chain is not authority over this new direct write.
+            invalidate_review_history(self)
+        else:
+            record_review_after(self, transaction_before)
     except Exception:
-        # A failed recorder might have changed part of the old history.
-        # Discard that session object instead of enabling unproved replay.
         self.__dict__.pop("_r3_saved_edit_history", None)
-        history_unavailable = True
-    if not bundle_notice:
-        if evidence_failed:
-            _report_committed_status(self.parent, "校对内容已保存，但本地校对操作日志写入失败，请检查磁盘权限。")
-        elif history_unavailable:
-            _report_committed_status(self.parent, "校对内容已保存，但本次撤销历史无法确认。")
-        elif zoom_failed:
-            _report_committed_status(self.parent, "校对内容已保存，但窗口缩放设置未更新。")
+
+
+def _commit_current_review(self) -> None:
+    """Single direct writer for ordinary Save and periodic autosave."""
+    from ..proofreading.direct_review_save import direct_save_review
+    # Evidence is opt-in; even an unavailable diagnostic reader is harmless.
+    try:
+        evidence_before = self._review_evidence_before_save()
+    except Exception:
+        evidence_before = None
+    direct_save_review(self)
+    _finish_committed_review_save(self, None, evidence_before, False)
 
 
 def autosave_commit(self, deps: ReviewPageDeps) -> bool:
@@ -275,19 +275,7 @@ def autosave_commit(self, deps: ReviewPageDeps) -> bool:
         # may now safely consume this no-op without a redundant PDIC write.
         self._r3_autosave_unconfirmed = False
         return True
-    from .review_transaction_actions import capture_review_before
-    transaction_before = capture_review_before(self)
-    evidence_before = self._review_evidence_before_save()
-    from ..proofreading.save_safety import protect_review_pdic_commit
-    from ..proofreading.review_bundle import commit_review_bundle
-    self.__dict__["_r3_detached_original_save_source"] = transaction_before
-    try:
-        with protect_review_pdic_commit(self):
-            self._commit_edits()
-            bundle_notice = commit_review_bundle(self, transaction_before)
-    finally:
-        self.__dict__.pop("_r3_detached_original_save_source", None)
-    _finish_committed_review_save(self, transaction_before, evidence_before, bundle_notice)
+    _commit_current_review(self)
     return True
 
 
@@ -355,73 +343,12 @@ def _safe_review_save_failure(error: Exception) -> str:
     message = str(error)
     if "恢复标记" in message or "recovery" in message or "inflight" in message:
         return "R3-RECOVERY：检测到未完成写入的恢复标记，需先核对来源"
-    if "无可信" in message or "快照" in message or "snapshot" in message:
-        return "R3-SNAPSHOT：当前页 PDIC 与窗口行未建立可信保存快照，请核对来源"
-    if ("来源" in message or "归属" in message or "人工" in message
-            or "source" in message):
-        return "R3-SOURCE：原词与历史简体来源不一致，需核对或明确确认"
+    if "来源" in message or "归属" in message or "source" in message:
+        return "当前页面或编辑框发生变化，请核对后重试"
     if "简体" in message or "未确认" in message or "输入" in message:
         return "R3-PENDING：存在未确认的简体或原词输入，不允许丢弃"
     return "R3-UNKNOWN：本次写入未得到确认，请检查原词、恢复标记及磁盘权限"
 
-
-def _r3_current_edit_rejoins_manual_source(self, source) -> bool:
-    """Detect ONLY a frozen XY-owned old manual source matched by new Tk text.
-
-    This probe does not grant authority. The bundle still checks exact file
-    fingerprints, manual source bytes, row ownership and a separate consent
-    lease for any rejoin. Never mutate or inspect private words in diagnostics.
-    """
-    pinned_bytes = getattr(source, "simplified_bytes", None)
-    pinned_page = getattr(source, "page", None)
-    # Older or incomplete synthetic snapshots must not raise out of the
-    # toolbar Save callback. Returning False leaves the normal guarded
-    # transaction responsible for validating the source and refusing unsafe
-    # writes, rather than inventing an operator rejoin decision.
-    if (not pinned_bytes or pinned_page is None
-            or pinned_page != getattr(self.parent, "current_page", None)
-            or getattr(self, "_rendered_page_stem", "") != pinned_page.stem):
-
-        return False
-    import json
-    try:
-        rows = tuple(self._bound_row_entries())
-        vars = tuple(self.vars)
-        if len(rows) != len(vars):
-            return False
-        old = {
-            id(entry): (str(word), int(x), int(y))
-            for entry, word, x, y in source.entries
-        }
-        if len(old) != len(source.entries) or {id(row) for row in rows} != set(old):
-            return False
-        pending = {
-            (old[id(row)][1], old[id(row)][2]):
-            (old[id(row)][0], str(var.get()).strip())
-            for row, var in zip(rows, vars)
-        }
-        if len(pending) != len(rows):
-            return False
-        document = json.loads(source.simplified_bytes.decode("utf-8"))
-        records = document.get("entries")
-        if not isinstance(records, list):
-            return False
-        return any(
-            isinstance(record, dict)
-            and record.get("manual") is True
-            and (
-                int(record["x"]), int(record["y"])
-            ) in pending
-            and str(record.get("source_word")) != pending[
-                (int(record["x"]), int(record["y"]))
-            ][0]
-            and str(record.get("source_word")) == pending[
-                (int(record["x"]), int(record["y"]))
-            ][1]
-            for record in records
-        )
-    except (AttributeError, TypeError, ValueError, KeyError, UnicodeError):
-        return False
 
 
 def save(self, deps: ReviewPageDeps, *, redraw_main: bool = True) -> bool:
@@ -491,44 +418,8 @@ def save(self, deps: ReviewPageDeps, *, redraw_main: bool = True) -> bool:
             return True
         if not self.parent._claim_page_for_manual_edit():
             return False
-    from .review_transaction_actions import capture_review_before
-    from ..proofreading.save_safety import protect_review_pdic_commit
-    from ..proofreading.review_bundle import commit_review_bundle
     try:
-        transaction_before = capture_review_before(self)
-        evidence_before = self._review_evidence_before_save()
-        self.__dict__["_r3_detached_original_save_source"] = transaction_before
-        try:
-            if _r3_current_edit_rejoins_manual_source(self, transaction_before):
-                # Never re-associate historical human text during autosave,
-                # background scans or an implicit callback. Only a toolbar
-                # Save or a user-initiated Next-page may ask for consent.
-                interactive = bool(redraw_main or self.__dict__.get(
-                    "_r3_navigation_explicit_save", False,
-                ))
-                if interactive:
-                    from tkinter import messagebox
-                    confirmed = bool(messagebox.askyesno(
-                        "确认历史简体来源",
-                        "当前原词的修改将与已有的人工简体记录重新对应。"
-                        "旧人工简体文字和文件字节不会改变。"
-                        "是否明确确认重新关联并保存原词？",
-                        parent=self,
-                    ))
-                    if not confirmed:
-                        self.parent.status_var.set(
-                            "已取消历史简体重新关联；原词未保存，当前输入仍保留。"
-                        )
-                        return False
-                    self.__dict__["_r3_explicit_detached_source_rejoin"] = (
-                        transaction_before
-                    )
-            with protect_review_pdic_commit(self):
-                self._commit_edits()
-                bundle_notice = commit_review_bundle(self, transaction_before)
-        finally:
-            self.__dict__.pop("_r3_detached_original_save_source", None)
-            self.__dict__.pop("_r3_explicit_detached_source_rejoin", None)
+        _commit_current_review(self)
     except (OSError, RuntimeError, ValueError, UnicodeError, TclError) as error:
         # Only fixed diagnostic classes go to the UI. Do not print exception
         # arguments, filenames, user words or machine paths.
@@ -544,14 +435,16 @@ def save(self, deps: ReviewPageDeps, *, redraw_main: bool = True) -> bool:
                 parent=self,
             )
         return False
-    _finish_committed_review_save(self, transaction_before, evidence_before, bundle_notice)
     if self.parent.project:
         try:
             self.parent.settings.to_json(settings_path(self.parent.project.root))
-        except OSError:
+        except (OSError, RuntimeError, ValueError):
             pass
     if redraw_main:
-        self.parent.redraw()
+        try:
+            self.parent.redraw()
+        except (RuntimeError, TclError):
+            pass
     return True
 
 
@@ -827,13 +720,7 @@ def change_page(self, deps: ReviewPageDeps, delta: int) -> None:
     # The parent is told that the current PDIC has already been saved, which
     # also prevents stale main-canvas Entry widgets from overwriting the
     # newer proofreading text during navigation.
-    # A Next-page click is an explicit operator action; unlike background
-    # autosave it may request informed consent to rejoin an old manual record.
-    self.__dict__["_r3_navigation_explicit_save"] = True
-    try:
-        saved = self.save(redraw_main=False)
-    finally:
-        self.__dict__.pop("_r3_navigation_explicit_save", None)
+    saved = self.save(redraw_main=False)
     if saved is False:
         return
     preloaded = self._take_prefetched_page(target)

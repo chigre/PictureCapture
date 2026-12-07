@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from ..proofreading.simplified_review import source_word_conflicts
+from ..proofreading.direct_review_save import automatic_record, apply_record, current_record
 
 if TYPE_CHECKING:
     import tkinter as tk
@@ -53,8 +53,6 @@ def _simplified_page_records(self, deps: ReviewSimplifiedDeps, page_stem: str | 
         path = simplified_review_path_for_image(page)
         old_bytes = _bytes_or_absent(path)
         records = read_simplified_records(path)
-        if _bytes_or_absent(path) != old_bytes:
-            raise RuntimeError("R3 简体副本读取期间发生外部修改")
         self._simplified_page_cache[stem] = records
         self.__dict__.setdefault("_r3_simplified_source_bytes", {})[stem] = (
             path.resolve(), old_bytes,
@@ -83,70 +81,36 @@ def _capture_simplified_edits(self, deps: ReviewSimplifiedDeps, page_stem: str |
     if (not stem or not getattr(self, "simplified_vars", [])
             or self.__dict__.get("_r3_simplified_capture_blocked", False)):
         return
-    # Old FocusOut / asynchronous Tk rows may not mutate another page cache.
-    rendered_entries = _owned_rendered_simplified_rows(self)
-    if rendered_entries is None or self.parent.current_page.stem != stem:
+    rows = _owned_rendered_simplified_rows(self)
+    if rows is None or self.parent.current_page.stem != stem:
         return
-    simplified_entry_key = deps.simplified_entry_key
     records = self._simplified_page_records(stem)
-    for i, entry in enumerate(rendered_entries):
-        key = simplified_entry_key(entry.x, entry.y)
-        if source_word_conflicts(records.get(key), entry.word):
-            continue
-        manual = bool(self.simplified_manual_flags[i]) if i < len(self.simplified_manual_flags) else False
-        actual = self.simplified_actual_values[i] if i < len(self.simplified_actual_values) else None
-        display = self.simplified_vars[i].get().strip()
-        # An untouched automatic preview can reflect either the frozen
-        # rendered original or the freshly typed (not yet persisted) original.
-        # Compare both exact display witnesses; otherwise a rename alone
-        # misclassifies "√" or its old preview as a HUMAN correction.
-        # Keep the source_word conflict guard and exact row ownership above.
+    for i, row in enumerate(rows):
+        key = deps.simplified_entry_key(row.x, row.y)
         original = self.vars[i].get().strip()
-        live_expected = self._simplified_display_from_value(
-            original, actual, False,
-        )
-        frozen_expected = self._simplified_display_from_value(
-            str(entry.word).strip(), actual, False,
-        )
-        if not manual and display not in {
-            str(live_expected).strip(), str(frozen_expected).strip(),
-        }:
-            manual = True
-            if i < len(self.simplified_manual_flags):
-                self.simplified_manual_flags[i] = True
+        former = records.get(key)
+        record = current_record(self, i, row, original, former, former)
+        if record != former:
+            records[key] = record
             self._simplified_dirty_pages.add(stem)
-        if manual:
-            actual = original if display == "√" else display
-            if i < len(self.simplified_actual_values):
-                self.simplified_actual_values[i] = actual
-        records[key] = {
-            "x": int(entry.x), "y": int(entry.y),
-            "source_word": entry.word, "text": "" if actual is None else str(actual),
-            "manual": manual,
-        }
+        apply_record(self, i, original, record)
 
 
 def _persist_simplified_page(self, deps: ReviewSimplifiedDeps, page_stem: str | None = None) -> None:
-    simplified_review_path_for_image = deps.simplified_review_path_for_image
     stem = str(page_stem or (self.parent.current_page.stem if self.parent.current_page else ""))
     if not stem or not self.parent.project:
         return
-    page = next((item for item in self.parent.project.images if item.stem == stem), None)
-    if (page is None or self.parent.current_page != page
-            or getattr(self, "_rendered_page_stem", "") != stem):
-        raise RuntimeError("R3 不是当前校对页面，拒绝简体副本写入")
+    page = self.parent.current_page
+    if page is None or page.stem != stem or self._rendered_page_stem != stem:
+        raise RuntimeError("不是当前校对页面")
+    from ..proofreading.transactions import _marker_present, _recovery_path
+    if _marker_present(_recovery_path(page)):
+        raise RuntimeError("存在未完成的文件写入恢复标记")
+    path = deps.simplified_review_path_for_image(page)
     records = self._simplified_page_records(stem)
-    path = simplified_review_path_for_image(page)
-    pinned = self.__dict__.get("_r3_simplified_source_bytes", {}).get(stem)
-    if pinned is None or pinned[0] != path.resolve():
-        raise RuntimeError("R3 无可信简体人工副本来源，拒绝覆盖")
-    from ..proofreading.simplified_review import guarded_write_records
-    committed = guarded_write_records(
-        page, path, stem, records, pinned[1],
-        writer=deps.write_simplified_records,
-    )
-    self.__dict__["_r3_simplified_source_bytes"][stem] = (
-        path.resolve(), committed,
+    deps.write_simplified_records(path, stem, records)
+    self.__dict__.setdefault("_r3_simplified_source_bytes", {})[stem] = (
+        path.resolve(), path.read_bytes(),
     )
     self._simplified_dirty_pages.discard(stem)
 
@@ -244,74 +208,34 @@ def _claim_simplified_clipboard_edit(self, deps: ReviewSimplifiedDeps, index: in
 
 
 def on_simplified_key(self, deps: ReviewSimplifiedDeps, _event: tk.Event, index: int) -> None:
-    simplified_entry_key = deps.simplified_entry_key
     rows = _owned_rendered_simplified_rows(self)
     if rows is None or not 0 <= index < len(rows):
         return
-    # A queued KeyRelease from a destroyed widget must never edit a newly
-    # rendered row that happens to reuse the same numeric index.
     widget = getattr(_event, "widget", None)
     editors = getattr(self, "simplified_editors", ())
     if widget is not None and (index >= len(editors) or editors[index] is not widget):
         return
     entry = rows[index]
     value = self.simplified_vars[index].get().strip()
-    original_word = self.vars[index].get().strip()
-    already_manual = bool(self.simplified_manual_flags[index]) if index < len(self.simplified_manual_flags) else False
-    # FocusOut also calls this handler; simply leaving an already-saved
-    # manual editor must not create a new dirty transaction.
-    if already_manual and index < len(self.simplified_actual_values):
-        actual = original_word if value == "√" else value
-        if actual == self.simplified_actual_values[index]:
-            return
-    if not already_manual:
-        original = self.vars[index].get().strip() if index < len(self.vars) else ""
-        auto_refresh = (
-            bool(self.simplified_auto_refresh_flags[index])
-            if index < len(self.simplified_auto_refresh_flags) else True
-        )
-        if auto_refresh:
-            expected_actual = self._auto_simplified_value(
-                original,
-                fallback=(self.simplified_actual_values[index] if index < len(self.simplified_actual_values) else None),
-            )
-        else:
-            expected_actual = (
-                self.simplified_actual_values[index]
-                if index < len(self.simplified_actual_values) else None
-            )
-        expected = self._simplified_display_from_value(original, expected_actual, False)
-        # Arrow/Home/End/etc. do not turn an untouched saved/OpenCC value
-        # into a manual override merely because a KeyRelease event occurred.
-        if value == expected:
-            return
-    if source_word_conflicts(
-        self._simplified_page_records(self._rendered_page_stem).get(
-            simplified_entry_key(entry.x, entry.y),
-        ), entry.word,
-    ):
+    original = self.vars[index].get().strip()
+    actual = self.simplified_actual_values[index]
+    manual = self.simplified_manual_flags[index]
+    if value == self._simplified_display_from_value(original, actual, manual):
         return
     if not self.parent._claim_page_for_manual_edit():
         return
     fresh = _owned_rendered_simplified_rows(self)
-    if (fresh is None or fresh[index] is not entry
-            or self.vars[index].get().strip() != original_word
-            or self.simplified_vars[index].get().strip() != value
-            or source_word_conflicts(
-                self._simplified_page_records(self._rendered_page_stem).get(
-                    simplified_entry_key(entry.x, entry.y),
-                ), entry.word,
-            )):
+    if (fresh is None or index >= len(fresh) or fresh[index] is not entry
+            or self.vars[index].get().strip() != original
+            or self.simplified_vars[index].get().strip() != value):
         return
-    actual = original_word if value == "√" else value
     stem = self._rendered_page_stem
-    records = self._simplified_page_records(stem)
-    records[simplified_entry_key(entry.x, entry.y)] = {
-        "x": int(entry.x), "y": int(entry.y),
-        "source_word": original_word,
-        "text": actual, "manual": True,
+    text = original if value == "√" else value
+    self._simplified_page_records(stem)[deps.simplified_entry_key(entry.x, entry.y)] = {
+        "x": int(entry.x), "y": int(entry.y), "source_word": original,
+        "text": text, "manual": True,
     }
-    self.simplified_actual_values[index] = actual
+    self.simplified_actual_values[index] = text
     self.simplified_manual_flags[index] = True
     self._simplified_dirty_pages.add(stem)
     if index == self.active_index:
@@ -319,44 +243,22 @@ def on_simplified_key(self, deps: ReviewSimplifiedDeps, _event: tk.Event, index:
 
 
 def _refresh_simplified_for_index(self, deps: ReviewSimplifiedDeps, index: int) -> None:
-    simplified_entry_key = deps.simplified_entry_key
     rows = _owned_rendered_simplified_rows(self)
     if rows is None or not 0 <= index < len(rows):
         return
-    # Any simplified value already persisted before this page was opened
-    # is independent data, even when it was originally generated by OpenCC.
-    # Only never-saved rows are allowed to follow original-headword edits
-    # automatically during the current session.
-    manual = bool(self.simplified_manual_flags[index]) if index < len(self.simplified_manual_flags) else False
-    refresh_flags = getattr(self, "simplified_auto_refresh_flags", [])
-    auto_refresh = bool(refresh_flags[index]) if index < len(refresh_flags) else True
-    if manual or not auto_refresh:
-        if index == getattr(self, "active_index", -1):
-            self._refresh_cc_simplified_comparison(index)
-        return
+    row = rows[index]
     original = self.vars[index].get().strip()
-    fallback = self.simplified_actual_values[index] if index < len(self.simplified_actual_values) else None
-    actual = self._auto_simplified_value(original, fallback=fallback)
-    if index < len(self.simplified_actual_values):
-        self.simplified_actual_values[index] = actual
-    self.simplified_vars[index].set(self._simplified_display_from_value(original, actual, False))
     stem = self._rendered_page_stem
-    entry = rows[index]
-    if source_word_conflicts(
-        self._simplified_page_records(stem).get(
-            simplified_entry_key(entry.x, entry.y),
-        ), entry.word,
-    ):
-        return
-    self._simplified_page_records(stem)[simplified_entry_key(entry.x, entry.y)] = {
-        "x": int(entry.x), "y": int(entry.y),
-        # Keep the *current pinned PDIC* word until commit_proofread_entries
-        # transfers this exact Entry's live edit into a paired transaction.
-        # A simplified UI preview must never invent a new disk source owner.
-        "source_word": entry.word, "text": "" if actual is None else str(actual),
-        "manual": False,
-    }
-    self._simplified_dirty_pages.add(stem)
+    records = self._simplified_page_records(stem)
+    key = deps.simplified_entry_key(row.x, row.y)
+    former = records.get(key)
+    # The stored source is only a refresh hint. A changed original always
+    # gets a new conversion, even if an older value was manually corrected.
+    if former is None or former.get("source_word") != original:
+        record = automatic_record(self, row, original)
+        records[key] = record
+        apply_record(self, index, original, record)
+        self._simplified_dirty_pages.add(stem)
     if index == getattr(self, "active_index", -1):
         self._refresh_cc_simplified_comparison(index)
 
@@ -399,11 +301,7 @@ def _stage_regenerate_from_live_textboxes(self, deps, row_entries, originals, re
             if index < len(previous_auto):
                 self.simplified_auto_refresh_flags[index] = False
             self.simplified_vars[index].set(display)
-            if not source_word_conflicts(records.get(key), row_entries[index].word):
-                # Stage in memory against the currently pinned PDIC source.
-                # commit_proofread_entries handles the new original on Save.
-                # Detached/manual disk records are never overwritten here.
-                records[key] = proposed_record
+            records[key] = dict(proposed_record, source_word=originals[index])
         self._simplified_dirty_pages.add(stem)
     except Exception:
         # Do not erase a newer local edit if a synchronous Tk callback changed
@@ -459,8 +357,7 @@ def _stage_regenerate_from_live_textboxes(self, deps, row_entries, originals, re
     self._refresh_cc_simplified_comparison(self.active_index)
     self.parent.status_var.set(
         f"已按当前原词文本框重新简体化 {count} 条（仅预览，尚未保存）；"
-        + ("旧人工简体记录来源不一致，原记录保留，保存前需核对。"
-           if detached else "请点击【保存】提交。")
+        + "请点击【保存】提交。"
     )
 
 
@@ -488,14 +385,12 @@ def regenerate_simplified_current_page(self, deps: ReviewSimplifiedDeps) -> None
     # stage an unsaved preview. Disk writes stay under explicit Save.
     stem = self._rendered_page_stem
     records = self._simplified_page_records(stem)
-    detached = any(source_word_conflicts(
-        records.get(simplified_entry_key(entry.x, entry.y)), entry.word,
-    ) for entry in row_entries)
+    detached = False
     unsaved_original = any(
         str(entry.word) != word
         for entry, word in zip(row_entries, originals)
     )
-    if detached or unsaved_original:
+    if unsaved_original:
         if not self.parent._claim_page_for_manual_edit():
             return
         fresh = _owned_rendered_simplified_rows(self)
@@ -541,15 +436,6 @@ def regenerate_simplified_current_page(self, deps: ReviewSimplifiedDeps) -> None
 
     stem = self._rendered_page_stem
     records = self._simplified_page_records(stem)
-    if any(source_word_conflicts(
-        records.get(simplified_entry_key(entry.x, entry.y)), entry.word,
-    ) for entry in row_entries):
-        messagebox.showerror(
-            "重新简体化",
-            "本页原词与简体来源不一致，已拒绝覆盖，请核对旧人工数据。",
-            parent=self,
-        )
-        return
     # A source-pinned persist may refuse a third-party human edit. Freeze the
     # entire visible/manual/cache state BEFORE changing anything, so a failed
     # whole-page regeneration cannot leave OpenCC results masquerading as saved
