@@ -188,10 +188,6 @@ def direct_save_review(review: Any, *, delete_entry=None) -> bool:
         app.entries[:] = [row for row in live if row is not delete_entry]
     if hasattr(review, "_simplified_page_cache"):
         review._simplified_page_cache[page.stem] = records
-    # Retained solely as a compatibility hint for independent candidate/
-    # replay operations. Ordinary saves do not read or validate this pin.
-    if hasattr(review, "_r3_simplified_source_bytes"):
-        review._r3_simplified_source_bytes[page.stem] = (sidecar.resolve(), new_sidecar)
     review._simplified_dirty_pages.discard(page.stem)
     app._last_pdic_write_changed = old_pdic != new_pdic
     queued = app.__dict__.get("_deferred_save_job")

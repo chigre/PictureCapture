@@ -130,10 +130,9 @@ def _owns_rendered_simplified_rows(self, rows) -> bool:
 
 
 
-def _finish_committed_review_save(self, transaction_before, evidence_before, bundle_notice: bool) -> None:
-    """Optional Undo/evidence failure cannot revoke a direct save."""
-    from ..proofreading.review_bundle import _report_committed_status
-    from .review_transaction_actions import record_review_after, invalidate_review_history
+def _finish_committed_review_save(self, evidence_before) -> None:
+    """Finish a direct save without recording or validating history."""
+    from .review_transaction_actions import invalidate_review_history
 
     self._r3_autosave_unconfirmed = False
     try:
@@ -141,19 +140,19 @@ def _finish_committed_review_save(self, transaction_before, evidence_before, bun
     except Exception:
         pass
     try:
-        if self._review_evidence_after_save(evidence_before):
-            _report_committed_status(self.parent, "校对内容已保存，但本地校对操作日志写入失败。")
+        failed = bool(self._review_evidence_after_save(evidence_before))
     except Exception:
-        _report_committed_status(self.parent, "校对内容已保存，但本地校对操作日志写入失败。")
+        failed = True
+    if failed:
+        try:
+            self.parent.status_var.set("校对内容已保存，但本地校对操作日志写入失败。")
+        except (TclError, RuntimeError):
+            pass
     try:
-        if transaction_before is None:
-            # No ordinary history snapshot is required. A formerly saved
-            # replay chain is not authority over this new direct write.
-            invalidate_review_history(self)
-        else:
-            record_review_after(self, transaction_before)
+        invalidate_review_history(self)
     except Exception:
         self.__dict__.pop("_r3_saved_edit_history", None)
+
 
 
 def _commit_current_review(self) -> None:
@@ -165,7 +164,7 @@ def _commit_current_review(self) -> None:
     except Exception:
         evidence_before = None
     direct_save_review(self)
-    _finish_committed_review_save(self, None, evidence_before, False)
+    _finish_committed_review_save(self, evidence_before)
 
 
 def autosave_commit(self, deps: ReviewPageDeps) -> bool:

@@ -48,9 +48,6 @@ class SavedSnapshot:
     section_bytes: bytes | None = None
     profile_path: Path | None = None
     profile_bytes: bytes | None = None
-    # Save authority is independent of optional in-memory replay evidence.
-    # An incomplete history witness can never authorize Undo/Redo.
-    history_complete: bool = True
 
     def rows(self) -> dict[int, tuple[Any, str, int, int]]:
         return {id(item[0]): item for item in self.entries}
@@ -72,8 +69,7 @@ def _bytes_or_absent(path: Path | None) -> bytes | None:
 
 
 def snapshot_review(
-    review: Any, *, allow_unbound: bool = False, allow_evidence: bool = False,
-    allow_incomplete_history: bool = False,
+    review: Any, *, allow_unbound: bool = False,
 ) -> SavedSnapshot | None:
     """Require exact saved PDIC and object identities, no pending OCR owners."""
     app = review.parent
@@ -83,7 +79,7 @@ def snapshot_review(
             or getattr(review, "_rendered_page_stem", "") != page.stem
             or getattr(app, "_batch_active", False)
             or getattr(app, "_pending_manual_override_payload", None) is not None
-            or (getattr(app.settings, "proofreading_event_capture", False) and not allow_evidence)):
+            or getattr(app.settings, "proofreading_event_capture", False)):
         return None
     try:
         pdic = pdic_path(page)
@@ -113,31 +109,15 @@ def snapshot_review(
             return None
         manual_fn = getattr(app, "_manual_selection_path", None)
         ocr_fn = getattr(app, "_paddle_cache_path", None)
-        # Candidate reprs and Entry owners are replay evidence, not the
-        # disk-source witness used by the ordinary paired save transaction.
-        history_complete = not (
-            allow_incomplete_history
-            and getattr(app.settings, "proofreading_event_capture", False)
-        )
-        candidates = ()
-        owner_ids = ()
-        if history_complete:
-            try:
-                candidates = tuple(sorted(
-                    (str(c.get("candidate_id", "")), repr(c))
-                    for c in getattr(app, "ocr_review_candidates", ())
-                    if isinstance(c, dict)
-                ))
-                owner_ids = tuple(sorted(
-                    (id(entry), str(getattr(entry, "candidate_id", "") or ""))
-                    for entry in app.entries
-                ))
-            except (AttributeError, TypeError, ValueError, RuntimeError):
-                if not allow_incomplete_history:
-                    return None
-                history_complete = False
-                candidates = ()
-                owner_ids = ()
+        candidates = tuple(sorted(
+            (str(c.get("candidate_id", "")), repr(c))
+            for c in getattr(app, "ocr_review_candidates", ())
+            if isinstance(c, dict)
+        ))
+        owner_ids = tuple(sorted(
+            (id(entry), str(getattr(entry, "candidate_id", "") or ""))
+            for entry in app.entries
+        ))
         manual_path = manual_fn() if callable(manual_fn) else None
         ocr_path = ocr_fn() if callable(ocr_fn) else None
         section_path = page_sections_read_path_for_image(page)
@@ -149,7 +129,7 @@ def snapshot_review(
             simplified_bytes=_bytes_or_absent(simplified_review_path_for_image(page)),
             ocr_bytes=_bytes_or_absent(ocr_path),
             candidates=candidates,
-            owner_ids=owner_ids, history_complete=history_complete,
+            owner_ids=owner_ids,
             manual_path=manual_path, ocr_path=ocr_path,
             section_path=section_path, section_bytes=_bytes_or_absent(section_path),
             profile_path=profile_file, profile_bytes=_bytes_or_absent(profile_file),
@@ -165,8 +145,7 @@ def snapshot_review(
 def _undoable_committed_change(
     before: SavedSnapshot, after: SavedSnapshot, *, allow_reversal: bool = False,
 ) -> bool:
-    if (not before.history_complete or not after.history_complete
-            or before.page != after.page or not before.image_sha
+    if (before.page != after.page or not before.image_sha
             or before.image_sha != after.image_sha
             or before.candidates != after.candidates
             or before.manual_bytes != after.manual_bytes
@@ -711,8 +690,7 @@ def _live_source_bindings_match(review: Any, expected: SavedSnapshot) -> bool:
 
 def _same_live_state(current: SavedSnapshot, expected: SavedSnapshot) -> bool:
     return (
-        current.history_complete and expected.history_complete
-        and current.page == expected.page
+        current.page == expected.page
         and current.pdic_bytes == expected.pdic_bytes
         and current.image_sha == expected.image_sha
         and current.manual_bytes == expected.manual_bytes
@@ -861,9 +839,6 @@ class ReviewSessionHistory:
         cache = getattr(review, "_simplified_page_cache", None)
         if isinstance(cache, dict):
             cache.pop(expected.page.stem, None)
-        pins = review.__dict__.get("_r3_simplified_source_bytes")
-        if isinstance(pins, dict):
-            pins.pop(expected.page.stem, None)
         getattr(review, "_simplified_dirty_pages", set()).discard(expected.page.stem)
         stack.pop()
         (self.undo_stack if redo else self.redo_stack).append(frame)

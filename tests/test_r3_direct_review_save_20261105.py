@@ -60,7 +60,7 @@ def case(tmp_path, *, old="原詞", original="新詞", shown="新简体", actual
         simplified_auto_refresh_flags=[False],
         _simplified_dirty_pages={page.stem},
         _simplified_page_cache={},
-        _r3_simplified_source_bytes={},
+        _auto_simplified_value=lambda word: {"改詞": "改词", "新詞": "新词"}.get(word, word),
         _simplified_display_from_value=lambda word, value, manual:
             review_simplified_workflow._simplified_display_from_value(
                 None, word, value, manual,
@@ -91,7 +91,7 @@ def test_untouched_equal_word_symbol_reopens_as_equal_simplified_word(tmp_path):
     assert read_pdic(pdic_path(page))[0].word == "改詞"
     saved = read_records(sidecar)["10,20"]
     assert saved["source_word"] == "改詞"
-    assert saved["text"] == "改詞"  # "√" is display shorthand, not lexical data
+    assert saved["text"] == "改词"  # changed original is converted, not copied from old √
     assert saved["manual"] is False
 
 
@@ -203,3 +203,35 @@ def test_direct_save_rejects_late_foreign_manual_sidecar_revision(
     assert row.word == "原詞"
     assert review.vars[0].get() == "新詞"
     assert review.simplified_vars[0].get() == "新简体"
+
+@pytest.mark.parametrize("old_manual", [False, True])
+@pytest.mark.parametrize("historical_source", ["原詞", "過時來源"])
+@pytest.mark.parametrize("available", [True, False])
+def test_changed_original_regenerates_without_history_or_opencc_gate(
+    tmp_path, old_manual, historical_source, available,
+):
+    page, sidecar, row, review = case(
+        tmp_path, shown="旧简体", actual="旧简体",
+        manual=old_manual, source_word=historical_source,
+    )
+    review._auto_simplified_value = lambda word: "新词" if available else None
+    # No history, source pin, fingerprint, candidate or OCR snapshot is
+    # required for a normal edit. The same path works on a second save.
+    assert direct_review_save.direct_save_review(review)
+    assert read_pdic(pdic_path(page))[0].word == "新詞"
+    assert read_records(sidecar)["10,20"] == {
+        "x": 10, "y": 20, "source_word": "新詞" if available else "",
+        "text": "新词" if available else "新詞", "manual": False,
+    }
+    assert "_r3_simplified_source_bytes" not in review.__dict__
+    assert direct_review_save.direct_save_review(review)
+    assert not (pdic_path(page).with_name(f".{pdic_path(page).name}.r3-inflight.json")).exists()
+
+
+def test_invalid_legacy_sidecar_is_replaceable_by_current_edit(tmp_path):
+    page, sidecar, row, review = case(tmp_path)
+    sidecar.write_bytes(b"not valid historical JSON")
+    assert direct_review_save.direct_save_review(review)
+    assert read_pdic(pdic_path(page))[0].word == "新詞"
+    assert read_records(sidecar)["10,20"]["text"] == "新简体"
+    assert not review._simplified_dirty_pages

@@ -49,17 +49,12 @@ def _simplified_page_records(self, deps: ReviewSimplifiedDeps, page_stem: str | 
             page = self.parent.current_page
         if page is None:
             return {}
-        from ..proofreading.transactions import _bytes_or_absent
         path = simplified_review_path_for_image(page)
-        old_bytes = _bytes_or_absent(path)
         try:
             records = read_simplified_records(path)
         except (TypeError, ValueError, OverflowError):
             records = {}
         self._simplified_page_cache[stem] = records
-        self.__dict__.setdefault("_r3_simplified_source_bytes", {})[stem] = (
-            path.resolve(), old_bytes,
-        )
     return self._simplified_page_cache[stem]
 
 
@@ -112,12 +107,6 @@ def _persist_simplified_page(self, deps: ReviewSimplifiedDeps, page_stem: str | 
     path = deps.simplified_review_path_for_image(page)
     records = self._simplified_page_records(stem)
     deps.write_simplified_records(path, stem, records)
-    try:
-        self.__dict__.setdefault("_r3_simplified_source_bytes", {})[stem] = (
-            path.resolve(), path.read_bytes(),
-        )
-    except OSError:
-        self.__dict__.get("_r3_simplified_source_bytes", {}).pop(stem, None)
     self._simplified_dirty_pages.discard(stem)
 
 

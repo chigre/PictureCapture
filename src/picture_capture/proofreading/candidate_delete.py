@@ -49,8 +49,6 @@ def prepare_candidate_delete(
     snapshot: SavedSnapshot, entry: Any, candidate: dict[str, Any],
 ) -> CandidateDeletePlan | None:
     """Prepare exact file bytes for *one uniquely owned* selected OCR entry."""
-    if not snapshot.history_complete:
-        return None
     cid = str(candidate.get("candidate_id") or "")
     if not cid or str(getattr(entry, "candidate_id", "") or "") != cid:
         return None
