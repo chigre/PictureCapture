@@ -57,10 +57,9 @@ def current_record(review, index: int, row, original: str, previous, staged) -> 
         return {"x": int(row.x), "y": int(row.y), "source_word": original,
                 "text": text, "manual": True}
     # A conversion/manual edit already staged for this exact live original
-    # needs no second OpenCC call. A saved old record is not such an edit.
+    # needs no second OpenCC call.
     if (isinstance(staged, dict) and staged.get("source_word") == original
-            and staged.get("text") == text and bool(staged.get("manual")) == manual
-            and (staged != previous or original == str(row.word))):
+            and staged.get("text") == text and bool(staged.get("manual")) == manual):
         return dict(staged)
     if (original != str(row.word) or previous is None
             or previous.get("source_word") != original):
@@ -77,11 +76,17 @@ def apply_record(review, index: int, original: str, record: dict) -> None:
     flags = getattr(review, "simplified_manual_flags", ())
     if index < len(values):
         values[index] = actual
+    elif isinstance(values, list) and index == len(values):
+        values.append(actual)
     if index < len(flags):
         flags[index] = manual
+    elif isinstance(flags, list) and index == len(flags):
+        flags.append(manual)
     refresh = getattr(review, "simplified_auto_refresh_flags", ())
     if index < len(refresh):
         refresh[index] = True
+    elif isinstance(refresh, list) and index == len(refresh):
+        refresh.append(True)
     display = review._simplified_display_from_value(original, actual, manual)
     variable = review.simplified_vars[index]
     if str(variable.get()) != str(display):
@@ -153,8 +158,11 @@ def direct_save_review(review: Any, *, delete_entry=None) -> bool:
                 raise OSError("校对文件写盘后读取不一致")
             marker.unlink()
         except Exception:
-            if _marker_present(marker):
-                _rollback_failed_publish(page)
+            try:
+                if _marker_present(marker):
+                    _rollback_failed_publish(page)
+            except (OSError, RuntimeError, ValueError):
+                pass
             raise
 
     # Durable files first; optional UI/evidence state cannot veto success.

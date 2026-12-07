@@ -50,26 +50,9 @@ def save_pdic(self, silent: bool = False, sync_editors: bool = True, *, deps: di
     from ..proofreading.transactions import _recovery_path, _marker_present
     if _marker_present(_recovery_path(self.current_page)):
         raise RuntimeError("Unresolved R3 transaction; refusing PDIC save")
-    if self.__dict__.get("_deferred_save_uncertain", False):
-        raise RuntimeError("R3 PDIC write outcome uncertain; reload/recover before saving")
-    # A queued checkbox's manual source and original PDIC must be intact
-    # before any regular save can consume the same in-memory edits.
-    from .review_selection_workflow import verify_pending_manual_source
-    from ..proofreading.transactions import _bytes_or_absent
-    verify_pending_manual_source(self, self.current_page.stem)
-    pending = self.__dict__.get("_deferred_save_snapshot")
-    pin = self.__dict__.get("_deferred_save_pdic_origin")
-    if pending is not None and pin is not None:
-        if (
-            not isinstance(pin, tuple) or len(pin) != 2
-            or pin[0] != self.current_page
-            or _bytes_or_absent(pdic_path(self.current_page)) != pin[1]
-        ):
-            raise RuntimeError("R3 当前 PDIC 已被其他人修改，拒绝覆盖延迟校对")
-    # With an ordinary ReviewWindow open, the main and review text editors
-    # must share ONE guarded PDIC+simplified transaction. A direct main-only
-    # write would leave review's pinned companion source stale and the next
-    # review save could overwrite it or fail forever.
+    # Ordinary ReviewWindow is the current text owner. Dispatch before
+    # legacy deferred/candidate source checks; the direct writer handles
+    # its own current files and any actual incomplete write marker.
     if sync_editors:
         review = getattr(self, "review_window", None)
         if review is not None and review.winfo_exists():
@@ -86,6 +69,22 @@ def save_pdic(self, silent: bool = False, sync_editors: bool = True, *, deps: di
                 if review.save(redraw_main=False) is False:
                     raise RuntimeError("校对窗口拒绝保存，主界面文字仍保留；请核对后重试")
                 return
+    if self.__dict__.get("_deferred_save_uncertain", False):
+        raise RuntimeError("R3 PDIC write outcome uncertain; reload/recover before saving")
+    # A queued checkbox's manual source and original PDIC must be intact
+    # before any regular save can consume the same in-memory edits.
+    from .review_selection_workflow import verify_pending_manual_source
+    from ..proofreading.transactions import _bytes_or_absent
+    verify_pending_manual_source(self, self.current_page.stem)
+    pending = self.__dict__.get("_deferred_save_snapshot")
+    pin = self.__dict__.get("_deferred_save_pdic_origin")
+    if pending is not None and pin is not None:
+        if (
+            not isinstance(pin, tuple) or len(pin) != 2
+            or pin[0] != self.current_page
+            or _bytes_or_absent(pdic_path(self.current_page)) != pin[1]
+        ):
+            raise RuntimeError("R3 当前 PDIC 已被其他人修改，拒绝覆盖延迟校对")
     # Commit live state; cancel any older queued checkbox snapshot.
     deferred_job = self.__dict__.get("_deferred_save_job")
     if deferred_job is not None:

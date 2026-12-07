@@ -129,15 +129,6 @@ def _owns_rendered_simplified_rows(self, rows) -> bool:
     return variables is None or len(variables) == len(rows)
 
 
-def _refuse_uncertain_review_save(self) -> bool:
-    if not getattr(self.parent, "_deferred_save_uncertain", False):
-        return False
-    self._r3_autosave_unconfirmed = True
-    self.parent.status_var.set(
-        "先前校对保存结果未确认；输入仍保留，请核对磁盘与校对窗口后重试。"
-    )
-    return True
-
 
 def _finish_committed_review_save(self, transaction_before, evidence_before, bundle_notice: bool) -> None:
     """Optional Undo/evidence failure cannot revoke a direct save."""
@@ -209,10 +200,7 @@ def autosave_commit(self, deps: ReviewPageDeps) -> bool:
         return False
     if not self.parent.project or not self.parent.current_page:
         return False
-    if _refuse_uncertain_review_save(self):
-        # A post-write error can leave both the model and editor showing the
-        # new text. Equality cannot clear an unresolved PDIC write outcome.
-        return True
+    retry = bool(getattr(self.parent, "_deferred_save_uncertain", False))
     state = self.parent._foreground_batch_state(self.parent.current_index)
     if state == "processing":
         # Processing owns this page: do not publish review text or let a
@@ -258,7 +246,7 @@ def autosave_commit(self, deps: ReviewPageDeps) -> bool:
         current_stem in self._simplified_dirty_pages
         or _has_unreported_simplified_input(self)
     )
-    dirty = word_dirty or simplified_dirty
+    dirty = word_dirty or simplified_dirty or retry
     if state == "pending" and dirty and not self.parent._claim_page_for_manual_edit():
         # The caller consumes True to prevent a competing main-canvas write.
         # PPP may then save independently: its success is NOT proof that these
@@ -366,8 +354,6 @@ def save(self, deps: ReviewPageDeps, *, redraw_main: bool = True) -> bool:
                 "禁止离开当前页面，请核对 PDIC 后显式重试。"
             )
         return not unresolved
-    if _refuse_uncertain_review_save(self):
-        return False
     settings_path = deps.settings_path
     self._r3_autosave_unconfirmed = True
     state = self.parent._foreground_batch_state(self.parent.current_index)

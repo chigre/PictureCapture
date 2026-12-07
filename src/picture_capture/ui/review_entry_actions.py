@@ -138,7 +138,6 @@ def delete_review_entry(self, deps: ReviewEntryDeps, index: int) -> str:
     """
     read_pdic = deps.read_pdic
     pdic_path = deps.pdic_path
-    simplified_entry_key = deps.simplified_entry_key
     row_entries = self._bound_row_entries()
     if not (0 <= int(index) < len(row_entries)):
         return "break"
@@ -168,50 +167,20 @@ def delete_review_entry(self, deps: ReviewEntryDeps, index: int) -> str:
         except (OSError, ValueError, TypeError):
             prior_pdic_rows = None
 
-    # A non-candidate deletion owns the same PDIC+simplified byte bundle as
-    # a normal ReviewWindow save. Sequential save_pdic then sidecar write is
-    # unsafe: a refused second write would leave a committed deletion in PDIC.
-    from .review_transaction_actions import capture_review_before, record_review_after
-    from ..proofreading.review_bundle import commit_review_bundle
-    from ..proofreading.save_safety import protect_review_pdic_commit
-    transaction_before = capture_review_before(self)
+    # Plain deletion shares the ordinary direct writer. Candidate deletion
+    # above remains a distinct operation involving manual OCR decisions.
+    from ..proofreading.direct_review_save import direct_save_review
+    from .review_transaction_actions import invalidate_review_history
     entry = row_entries[int(index)]
-    if (transaction_before is None
-            or getattr(self, "_filter_rows_active", False)
-            or getattr(self, "_rendered_page_stem", "") != self.parent.current_page.stem
-            or sum(row is entry for row in self.parent.entries) != 1
-            or str(getattr(entry, "candidate_id", "") or "")):
-        self.parent.status_var.set(
-            "普通词条删除未执行：来源/行绑定不可信，请保存并重新打开当前页核对。"
-        )
-        return "break"
+    deleted_identity = (str(self.vars[int(index)].get()).strip(), int(entry.x), int(entry.y))
     deleted_candidate_id = ""
     candidate_id_unique = False
     try:
-        with protect_review_pdic_commit(self):
-            self._commit_edits()
-            if sum(row is entry for row in self.parent.entries) != 1:
-                raise RuntimeError("R3 删除期间 Entry 归属发生变化")
-            deleted_identity = (str(entry.word), int(entry.x), int(entry.y))
-            simplified_key = simplified_entry_key(entry.x, entry.y)
-            rendered_stem = self._rendered_page_stem
-            if hasattr(self, "_simplified_page_cache"):
-                self._simplified_page_records(rendered_stem).pop(simplified_key, None)
-                self._simplified_dirty_pages.add(rendered_stem)
-            self.parent.entries[:] = [
-                row for row in self.parent.entries if row is not entry
-            ]
-            self.parent._sort_entries_reading_order()
-            commit_review_bundle(self, transaction_before)
+        direct_save_review(self, delete_entry=entry)
     except (OSError, ValueError, RuntimeError):
-        # protect_review_pdic_commit restores the shared Entry model and
-        # simplified cache only if the saved PDIC remained unchanged. Any
-        # unresolved R3 marker must quarantine later writes.
-        self.parent.status_var.set(
-            "普通词条删除失败：已保护原始人工校对文件；"
-            "如恢复标记仍存在，请先重新加载核对，勿重复删除。"
-        )
+        self.parent.status_var.set("普通词条删除未完成，请重试。")
         return "break"
+    invalidate_review_history(self)
     self.parent.clear_review_entry_highlight()
     capture_failed = False
     if prior_pdic_rows is not None:
@@ -230,12 +199,6 @@ def delete_review_entry(self, deps: ReviewEntryDeps, index: int) -> str:
             # PDIC and manual overrides were saved successfully. Evidence
             # errors must neither undo that save nor silently claim success.
             capture_failed = True
-    # commit_review_bundle has already published both file roles as a
-    # recoverable unit, so never perform a second independent sidecar save.
-    # The soon-to-be-rebuilt ReviewWindow rows still reference the old
-    # widgets; read the true saved parent.entries to classify this one
-    # committed deletion, then rebuild widgets for the restored identities.
-    record_review_after(self, transaction_before, allow_unbound=True)
     self.parent.redraw()
 
     next_index = min(int(index), max(0, len(self.parent.entries) - 1))
