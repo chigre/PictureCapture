@@ -143,7 +143,15 @@ def protect_review_pdic_commit(review: Any):
     words = tuple((entry, str(entry.word)) for entry in entries)
     editors = _editor_state(app)
     stem = getattr(review, "_rendered_page_stem", "")
-    cache = deepcopy(getattr(review, "_simplified_page_cache", {}))
+    # Ordinary review transactions own only their rendered page. Keep an
+    # independent backup of that page, not every previously viewed page.
+    live_cache = getattr(review, "_simplified_page_cache", {})
+    if stem and stem == page.stem and type(live_cache) is dict:
+        cache = live_cache.copy()
+        if stem in cache:
+            cache[stem] = deepcopy(cache[stem])
+    else:
+        cache = deepcopy(live_cache)
     dirty = set(getattr(review, "_simplified_dirty_pages", set()))
     flags = list(getattr(review, "simplified_manual_flags", []))
     values = list(getattr(review, "simplified_actual_values", []))

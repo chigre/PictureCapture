@@ -38,11 +38,19 @@ def _app(tmp_path):
 
 def test_review_pdic_failure_restores_entry_but_preserves_user_input(tmp_path):
     app, entry, page = _app(tmp_path)
+
+    class UnrelatedPageRecords(dict):
+        def __deepcopy__(self, memo):
+            raise AssertionError("A single-page save must not copy an unrelated cached page")
+
+    other = UnrelatedPageRecords({"other-key": {"text": "unrelated human input"}})
     review = SimpleNamespace(
         parent=app, _rendered_page_stem=page.stem,
         vars=[Var("unsaved user text")],
-        _simplified_page_cache={page.stem: {"key": {"text": "before"}}},
-        _simplified_dirty_pages={page.stem},
+        _simplified_page_cache={
+            page.stem: {"key": {"text": "before"}}, "another-page": other,
+        },
+        _simplified_dirty_pages={page.stem, "another-page"},
         simplified_manual_flags=[False],
         simplified_actual_values=["before"],
     )
@@ -57,6 +65,9 @@ def test_review_pdic_failure_restores_entry_but_preserves_user_input(tmp_path):
     assert review.vars[0].get() == "unsaved user text"
     assert review.simplified_manual_flags == [False]
     assert review._simplified_page_cache[page.stem]["key"]["text"] == "before"
+    assert review._simplified_page_cache["another-page"] is other
+    assert other["other-key"]["text"] == "unrelated human input"
+    assert review._simplified_dirty_pages == {page.stem, "another-page"}
     assert pdic_path(page).read_bytes() == original
 
 
