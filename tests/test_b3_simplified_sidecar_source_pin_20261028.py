@@ -1,4 +1,4 @@
-"""G1: source-pinned simplified sidecar writes; synthetic data-integrity faults."""
+"""Current-page simplified persistence and independent main writer."""
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -137,7 +137,7 @@ def test_regenerate_healthy_commit_updates_disk_and_ui_once(tmp_path):
     assert [v.get() for v in review.simplified_vars] == ["converted:head"]
     assert review.simplified_actual_values == ["converted:head"]
     assert review.simplified_manual_flags == [False]
-    assert review.simplified_auto_refresh_flags == [False]
+    assert review.simplified_auto_refresh_flags == [True]
     assert not review._simplified_dirty_pages
     assert not tx._marker_present(tx._recovery_path(page))
     assert review.parent.status_var.get().startswith("已重新简体化")

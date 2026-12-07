@@ -219,11 +219,8 @@ def autosave_commit(self, deps: ReviewPageDeps) -> bool:
             "校对行绑定已变化，本次自动保存未确认；人工输入仍保留，请核对页面后重试。"
         )
         return True
-    # A live simplified editor may be mid-rebind even if original rows are
-    # already complete. Missing simplified provenance is NOT a clean no-op:
-    # otherwise PPP success can mask human text that was never committed.
-    # Real ReviewWindow has simplified_vars; legacy original-only test doubles
-    # without that column retain their existing mock ABI.
+    # Wait for the current editor column to be constructed. Historical
+    # simplified metadata is not part of save authority.
     if not _owns_rendered_simplified_rows(self, row_entries):
         self._r3_autosave_unconfirmed = True
         self.parent.status_var.set(
@@ -232,7 +229,7 @@ def autosave_commit(self, deps: ReviewPageDeps) -> bool:
         )
         return True
     # A failure at ANY later stage must keep the review text unconfirmed.
-    # Clear this only after an unchanged no-op or a verified R3 bundle.
+    # Clear this after an unchanged no-op or a successful direct write.
     self._r3_autosave_unconfirmed = True
     from ..proofreading.main_editor_sync import bridge_main_canvas_text_into_review
     bridge_main_canvas_text_into_review(self)

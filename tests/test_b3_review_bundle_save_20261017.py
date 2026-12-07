@@ -1,4 +1,4 @@
-"""R3 paired-save failure injection with synthetic data, never private scans."""
+"""Direct Save/Next integration and independent sidecar writer regression."""
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -8,7 +8,7 @@ import pytest
 from picture_capture.io.formats import pdic_path, write_pdic
 from picture_capture.models import Entry
 from picture_capture.persistence.project_storage import simplified_review_path_for_image
-from picture_capture.proofreading.transactions import snapshot_review, _recovery_path
+from picture_capture.proofreading.transactions import _recovery_path
 from picture_capture.proofreading import direct_review_save as bundle
 
 
@@ -50,21 +50,6 @@ def case(tmp_path):
         records["10,20"]["source_word"] = "new"
     review._commit_edits = change
     return page, entry, review
-
-
-def _seed_existing_sidecar(page, review):
-    from picture_capture.proofreading.simplified_review import write_records
-    path = simplified_review_path_for_image(page)
-    # Reuse the exact dict owned by case()._commit_edits so pending editor
-    # source-word changes are represented in the real proposal cache.
-    records = review._simplified_page_cache[page.stem]
-    records["10,20"]["text"] = "human edited text"
-    records["10,20"]["manual"] = True
-    write_records(path, page.stem, records)
-    review._r3_simplified_source_bytes[page.stem] = (
-        path.resolve(), path.read_bytes(),
-    )
-    return path
 
 
 def test_direct_simplified_save_binds_to_captured_pdic_not_transient_reread(tmp_path, monkeypatch):

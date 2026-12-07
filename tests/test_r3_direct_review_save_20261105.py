@@ -225,7 +225,8 @@ def test_changed_original_regenerates_without_history_or_opencc_gate(
     }
     assert "_r3_simplified_source_bytes" not in review.__dict__
     assert direct_review_save.direct_save_review(review)
-    assert not (pdic_path(page).with_name(f".{pdic_path(page).name}.r3-inflight.json")).exists()
+    from picture_capture.proofreading.transactions import _recovery_path
+    assert not _recovery_path(page).exists()
 
 
 def test_invalid_legacy_sidecar_is_replaceable_by_current_edit(tmp_path):

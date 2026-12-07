@@ -69,7 +69,6 @@ def case(tmp_path: Path):
         simplified_auto_refresh_flags=[False],
         simplified_editors=[object()], active_index=-1,
         _simplified_page_cache={page.stem: rows},
-        _r3_simplified_source_bytes={page.stem: (path.resolve(), path.read_bytes())},
         _simplified_dirty_pages=set(),
         _simplified_display_from_value=lambda original, actual, manual: actual,
         _refresh_cc_simplified_comparison=lambda index: None,
