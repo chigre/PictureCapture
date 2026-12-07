@@ -89,8 +89,16 @@ def test_review_bundle_success_commits_both_files(tmp_path):
         review._commit_edits()
         commit_review_bundle(review, source)
     assert entry.word == "new"
+    # The paired writer must still publish exactly the native bytes of
+    # both ordinary writers (including Windows CRLF and UTF-8).
+    from picture_capture.proofreading.simplified_review import write_records
+    reference_pdic = tmp_path / "reference.pdic"
+    reference_sidecar = tmp_path / "reference.json"
+    write_pdic(reference_pdic, review.parent.entries, 100, review.parent.pages_tuple())
+    write_records(reference_sidecar, page.stem, review._simplified_page_cache[page.stem])
     assert b"new#" in pdic_path(page).read_bytes()
-    assert simplified_review_path_for_image(page).exists()
+    assert pdic_path(page).read_bytes() == reference_pdic.read_bytes()
+    assert simplified_review_path_for_image(page).read_bytes() == reference_sidecar.read_bytes()
     assert not _recovery_path(page).exists()
 
 

@@ -47,9 +47,8 @@ def read_records(path: Path) -> dict[str, dict]:
     return result
 
 
-def write_records(path: Path, page: str, records: dict[str, dict]) -> None:
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
+def serialize_records_text(page: str, records: dict[str, dict]) -> str:
+    """Serialize the existing simplified sidecar schema without publishing it."""
     rows: list[dict] = []
     for key, item in records.items():
         if not isinstance(item, dict):
@@ -77,8 +76,13 @@ def write_records(path: Path, page: str, records: dict[str, dict]) -> None:
         "page": str(page),
         "entries": rows,
     }
+    return json.dumps(payload, ensure_ascii=False, indent=2)
+
+def write_records(path: Path, page: str, records: dict[str, dict]) -> None:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.write_text(serialize_records_text(page, records), encoding="utf-8")
     tmp.replace(path)
 
 

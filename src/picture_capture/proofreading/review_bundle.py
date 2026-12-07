@@ -7,11 +7,10 @@ recoverability/quarantine on failures, NOT cross-file OS-level atomicity.
 from __future__ import annotations
 
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from tkinter import TclError
 from typing import Any
 
-from ..io.formats import pdic_path, write_pdic
+from ..io.formats import pdic_path, native_text_bytes, serialize_pdic_text
 from ..persistence.project_storage import page_sections_read_path_for_image, simplified_review_path_for_image
 from .events import sha256_file
 from .transactions import (
@@ -20,7 +19,7 @@ from .transactions import (
 )
 from .simplified_review import (
     validate_source_for_rewrite, validate_source_word_binding, read_records,
-    write_records,
+    serialize_records_text,
 )
 
 
@@ -259,23 +258,17 @@ def commit_review_bundle(review: Any, source) -> bool:
         raise RuntimeError("R3 简体来源验证期间文件变化，拒绝保存")
 
     app._sort_entries_reading_order()
-    # Use the actual production serializers for byte-exact Windows/macOS/Linux
-    # representation; preview files are transient and never overwrite PDIC.
-    with TemporaryDirectory(prefix="pc-r3-review-") as temp:
-        proposal_pdic = Path(temp) / "proposal.pdic"
-        proposal_sidecar = Path(temp) / "proposal.json"
-        write_pdic(
-            proposal_pdic, app.entries, int(app.image.width), app.pages_tuple(),
-        )
-        if not detached_sidecar:
-            write_records(proposal_sidecar, page.stem, records)
-        target_pdic = proposal_pdic.read_bytes()
-        # A detached, preexisting human sidecar is explicitly excluded from
-        # this proposal. Its exact old bytes remain the sole saved version.
-        target_sidecar = (
-            source.simplified_bytes if detached_sidecar
-            else proposal_sidecar.read_bytes()
-        )
+    # These bytes are only a proposal, not a publication or recovery marker.
+    # Use the same serializers and native text newline convention as the
+    # ordinary writers, without writing disposable files to a temp directory.
+    target_pdic = native_text_bytes(serialize_pdic_text(
+        app.entries, int(app.image.width), app.pages_tuple(),
+    ))
+    # Preserve a detached historical human sidecar byte-for-byte.
+    target_sidecar = (
+        source.simplified_bytes if detached_sidecar
+        else native_text_bytes(serialize_records_text(page.stem, records))
+    )
     # New serialized human records must describe the *post-edit* Entry.
     # This must happen while files are still proposals, before the first
     # recoverable canonical file publication.

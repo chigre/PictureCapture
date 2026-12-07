@@ -73,6 +73,10 @@ def write_text_atomic(path: Path, text: str, *, encoding: str = "utf-8") -> None
         raise
 
 
+def native_text_bytes(text: str, *, encoding: str = "utf-8") -> bytes:
+    """Match default text-mode newline translation for unpublished proposals."""
+    return text.replace("\n", os.linesep).encode(encoding)
+
 def write_text_if_changed(path: Path, text: str, *, encoding: str = "utf-8") -> bool:
     """Skip atomic replacement when the serialized content is already identical.
 
@@ -81,7 +85,7 @@ def write_text_if_changed(path: Path, text: str, *, encoding: str = "utf-8") -> 
     """
     target = Path(path)
     # write_text_atomic uses text mode; Windows stores its LF lines as CRLF.
-    payload = text.replace("\n", os.linesep).encode(encoding)
+    payload = native_text_bytes(text, encoding=encoding)
     try:
         if target.read_bytes() == payload:
             return False
@@ -128,6 +132,20 @@ def _parse_pdic_text(path: Path, text: str) -> list[Entry]:
     return entries
 
 
+def serialize_pdic_text(entries: list[Entry], image_width: int, pages: tuple[str, str, str]) -> str:
+    """Serialize PDIC without touching disk; the caller owns publication."""
+    current, previous, following = pages
+    records: list[str] = []
+    for entry in entries:
+        x_percent = round(entry.x / image_width * 100, 2) if image_width else 0
+        y_percent = round(entry.y / image_width * 100, 2) if image_width else 0
+        word = entry.word.replace("\r", " ").replace("\n", " ").replace("#", "＃").strip()
+        records.append(
+            f"{word}#{entry.x}#{entry.y}#{x_percent:g}#{y_percent:g}#"
+            f"{current}#{previous}#{following}"
+        )
+    return "\n".join(records) + ("\n" if records else "")
+
 def write_pdic(path: Path, entries: list[Entry], image_width: int, pages: tuple[str, str, str]) -> bool:
     # Shared persistence boundary: callers include deferred saves and batch
     # writers, which do not always pass through the GUI save method.
@@ -142,18 +160,8 @@ def write_pdic(path: Path, entries: list[Entry], image_width: int, pages: tuple[
     else:
         raise RuntimeError("Unresolved R3 transaction; refusing PDIC write")
     path.parent.mkdir(parents=True, exist_ok=True)
-    current, previous, following = pages
-    records: list[str] = []
-    for entry in entries:
-        x_percent = round(entry.x / image_width * 100, 2) if image_width else 0
-        y_percent = round(entry.y / image_width * 100, 2) if image_width else 0
-        word = entry.word.replace("\r", " ").replace("\n", " ").replace("#", "＃").strip()
-        records.append(
-            f"{word}#{entry.x}#{entry.y}#{x_percent:g}#{y_percent:g}#"
-            f"{current}#{previous}#{following}"
-        )
     return write_text_if_changed(
-        path, "\n".join(records) + ("\n" if records else ""), encoding="utf-8",
+        path, serialize_pdic_text(entries, image_width, pages), encoding="utf-8",
     )
 
 
