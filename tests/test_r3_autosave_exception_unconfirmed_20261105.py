@@ -123,8 +123,9 @@ def test_uncertain_review_write_cannot_be_acknowledged_by_following_ppp_autosave
         app, deps={"tk": SimpleNamespace(TclError=RuntimeError)},
     )
     assert calls == ["ppp", "rearmed"]
-    assert app._deferred_save_uncertain is False
-    assert review._r3_autosave_unconfirmed is False
+    assert app._deferred_save_uncertain is True
+    assert review._r3_autosave_unconfirmed is True
+    assert "未确认" in statuses[-1]
 
 
 def test_tk_read_failure_keeps_review_owner_until_next_autosave(monkeypatch):
