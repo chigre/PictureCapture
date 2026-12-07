@@ -290,6 +290,8 @@ def main() -> int:
                     raise RuntimeError(
                         "After scrolling, actual visible page thumbnails did not refresh: "
                         + str([(iid, pixel_for(iid)) for iid in bottom_iids])
+                        + f"; pending={sorted(thumbs._worker_pending)}"
+                        + f"; failed={sorted(thumbs._worker_failures)}"
                     )
 
                 # Reorder a non-initial page to the top and check its true
@@ -342,6 +344,15 @@ def main() -> int:
                 thumbs.width = 80
                 thumbs.apply()
                 thumbs._clear_images()
+                # Disabling invalidates pending Tk results but does not stop
+                # workers already writing derived PNGs. Drain their completion
+                # queue before TemporaryDirectory removes the synthetic project,
+                # including on assertion failure. The smoke watchdog still
+                # bounds this wait; no production shutdown waits on workers.
+                while thumbs._tasks.active:
+                    thumbs._tasks.collect()
+                    if thumbs._tasks.active:
+                        time.sleep(0.005)
                 for iid in app.page_list.get_children():
                     app.page_list.delete(iid)
                 app.project = saved_project

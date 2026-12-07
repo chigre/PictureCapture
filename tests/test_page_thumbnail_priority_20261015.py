@@ -259,3 +259,11 @@ def test_full_worker_slots_do_not_rebuild_background_queue(tmp_path, monkeypatch
     monkeypatch.setattr(preview, "_cache_names_for_project", unexpected)
     preview._dispatch_jobs()
     assert preview._tasks.active == 2
+    assert app.jobs[-1][0] == 50  # background-only cadence
+    preview._poll_job = None
+    preview._visible_order = [str(preview._tasks.calls[0])]
+    preview._schedule_poll()
+    assert app.jobs[-1][0] == 20  # waiting for actual viewport pixels
+    scheduled = len(app.jobs)
+    preview._schedule_poll()
+    assert len(app.jobs) == scheduled  # never stack polling callbacks

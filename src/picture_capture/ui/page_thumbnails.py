@@ -490,8 +490,15 @@ class PageThumbnailController:
     def _schedule_poll(self) -> None:
         if self._poll_job is not None or not self._tasks.active:
             return
+        # A visible miss is latency-sensitive; cache-only work can retain the
+        # slower polling cadence. Workers still never call Tk, and only one
+        # callback and two outstanding jobs are allowed.
+        visible_pending = any(
+            str(index) in self._visible_order for index in self._worker_pending
+        )
+        delay = 20 if visible_pending else 50
         try:
-            self._poll_job = self.app.after(50, self._collect_results)
+            self._poll_job = self.app.after(delay, self._collect_results)
         except tk.TclError:
             self._poll_job = None
 
