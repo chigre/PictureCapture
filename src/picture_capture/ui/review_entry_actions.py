@@ -172,12 +172,12 @@ def delete_review_entry(self, deps: ReviewEntryDeps, index: int) -> str:
     from ..proofreading.direct_review_save import direct_save_review
     from .review_transaction_actions import invalidate_review_history
     entry = row_entries[int(index)]
-    deleted_identity = (str(self.vars[int(index)].get()).strip(), int(entry.x), int(entry.y))
     deleted_candidate_id = ""
     candidate_id_unique = False
     try:
+        deleted_identity = (str(self.vars[int(index)].get()).strip(), int(entry.x), int(entry.y))
         direct_save_review(self, delete_entry=entry)
-    except (OSError, ValueError, RuntimeError):
+    except (OSError, ValueError, RuntimeError, IndexError):
         self.parent.status_var.set("普通词条删除未完成，请重试。")
         return "break"
     invalidate_review_history(self)

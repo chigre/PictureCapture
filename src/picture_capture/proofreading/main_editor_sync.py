@@ -354,7 +354,7 @@ def commit_proofread_entries(review: Any) -> None:
         new = variable.get().strip()
         if new != entry.word:
             entry.word = new
-            if stem:
+            if stem and hasattr(review, "_simplified_dirty_pages"):
                 review._simplified_dirty_pages.add(stem)
     reconcile_main_editors_after_review(review.parent, bound)
 

@@ -1,9 +1,9 @@
 """Ordinary ReviewWindow saves use current editor text, not historical authority.
 
 The sidecar's source_word is only an OpenCC refresh hint. Actual file writes
-remain atomic per file; the existing short-lived recovery journal handles an
-interrupted two-file write. No history snapshot or historical-source lease
-authorizes an ordinary Save/Next.
+remain atomic per file. A failed second write can restore the actual bytes
+from this attempt, as in the original direct writer. No historical snapshot,
+new recovery journal or source lease is required for ordinary Save/Next.
 """
 from __future__ import annotations
 
@@ -14,10 +14,7 @@ from typing import Any
 from ..io.formats import native_text_bytes, pdic_path, serialize_pdic_text
 from ..persistence.project_storage import simplified_review_path_for_image
 from .simplified_review import read_records, serialize_records_text
-from .transactions import (
-    _bytes_or_absent, _marker_present, _publish, _recovery_path,
-    _rollback_failed_publish, _stage_recovery,
-)
+from .transactions import _bytes_or_absent, _marker_present, _publish, _recovery_path
 
 
 def automatic_record(review, row, original: str) -> dict:
@@ -119,7 +116,10 @@ def direct_save_review(review: Any, *, delete_entry=None) -> bool:
     # pin, matching historical source_word, or an OCR/history fingerprint.
     old_pdic = _bytes_or_absent(path)
     old_sidecar = _bytes_or_absent(sidecar)
-    records = read_records(sidecar)
+    try:
+        records = read_records(sidecar)
+    except (TypeError, ValueError, OverflowError):
+        records = {}
     cached = getattr(review, "_simplified_page_cache", {}).get(page.stem, {})
     chosen = []
     words = {}
@@ -137,33 +137,48 @@ def direct_save_review(review: Any, *, delete_entry=None) -> bool:
     new_pdic = native_text_bytes(serialize_pdic_text(new_entries, int(app.image.width), app.pages_tuple()))
     new_sidecar = native_text_bytes(serialize_records_text(page.stem, records))
     changes = [
-        (role, old, new) for role, old, new in (
-            ("pdic", old_pdic, new_pdic), ("simplified", old_sidecar, new_sidecar),
+        (dest, old, new) for dest, old, new in (
+            (path, old_pdic, new_pdic),
+            (sidecar, old_sidecar, new_sidecar),
         ) if old != new
     ]
-    destinations = {"pdic": path, "simplified": sidecar}
-    if changes:
-        # This is a transient write-recovery record, not a historical
-        # snapshot. It exists only while the actual files are being written.
-        if (_bytes_or_absent(path) != old_pdic or _bytes_or_absent(sidecar) != old_sidecar):
-            raise OSError("校对文件在本次写入准备期间发生变化，请重试")
-        marker = _stage_recovery(page, changes, rollback_required=True)
-        try:
-            for role, old, new in changes:
-                target = destinations[role]
-                if _bytes_or_absent(target) != old:
-                    raise OSError("校对文件在本次写入期间发生变化，请重试")
-                _publish(target, new)
-            if (_bytes_or_absent(path) != new_pdic or _bytes_or_absent(sidecar) != new_sidecar):
+    # Only conflicts DURING this write matter; there is no render-time pin.
+    if (_bytes_or_absent(path) != old_pdic
+            or _bytes_or_absent(sidecar) != old_sidecar):
+        raise OSError("校对来源在准备写盘期间改变；未保存，请核对后重试")
+    attempted = []
+    try:
+        for dest, old, new in changes:
+            if _bytes_or_absent(dest) != old:
+                raise OSError("校对来源在写盘期间改变；未保存，请核对后重试")
+            # A publisher can raise after replacing the destination; mark it
+            # attempted before calling it, but never roll back an unattempted
+            # foreign sidecar revision.
+            attempted.append((dest, old, new))
+            _publish(dest, new)
+            if _bytes_or_absent(dest) != new:
                 raise OSError("校对文件写盘后读取不一致")
-            marker.unlink()
-        except Exception:
+    except Exception:
+        # Even a publisher that raises AFTER replacing a file must be
+        # rolled back. Only restore exact bytes written by THIS attempt;
+        # never overwrite a different third-party revision.
+        rollback_ok = True
+        for dest, old, new in reversed(attempted):
             try:
-                if _marker_present(marker):
-                    _rollback_failed_publish(page)
-            except (OSError, RuntimeError, ValueError):
-                pass
-            raise
+                current = _bytes_or_absent(dest)
+                if current == old:
+                    continue
+                if current == new:
+                    _publish(dest, old)
+                    if _bytes_or_absent(dest) != old:
+                        rollback_ok = False
+                else:
+                    rollback_ok = False
+            except Exception:
+                rollback_ok = False
+        if not rollback_ok:
+            raise OSError("校对文件部分写入，请直接重试保存")
+        raise
 
     # Durable files first; optional UI/evidence state cannot veto success.
     for row in live:

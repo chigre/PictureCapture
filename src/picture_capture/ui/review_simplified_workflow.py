@@ -52,7 +52,10 @@ def _simplified_page_records(self, deps: ReviewSimplifiedDeps, page_stem: str | 
         from ..proofreading.transactions import _bytes_or_absent
         path = simplified_review_path_for_image(page)
         old_bytes = _bytes_or_absent(path)
-        records = read_simplified_records(path)
+        try:
+            records = read_simplified_records(path)
+        except (TypeError, ValueError, OverflowError):
+            records = {}
         self._simplified_page_cache[stem] = records
         self.__dict__.setdefault("_r3_simplified_source_bytes", {})[stem] = (
             path.resolve(), old_bytes,
@@ -109,9 +112,12 @@ def _persist_simplified_page(self, deps: ReviewSimplifiedDeps, page_stem: str | 
     path = deps.simplified_review_path_for_image(page)
     records = self._simplified_page_records(stem)
     deps.write_simplified_records(path, stem, records)
-    self.__dict__.setdefault("_r3_simplified_source_bytes", {})[stem] = (
-        path.resolve(), path.read_bytes(),
-    )
+    try:
+        self.__dict__.setdefault("_r3_simplified_source_bytes", {})[stem] = (
+            path.resolve(), path.read_bytes(),
+        )
+    except OSError:
+        self.__dict__.get("_r3_simplified_source_bytes", {}).pop(stem, None)
     self._simplified_dirty_pages.discard(stem)
 
 
@@ -220,7 +226,10 @@ def on_simplified_key(self, deps: ReviewSimplifiedDeps, _event: tk.Event, index:
     original = self.vars[index].get().strip()
     actual = self.simplified_actual_values[index]
     manual = self.simplified_manual_flags[index]
-    if value == self._simplified_display_from_value(original, actual, manual):
+    if value in {
+        self._simplified_display_from_value(original, actual, manual),
+        self._simplified_display_from_value(str(entry.word).strip(), actual, manual),
+    }:
         return
     if not self.parent._claim_page_for_manual_edit():
         return
@@ -268,237 +277,45 @@ def _refresh_all_simplified(self, deps: ReviewSimplifiedDeps) -> None:
         self._refresh_simplified_for_index(index)
 
 
-def _stage_regenerate_from_live_textboxes(self, deps, row_entries, originals, regenerated, records):
-    """Stage regenerated values for the current visible original words."""
-    simplified_entry_key = deps.simplified_entry_key
-    stem = self._rendered_page_stem
-    count = len(row_entries)
-    previous_display = [var.get() for var in self.simplified_vars]
-    previous_actual = list(self.simplified_actual_values)
-    previous_manual = list(self.simplified_manual_flags)
-    previous_auto = list(getattr(self, "simplified_auto_refresh_flags", ()))
-    was_dirty = stem in self._simplified_dirty_pages
-    proposals = [
-        (simplified_entry_key(entry.x, entry.y), {
-            "x": int(entry.x), "y": int(entry.y),
-            "source_word": str(entry.word), "text": str(actual), "manual": False,
-        }, self._simplified_display_from_value(original, actual, False))
-        for entry, original, actual in zip(row_entries, originals, regenerated)
-    ]
-    previous_records = {
-        key: (key in records, records.get(key)) for key, _, _ in proposals
-    }
-    # Edits to unrelated source-coordinate rows may arrive synchronously
-    # through a Tk callback while a protected persistence attempt runs.
-    untouched_rows = {
-        key: value for key, value in records.items()
-        if key not in previous_records
-    }
-    try:
-        for index, (key, proposed_record, display) in enumerate(proposals):
-            self.simplified_actual_values[index] = regenerated[index]
-            self.simplified_manual_flags[index] = False
-            if index < len(previous_auto):
-                self.simplified_auto_refresh_flags[index] = False
-            self.simplified_vars[index].set(display)
-            records[key] = dict(proposed_record, source_word=originals[index])
-        self._simplified_dirty_pages.add(stem)
-    except Exception:
-        # Do not erase a newer local edit if a synchronous Tk callback changed
-        # it while persistence ran. Restore only values still owned by this
-        # regeneration, and retain dirty state if any rollback is uncertain.
-        restored = True
-        for index, (key, proposed_record, display) in enumerate(proposals):
-            current_actual = self.simplified_actual_values[index]
-            if current_actual == regenerated[index]:
-                self.simplified_actual_values[index] = previous_actual[index]
-            elif current_actual != previous_actual[index]:
-                restored = False
-            current_manual = self.simplified_manual_flags[index]
-            if current_manual is False:
-                self.simplified_manual_flags[index] = previous_manual[index]
-            elif current_manual != previous_manual[index]:
-                restored = False
-            if index < len(previous_auto):
-                current_auto = self.simplified_auto_refresh_flags[index]
-                if current_auto is False:
-                    self.simplified_auto_refresh_flags[index] = previous_auto[index]
-                elif current_auto != previous_auto[index]:
-                    restored = False
-            current_display = self.simplified_vars[index].get()
-            if current_display == display:
-                try:
-                    self.simplified_vars[index].set(previous_display[index])
-                except Exception:
-                    restored = False
-            elif current_display != previous_display[index]:
-                restored = False
-            existed, original_record = previous_records[key]
-            if records.get(key) == proposed_record:
-                if existed:
-                    records[key] = original_record
-                else:
-                    records.pop(key, None)
-            elif (key in records) != existed or (
-                existed and records[key] != original_record
-            ):
-                # A different/newer cache entry must not be overwritten.
-                restored = False
-        if {
-            key: value for key, value in records.items()
-            if key not in previous_records
-        } != untouched_rows:
-            restored = False
-        if not was_dirty and restored:
-            self._simplified_dirty_pages.discard(stem)
-        else:
-            self._simplified_dirty_pages.add(stem)
-        raise
-    self._refresh_cc_simplified_comparison(self.active_index)
-    self.parent.status_var.set(
-        f"已按当前原词文本框重新简体化 {count} 条（仅预览，尚未保存）；"
-        + "请点击【保存】提交。"
-    )
-
 
 def regenerate_simplified_current_page(self, deps: ReviewSimplifiedDeps) -> None:
-    """Force OpenCC regeneration for every simplified headword on the current page."""
-    messagebox = deps.messagebox
-    simplified_entry_key = deps.simplified_entry_key
-    simplify_text = deps.simplify_text
-    row_entries = _owned_rendered_simplified_rows(self)
-    if row_entries is None:
+    """Regenerate visible words without historical-source restrictions."""
+    rows = _owned_rendered_simplified_rows(self)
+    if rows is None:
         return
-    count = len(row_entries)
-    originals = [self.vars[index].get().strip() for index in range(count)]
-    regenerated = [simplify_text(original) for original in originals]
+    originals = [var.get().strip() for var in self.vars]
+    regenerated = [deps.simplify_text(word) for word in originals]
     if any(value is None for value in regenerated):
-        messagebox.showerror(
-            "重新简体化",
-            "OpenCC不可用，未覆盖本页已有的简体化结果。",
-            parent=self,
-        )
+        deps.messagebox.showerror("重新简体化", "OpenCC不可用，原词仍可正常保存。", parent=self)
         return
-    # Unsaved original edits and their regenerated simplified values are
-    # saved together by the ordinary direct writer.
-    stem = self._rendered_page_stem
-    records = self._simplified_page_records(stem)
-    unsaved_original = any(
-        str(entry.word) != word
-        for entry, word in zip(row_entries, originals)
-    )
-    if unsaved_original:
-        if not self.parent._claim_page_for_manual_edit():
-            return
-        fresh = _owned_rendered_simplified_rows(self)
-        if (fresh is None or len(fresh) != count
-                or any(a is not b for a, b in zip(row_entries, fresh))
-                or [var.get().strip() for var in self.vars] != originals):
-            return
-        return _stage_regenerate_from_live_textboxes(
-            self, deps, row_entries, originals, regenerated, records,
-        )
-
     if not self.parent._claim_page_for_manual_edit():
         return
     fresh = _owned_rendered_simplified_rows(self)
-    if (fresh is None or any(a is not b for a, b in zip(row_entries, fresh))
-            or len(fresh) != count
+    if (fresh is None or len(fresh) != len(rows)
+            or any(a is not b for a, b in zip(rows, fresh))
             or [var.get().strip() for var in self.vars] != originals):
         return
-
     stem = self._rendered_page_stem
     records = self._simplified_page_records(stem)
-    # A source-pinned persist may refuse a third-party human edit. Freeze the
-    # entire visible/manual/cache state BEFORE changing anything, so a failed
-    # whole-page regeneration cannot leave OpenCC results masquerading as saved
-    # manual corrections. Keep unrelated cached rows and existing dirty state.
-    previous_display = [var.get() for var in self.simplified_vars]
-    previous_actual = list(self.simplified_actual_values)
-    previous_manual = list(self.simplified_manual_flags)
-    previous_auto = list(getattr(self, "simplified_auto_refresh_flags", ()))
-    was_dirty = stem in self._simplified_dirty_pages
-    proposals = [
-        (simplified_entry_key(entry.x, entry.y), {
-            "x": int(entry.x), "y": int(entry.y),
-            "source_word": original, "text": str(actual), "manual": False,
-        }, self._simplified_display_from_value(original, actual, False))
-        for entry, original, actual in zip(row_entries, originals, regenerated)
-    ]
-    previous_records = {
-        key: (key in records, records.get(key)) for key, _, _ in proposals
-    }
-    # Edits to unrelated source-coordinate rows may arrive synchronously
-    # through a Tk callback while a protected persistence attempt runs.
-    untouched_rows = {
-        key: value for key, value in records.items()
-        if key not in previous_records
-    }
-    try:
-        for index, (key, proposed_record, display) in enumerate(proposals):
-            self.simplified_actual_values[index] = regenerated[index]
-            self.simplified_manual_flags[index] = False
-            if index < len(previous_auto):
-                self.simplified_auto_refresh_flags[index] = False
-            self.simplified_vars[index].set(display)
-            records[key] = proposed_record
-        self._simplified_dirty_pages.add(stem)
-        self._persist_simplified_page(stem)
-    except Exception:
-        # Do not erase a newer local edit if a synchronous Tk callback changed
-        # it while persistence ran. Restore only values still owned by this
-        # regeneration, and retain dirty state if any rollback is uncertain.
-        restored = True
-        for index, (key, proposed_record, display) in enumerate(proposals):
-            current_actual = self.simplified_actual_values[index]
-            if current_actual == regenerated[index]:
-                self.simplified_actual_values[index] = previous_actual[index]
-            elif current_actual != previous_actual[index]:
-                restored = False
-            current_manual = self.simplified_manual_flags[index]
-            if current_manual is False:
-                self.simplified_manual_flags[index] = previous_manual[index]
-            elif current_manual != previous_manual[index]:
-                restored = False
-            if index < len(previous_auto):
-                current_auto = self.simplified_auto_refresh_flags[index]
-                if current_auto is False:
-                    self.simplified_auto_refresh_flags[index] = previous_auto[index]
-                elif current_auto != previous_auto[index]:
-                    restored = False
-            current_display = self.simplified_vars[index].get()
-            if current_display == display:
-                try:
-                    self.simplified_vars[index].set(previous_display[index])
-                except Exception:
-                    restored = False
-            elif current_display != previous_display[index]:
-                restored = False
-            existed, original_record = previous_records[key]
-            if records.get(key) == proposed_record:
-                if existed:
-                    records[key] = original_record
-                else:
-                    records.pop(key, None)
-            elif (key in records) != existed or (
-                existed and records[key] != original_record
-            ):
-                # A different/newer cache entry must not be overwritten.
-                restored = False
-        if {
-            key: value for key, value in records.items()
-            if key not in previous_records
-        } != untouched_rows:
-            restored = False
-        if not was_dirty and restored:
-            self._simplified_dirty_pages.discard(stem)
-        else:
-            self._simplified_dirty_pages.add(stem)
-        raise
+    self._simplified_dirty_pages.add(stem)
+    for i, (row, word, value) in enumerate(zip(rows, originals, regenerated)):
+        record = {"x": int(row.x), "y": int(row.y), "source_word": word,
+                  "text": str(value), "manual": False}
+        records[deps.simplified_entry_key(row.x, row.y)] = record
+        apply_record(self, i, word, record)
     self._refresh_cc_simplified_comparison(self.active_index)
-    self.parent.status_var.set(
-        f"已重新简体化当前页：{self.parent.current_page.name}｜覆盖 {count} 条简体结果"
-    )
+    if any(str(row.word) != word for row, word in zip(rows, originals)):
+        self.parent.status_var.set(f"已重新简体化 {len(rows)} 条，请保存当前原词及简体。")
+        return
+    # An explicit regenerate on an unchanged original is a direct write.
+    # A real I/O failure leaves the current regenerated text dirty for retry.
+    try:
+        self._persist_simplified_page(stem)
+    except (OSError, RuntimeError, ValueError):
+        self.parent.status_var.set("重新简体化结果尚未写入，请直接重试保存。")
+        return
+    self.parent.status_var.set(f"已重新简体化当前页：{len(rows)} 条")
+
 
 
 def _apply_simplified_visibility(self, deps: ReviewSimplifiedDeps) -> None:
