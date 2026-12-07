@@ -185,7 +185,7 @@ def guarded_write_records(
         raise RuntimeError("R3 简体人工副本由其他人修改，拒绝覆盖")
     # A simplified-only save must not attach an old human correction to a
     # newly replaced PDIC word at the same source pixel coordinate.
-    from ..io.formats import native_text_bytes, pdic_path, read_pdic
+    from ..io.formats import native_text_bytes, parse_pdic_bytes, pdic_path
     pdic_file = pdic_path(page)
     pdic_source = tx._bytes_or_absent(pdic_file)
     if pdic_source is None:
@@ -194,7 +194,7 @@ def guarded_write_records(
     else:
         try:
             pdic_rows = [
-                (entry.word, entry.x, entry.y) for entry in read_pdic(pdic_file)
+                (entry.word, entry.x, entry.y) for entry in parse_pdic_bytes(pdic_file, pdic_source)
             ]
         except (OSError, ValueError, TypeError) as exc:
             raise RuntimeError("R3 PDIC 来源不可读，拒绝简体写盘") from exc
@@ -212,7 +212,7 @@ def guarded_write_records(
             target = proposal.read_bytes()
     if tx._bytes_or_absent(path) != expected:
         raise RuntimeError("R3 简体预览期间外部修改了人工副本")
-    if pdic_rows is not None:
+    if pdic_rows is not None and target != expected:
         validate_source_word_binding(target, stem, pdic_rows)
     if tx._bytes_or_absent(pdic_file) != pdic_source:
         raise RuntimeError("R3 简体预览期间 PDIC 原词被其他人修改")

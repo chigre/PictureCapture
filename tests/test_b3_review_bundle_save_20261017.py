@@ -255,6 +255,39 @@ def test_unowned_human_sidecar_semantics_refuse_both_bundle_and_direct_save(
     assert not _recovery_path(page).exists()
 
 
+def test_direct_simplified_save_binds_to_captured_pdic_not_transient_reread(tmp_path, monkeypatch):
+    from picture_capture.io import formats
+    from picture_capture.proofreading.simplified_review import guarded_write_records
+
+    page, entry, review = case(tmp_path)
+    path = simplified_review_path_for_image(page)
+    pdic = pdic_path(page)
+    original = pdic.read_bytes()
+    transient = original.replace(b"old#", b"foreign#", 1)
+    assert transient != original
+    original_reader = formats.read_pdic
+
+    def transient_reader(filename):
+        # A separately reopened file can be a different version even if
+        # the following readback sees the original bytes again.
+        pdic.write_bytes(transient)
+        try:
+            return original_reader(filename)
+        finally:
+            pdic.write_bytes(original)
+
+    monkeypatch.setattr(formats, "read_pdic", transient_reader)
+    records = {"10,20": {
+        "x": 10, "y": 20, "source_word": "foreign",
+        "text": "人工校对", "manual": True,
+    }}
+    with pytest.raises(RuntimeError, match="来源词条"):
+        guarded_write_records(page, path, page.stem, records, None)
+    assert pdic.read_bytes() == original
+    assert not path.exists()
+    assert not _recovery_path(page).exists()
+
+
 def test_healthy_existing_human_sidecar_and_matching_pin_commits_without_loss(tmp_path):
     from picture_capture.proofreading.simplified_review import (
         guarded_write_records, read_records, write_records,
