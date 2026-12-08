@@ -233,7 +233,8 @@ def bridge_main_canvas_text_into_review(review: Any) -> int:
     ):
         return 0
     bindings = tuple(getattr(app, "entry_editor_bindings", ()))
-    if not bindings:
+    rendered = getattr(review, "_review_render_original_words", {})
+    if not bindings and not rendered:
         return 0
     rows = list(review._bound_row_entries())
     vars = tuple(review.vars)
@@ -252,21 +253,36 @@ def bridge_main_canvas_text_into_review(review: Any) -> int:
         except (tk.TclError, RuntimeError) as exc:
             raise RuntimeError("主界面编辑框暂不可读取；修改未保存，请重试") from exc
         old = str(entry.word).strip()
-        if text == old:
+        base = str(rendered.get(id(entry), old)).strip()
+        if text in (old, base):
             continue
         owner = by_id.get(id(entry))
         if owner is None:
             raise RuntimeError("主窗口有新文字，但校对行来源尚未就绪；请核对校对页面后重试")
         review_text = str(owner[1].get()).strip()
-        if review_text not in (old, text):
+        if review_text not in (old, text, base):
             raise RuntimeError("主界面与校对界面同时修改同一词条且内容不同；均已保留，请选择最终文字后保存")
         prior = changes.get(id(entry))
         if prior is not None and prior[1] != text:
             raise RuntimeError("主窗口同一词条有多个不同编辑框内容；请核对后保存")
         changes[id(entry)] = (owner[1], text)
+    # Reuse the existing repaint baseline only to distinguish unchanged
+    # widgets from edits made to the live model (e.g. a candidate selection).
+    # It is never a disk/source proof or a reason to refuse ordinary Save.
+    model_changed = False
+    for entry, var in zip(rows, vars):
+        key = id(entry)
+        word = str(entry.word).strip()
+        base = str(rendered.get(key, word)).strip()
+        if word != base:
+            model_changed = True
+            if key not in changes and str(var.get()).strip() == base:
+                changes[key] = (var, word)
     for var, text in changes.values():
         if str(var.get()).strip() != text:
             var.set(text)
+    if model_changed and hasattr(review, "_simplified_dirty_pages"):
+        review._simplified_dirty_pages.add(page.stem)
     return len(changes)
 
 def commit_proofread_entries(review: Any) -> None:

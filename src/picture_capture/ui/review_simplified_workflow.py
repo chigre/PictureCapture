@@ -244,10 +244,15 @@ def _refresh_simplified_for_index(self, deps: ReviewSimplifiedDeps, index: int) 
     rows = _owned_rendered_simplified_rows(self)
     if rows is None or not 0 <= index < len(rows):
         return
-    row = rows[index]
-    original = self.vars[index].get().strip()
     stem = self._rendered_page_stem
-    records = self._simplified_page_records(stem)
+    _refresh_owned_simplified_row(
+        self, deps, index, rows[index], stem, self._simplified_page_records(stem),
+    )
+
+
+def _refresh_owned_simplified_row(self, deps, index, row, stem, records) -> None:
+    """Refresh a row already validated by the synchronous caller."""
+    original = self.vars[index].get().strip()
     key = deps.simplified_entry_key(row.x, row.y)
     former = records.get(key)
     # The stored source is only a refresh hint. A changed original always
@@ -262,8 +267,13 @@ def _refresh_simplified_for_index(self, deps: ReviewSimplifiedDeps, index: int) 
 
 
 def _refresh_all_simplified(self, deps: ReviewSimplifiedDeps) -> None:
-    for index in range(min(len(self.vars), len(self.simplified_vars))):
-        self._refresh_simplified_for_index(index)
+    rows = _owned_rendered_simplified_rows(self)
+    if rows is None:
+        return
+    stem = self._rendered_page_stem
+    records = self._simplified_page_records(stem)
+    for index, row in enumerate(rows):
+        _refresh_owned_simplified_row(self, deps, index, row, stem, records)
 
 
 
@@ -310,11 +320,17 @@ def regenerate_simplified_current_page(self, deps: ReviewSimplifiedDeps) -> None
 def _apply_simplified_visibility(self, deps: ReviewSimplifiedDeps) -> None:
     tk = deps.tk
     show = bool(self.review_show_simplified_var.get())
+    # No Tk event-loop dispatch occurs in this synchronous layout pass.
+    # Validate the complete rendered page once, not once for every widget.
+    rows = _owned_rendered_simplified_rows(self) if show else None
+    stem = self._rendered_page_stem if rows is not None else None
+    records = self._simplified_page_records(stem) if rows is not None else None
     for index, (frame, widget) in enumerate(zip(self.editor_frames, self.simplified_editors)):
         button = self.simplified_search_buttons[index] if index < len(self.simplified_search_buttons) else None
         try:
             if show:
-                self._refresh_simplified_for_index(index)
+                if rows is not None and index < len(rows):
+                    _refresh_owned_simplified_row(self, deps, index, rows[index], stem, records)
                 frame.columnconfigure(1, weight=1, uniform=f"review_pair_{index}")
                 frame.columnconfigure(2, weight=1, uniform=f"review_pair_{index}")
                 widget.grid()

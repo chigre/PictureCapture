@@ -165,6 +165,8 @@ def test_auto_refresh_does_not_reassign_stale_coordinates(fault):
         rows[1].x, rows[1].y = rows[0].x, rows[0].y
     original = view.simplified_vars[0].get()
     owner._refresh_simplified_for_index(view, deps, 0)
+    view._refresh_simplified_for_index = lambda index: owner._refresh_simplified_for_index(view, deps, index)
+    owner._refresh_all_simplified(view, deps)
     assert view.simplified_vars[0].get() == original
     assert records == {} and view._simplified_dirty_pages == set()
 
@@ -179,6 +181,48 @@ def test_auto_refresh_normal_reordered_rows_uses_original_pixel_identity():
     # the actual converted bytes and source X/Y must still match.
     assert view.simplified_vars[0].get() == "√"
     assert view.simplified_actual_values[0] == "auto:word0"
+
+
+def test_bulk_refresh_and_visibility_validate_whole_page_once(monkeypatch):
+    view, deps, rows, records, calls, _ = case(n=8)
+    checks = []
+    original = owner._owned_rendered_simplified_rows
+
+    def counted(review):
+        checks.append(True)
+        return original(review)
+
+    monkeypatch.setattr(owner, "_owned_rendered_simplified_rows", counted)
+    view._refresh_simplified_for_index = lambda i: owner._refresh_simplified_for_index(view, deps, i)
+    view.parent.entries.reverse()  # rendered identity, not model order
+    owner._refresh_all_simplified(view, deps)
+    assert len(checks) == 1
+    assert [records[f"{row.x}:{row.y}"]["text"] for row in rows] == [
+        "auto:" + row.word for row in rows
+    ]
+
+    class Widget:
+        def grid(self):
+            calls.append("show")
+        def grid_remove(self):
+            calls.append("hide")
+        def columnconfigure(self, *_a, **_kw):
+            pass
+
+    deps.tk = SimpleNamespace(TclError=RuntimeError)
+    view.review_show_simplified_var = Var(True)
+    view.editor_frames = [Widget() for _ in rows]
+    view.simplified_editors = [Widget() for _ in rows]
+    view.simplified_search_buttons = []
+    checks.clear()
+    owner._apply_simplified_visibility(view, deps)
+    assert len(checks) == 1
+    assert calls.count("show") == len(rows)
+    checks.clear()
+    view.review_show_simplified_var.set(False)
+    owner._apply_simplified_visibility(view, deps)
+    assert checks == []
+    assert calls.count("hide") == len(rows)
 
 
 @pytest.mark.parametrize("fault", [

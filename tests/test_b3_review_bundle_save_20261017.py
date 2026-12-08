@@ -202,27 +202,54 @@ def test_real_main_save_click_with_open_review_uses_paired_r3_transaction(tmp_pa
     assert not _recovery_path(page).exists()
 
 
-def test_real_save_uses_visible_review_without_historical_main_model_proof(tmp_path, monkeypatch):
-    """Current review text wins over a clean main buffer and older model/disk."""
+@pytest.mark.parametrize("mode", ["review-edit", "model-save", "model-autosave"])
+def test_real_save_uses_current_text_without_historical_main_model_proof(tmp_path, monkeypatch, mode):
+    """A dirty Review wins; a clean old widget follows a newer live Entry."""
     from picture_capture.io import formats
-    from picture_capture.proofreading.simplified_review import read_records
+    from picture_capture.proofreading.simplified_review import read_records, write_records
+    from picture_capture.ui import review_page_lifecycle
 
     page, entry, review, app = _real_r3_two_view_fixture(tmp_path)
-    entry.word = "旧版已FocusOut尚未落盘"
-    widget = _EditableText(entry.word)
-    app.entry_editor_bindings = [(widget, entry)]
-    review.vars[0].set("当前校对词")
-    # Legacy bridge tried to reopen PDIC here to prove historical ownership.
-    # The direct writer still reads actual bytes and checks actual writes.
+    review._review_render_original_words = {id(entry): entry.word}
+    entry.word = "当前主界面新词"
+    widget = _EditableText(entry.word if mode == "review-edit" else "old")
+    app.entry_editor_bindings = [(widget, entry)] if mode != "model-autosave" else []
+    expected = entry.word
+    if mode == "review-edit":
+        expected = "当前校对词"
+        review.vars[0].set(expected)
+    elif mode == "model-save":
+        # A previously equal automatic value uses a check-mark. It is not
+        # an explicit manual edit when the original model changes.
+        review.simplified_manual_flags[0] = False
+        review.simplified_actual_values[0] = "old"
+        review.simplified_vars[0].set("√")
+        review._simplified_display_from_value = lambda original, actual, manual: (
+            "√" if not manual and original == actual else actual
+        )
+        review._simplified_page_cache[page.stem]["10,20"].update(text="old", manual=False)
+    write_records(simplified_review_path_for_image(page), page.stem,
+                  review._simplified_page_cache[page.stem])
+    # Prove the autosave case does not depend on an already-dirty simplified page.
+    review._simplified_dirty_pages.clear()
     with monkeypatch.context() as historical_read:
         historical_read.setattr(formats, "read_pdic",
             lambda *_a: pytest.fail("ordinary Save must not reopen historical PDIC"))
-        assert review.save(redraw_main=False) is True
-    assert entry.word == widget.get() == review.vars[0].get() == "当前校对词"
-    assert formats.read_pdic(pdic_path(page))[0].word == "当前校对词"
+        if mode == "model-autosave":
+            assert review_page_lifecycle.autosave_commit(review, None) is True
+        else:
+            assert review.save(redraw_main=False) is True
+    assert entry.word == review.vars[0].get() == expected
+    if app.entry_editor_bindings:
+        assert widget.get() == expected
+    assert formats.read_pdic(pdic_path(page))[0].word == expected
     record = read_records(simplified_review_path_for_image(page))["10,20"]
-    assert record["source_word"] == "当前校对词"
-    assert record["text"] == "converted:当前校对词"
+    assert record["source_word"] == expected
+    assert record["text"] == "converted:" + expected
+    assert record["manual"] is False
+    assert review._review_render_original_words == {id(entry): expected}
+    assert not review._r3_autosave_unconfirmed
+    assert not review._simplified_dirty_pages
     assert not _recovery_path(page).exists()
 
 

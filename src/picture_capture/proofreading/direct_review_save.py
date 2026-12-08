@@ -44,9 +44,13 @@ def current_record(review, index: int, row, original: str, previous, staged) -> 
     values = getattr(review, "simplified_actual_values", ())
     manual = bool(flags[index]) if index < len(flags) else False
     actual = values[index] if index < len(values) else None
+    rendered = getattr(review, "_review_render_original_words", {})
+    # A check-mark rendered before an actual main-model edit is still an
+    # automatic placeholder, not a newly entered manual correction.
+    base = str(rendered.get(id(row), row.word)).strip()
     expected = {
         str(review._simplified_display_from_value(word, actual, manual)).strip()
-        for word in (str(row.word).strip(), original)
+        for word in (str(row.word).strip(), original, base)
     }
     text = original if shown == "√" else shown
     # A paste/IME change can reach Save without any key callback.
@@ -58,7 +62,7 @@ def current_record(review, index: int, row, original: str, previous, staged) -> 
     if (isinstance(staged, dict) and staged.get("source_word") == original
             and staged.get("text") == text and bool(staged.get("manual")) == manual):
         return dict(staged)
-    if (original != str(row.word) or previous is None
+    if (original != str(row.word) or original != base or previous is None
             or previous.get("source_word") != original):
         return automatic_record(review, row, original)
     return {"x": int(row.x), "y": int(row.y), "source_word": original,
@@ -186,6 +190,10 @@ def direct_save_review(review: Any, *, delete_entry=None) -> bool:
             row.word = words[id(row)]
     if delete_entry is not None:
         app.entries[:] = [row for row in live if row is not delete_entry]
+    if hasattr(review, "_review_render_original_words"):
+        if delete_entry is not None:
+            words.pop(id(delete_entry), None)
+        review._review_render_original_words = words
     if hasattr(review, "_simplified_page_cache"):
         review._simplified_page_cache[page.stem] = records
     review._simplified_dirty_pages.discard(page.stem)
