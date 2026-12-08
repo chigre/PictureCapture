@@ -596,25 +596,36 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
     ]
     for index in targets:
         page = project.images[index]
-        signature = self._page_prefetch_signature(page)
         with self._prefetch_lock:
-            cached = self._prefetched_pages.get(index)
-            if cached is not None and cached.get("signature") == signature and cached.get("review_key") == review_key:
-                continue
-            if index in self._prefetch_inflight:
+            if self._prefetch_closed or index in self._prefetch_inflight:
                 continue
             self._prefetch_inflight.add(index)
 
         def worker(
-            page_index=index, page_path=page, expected_signature=signature,
+            page_index=index, page_path=page,
             local_settings=settings_snapshot, local_review_zoom=review_zoom,
             local_view_scale=view_scale, local_viewer_width=viewer_width,
             local_review_key=review_key, local_project_root=project_root,
-            local_ppp_path=ppp_read_path_for_image(page),
             local_anchor_index=anchor_index,
         ) -> None:
             payload = None
             try:
+                # Hash source files off the Tk thread. Check the cache here,
+                # using the captured project rather than the live UI owner.
+                expected_signature = self._page_prefetch_signature_for(
+                    Path(local_project_root), page_path,
+                )
+                with self._prefetch_lock:
+                    if self._prefetch_closed:
+                        return
+                    cached = self._prefetched_pages.get(page_index)
+                    if (cached is not None
+                            and cached.get("project_root") == local_project_root
+                            and cached.get("signature") == expected_signature
+                            and cached.get("review_key") == local_review_key):
+                        return
+                    del cached
+                local_ppp_path = ppp_read_path_for_image(page_path)
                 with Image.open(page_path) as opened:
                     image = normalize_page_rgb(opened)
                 entries = read_pdic(pdic_path(page_path))
