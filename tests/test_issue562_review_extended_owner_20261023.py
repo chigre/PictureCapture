@@ -26,13 +26,11 @@ STATIC = {"_wordslist_lookup_key", "_review_height_pixels_from_pixel_var"}
     ("review_reference_workflow", reference, REFERENCE, "_review_reference_deps", "_review_reference"),
     ("review_appearance_workflow", appearance, APPEARANCE, "_review_appearance_deps", "_review_appearance"),
 ])
-def test_review_owners_and_unmodified_tk_delegates(file, module, names, factory, dispatch):
+def test_review_owners_and_unmodified_tk_delegates(file, module, names, factory, dispatch, review_window_adapter_ast):
     source = (ROOT / "ui" / (file + ".py")).read_text("utf-8")
     tree = ast.parse(source)
     functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
-    app_ast = ast.parse((ROOT / "app.py").read_text("utf-8"))
-    cls = next(n for n in app_ast.body if isinstance(n, ast.ClassDef) and n.name == "ReviewWindow")
-    adapters = {n.name: n for n in cls.body if isinstance(n, ast.FunctionDef)}
+    adapters = review_window_adapter_ast
     for name in names:
         assert name in functions
         assert functions[name].end_lineno - functions[name].lineno > 2, name

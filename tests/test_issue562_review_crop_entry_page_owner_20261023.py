@@ -61,12 +61,10 @@ SYMBOLS = {
 
 
 @pytest.mark.parametrize("filename", list(GROUPS))
-def test_exact_physical_owner_and_unchanged_tk_delegate(filename):
+def test_exact_physical_owner_and_unchanged_tk_delegate(filename, review_window_adapter_ast):
     owner_tree = ast.parse((SOURCE / "ui" / filename).read_text(encoding="utf-8"))
-    root = ast.parse((SOURCE / "app.py").read_text(encoding="utf-8"))
-    clazz = next(n for n in root.body if isinstance(n, ast.ClassDef) and n.name == "ReviewWindow")
     owner = {n.name: n for n in owner_tree.body if isinstance(n, ast.FunctionDef)}
-    shell_methods = {n.name: n for n in clazz.body if isinstance(n, ast.FunctionDef)}
+    shell_methods = review_window_adapter_ast
     symbol, factory = SYMBOLS[filename]
     for name in GROUPS[filename]:
         assert name in owner and name in shell_methods, name

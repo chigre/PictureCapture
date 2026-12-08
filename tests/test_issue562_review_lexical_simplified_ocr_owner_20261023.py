@@ -68,12 +68,10 @@ DISPATCH = {
 
 
 @pytest.mark.parametrize("name", list(GROUPS))
-def test_canonical_implementation_and_original_tk_adapter(name):
+def test_canonical_implementation_and_original_tk_adapter(name, review_window_adapter_ast):
     physical = ast.parse((ROOT / "ui" / name).read_text("utf-8"))
-    shell = ast.parse((ROOT / "app.py").read_text("utf-8"))
     owner = {node.name: node for node in physical.body if isinstance(node, ast.FunctionDef)}
-    klass = next(node for node in shell.body if isinstance(node, ast.ClassDef) and node.name == "ReviewWindow")
-    wrappers = {node.name: node for node in klass.body if isinstance(node, ast.FunctionDef)}
+    wrappers = review_window_adapter_ast
     alias, fac = DISPATCH[name]
     for method in GROUPS[name]:
         assert method in owner and method in wrappers
