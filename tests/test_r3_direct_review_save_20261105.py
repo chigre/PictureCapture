@@ -171,15 +171,16 @@ def test_direct_save_rejects_late_foreign_manual_sidecar_revision(
         externally_saved["bytes"] = sidecar.read_bytes()
 
     if injection == "after_record_read":
-        original_reader = direct_review_save.read_records
+        original_reader = direct_review_save.parse_records_bytes
 
-        def race_after_record_read(path):
-            snapshot = original_reader(path)
+        def race_after_record_read(raw):
+            assert raw == sidecar.read_bytes()
+            snapshot = original_reader(raw)
             foreign_human_write()
             return snapshot
 
         monkeypatch.setattr(
-            direct_review_save, "read_records", race_after_record_read,
+            direct_review_save, "parse_records_bytes", race_after_record_read,
         )
     else:
         original_publisher = direct_review_save._publish

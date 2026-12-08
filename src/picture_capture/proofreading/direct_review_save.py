@@ -13,7 +13,7 @@ from typing import Any
 
 from ..io.formats import native_text_bytes, pdic_path, serialize_pdic_text
 from ..persistence.project_storage import simplified_review_path_for_image
-from .simplified_review import read_records, serialize_records_text
+from .simplified_review import parse_records_bytes, serialize_records_text
 from .transactions import _bytes_or_absent, _marker_present, _publish, _recovery_path
 
 
@@ -117,7 +117,7 @@ def direct_save_review(review: Any, *, delete_entry=None) -> bool:
     old_pdic = _bytes_or_absent(path)
     old_sidecar = _bytes_or_absent(sidecar)
     try:
-        records = read_records(sidecar)
+        records = parse_records_bytes(old_sidecar)
     except (TypeError, ValueError, OverflowError):
         records = {}
     cached = getattr(review, "_simplified_page_cache", {}).get(page.stem, {})

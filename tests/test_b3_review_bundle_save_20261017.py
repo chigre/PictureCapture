@@ -85,58 +85,6 @@ def test_direct_simplified_save_binds_to_captured_pdic_not_transient_reread(tmp_
     assert not _recovery_path(page).exists()
 
 
-def test_review_bridge_repairs_preexisting_main_focusout_model_ahead(tmp_path):
-    """A main FocusOut may have changed Entry.word BEFORE PDIC publication.
-
-    Exact disk old-word ownership allows staging that newer value in the
-    Review editor and temporarily restoring the model to its saved baseline
-    so R3 snapshot_review can authorize the paired commit. No disk write here.
-    """
-    from picture_capture.proofreading.main_editor_sync import bridge_main_canvas_text_into_review
-    page, entry, review = case(tmp_path)
-    class V:
-        def __init__(self, value):
-            self.value = value
-        def get(self):
-            return self.value
-        def set(self, value):
-            self.value = value
-    review.vars = [V("old")]
-    widget = V("main-focusout-new")
-    entry.word = "main-focusout-new"
-    review.parent.entry_editor_bindings = [(widget, entry)]
-    assert bridge_main_canvas_text_into_review(review) == 1
-    assert review.vars[0].get() == "main-focusout-new"
-    assert widget.get() == "main-focusout-new"
-    assert entry.word == "old"
-    assert [e.word for e in __import__(
-        "picture_capture.io.formats", fromlist=["read_pdic"]
-    ).read_pdic(pdic_path(page))] == ["old"]
-
-
-def test_review_bridge_refuses_two_divergent_texts_after_main_model_ahead(tmp_path):
-    """An old disk baseline is not permission to discard a review correction."""
-    from picture_capture.proofreading.main_editor_sync import bridge_main_canvas_text_into_review
-    page, entry, review = case(tmp_path)
-    class V:
-        def __init__(self, value):
-            self.value = value
-        def get(self):
-            return self.value
-        def set(self, value):
-            self.value = value
-    review.vars = [V("review-new")]
-    entry.word = "main-new"
-    widget = V("main-new")
-    review.parent.entry_editor_bindings = [(widget, entry)]
-    with pytest.raises(RuntimeError, match="(冲突|同时|不同|来源)"):
-        bridge_main_canvas_text_into_review(review)
-    assert entry.word == "main-new"
-    assert widget.get() == "main-new"
-    assert review.vars[0].get() == "review-new"
-    assert b"old#" in pdic_path(page).read_bytes()
-
-
 class _EditableText:
     def __init__(self, text):
         self.text = text
@@ -254,14 +202,27 @@ def test_real_main_save_click_with_open_review_uses_paired_r3_transaction(tmp_pa
     assert not _recovery_path(page).exists()
 
 
-def test_real_save_reopens_old_focusout_model_without_losing_main_input(tmp_path):
+def test_real_save_uses_visible_review_without_historical_main_model_proof(tmp_path, monkeypatch):
+    """Current review text wins over a clean main buffer and older model/disk."""
+    from picture_capture.io import formats
+    from picture_capture.proofreading.simplified_review import read_records
+
     page, entry, review, app = _real_r3_two_view_fixture(tmp_path)
     entry.word = "旧版已FocusOut尚未落盘"
     widget = _EditableText(entry.word)
     app.entry_editor_bindings = [(widget, entry)]
-    assert review.save(redraw_main=False) is True
-    assert entry.word == widget.get()
-    assert widget.get() in pdic_path(page).read_text(encoding="utf-8")
+    review.vars[0].set("当前校对词")
+    # Legacy bridge tried to reopen PDIC here to prove historical ownership.
+    # The direct writer still reads actual bytes and checks actual writes.
+    with monkeypatch.context() as historical_read:
+        historical_read.setattr(formats, "read_pdic",
+            lambda *_a: pytest.fail("ordinary Save must not reopen historical PDIC"))
+        assert review.save(redraw_main=False) is True
+    assert entry.word == widget.get() == review.vars[0].get() == "当前校对词"
+    assert formats.read_pdic(pdic_path(page))[0].word == "当前校对词"
+    record = read_records(simplified_review_path_for_image(page))["10,20"]
+    assert record["source_word"] == "当前校对词"
+    assert record["text"] == "converted:当前校对词"
     assert not _recovery_path(page).exists()
 
 
