@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 from PIL import Image
 from picture_capture.ui import review_workspace_workflow as flow
+from picture_capture.ui.overlay_layout_helpers import review_auto_fit_zoom
 
 
 @dataclass
@@ -32,22 +33,24 @@ def _normalize_and_notify(opened, after_read):
     return pixels
 
 
-def _start(page: Path, *, after_read=None):
+def _start(page: Path, *, after_read=None, auto_zoom=False):
     row = Entry()
+    rows = [row, Entry(x=24)] if auto_zoom else [row]
     callbacks, rendered, retried, errors = [], [], [], []
     parent = SimpleNamespace(
         project=object(), current_page=page, current_index=0, image=object(),
         settings=Settings(), canvas=SimpleNamespace(winfo_width=lambda: 800),
-        _ordered_entries_reading_order=lambda: [row],
+        _ordered_entries_reading_order=lambda: rows,
         _start_ui_worker=lambda key, work, done, fail: callbacks.append((work, done, fail)),
         status_var=SimpleNamespace(set=errors.append),
     )
     review = SimpleNamespace(
-        parent=parent, vars=[SimpleNamespace(get=lambda: "synthetic")],
-        row_entries=[row], active_index=0, _filter_rows_active=False,
-        review_zoom_auto=False, review_zoom=1.0, _prefetch_closed=False,
+        parent=parent, vars=[SimpleNamespace(get=lambda: "synthetic") for _ in rows],
+        row_entries=rows, active_index=0, _filter_rows_active=False,
+        review_zoom_auto=auto_zoom, review_zoom=1.0, _prefetch_closed=False,
+        review_zoom_var=SimpleNamespace(set=lambda *_: None),
         _review_render_worker_key="source-content-worker",
-        _bound_row_entries=lambda: [row], _review_image_area_width=lambda: 700,
+        _bound_row_entries=lambda: rows, _review_image_area_width=lambda: 8 if auto_zoom else 700,
         winfo_exists=lambda: True, render_rows=lambda **kw: rendered.append(kw),
         _request_render_rows=lambda **kw: retried.append(kw), editors=[],
         rows=SimpleNamespace(winfo_children=lambda: [object()]),
@@ -56,16 +59,19 @@ def _start(page: Path, *, after_read=None):
         ttk=SimpleNamespace(), tk=SimpleNamespace(TclError=RuntimeError),
         Image=Image, _format_layout_percent=str,
         _review_crop_context=lambda *a: (None, object()),
-        _review_line_box=lambda *a, **kw: (0, 0, 12, 12),
+        _review_line_box=lambda entry, *a, **kw: (0, 0, 6 if auto_zoom and entry.x == 12 else 12, 12),
         sync_review_entry_classification=lambda *_: None,
         normalize_page_rgb=lambda opened: _normalize_and_notify(opened, after_read),
-        review_auto_fit_zoom=lambda *a: 1.0, replace=replace,
+        review_auto_fit_zoom=review_auto_fit_zoom, replace=replace,
     )
     flow._request_render_rows(review, deps, focus_index=0)
     assert len(callbacks) == 1
     # Execute the real crop worker against the original red synthetic image.
     payload = callbacks[0][0]()
     assert payload[0][0].getpixel((0, 0)) == (255, 0, 0)
+    if auto_zoom:
+        assert payload[1] == pytest.approx(8 * 0.99 / 12)
+        assert [crop.size for crop in payload[0]] == [(4, 8), (8, 8)]
     def deliver():
         callbacks[0][1](payload)
     return rendered, retried, deliver, callbacks, errors
@@ -104,7 +110,8 @@ def test_same_path_same_size_same_mtime_changed_pixels_reject_old_crop(tmp_path)
     assert errors and not retried
 
 
-def test_same_path_unchanged_pixels_accept_crop(tmp_path, monkeypatch):
+@pytest.mark.parametrize("auto_zoom", [False, True])
+def test_same_path_unchanged_pixels_accept_crop(tmp_path, monkeypatch, auto_zoom):
     page = tmp_path / "page.bmp"
     _write_bmp(page, (255, 0, 0))
     original_resize = Image.Image.resize
@@ -114,7 +121,7 @@ def test_same_path_unchanged_pixels_accept_crop(tmp_path, monkeypatch):
         return original_resize(image, size, *args, **kwargs)
 
     monkeypatch.setattr(Image.Image, "resize", no_same_size_copy)
-    rendered, retried, deliver, callbacks, errors = _start(page)
+    rendered, retried, deliver, callbacks, errors = _start(page, auto_zoom=auto_zoom)
     deliver()
     assert len(callbacks) == 2, "crop must be verified asynchronously before rendering"
     assert not rendered, "unverified crop was painted"
@@ -122,6 +129,7 @@ def test_same_path_unchanged_pixels_accept_crop(tmp_path, monkeypatch):
     callbacks[1][1](verification_payload)
     assert len(rendered) == 1, "unchanged source must render after verification"
     assert not retried and not errors
+    assert [crop.size for crop in rendered[0]["preloaded_crops"]] == ([(4, 8), (8, 8)] if auto_zoom else [(12, 12)])
 
 
 def test_source_replaced_while_worker_is_cropping_reject_old_pixels(tmp_path):

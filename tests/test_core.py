@@ -5655,8 +5655,8 @@ def test_review_zoom_defaults_to_auto_99_percent_left_pane_fit():
     initializer = (Path(__file__).parents[1] / "src/picture_capture/ui/review_window_initialization.py").read_text(encoding="utf-8")
     assert "_review_window_initialization.initialize_review_window(" in app_text
     assert "self.review_zoom_auto = stored_review_zoom <= 0" in initializer
-    assert "widest_crop = max(crop.width for crop in raw_crops)" in REVIEW_WORKSPACE_SOURCE
-    assert "widest_crop, auto_image_area_width, 0.99" in REVIEW_WORKSPACE_SOURCE
+    # Actual widest-crop / 99% scaling is covered by the worker regression
+    # in test_r42_review_crop_source_content_owner_20261109.py.
     events = (Path(__file__).resolve().parents[1] / "src/picture_capture/ui/review_layout_events.py").read_text(encoding="utf-8")
     assert "_review_layout_events._stored_review_zoom_percent(" in app_text
     assert "return 0.0 if self.review_zoom_auto else round(self.review_zoom * 100.0, 2)" in events
