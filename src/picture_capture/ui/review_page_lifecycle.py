@@ -155,8 +155,10 @@ def _finish_committed_review_save(self, evidence_before) -> None:
         failed = True
     if failed:
         try:
-            self.parent.status_var.set("校对内容已保存，但本地校对操作日志写入失败。")
-        except (TclError, RuntimeError):
+            status = self.parent.status_var
+            notice = str(status.get()).strip()
+            status.set(f"{notice} 本地校对操作日志写入失败。".strip())
+        except (TclError, RuntimeError, AttributeError):
             pass
     try:
         invalidate_review_history(self)

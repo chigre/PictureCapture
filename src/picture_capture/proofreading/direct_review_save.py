@@ -137,7 +137,12 @@ def direct_save_review(review: Any, *, delete_entry=None) -> bool:
         record = current_record(review, index, row, original, records.get(key), cached.get(key))
         records[key] = record
         chosen.append((index, original, record))
-    new_entries = [replace(row, word=words[id(row)]) for row in live if row is not delete_entry]
+    # The serializer reads Entry fields only. Copy only changed rows, and
+    # leave all live model words untouched until publication succeeds.
+    new_entries = [
+        row if row.word == words[id(row)] else replace(row, word=words[id(row)])
+        for row in live if row is not delete_entry
+    ]
     new_pdic = native_text_bytes(serialize_pdic_text(new_entries, int(app.image.width), app.pages_tuple()))
     new_sidecar = native_text_bytes(serialize_records_text(page.stem, records))
     changes = [

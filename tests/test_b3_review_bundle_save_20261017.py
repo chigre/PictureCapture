@@ -343,7 +343,8 @@ def test_current_text_saves_despite_missing_derived_manual_flag(tmp_path):
     assert read_pdic(pdic_path(page))[0].word == "new"
     assert read_records(simplified_review_path_for_image(page))["10,20"]["text"] == "latest manual correction"
 
-def test_direct_save_then_next_page_without_historical_snapshot(tmp_path, monkeypatch):
+@pytest.mark.parametrize("opencc_available", [True, False])
+def test_direct_save_then_next_page_without_historical_snapshot(tmp_path, monkeypatch, opencc_available):
     from picture_capture.proofreading import transactions
     from picture_capture.proofreading.simplified_review import read_records, write_records
     from picture_capture.ui import review_page_lifecycle
@@ -355,6 +356,12 @@ def test_direct_save_then_next_page_without_historical_snapshot(tmp_path, monkey
         "text": "manual", "manual": True,
     }})
     review.vars[0].set("changed original")
+    app.status_var = _EditableText("")
+    if not opencc_available:
+        review._auto_simplified_value = lambda _word: None
+        def evidence_failed(_previous):
+            raise OSError("optional journal failure")
+        review._review_evidence_after_save = evidence_failed
     monkeypatch.setattr(transactions, "snapshot_review",
         lambda *a, **kw: pytest.fail("ordinary save must not take a historical snapshot"))
     calls = []
@@ -364,6 +371,14 @@ def test_direct_save_then_next_page_without_historical_snapshot(tmp_path, monkey
     assert calls == [(1, {"preloaded": None, "current_already_saved": True,
                           "async_allowed": False})]
     assert entry.word == "changed original"
-    assert read_records(path)["10,20"]["text"] == "converted:changed original"
+    record = read_records(path)["10,20"]
+    if opencc_available:
+        assert record["text"] == "converted:changed original"
+        assert record["source_word"] == "changed original"
+    else:
+        assert record["text"] == "changed original"
+        assert record["source_word"] == ""
+        assert "OpenCC不可用" in app.status_var.get()
+        assert "操作日志写入失败" in app.status_var.get()
     assert not review._r3_autosave_unconfirmed
     assert not _recovery_path(page).exists()

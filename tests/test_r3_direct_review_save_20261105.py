@@ -139,10 +139,16 @@ def test_stale_render_mapping_is_not_saved_into_wrong_entry(tmp_path):
     assert (pdic_path(page).read_bytes(), sidecar.read_bytes()) == prior
 
 
-def test_direct_writer_can_repeat_save_without_legacy_r3_source_prompt(tmp_path):
+def test_direct_writer_can_repeat_save_without_legacy_r3_source_prompt(tmp_path, monkeypatch):
     page, sidecar, _row, review = case(tmp_path)
     direct_review_save.direct_save_review(review)
-    direct_review_save.direct_save_review(review)
+    saved = pdic_path(page).read_bytes(), sidecar.read_bytes()
+    monkeypatch.setattr(direct_review_save, "replace",
+        lambda *_a, **_kw: pytest.fail("unchanged Entry must not be copied"))
+    monkeypatch.setattr(direct_review_save, "_publish",
+        lambda *_a: pytest.fail("unchanged files must not be rewritten"))
+    assert direct_review_save.direct_save_review(review)
+    assert (pdic_path(page).read_bytes(), sidecar.read_bytes()) == saved
     assert read_pdic(pdic_path(page))[0].word == "新詞"
     assert read_records(sidecar)["10,20"]["text"] == "新简体"
 
