@@ -1,6 +1,6 @@
 """Synthetic R4.2 prefetch thread-launch failure/retry ownership regression.
 
-No real scans, OCR, project files or background threads are created.
+No real scans, OCR or user project files are used.
 A start() exception is a possible runtime resource failure; optional
 prefetch must not disrupt the ReviewWindow or pin an index as in-flight.
 """
@@ -145,3 +145,36 @@ def test_successful_prefetch_launch_keeps_single_flight_guard():
     assert reads[0][1:] == (view.parent.project.root, page)
     assert view._prefetch_inflight == set()
     assert view._prefetched_pages[1] is cached
+
+
+def test_rapid_navigation_bounds_prefetch_jobs_and_releases_closed_window():
+    view = _review(current_index=1, page_count=24)
+    callbacks, reads = [], []
+
+    def defer(*, target, name, daemon):
+        callbacks.append(target)
+        return SimpleNamespace(start=lambda: None)
+
+    def failed_read(root, image):
+        reads.append((root, image))
+        raise OSError("synthetic unavailable optional source")
+
+    view._page_prefetch_signature_for = failed_read
+    deps = _deps(defer)
+    for index in range(1, 23):
+        view.parent.current_index = index
+        lifecycle._schedule_adjacent_preload(view, deps)
+        assert len(view._prefetch_inflight) <= 2
+    assert len(callbacks) == 2
+    # Real completion frees capacity; the next render can warm new neighbors.
+    callbacks.pop(0)()
+    assert len(reads) == 1
+    lifecycle._schedule_adjacent_preload(view, deps)
+    assert len(view._prefetch_inflight) == 2
+    assert len(callbacks) == 2
+    view._prefetch_closed = True
+    for callback in callbacks:
+        callback()
+    assert len(reads) == 1  # closed tasks never hash their sources
+    assert not view._prefetch_inflight
+    assert not view._prefetched_pages

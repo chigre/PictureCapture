@@ -597,7 +597,10 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
     for index in targets:
         page = project.images[index]
         with self._prefetch_lock:
-            if self._prefetch_closed or index in self._prefetch_inflight:
+            # At most two adjacent-page builds can hold decoded images at once.
+            # Saturation is a cache miss, never a barrier to foreground loads.
+            if (self._prefetch_closed or index in self._prefetch_inflight
+                    or len(self._prefetch_inflight) >= 2):
                 continue
             self._prefetch_inflight.add(index)
 
@@ -610,6 +613,9 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
         ) -> None:
             payload = None
             try:
+                with self._prefetch_lock:
+                    if self._prefetch_closed:
+                        return
                 # Hash source files off the Tk thread. Check the cache here,
                 # using the captured project rather than the live UI owner.
                 expected_signature = self._page_prefetch_signature_for(
@@ -654,18 +660,23 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
                 )
                 review_crops: list[Image.Image] = []
                 for row, entry in enumerate(entries):
+                    if self._prefetch_closed:
+                        return
                     next_entry = entries[row + 1] if row + 1 < len(entries) else None
                     box = _review_line_box(entry, review_geometry, image, review_settings, next_entry)
-                    crop = image.crop(box).convert("RGB")
-                    crop = crop.resize(
-                        (
-                            max(1, round(crop.width * local_review_zoom)),
-                            max(1, round(crop.height * local_review_zoom)),
-                        ),
-                        Image.Resampling.LANCZOS,
+                    crop = image.crop(box)
+                    if crop.mode != "RGB":
+                        crop = crop.convert("RGB")
+                    crop_size = (
+                        max(1, round(crop.width * local_review_zoom)),
+                        max(1, round(crop.height * local_review_zoom)),
                     )
+                    if crop.size != crop_size:
+                        crop = crop.resize(crop_size, Image.Resampling.LANCZOS)
                     review_crops.append(crop)
 
+                if self._prefetch_closed:
+                    return
                 display_size = (
                     max(1, round(image.width * local_view_scale)),
                     max(1, round(image.height * local_view_scale)),
