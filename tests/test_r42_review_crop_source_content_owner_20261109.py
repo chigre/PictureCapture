@@ -104,9 +104,16 @@ def test_same_path_same_size_same_mtime_changed_pixels_reject_old_crop(tmp_path)
     assert errors and not retried
 
 
-def test_same_path_unchanged_pixels_accept_crop(tmp_path):
+def test_same_path_unchanged_pixels_accept_crop(tmp_path, monkeypatch):
     page = tmp_path / "page.bmp"
     _write_bmp(page, (255, 0, 0))
+    original_resize = Image.Image.resize
+
+    def no_same_size_copy(image, size, *args, **kwargs):
+        assert tuple(size) != image.size, "unchanged crop must not be copied by resize"
+        return original_resize(image, size, *args, **kwargs)
+
+    monkeypatch.setattr(Image.Image, "resize", no_same_size_copy)
     rendered, retried, deliver, callbacks, errors = _start(page)
     deliver()
     assert len(callbacks) == 2, "crop must be verified asynchronously before rendering"

@@ -687,7 +687,7 @@ def _request_render_rows(
         )
         # Every editor row uses the visible text length, not obsolete
         # regular/oversized classification or OCR-detected glyph height.
-        raw_crops: list[Image.Image] = []
+        crops: list[Image.Image] = []
         for index, entry in enumerate(ordered_snapshot):
             next_entry = (
                 ordered_snapshot[index + 1]
@@ -697,23 +697,23 @@ def _request_render_rows(
                 entry, geometry, image, review_settings, next_entry,
                 editor_text=editor_texts[index],
             )
-            raw_crops.append(image.crop(box).convert("RGB"))
+            crop = image.crop(box)
+            crops.append(crop if crop.mode == "RGB" else crop.convert("RGB"))
         effective_zoom = review_zoom
-        if requested_auto_zoom and raw_crops:
-            widest_crop = max(crop.width for crop in raw_crops)
+        if requested_auto_zoom and crops:
+            widest_crop = max(crop.width for crop in crops)
             effective_zoom = review_auto_fit_zoom(
                 widest_crop, auto_image_area_width, 0.99,
             )
-        crops = [
-            crop.resize(
-                (
-                    max(1, round(crop.width * effective_zoom)),
-                    max(1, round(crop.height * effective_zoom)),
-                ),
-                Image.Resampling.LANCZOS,
+        # Replace independent crops one at a time: avoid holding both complete
+        # unscaled and scaled page crop lists, or copying unchanged pixels.
+        for index, crop in enumerate(crops):
+            size = (
+                max(1, round(crop.width * effective_zoom)),
+                max(1, round(crop.height * effective_zoom)),
             )
-            for crop in raw_crops
-        ]
+            if crop.size != size:
+                crops[index] = crop.resize(size, Image.Resampling.LANCZOS)
         return crops, effective_zoom, source_digest
 
     def owner_is_current() -> bool:
