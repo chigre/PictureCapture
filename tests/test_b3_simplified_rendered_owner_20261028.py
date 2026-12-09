@@ -172,19 +172,29 @@ def test_auto_refresh_does_not_reassign_stale_coordinates(fault):
 
 
 def test_auto_refresh_normal_reordered_rows_uses_original_pixel_identity():
-    view, deps, _, records, calls, _ = case()
+    view, deps, rows, records, calls, _ = case()
+    # An untouched historical manual value must match the actual rendered
+    # buffer. A different buffer is current human input, not auto-refresh.
+    view.simplified_actual_values[0] = "manual0"
+    view.simplified_manual_flags[0] = True
+    view._simplified_display_from_value = lambda *args: owner._simplified_display_from_value(deps, *args)
+    records["10:20"] = {"x": 10, "y": 20, "source_word": "old-word",
+                        "text": "manual0", "manual": True}
+    view.parent.entries.reverse()
     view.simplified_auto_refresh_flags[0] = True
     owner._refresh_simplified_for_index(view, deps, 0)
     assert records == {"10:20": {"x": 10, "y": 20, "source_word": "word0",
                                  "text": "auto:word0", "manual": False}}
-    # The rendered display can legitimately be a check-mark placeholder;
-    # the actual converted bytes and source X/Y must still match.
-    assert view.simplified_vars[0].get() == "√"
+    assert view.simplified_vars[0].get() == "auto:word0"
     assert view.simplified_actual_values[0] == "auto:word0"
 
 
 def test_bulk_refresh_and_visibility_validate_whole_page_once(monkeypatch):
     view, deps, rows, records, calls, _ = case(n=8)
+    view._simplified_display_from_value = lambda *args: owner._simplified_display_from_value(deps, *args)
+    # Match the untouched rendered buffer to its old value. Missing records
+    # now exercise automatic conversion rather than an unreported paste.
+    view.simplified_actual_values[:] = [var.get() for var in view.simplified_vars]
     checks = []
     original = owner._owned_rendered_simplified_rows
 
