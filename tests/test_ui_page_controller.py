@@ -173,3 +173,38 @@ def test_page_controller_wiring_keeps_picture_capture_app_compatibility_methods(
     # Background decoding/preload ownership has moved to the controller.
     assert "with Image.open(page) as opened:" in controller
     assert 'app._start_ui_worker("page-load"' in controller
+
+def test_async_page_payload_keeps_worker_theme_after_live_appearance_change(tmp_path, monkeypatch):
+    from PIL import Image
+    from picture_capture.ui.controllers import page as owner
+
+    first, target = tmp_path / "001.png", tmp_path / "002.png"
+    Image.new("RGB", (24, 32), "white").save(target)
+    before = target.read_bytes()
+    for name in ("read_pdic", "read_ppp", "read_page_sections"):
+        monkeypatch.setattr(owner, name, lambda _path: [])
+    monkeypatch.setattr(owner, "ocr_cache_root", lambda root: root)
+    monkeypatch.setattr(owner, "ppp_read_path_for_image", lambda path: path.with_suffix(".ppp"))
+    for produced, live in (("dark", "dark"), ("dark", "light"), ("light", "dark")):
+        jobs, loaded = [], []
+        app = SimpleNamespace(
+            project=SimpleNamespace(root=tmp_path, images=[first, target]),
+            current_index=0, image=None, _pending_page_index=None,
+            view_scale=1.0, appearance_mode=produced, status_var=_Status(),
+            _start_ui_worker=lambda *args: jobs.append(args),
+            load_page=lambda _index, **kw: loaded.append(kw["preloaded"]),
+        )
+        assert PageController(app).request_page_load(1)
+        _, worker, done, _failed = jobs[0]
+        app.appearance_mode = live
+        payload = worker()
+        done(payload)
+        assert loaded == [payload]
+        assert payload["appearance_mode"] == produced
+        assert payload["display_image"].getpixel((0, 0)) == (
+            (28, 28, 28) if produced == "dark" else (255, 255, 255)
+        )
+        assert payload["image"].getpixel((0, 0)) == (255, 255, 255)
+        assert target.read_bytes() == before
+        payload["image"].close()
+        payload["display_image"].close()

@@ -119,6 +119,7 @@ class PageController:
                 "display_size": display_size,
                 "display_image": display_image,
                 "view_scale": view_scale,
+                "appearance_mode": appearance_mode,
             }
 
         def done(payload) -> None:
