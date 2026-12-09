@@ -224,7 +224,10 @@ def direct_save_review(review: Any, *, delete_entry=None) -> bool:
     app.__dict__["_deferred_save_uncertain"] = False
     from .main_editor_sync import reconcile_main_editors_after_review
     notice = "校对保存成功：原词和简体均已按当前内容写入。"
-    if any(not record["source_word"] and original for _, original, record in chosen):
+    app._review_opencc_pending_page = page if any(
+        not record["source_word"] and original for _, original, record in chosen
+    ) else None
+    if app._review_opencc_pending_page is not None:
         notice = "原词已保存；OpenCC不可用的词条暂用原词，之后可重新简体化。"
     try:
         for index, original, record in chosen:

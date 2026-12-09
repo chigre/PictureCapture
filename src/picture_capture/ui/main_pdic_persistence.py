@@ -183,6 +183,8 @@ def autosave_tick(self, *, deps: dict[str, Any]) -> None:
                         "其他页面内容已自动保存，但校对文字未保存或未确认；"
                         "输入仍保留，请核对校对页面后重试。"
                     )
+                elif getattr(self, "_review_opencc_pending_page", None) == self.current_page:
+                    self.status_var.set("原词已保存；OpenCC不可用的词条暂用原词，之后可重新简体化。")
                 else:
                     self.status_var.set("已自动保存")
     except (OSError, RuntimeError, ValueError, tk.TclError):

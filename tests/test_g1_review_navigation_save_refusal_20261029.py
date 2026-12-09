@@ -200,9 +200,10 @@ def test_preloaded_page_uses_recovered_disk_words_and_reports_recovery_refusal(
         elif state == "invalid":
             marker.write_bytes(b"invalid marker")
 
-        app, _, _, selections = _app_with_refusing_review()
+        app, _, statuses, selections = _app_with_refusing_review()
         app.project = SimpleNamespace(root=directory, images=[first, target])
         app.current_page = first
+        app._review_opencc_pending_page = first
         app._pending_page_index = None
         app.image = Image.new("RGB", (40, 60), "white")
         app.review_window = None
@@ -249,11 +250,13 @@ def test_preloaded_page_uses_recovered_disk_words_and_reports_recovery_refusal(
             assert not marker.exists()
             assert refreshed == [None]  # Discard crops from the interrupted state.
             assert selections == [1]
+            assert "上一页原词已保存" in statuses[-1] and "OpenCC不可用" in statuses[-1]
         else:
             assert app.current_page == first and app.current_index == 0
             assert [row.word for row in app.entries] == ["first page"]
             assert marker.exists() and not refreshed
             assert selections == [0]
+            assert "OpenCC不可用" not in statuses[-1]
             assert pdic.read_bytes() == (b"independent human modification"
                                          if state == "foreign" else after)
         app.image.close()

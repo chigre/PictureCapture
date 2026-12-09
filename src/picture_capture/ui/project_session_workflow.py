@@ -998,6 +998,10 @@ def load_page(
         return False
     if recovery_pending:
         preloaded = None
+    left_opencc_pending = (
+        self.current_page is not None and self.current_page != target_page
+        and getattr(self, "_review_opencc_pending_page", None) == self.current_page
+    )
     self.current_index = index; self.current_page = self.project.images[index]
     self._auxiliary_controller.load_page(self.current_page)
     self.ref_box_controller.load_page(self.current_page)
@@ -1075,6 +1079,8 @@ def load_page(
     self._set_page_list_selection(index, ensure_visible=True)
     quality = self._current_page_quality_text()
     suffix = f"｜{quality}" if quality else ""
+    if left_opencc_pending:
+        suffix += "｜上一页原词已保存，部分简体因OpenCC不可用暂未更新。"
     self.status_var.set(f"{self.current_page.name}｜{self.image.width}×{self.image.height}｜{len(self.entries)} 个词条{suffix}")
     if self._preprocess_mode_active():
         existing_preprocess = self._preprocess_result_for_page(index)

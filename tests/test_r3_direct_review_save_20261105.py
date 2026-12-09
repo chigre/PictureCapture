@@ -222,16 +222,37 @@ def test_changed_original_regenerates_without_history_or_opencc_gate(
         manual=old_manual, source_word=historical_source,
     )
     review._auto_simplified_value = lambda word: "新词" if available else None
-    # No history, source pin, fingerprint, candidate or OCR snapshot is
-    # required for a normal edit. The same path works on a second save.
-    assert direct_review_save.direct_save_review(review)
+    # Exercise the shared timer with the direct writer, not a second writer.
+    # Its success notification must preserve the OpenCC warning.
+    from picture_capture.ui import main_pdic_persistence
+    import tkinter as tk
+    app = review.parent
+    app.autosave_job = "scheduled"
+    app.autosave_var = Value(True)
+    app._batch_active = False
+    app.review_window = review
+    review.winfo_exists = lambda: True
+    review.autosave_commit = lambda: direct_review_save.direct_save_review(review)
+    app._save_normalized_ppp = lambda: False
+    app.save_pdic = lambda **_kw: pytest.fail("duplicate main writer")
+    rearmed = []
+    app.toggle_autosave = lambda: rearmed.append(True)
+    main_pdic_persistence.autosave_tick(app, deps={"tk": tk})
+    assert rearmed == [True]
+    assert ("OpenCC不可用" in app.status_var.get()) is (not available)
+    assert app._review_opencc_pending_page == (None if available else page)
     assert read_pdic(pdic_path(page))[0].word == "新詞"
     assert read_records(sidecar)["10,20"] == {
         "x": 10, "y": 20, "source_word": "新詞" if available else "",
         "text": "新词" if available else "新詞", "manual": False,
     }
     assert "_r3_simplified_source_bytes" not in review.__dict__
+    # A later explicit save can retry the conversion, clearing the warning.
+    review._auto_simplified_value = lambda word: "新词"
     assert direct_review_save.direct_save_review(review)
+    assert app._review_opencc_pending_page is None
+    assert read_records(sidecar)["10,20"]["source_word"] == "新詞"
+    assert read_records(sidecar)["10,20"]["text"] == "新词"
     from picture_capture.proofreading.transactions import _recovery_path
     assert not _recovery_path(page).exists()
 
