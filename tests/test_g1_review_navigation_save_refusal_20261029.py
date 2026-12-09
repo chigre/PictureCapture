@@ -122,7 +122,7 @@ def test_main_page_navigation_does_not_republish_committed_review_pdic(monkeypat
         (True, True, True, []),
         (False, False, False, [True]),
     ):
-        app, review, _, _ = _app_with_refusing_review()
+        app, review, _, selections = _app_with_refusing_review()
         app.project.root = tmp_path
         calls, recovered = [], []
         app.image = object()
@@ -141,7 +141,110 @@ def test_main_page_navigation_does_not_republish_committed_review_pdic(monkeypat
             transactions, "recover_pending_for_page",
             lambda page, **_kw: recovered.append(page) or False,
         )
-        project_session_workflow.load_page(app, deps, 1)
+        assert project_session_workflow.load_page(app, deps, 1) is False
+        assert selections == [0]
         assert calls == expected
         assert recovered == [Path("002.png")]
         assert app.current_index == 0  # Actual recovery refusal still blocks navigation.
+
+def test_preloaded_page_uses_recovered_disk_words_and_reports_recovery_refusal(
+    tmp_path, monkeypatch,
+):
+    from PIL import Image
+    from picture_capture.io.formats import pdic_path, read_pdic, write_pdic
+    from picture_capture.models import Entry
+    from picture_capture.persistence.project_storage import simplified_review_path_for_image
+    from picture_capture.proofreading import transactions
+    from picture_capture.ui import review_page_sync
+
+    def noop(*_args, **_kw):
+        pass
+
+    for state in ("mixed", "foreign", "invalid"):
+        directory = tmp_path / state
+        directory.mkdir()
+        first, target = directory / "001.png", directory / "002.png"
+        Image.new("RGB", (40, 60), "white").save(first)
+        Image.new("RGB", (40, 60), "white").save(target)
+        image_bytes = target.read_bytes()
+        pdic = pdic_path(target)
+        write_pdic(pdic, [Entry("before", 10, 20)], 40, (target.stem, "@", "@"))
+        before = pdic.read_bytes()
+        after = before.replace(b"before", b"after")
+        assert before != after
+        companion = simplified_review_path_for_image(target)
+        companion.parent.mkdir(parents=True, exist_ok=True)
+        companion.write_bytes(b"old companion")
+        marker = transactions._stage_recovery(target, [
+            ("pdic", before, after),
+            ("simplified", b"old companion", b"new companion"),
+        ])
+        transactions._publish(pdic, after)
+        preloaded = {
+            "index": 1, "project_root": str(directory),
+            "image": Image.new("RGB", (40, 60), "white"),
+            "entries": read_pdic(pdic), "review_crops": [object()],
+        }
+        assert preloaded["entries"][0].word == "after"
+        if state == "foreign":
+            pdic.write_bytes(b"independent human modification")
+        elif state == "invalid":
+            marker.write_bytes(b"invalid marker")
+
+        app, _, _, selections = _app_with_refusing_review()
+        app.project = SimpleNamespace(root=directory, images=[first, target])
+        app.current_page = first
+        app.image = Image.new("RGB", (40, 60), "white")
+        app.review_window = None
+        app.entries = [Entry("first page", 10, 20)]
+        app._invalidate_ui_worker = app._flush_deferred_page_save = noop
+        app._preprocess_mode_active = lambda: False
+        app._auxiliary_controller = app.ref_box_controller = SimpleNamespace(load_page=noop)
+        app._sort_entries_reading_order = app._restore_entry_ocr_metadata = noop
+        app._load_ocr_review_candidates = noop
+        app._review_controller_for_call = lambda: SimpleNamespace(load_ocr_review_candidates=noop)
+        app._ppp_read_path = lambda page: page.with_suffix(".ppp")
+        app.image_metadata_status_var = SimpleNamespace(set=noop)
+        app.settings = SimpleNamespace(bottom_y=0)
+        app.view_scale = 1.0
+        app.canvas = SimpleNamespace(xview_moveto=noop, yview_moveto=noop)
+        app._current_page_quality_text = lambda: ""
+        app._pending_section_editor_index = None
+        app.update_idletasks = app.sync_quick_settings = app._update_view_zoom_label = noop
+        app.redraw = app._set_idle_cursor_status = app._restore_workspace_layout = noop
+        app._save_session_state = noop
+        refreshed = []
+        monkeypatch.setattr(review_page_sync, "refresh_review_after_page_change",
+                            lambda _app, payload: refreshed.append(payload))
+        deps = _deps()
+        deps.Image = Image
+        deps.ocr_cache_root = lambda root: root
+        deps.pdic_path, deps.read_pdic = pdic_path, read_pdic
+        deps.read_page_sections = deps.read_ppp = lambda _path: []
+        deps.normalize_page_rgb = lambda image: image.copy()
+        deps.touch_recent_project = noop
+
+        app.load_page = lambda index, **kw: project_session_workflow.load_page(
+            app, deps, index, **kw,
+        )
+        assert PageController(app).change_page(
+            1, preloaded=preloaded, current_already_saved=True, async_allowed=False,
+        ) is (state == "mixed")
+        assert target.read_bytes() == image_bytes
+        if state == "mixed":
+            assert app.current_page == target
+            assert [row.word for row in app.entries] == ["before"]
+            assert pdic.read_bytes() == before
+            assert companion.read_bytes() == b"old companion"
+            assert not marker.exists()
+            assert refreshed == [None]  # Discard crops from the interrupted state.
+            assert selections == [1]
+        else:
+            assert app.current_page == first and app.current_index == 0
+            assert [row.word for row in app.entries] == ["first page"]
+            assert marker.exists() and not refreshed
+            assert selections == [0]
+            assert pdic.read_bytes() == (b"independent human modification"
+                                         if state == "foreign" else after)
+        app.image.close()
+        preloaded["image"].close()

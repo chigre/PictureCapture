@@ -972,23 +972,32 @@ def load_page(
                 and not getattr(self, "_batch_allow_pdic_edits", False)
             ):
                 self._save_current_page_by_mode(sync_editors=not review_saved)
-    from ..proofreading.transactions import recover_pending_for_page
+    from ..proofreading.transactions import _marker_present, _recovery_path, recover_pending_for_page
     try:
         target_page = self.project.images[index]
         trusted_manual_path = (
             ocr_cache_root(self.project.root)
             / f"{target_page.stem}_manual_selection.json"
         )
+        # A preloaded PDIC can describe the interrupted after-state. If
+        # recovery was pending, reload all page data from the recovered disk.
+        recovery_pending = preloaded is not None and _marker_present(_recovery_path(target_page))
         if not recover_pending_for_page(target_page, manual_path=trusted_manual_path):
+            if self.current_index >= 0:
+                self._set_page_list_selection(self.current_index, ensure_visible=True)
             self.status_var.set(
                 "R3 校对事务恢复需要人工处理：磁盘状态与恢复标记不匹配，本次未切页。"
             )
-            return
+            return False
     except (OSError, ValueError, RuntimeError):
+        if self.current_index >= 0:
+            self._set_page_list_selection(self.current_index, ensure_visible=True)
         self.status_var.set(
             "R3 校对事务恢复失败：未读取可能不一致的 PDIC/简体配对。"
         )
-        return
+        return False
+    if recovery_pending:
+        preloaded = None
     self.current_index = index; self.current_page = self.project.images[index]
     self._auxiliary_controller.load_page(self.current_page)
     self.ref_box_controller.load_page(self.current_page)
