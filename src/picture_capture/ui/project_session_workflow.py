@@ -964,7 +964,14 @@ def load_page(
         self.current_page and self.image and index != self.current_index
         and not skip_current_save and not self._preprocess_mode_active()
     ):
-        if self._can_save_current_during_batch_navigation():
+        # A successful ordinary ReviewWindow save has already committed
+        # PDIC. Only the independent polygon mode can still need this save.
+        if self._can_save_current_during_batch_navigation() and (
+            not review_saved or (
+                self.polygon_draw_var.get()
+                and not getattr(self, "_batch_allow_pdic_edits", False)
+            )
+        ):
             self._save_current_page_by_mode(sync_editors=not review_saved)
     from ..proofreading.transactions import recover_pending_for_page
     try:

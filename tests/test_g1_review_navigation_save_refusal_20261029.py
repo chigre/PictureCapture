@@ -110,3 +110,38 @@ def test_page_controller_reports_refused_synchronous_load(tmp_path):
         load_page=lambda *_a, **_kw: False,
     )
     assert PageController(app).change_page(1, async_allowed=False) is False
+
+def test_main_page_navigation_does_not_republish_committed_review_pdic(monkeypatch, tmp_path):
+    from picture_capture.proofreading import transactions
+
+    # Stop at the independent target recovery boundary, after old-page
+    # persistence. Do not mock away the real load_page or review dispatch.
+    for has_review, polygon, batch_pdic, expected in (
+        (True, False, False, []),
+        (True, True, False, [False]),
+        (True, True, True, []),
+        (False, False, False, [True]),
+    ):
+        app, review, _, _ = _app_with_refusing_review()
+        app.project.root = tmp_path
+        calls, recovered = [], []
+        app.image = object()
+        app._invalidate_ui_worker = lambda *_: None
+        app._flush_deferred_page_save = lambda: None
+        app._preprocess_mode_active = lambda: False
+        app.polygon_draw_var = SimpleNamespace(get=lambda: polygon)
+        app._batch_allow_pdic_edits = batch_pdic
+        app._save_current_page_by_mode = lambda *, sync_editors: calls.append(sync_editors)
+        review.save = lambda **_kw: True
+        if not has_review:
+            app.review_window = None
+        deps = _deps()
+        deps.ocr_cache_root = lambda root: root
+        monkeypatch.setattr(
+            transactions, "recover_pending_for_page",
+            lambda page, **_kw: recovered.append(page) or False,
+        )
+        project_session_workflow.load_page(app, deps, 1)
+        assert calls == expected
+        assert recovered == [Path("002.png")]
+        assert app.current_index == 0  # Actual recovery refusal still blocks navigation.
