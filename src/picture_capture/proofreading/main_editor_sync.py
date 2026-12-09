@@ -114,6 +114,14 @@ def reconcile_main_editors_after_review(app: Any, rendered_entries: list[Any]) -
 
 
 
+def _main_editors_by_entry(bindings):
+    """Index the captured bindings by identity, preserving duplicates and order."""
+    indexed = {}
+    for editor, owner in bindings:
+        indexed.setdefault(id(owner), []).append(editor)
+    return indexed
+
+
 def capture_focused_main_canvas_snapshot(app: Any):
     """Capture main Entry/widget ownership on Tk before a focused writer starts.
 
@@ -129,12 +137,11 @@ def capture_focused_main_canvas_snapshot(app: Any):
     except (TypeError, ValueError, RuntimeError, OverflowError):
         return None
     bindings = tuple(getattr(app, "entry_editor_bindings", ()))
+    editors_by_entry = _main_editors_by_entry(bindings)
     observed = {}
     for point, entry in unique_canvas_source_entries(getattr(app, "entries", ())).items():
         buffers = []
-        for editor, owner in bindings:
-            if owner is not entry:
-                continue
+        for editor in editors_by_entry.get(id(entry), ()):
             try:
                 buffers.append((editor, str(editor.get())))
             except (tk.TclError, RuntimeError):
@@ -172,6 +179,7 @@ def reconcile_focused_save_to_main(
     if not current_saved:
         return []
     bindings = tuple(getattr(app, "entry_editor_bindings", ()))
+    editors_by_entry = _main_editors_by_entry(bindings)
     confirmed = []
     conflicts = []
     for point, entry in unique_canvas_source_entries(
@@ -188,7 +196,7 @@ def reconcile_focused_save_to_main(
         if earlier_buffers is None:
             conflicts.append(point)
             continue
-        live_editors = tuple(editor for editor, owner in bindings if owner is entry)
+        live_editors = editors_by_entry.get(id(entry), ())
         if len(live_editors) != len(earlier_buffers):
             conflicts.append(point)
             continue
