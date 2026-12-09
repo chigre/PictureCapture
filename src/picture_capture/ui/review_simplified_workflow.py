@@ -32,6 +32,17 @@ def _bound_row_entries(self, deps: ReviewSimplifiedDeps) -> list[WordEntry]:
     return list(bound) if bound is not None else self.parent._ordered_entries_reading_order()
 
 
+def discard_clean_simplified_pages(self) -> None:
+    """Release saved sidecars when leaving a page; never discard dirty edits."""
+    cache = getattr(self, "_simplified_page_cache", None)
+    if cache is None:
+        return
+    dirty = getattr(self, "_simplified_dirty_pages", ())
+    for stem in tuple(cache):
+        if stem not in dirty:
+            cache.pop(stem, None)
+
+
 def _simplified_page_records(self, deps: ReviewSimplifiedDeps, page_stem: str | None = None) -> dict[str, dict]:
     read_simplified_records = deps.read_simplified_records
     simplified_review_path_for_image = deps.simplified_review_path_for_image

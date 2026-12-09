@@ -171,6 +171,40 @@ def test_simplified_persist_uses_original_page_path_and_clears_dirty_only_after_
     assert "_r3_simplified_source_bytes" not in view.__dict__
 
 
+def test_leaving_page_releases_only_saved_simplified_records(tmp_path):
+    from picture_capture.proofreading.simplified_review import read_records, write_records
+
+    first, second = tmp_path / "first.png", tmp_path / "second.png"
+    paths = lambda page: page.with_suffix(".json")
+    saved = {"42,91": {"x": 42, "y": 91, "source_word": "甲",
+                        "text": "旧简体", "manual": True}}
+    write_records(paths(first), first.stem, saved)
+    dirty = {"42,91": dict(saved["42,91"], text="未保存人工")}
+    view = SimpleNamespace(
+        parent=SimpleNamespace(project=SimpleNamespace(images=[first, second]),
+                               current_page=first),
+        _simplified_page_cache={second.stem: dirty},
+        _simplified_dirty_pages={second.stem},
+    )
+    deps = SimpleNamespace(read_simplified_records=read_records,
+                           simplified_review_path_for_image=paths)
+    assert simplified._simplified_page_records(view, deps) == saved
+    simplified.discard_clean_simplified_pages(view)
+    assert view._simplified_page_cache == {second.stem: dirty}
+    assert view._simplified_page_cache[second.stem] is dirty
+    assert view._simplified_dirty_pages == {second.stem}
+    # A later visit reads actual disk text, not a saved historical cache.
+    newer = {"42,91": dict(saved["42,91"], text="磁盘新人工")}
+    write_records(paths(first), first.stem, newer)
+    assert simplified._simplified_page_records(view, deps) == newer
+    # Once the pending page is durably saved it can be released too.
+    write_records(paths(second), second.stem, dirty)
+    view._simplified_dirty_pages.clear()
+    simplified.discard_clean_simplified_pages(view)
+    assert view._simplified_page_cache == {}
+    assert read_records(paths(second)) == dirty
+
+
 def test_ocr_comparison_uses_selected_engine_while_preserving_empty_neutral():
     view = SimpleNamespace(
         OCR_COMPARE_LABEL_TO_KEY={"P": "paddle", "F": "fusion"},

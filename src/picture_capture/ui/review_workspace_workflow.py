@@ -931,6 +931,9 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
         self._active_crop_page_stem = current_stem
     from .review_transaction_actions import history_page_changed
     history_page_changed(self, current_stem)
+    if self._rendered_page_stem != current_stem:
+        from .review_simplified_workflow import discard_clean_simplified_pages
+        discard_clean_simplified_pages(self)
     self._rendered_page_stem = current_stem
     self.__dict__.pop("_r3_simplified_capture_blocked", None)
     simplified_records = self._simplified_page_records(current_stem) if current_stem else {}
