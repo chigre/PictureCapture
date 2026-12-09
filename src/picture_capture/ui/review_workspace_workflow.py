@@ -938,21 +938,10 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
     self._review_row_pictures.clear()
     words = self.parent._project_words if self.parent.project else set()
     from .review_crop_sequence import create_review_crop_with_index
-    for index, entry in enumerate(ordered):
-        next_entry = ordered[index + 1] if index + 1 < len(ordered) else None
-        # Crop and LANCZOS resize are completed by a worker before this
-        # UI-only materialization step. ImageTk creation stays on Tk.
-        crop = preloaded_crops[index]
-        self.editor_crop_widths.append(crop.width)
-        # Each inline slice already has its text-dependent crop height:
-        # one-character headwords use 大字头切图高, others use ordinary.
-        photo = self._ordinary_review_photo(index)
-        picture, sequence_label, crop_row = create_review_crop_with_index(
-            self, self.rows, photo=photo, index=index, total=len(ordered),
-        )
-        self.thumbnails.append(photo)
-        self._review_row_pictures.append(picture)
-        var = tk.StringVar(value=pending_original_words.get(id(entry), entry.word))
+    from .overlay_delete_button import fixed_overlay_control_font
+    # All rows use the same settings and Tk display during this synchronous
+    # render. Avoid repeated installed-font enumeration and Font creation.
+    if ordered:
         # Review zoom changes only the cropped line image.  Text-entry font
         # size is a user setting and remains fixed while zooming the image.
         editor_font_size = _review_editor_font_size(self.parent.settings)
@@ -979,6 +968,22 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
             family=review_family, size=editor_font_size, weight=review_weight, slant=review_slant
         )
         char_px = max(1, measure_font.measure("0"))
+        delete_control_font = fixed_overlay_control_font(self.rows, self.parent.settings.ocr_language)
+    for index, entry in enumerate(ordered):
+        next_entry = ordered[index + 1] if index + 1 < len(ordered) else None
+        # Crop and LANCZOS resize are completed by a worker before this
+        # UI-only materialization step. ImageTk creation stays on Tk.
+        crop = preloaded_crops[index]
+        self.editor_crop_widths.append(crop.width)
+        # Each inline slice already has its text-dependent crop height:
+        # one-character headwords use 大字头切图高, others use ordinary.
+        photo = self._ordinary_review_photo(index)
+        picture, sequence_label, crop_row = create_review_crop_with_index(
+            self, self.rows, photo=photo, index=index, total=len(ordered),
+        )
+        self.thumbnails.append(photo)
+        self._review_row_pictures.append(picture)
+        var = tk.StringVar(value=pending_original_words.get(id(entry), entry.word))
         editor_width_chars = max(8, min(140, round(crop.width / char_px)))
         editor_bg, editor_fg, selection_bg, selection_fg = (
             self._review_membership_colors(entry.word in words)
@@ -995,12 +1000,9 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
         # Membership colors are intentionally pale status colors in both
         # themes. Keep this frame out of the generic dark mapper.
         editor_frame._pc_skip_classic_appearance = True
-        from .overlay_delete_button import fixed_overlay_control_font
         delete_button = tk.Button(
             editor_frame, text="[X]", width=3, takefocus=False,
-            font=fixed_overlay_control_font(
-                editor_frame, self.parent.settings.ocr_language,
-            ),
+            font=delete_control_font,
             relief="flat", bd=0, padx=1, pady=0, cursor="hand2",
             fg="#8b1a1a", bg="#f3eeee", activebackground="#f4d9d9",
             command=lambda i=index: self.delete_review_entry(i),

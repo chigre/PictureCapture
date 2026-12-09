@@ -23,6 +23,25 @@ def test_review_owner_holds_full_functions_and_no_heavy_app_import():
     )
 
 
+def test_review_render_font_setup_does_not_repeat_per_row():
+    """Keep expensive Tk font discovery/measurement out of the row loop."""
+    tree = ast.parse(inspect.getsource(leaf.render_rows))
+    render = tree.body[0]
+    def expensive(node):
+        return [
+            call for call in ast.walk(node) if isinstance(call, ast.Call)
+            and ((isinstance(call.func, ast.Name)
+                  and call.func.id in {"resolve_content_font_family", "fixed_overlay_control_font"})
+                 or (isinstance(call.func, ast.Attribute)
+                     and isinstance(call.func.value, ast.Name)
+                     and call.func.value.id == "font" and call.func.attr == "Font"))
+        ]
+    assert len(expensive(render)) == 4
+    for loop in ast.walk(render):
+        if isinstance(loop, (ast.For, ast.While)):
+            assert not expensive(loop)
+
+
 def test_review_original_signatures_remain_compatible():
     cls = app_module.ReviewWindow
     assert list(inspect.signature(cls._build).parameters) == ["self"]
