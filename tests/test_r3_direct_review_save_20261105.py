@@ -263,3 +263,38 @@ def test_refresh_preserves_current_manual_input_before_key_callback(tmp_path, or
     assert direct_review_save.direct_save_review(review)
     assert read_pdic(pdic_path(page))[0].word == original
     assert read_records(sidecar)["10,20"]["text"] == "本次人工"
+
+@pytest.mark.parametrize("shown", ["√", "本次人工"])
+@pytest.mark.parametrize("available", [True, False])
+def test_focusout_after_model_word_change_does_not_claim_old_placeholder(
+    tmp_path, shown, available,
+):
+    from picture_capture.ui import review_page_lifecycle
+
+    page, sidecar, row, review = case(
+        tmp_path, old="原詞", original="新詞", shown=shown,
+        actual="原詞", manual=False, source_word="原詞",
+    )
+    review._review_render_original_words = {id(row): "原詞"}
+    row.word = "新詞"  # Main model changed before the old simplified box loses focus.
+    records = read_records(sidecar)
+    review._simplified_page_cache[page.stem] = records
+    review._simplified_page_records = lambda stem: review._simplified_page_cache[stem]
+    review._simplified_dirty_pages.clear()
+    review.active_index = -1
+    claims = []
+    review.parent._claim_page_for_manual_edit = lambda: claims.append(True) or True
+    review._auto_simplified_value = lambda _word: "新词" if available else None
+    deps = SimpleNamespace(simplified_entry_key=lambda x, y: f"{x},{y}")
+    human = shown != "√"
+    assert review_page_lifecycle._has_unreported_simplified_input(review) is human
+    review_simplified_workflow.on_simplified_key(review, deps, SimpleNamespace(), 0)
+    assert bool(claims) is human
+    assert review.simplified_manual_flags[0] is human
+    assert direct_review_save.direct_save_review(review)
+    assert read_pdic(pdic_path(page))[0].word == "新詞"
+    assert read_records(sidecar)["10,20"] == {
+        "x": 10, "y": 20, "source_word": "新詞" if human or available else "",
+        "text": shown if human else ("新词" if available else "新詞"),
+        "manual": human,
+    }

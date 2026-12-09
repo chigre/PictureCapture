@@ -37,6 +37,19 @@ def automatic_record(review, row, original: str) -> dict:
     }
 
 
+def has_current_simplified_edit(review, row, original: str, shown: str, actual, manual: bool) -> bool:
+    """Distinguish a current edit from a placeholder rendered for any live word."""
+    model_word = str(row.word).strip()
+    display = review._simplified_display_from_value
+    if shown == str(display(model_word, actual, manual)).strip():
+        return False
+    if original != model_word and shown == str(display(original, actual, manual)).strip():
+        return False
+    base = str(getattr(review, "_review_render_original_words", {}).get(id(row), row.word)).strip()
+    return (base in (model_word, original)
+            or shown != str(display(base, actual, manual)).strip())
+
+
 def current_record(review, index: int, row, original: str, previous, staged) -> dict:
     """Prefer newly entered simplified text; otherwise refresh changed words."""
     shown = str(review.simplified_vars[index].get()).strip()
@@ -48,13 +61,9 @@ def current_record(review, index: int, row, original: str, previous, staged) -> 
     # A check-mark rendered before an actual main-model edit is still an
     # automatic placeholder, not a newly entered manual correction.
     base = str(rendered.get(id(row), row.word)).strip()
-    expected = {
-        str(review._simplified_display_from_value(word, actual, manual)).strip()
-        for word in (str(row.word).strip(), original, base)
-    }
     text = original if shown == "√" else shown
     # A paste/IME change can reach Save without any key callback.
-    if shown not in expected:
+    if has_current_simplified_edit(review, row, original, shown, actual, manual):
         return {"x": int(row.x), "y": int(row.y), "source_word": original,
                 "text": text, "manual": True}
     # A conversion/manual edit already staged for this exact live original

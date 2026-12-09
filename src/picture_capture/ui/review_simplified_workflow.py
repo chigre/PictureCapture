@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from ..proofreading.direct_review_save import apply_record, current_record
+from ..proofreading.direct_review_save import apply_record, current_record, has_current_simplified_edit
 
 if TYPE_CHECKING:
     import tkinter as tk
@@ -226,10 +226,7 @@ def on_simplified_key(self, deps: ReviewSimplifiedDeps, _event: tk.Event, index:
     original = self.vars[index].get().strip()
     actual = self.simplified_actual_values[index]
     manual = self.simplified_manual_flags[index]
-    if value in {
-        self._simplified_display_from_value(original, actual, manual),
-        self._simplified_display_from_value(str(entry.word).strip(), actual, manual),
-    }:
+    if not has_current_simplified_edit(self, entry, original, value, actual, manual):
         return
     if not self.parent._claim_page_for_manual_edit():
         return

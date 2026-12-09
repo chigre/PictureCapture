@@ -89,6 +89,8 @@ def _finish_close_review(self, deps: ReviewPageDeps) -> None:
 
 def _has_unreported_simplified_input(self) -> bool:
     """Detect textbox edits without treating the automatic √ as human text."""
+    from ..proofreading.direct_review_save import has_current_simplified_edit
+
     rows = self._bound_row_entries()
     displays = getattr(self, "simplified_vars", ())
     actuals = getattr(self, "simplified_actual_values", ())
@@ -98,11 +100,10 @@ def _has_unreported_simplified_input(self) -> bool:
             continue
         actual = actuals[i] if i < len(actuals) else None
         manual = bool(flags[i]) if i < len(flags) else False
-        expected = {
-            str(self._simplified_display_from_value(word, actual, manual)).strip()
-            for word in (str(row.word).strip(), self.vars[i].get().strip())
-        }
-        if str(displays[i].get()).strip() not in expected:
+        if has_current_simplified_edit(
+            self, row, self.vars[i].get().strip(),
+            str(displays[i].get()).strip(), actual, manual,
+        ):
             return True
     return False
 
