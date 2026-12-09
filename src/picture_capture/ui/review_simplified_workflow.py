@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from ..proofreading.direct_review_save import automatic_record, apply_record, current_record
+from ..proofreading.direct_review_save import apply_record, current_record
 
 if TYPE_CHECKING:
     import tkinter as tk
@@ -255,10 +255,10 @@ def _refresh_owned_simplified_row(self, deps, index, row, stem, records) -> None
     original = self.vars[index].get().strip()
     key = deps.simplified_entry_key(row.x, row.y)
     former = records.get(key)
-    # The stored source is only a refresh hint. A changed original always
-    # gets a new conversion, even if an older value was manually corrected.
+    # A stale source requests conversion, but a paste/IME edit that has not
+    # dispatched its key callback still belongs to the current editor.
     if former is None or former.get("source_word") != original:
-        record = automatic_record(self, row, original)
+        record = current_record(self, index, row, original, former, former)
         records[key] = record
         apply_record(self, index, original, record)
         self._simplified_dirty_pages.add(stem)

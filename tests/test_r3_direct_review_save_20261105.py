@@ -243,3 +243,23 @@ def test_invalid_legacy_sidecar_is_replaceable_by_current_edit(tmp_path):
     assert read_pdic(pdic_path(page))[0].word == "新詞"
     assert read_records(sidecar)["10,20"]["text"] == "新简体"
     assert not review._simplified_dirty_pages
+
+
+@pytest.mark.parametrize("original", ["原詞", "新詞"])
+def test_refresh_preserves_current_manual_input_before_key_callback(tmp_path, original):
+    page, sidecar, row, review = case(
+        tmp_path, original=original, shown="本次人工", source_word="過時來源",
+    )
+    records = read_records(sidecar)
+    review._simplified_page_cache[page.stem] = records
+    review._simplified_page_records = lambda stem: review._simplified_page_cache[stem]
+    review._auto_simplified_value = lambda *_: pytest.fail("current human input must win")
+    deps = SimpleNamespace(simplified_entry_key=lambda x, y: f"{x},{y}")
+    # A visibility/word refresh can precede a deferred paste/IME callback.
+    review_simplified_workflow._refresh_simplified_for_index(review, deps, 0)
+    assert review.simplified_vars[0].get() == "本次人工"
+    assert records["10,20"]["manual"] is True
+    assert records["10,20"]["source_word"] == original
+    assert direct_review_save.direct_save_review(review)
+    assert read_pdic(pdic_path(page))[0].word == original
+    assert read_records(sidecar)["10,20"]["text"] == "本次人工"
