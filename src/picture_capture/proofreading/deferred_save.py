@@ -68,11 +68,14 @@ def flush_deferred_page_save(app, *, write_pdic, pdic_path) -> None:
     # Evidence is optional and runs only after authoritative writes. One
     # failed log must neither prevent navigation nor suppress the other log.
     evidence_failed = False
-    for name in ("_flush_proofreading_candidate_evidence", "_flush_proofreading_add_evidence"):
-        try:
-            getattr(app, name)()
-        except Exception:
-            evidence_failed = True
+    try:
+        app._flush_proofreading_candidate_evidence()
+    except Exception:
+        evidence_failed = True
+    try:
+        app._flush_proofreading_add_evidence()
+    except Exception:
+        evidence_failed = True
     if evidence_failed:
         try:
             app.status_var.set("本地校对日志未完整记录；不影响已保存词条。")
