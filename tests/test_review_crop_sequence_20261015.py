@@ -172,7 +172,7 @@ def test_render_and_delete_bindings_stay_in_existing_review_window():
     assert "self._request_render_rows(focus_index=self.active_index)" in remove
 
 
-def test_sequence_font_does_not_change_with_zoom_or_editor_settings(fake_tk):
+def test_sequence_font_does_not_change_with_zoom_or_editor_settings(fake_tk, monkeypatch):
     review, rows = _fixture()
     _pic, badge, _host = sequence.create_review_crop_with_index(
         review, rows, photo=object(), index=1, total=120,
@@ -184,3 +184,12 @@ def test_sequence_font_does_not_change_with_zoom_or_editor_settings(fake_tk):
         review, rows, photo=object(), index=1, total=120,
     )
     assert badge.options["font"] == badge2.options["font"] == ("Arial", 9, "bold")
+    # The synchronous page render passes the already-resolved fixed font.
+    # Standalone callers above retain the default resolution path.
+    monkeypatch.setattr(sequence, "fixed_overlay_control_font",
+                        lambda *_: pytest.fail("page font must be reused"))
+    _pic3, badge3, _host3 = sequence.create_review_crop_with_index(
+        review, rows, photo=object(), index=1, total=120,
+        control_font=badge.options["font"],
+    )
+    assert badge3.options["font"] == badge.options["font"]

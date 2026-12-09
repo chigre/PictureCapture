@@ -216,8 +216,11 @@ def test_main_and_review_index_are_fixed_auto_font_without_zoom_scaling():
     x_button = (root / "ui" / "overlay_delete_button.py").read_text("utf-8")
     review_shell = (root / "ui/review_workspace_workflow.py").read_text("utf-8")
     assert 'fixed_overlay_control_font(\n            self.canvas, self.settings.ocr_language,' in main
-    assert 'font=_main_sequence_font(review)' in review
+    assert 'else _main_sequence_font(review)' in review
     assert 'return fixed_overlay_control_font(' in review
-    assert 'font=fixed_overlay_control_font(' in review_shell
+    # Resolve the fixed font once and reuse that exact tuple for both controls.
+    assert 'delete_control_font = fixed_overlay_control_font(self.rows, self.parent.settings.ocr_language)' in review_shell
+    assert 'font=delete_control_font,' in review_shell
+    assert 'control_font=delete_control_font,' in review_shell
     assert 'AUTO_FONT_FAMILY' in x_button
     assert 'OVERLAY_CONTROL_FONT_SIZE = 9' in x_button

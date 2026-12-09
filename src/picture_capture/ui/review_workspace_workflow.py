@@ -980,6 +980,7 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
         photo = self._ordinary_review_photo(index)
         picture, sequence_label, crop_row = create_review_crop_with_index(
             self, self.rows, photo=photo, index=index, total=len(ordered),
+            control_font=delete_control_font,
         )
         self.thumbnails.append(photo)
         self._review_row_pictures.append(picture)
