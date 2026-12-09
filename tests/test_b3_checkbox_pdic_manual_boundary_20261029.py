@@ -186,3 +186,39 @@ def test_regular_save_quarantines_post_pdic_manual_conflict(tmp_path):
     assert pdic.read_bytes() == b"regular new PDIC"
     assert b"foreign" in manual.read_bytes()
     assert not events
+
+@pytest.mark.parametrize("queued", [False, True])
+@pytest.mark.parametrize("failed_log", ["candidate", "addition"])
+def test_optional_evidence_failure_does_not_veto_committed_deferred_save(
+    tmp_path, queued, failed_log,
+):
+    app, page, pdic, manual, events = _case(tmp_path)
+    if not queued:
+        # The ordinary review can have committed before the parent flushes.
+        _flush(app, pdic, lambda *_: pdic.write_bytes(b"new PDIC"))
+        events.clear()
+    notes = []
+    app.status_var = SimpleNamespace(set=notes.append)
+
+    def evidence(name):
+        events.append(name)
+        if name == failed_log:
+            raise RuntimeError("synthetic optional log failure")
+
+    app._flush_proofreading_candidate_evidence = lambda: evidence("candidate")
+    app._flush_proofreading_add_evidence = lambda: evidence("addition")
+    writes = []
+
+    def write(*_args):
+        writes.append("PDIC")
+        pdic.write_bytes(b"new PDIC")
+
+    _flush(app, pdic, write)
+    assert writes == (["PDIC"] if queued else [])
+    assert events[-2:] == ["candidate", "addition"]
+    assert pdic.read_bytes() == b"new PDIC"
+    assert json.loads(manual.read_text("utf-8"))["overrides"]["candidate"]["selected"] is True
+    assert app._deferred_save_snapshot is None
+    assert app._pending_manual_override_path is None
+    assert not app.__dict__.get("_deferred_save_uncertain", False)
+    assert notes and "日志" in notes[-1]
