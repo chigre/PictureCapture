@@ -338,14 +338,27 @@ def _pdic_save_regions():
     return app, regions
 
 
-def test_ocr_checkbox_flushes_after_both_pdic_and_override_writes():
-    app, regions = _pdic_save_regions()
+def test_checkbox_and_canvas_evidence_follow_authoritative_writes():
+    # Read the shared save regions once; retain both event-order contracts.
+    _app, regions = _pdic_save_regions()
     for snippet, prefix in regions:
         assert snippet.index(prefix + "_flush_pending_manual_override()") < snippet.index(
             prefix + "_flush_proofreading_candidate_evidence()"
         )
+        assert snippet.index("write_pdic(") < snippet.index(
+            prefix + "_flush_proofreading_add_evidence()"
+        )
     assert "self._queue_proofreading_candidate_evidence(cand, selected)" in REVIEW_SELECTION_SOURCE
     assert 'state["_pending_evidence_toggle"] = False' in REVIEW_SELECTION_SOURCE
+    pointer = (
+        Path(__file__).resolve().parents[1] / "src" / "picture_capture"
+        / "ui" / "canvas_pointer_workflow.py"
+    ).read_text(encoding="utf-8")
+    click = pointer[pointer.index("def canvas_left_click("):pointer.index("def canvas_left_drag(")]
+    assert click.index('queue_add(source_x, source_y)') < click.index(
+        'self.entries.append(WordEntry("", source_x, source_y))'
+    )
+    assert 'state["_pending_evidence_add"] = False' in REVIEW_SELECTION_SOURCE
 
 
 def test_proven_single_canvas_addition_creates_unverified_local_event(tmp_path):
@@ -395,26 +408,6 @@ def test_add_evidence_rejects_multiedit_duplicate_and_wrong_clicked_location(tmp
     )
     assert not capture_saved_manual_addition(**opts, expected_xy=(30, 110))
     assert not (tmp_path / "ProofreadingEvidence").exists()
-
-
-def test_actual_canvas_click_is_stage_only_and_flushes_after_saved_pdic():
-    app = (
-        Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "app.py"
-    ).read_text(encoding="utf-8")
-    pointer = (
-        Path(__file__).resolve().parents[1] / "src" / "picture_capture"
-        / "ui" / "canvas_pointer_workflow.py"
-    ).read_text(encoding="utf-8")
-    click = pointer[pointer.index("def canvas_left_click("):pointer.index("def canvas_left_drag(")]
-    assert click.index('queue_add(source_x, source_y)') < click.index(
-        'self.entries.append(WordEntry("", source_x, source_y))'
-    )
-    _, regions = _pdic_save_regions()
-    for part, prefix in regions:
-        assert part.index("write_pdic(") < part.index(
-            prefix + "_flush_proofreading_add_evidence()"
-        )
-    assert 'state["_pending_evidence_add"] = False' in REVIEW_SELECTION_SOURCE
 
 
 def test_named_ocr_same_word_y_position_switch_is_audited_after_both_saves(tmp_path):
