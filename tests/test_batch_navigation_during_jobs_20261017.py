@@ -90,22 +90,15 @@ def test_read_only_batch_blocks_manual_save_and_unsafe_entry_typing():
     ) is None
 
 
-def test_core_page_commit_skips_stale_foreground_autosave_in_background_jobs():
-    source = (ROOT / "src/picture_capture/app.py").read_text(encoding="utf-8")
-    load = (ROOT / "src/picture_capture/ui/project_session_workflow.py").read_text(encoding="utf-8").split("def load_page(", 1)[1]
-    assert load.index("skip_current_save = True") < load.index(
-        "save_review_before_page_change(self, index"
-    )
-    assert "if self._can_save_current_during_batch_navigation():" in load
-    marker_actions = (ROOT / "src/picture_capture/ui/selected_marker_actions.py").read_text(encoding="utf-8")
-    assert "skip_current_save=True" in (source + load + marker_actions)
-
-
 def test_refinement_and_lined_exports_inherit_navigable_batch_runner_defaults():
     source = (ROOT / "src/picture_capture/app.py").read_text(encoding="utf-8")
     crop = (ROOT / "src/picture_capture/ui/controllers/crop.py").read_text(encoding="utf-8")
     assert "allow_page_navigation: bool = True" in source
     owner_source = (ROOT / "src/picture_capture/ui/selected_marker_actions.py").read_text(encoding="utf-8")
+    # Caller wiring remains covered; load_page permission is tested by
+    # actual navigation in test_g1_review_navigation_save_refusal_20261029.
+    load = (ROOT / "src/picture_capture/ui/project_session_workflow.py").read_text(encoding="utf-8").split("def load_page(", 1)[1]
+    assert "skip_current_save=True" in (source + load + owner_source)
     refine = owner_source.split("def refine_lines_selected_scope(", 1)[1].split(
         "def ocr_ordinary_lines_text_selected_scope(", 1
     )[0]

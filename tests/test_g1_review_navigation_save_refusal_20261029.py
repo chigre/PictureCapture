@@ -116,23 +116,31 @@ def test_main_page_navigation_does_not_republish_committed_review_pdic(monkeypat
 
     # Stop at the independent target recovery boundary, after old-page
     # persistence. Do not mock away the real load_page or review dispatch.
-    for has_review, polygon, batch_pdic, expected in (
-        (True, False, False, []),
-        (True, True, False, [False]),
-        (True, True, True, []),
-        (False, False, False, [True]),
+    for has_review, polygon, batch_pdic, permissions, expected, review_expected in (
+        (True, False, False, None, [], [False]),
+        (True, True, False, None, [False], [False]),
+        (True, True, True, None, [], [False]),
+        (False, False, False, None, [True], []),
+        # A worker-owned page must not commit either foreground text view.
+        (True, False, False, (False,), [], []),
+        # Permission may change after the initial page-navigation check.
+        (False, False, False, (True, False), [], []),
     ):
         app, review, _, selections = _app_with_refusing_review()
         app.project.root = tmp_path
-        calls, recovered = [], []
+        calls, recovered, review_calls = [], [], []
         app.image = object()
+        if permissions is not None:
+            app._batch_active = True
+            remaining = iter(permissions)
+            app._can_save_current_during_batch_navigation = lambda: next(remaining)
         app._invalidate_ui_worker = lambda *_: None
         app._flush_deferred_page_save = lambda: None
         app._preprocess_mode_active = lambda: False
         app.polygon_draw_var = SimpleNamespace(get=lambda: polygon)
         app._batch_allow_pdic_edits = batch_pdic
         app._save_current_page_by_mode = lambda *, sync_editors: calls.append(sync_editors)
-        review.save = lambda **_kw: True
+        review.save = lambda *, redraw_main: review_calls.append(redraw_main) or True
         if not has_review:
             app.review_window = None
         deps = _deps()
@@ -144,6 +152,7 @@ def test_main_page_navigation_does_not_republish_committed_review_pdic(monkeypat
         assert project_session_workflow.load_page(app, deps, 1) is False
         assert selections == [0]
         assert calls == expected
+        assert review_calls == review_expected
         assert recovered == [Path("002.png")]
         assert app.current_index == 0  # Actual recovery refusal still blocks navigation.
 
@@ -194,6 +203,7 @@ def test_preloaded_page_uses_recovered_disk_words_and_reports_recovery_refusal(
         app, _, _, selections = _app_with_refusing_review()
         app.project = SimpleNamespace(root=directory, images=[first, target])
         app.current_page = first
+        app._pending_page_index = None
         app.image = Image.new("RGB", (40, 60), "white")
         app.review_window = None
         app.entries = [Entry("first page", 10, 20)]
