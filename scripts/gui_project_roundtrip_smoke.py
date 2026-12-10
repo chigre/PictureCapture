@@ -689,6 +689,66 @@ def main() -> int:
                     "backup preparation did not commit the paired simplified correction",
                 )
 
+                # Keep the same real ReviewWindow and temporary project.
+                # Exercise the actual ordinary Save -> Next -> Previous
+                # callbacks, not a mocked writer or the backup path alone.
+                xy = (entry.x, entry.y)
+
+                def current_review_row():
+                    return next(
+                        i for i, row in enumerate(review.row_entries)
+                        if (row.x, row.y) == xy
+                    )
+
+                def assert_review_disk(word, text):
+                    words = {(row.x, row.y): row.word
+                             for row in read_pdic(pdic_path(first))}
+                    _assert(words.get(xy) == word and len(words) == 2,
+                            "ordinary review lost the saved word or marker")
+                    saved = read_records(simplified_review_path_for_image(first))
+                    record = saved[entry_key(*xy)]
+                    _assert(record["source_word"] == word
+                            and record["text"] == text and record["manual"] is True,
+                            "ordinary review lost the current manual simplified word")
+
+                _pump_until(
+                    app, lambda: review._rendered_page_stem == first.stem
+                    and len(review.vars) == len(review.simplified_vars) == len(app.entries) == 2,
+                    seconds=10, description="review rows after backup",
+                )
+                i = current_review_row()
+                explicit_word, explicit_text = "synthetic-proofread-save", "显式保存"
+                review.vars[i].set(explicit_word)
+                review.simplified_vars[i].set(explicit_text)
+                _assert(review.save() is True, "ordinary explicit review Save refused")
+                assert_review_disk(explicit_word, explicit_text)
+
+                i = current_review_row()
+                next_word, next_text = "synthetic-proofread-next", "翻页保存"
+                review.vars[i].set(next_word)
+                review.simplified_vars[i].set(next_text)
+                review.change_page(1)
+                _pump_until(
+                    app, lambda: app.current_page == second
+                    and review._rendered_page_stem == second.stem
+                    and not review.vars and not review.simplified_vars,
+                    seconds=10, description="ordinary review Next",
+                )
+                assert_review_disk(next_word, next_text)
+                _assert(not app.entries, "ordinary Next leaked first-page markers")
+                review.change_page(-1)
+                _pump_until(
+                    app, lambda: app.current_page == first
+                    and review._rendered_page_stem == first.stem
+                    and len(review.vars) == len(review.simplified_vars) == len(app.entries) == 2,
+                    seconds=10, description="ordinary review reopen",
+                )
+                i = current_review_row()
+                _assert(review.vars[i].get() == next_word
+                        and review.simplified_vars[i].get() == next_text,
+                        "ordinary review reopen did not display saved current text")
+                assert_review_disk(next_word, next_text)
+
                 for path in (first, second):
                     _assert(
                         _source_hash(path) == original_hashes[path.name],
@@ -700,7 +760,7 @@ def main() -> int:
                     "two-page navigation; v3 Profile; production crop PNG pixel parity, " 
                     "PWWords/widths/plan; GUI CropController async parity; "
                     "SECTION edit/save/reopen/evidence; OCR guard and ordinary dispatch; "
-                    "proofreading close refusal and PDIC backup; "
+                    "proofreading close refusal, PDIC backup, ordinary Save/Next/reopen; "
                     "source image immutable",
                     flush=True,
                 )
