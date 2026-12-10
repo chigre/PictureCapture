@@ -247,9 +247,19 @@ def test_changed_original_regenerates_without_history_or_opencc_gate(
         "text": "新词" if available else "新詞", "manual": False,
     }
     assert "_r3_simplified_source_bytes" not in review.__dict__
+    # The main-window status wrapper must not hide the direct writer's warning.
+    app.guard = lambda: True
+    app.polygon_draw_var = Value(False)
+    app._save_current_page_by_mode = lambda: (
+        pdic_path(page) if direct_review_save.direct_save_review(review) else None
+    )
+    app.show_error = lambda *args: pytest.fail("main save failed: " + str(args))
+    main_pdic_persistence.save_current_page(app, deps={})
+    assert ("OpenCC不可用" in app.status_var.get()) is (not available)
     # A later explicit save can retry the conversion, clearing the warning.
     review._auto_simplified_value = lambda word: "新词"
-    assert direct_review_save.direct_save_review(review)
+    main_pdic_persistence.save_current_page(app, deps={})
+    assert "OpenCC不可用" not in app.status_var.get()
     assert app._review_opencc_pending_page is None
     assert read_records(sidecar)["10,20"]["source_word"] == "新詞"
     assert read_records(sidecar)["10,20"]["text"] == "新词"

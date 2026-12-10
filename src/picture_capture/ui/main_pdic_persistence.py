@@ -241,7 +241,11 @@ def save_current_page(self, *, deps: dict[str, Any]) -> None:
         saved = self._save_current_page_by_mode()
         if saved is not None:
             mode = "插图" if self.polygon_draw_var.get() else "画线"
-            self.status_var.set(f"已保存当前页（{mode}）：{saved.name}")
+            notice = f"已保存当前页（{mode}）：{saved.name}"
+            pending = getattr(self, "_review_opencc_pending_page", None)
+            if pending is not None and pending == self.current_page:
+                notice += "；部分简体因OpenCC不可用暂未更新。"
+            self.status_var.set(notice)
     except Exception as exc:
         self.show_error("保存当前页失败", exc)
 
