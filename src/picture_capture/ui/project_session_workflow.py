@@ -505,6 +505,22 @@ def open_project(self, deps: ProjectSessionDeps) -> None:
     self._project_controller_for_call().open_project()
 
 
+def _populate_project_page_rows(self, project) -> None:
+    """Rebuild project row identities with a single bookmark snapshot."""
+    children = self.page_list.get_children()
+    if children:
+        self.page_list.delete(*children)
+    bookmarks = self._bookmark_stems()
+    for index, page in enumerate(project.images):
+        self.page_list.insert(
+            "", "end", iid=str(index), values=(
+                "●" if page.stem in bookmarks else "",
+                page.stem, self._page_section_count_text(index),
+                "", self._word_fill_status_text(index), "",
+            ),
+        )
+
+
 def _load_project(
     self, deps: ProjectSessionDeps, root: Path, *, requested_suffix: str | None = None,
     target_page: str | None = None, target_index: object = None,
@@ -869,16 +885,7 @@ def _load_project(
         self._word_fill_source_present_pages = None
         self._load_word_fill_status()
         self._clear_lined_cell_overlays()
-        for item in self.page_list.get_children():
-            self.page_list.delete(item)
-        for index, page in enumerate(project.images):
-            self.page_list.insert(
-                "", "end", iid=str(index), values=(
-                    "●" if page.stem in self._bookmark_stems() else "",
-                    page.stem, self._page_section_count_text(index),
-                    "", self._word_fill_status_text(index), "",
-                ),
-            )
+        _populate_project_page_rows(self, project)
         if self._page_list_sort_column:
             self._apply_page_list_sort(ensure_current_visible=False)
         else:

@@ -141,3 +141,43 @@ def test_page_request_forwards_all_navigation_policy_switches(monkeypatch):
     assert app_module.PictureCaptureApp._request_page_load(
         object(), 7, reset_zoom=True, current_already_saved=True, force=True
     ) is marker
+
+def test_project_rows_rebuild_preserves_identity_and_snapshots_bookmarks_once():
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    class Tree:
+        def __init__(self):
+            self.rows = {"0": ("old",), "4": ("obsolete",)}
+            self.deletions = []
+        def get_children(self):
+            return tuple(self.rows)
+        def delete(self, *items):
+            self.deletions.append(items)
+            for iid in items:
+                del self.rows[iid]
+        def insert(self, parent, index, *, iid, values):
+            assert parent == "" and index == "end" and iid not in self.rows
+            self.rows[iid] = values
+
+    calls = []
+    view = SimpleNamespace(page_list=Tree())
+    view._bookmark_stems = lambda: calls.append("bookmarks") or {"page2", "missing"}
+    view._page_section_count_text = lambda i: calls.append(("section", i)) or str(i)
+    view._word_fill_status_text = lambda i: calls.append(("fill", i)) or ["", "一致", "少 2"][i]
+    project = SimpleNamespace(images=[Path("page10.png"), Path("page2.png"), Path("页3.png")])
+    owner._populate_project_page_rows(view, project)
+    assert view.page_list.deletions == [("0", "4")]
+    assert view.page_list.rows == {
+        "0": ("", "page10", "0", "", "", ""),
+        "1": ("●", "page2", "1", "", "一致", ""),
+        "2": ("", "页3", "2", "", "少 2", ""),
+    }
+    assert calls == ["bookmarks", ("section", 0), ("fill", 0),
+                     ("section", 1), ("fill", 1), ("section", 2), ("fill", 2)]
+    project.images = []
+    owner._populate_project_page_rows(view, project)
+    assert view.page_list.rows == {}
+    assert view.page_list.deletions[-1] == ("0", "1", "2")
+    owner._populate_project_page_rows(view, project)
+    assert len(view.page_list.deletions) == 2
