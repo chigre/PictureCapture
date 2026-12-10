@@ -204,6 +204,15 @@ def appearance_palette(mode: object) -> dict[str, str]:
     return dict(source)
 
 
+# Fixed display-only HSV lookup tables; reuse them across crop renders.
+_DARK_REVERSED_VALUE = tuple(
+    max(0, min(255, 232 - round(204 * level / 255))) for level in range(256)
+)
+_DARK_REVERSAL_STRENGTH = tuple(
+    max(64, 255 - round(191 * level / 255)) for level in range(256)
+)
+
+
 def themed_display_image(image: Image.Image, mode: object) -> Image.Image:
     """Return a display-only night-friendly rendering of an image.
 
@@ -223,14 +232,10 @@ def themed_display_image(image: Image.Image, mode: object) -> Image.Image:
     del rgb
 
     # White paper: 255 -> 28. Black print: 0 -> 232.
-    reversed_value = value.point(
-        [max(0, min(255, 232 - round(204 * level / 255))) for level in range(256)]
-    )
+    reversed_value = value.point(_DARK_REVERSED_VALUE)
     # Greyscale text/paper uses the full reversal. Highly saturated pixels keep
     # 75% of their original brightness, avoiding cyan/magenta-style negative art.
-    reversal_strength = saturation.point(
-        [max(64, 255 - round(191 * level / 255)) for level in range(256)]
-    )
+    reversal_strength = saturation.point(_DARK_REVERSAL_STRENGTH)
     night_value = Image.composite(reversed_value, value, reversal_strength)
     rendered = Image.merge("HSV", (hue, saturation, night_value)).convert("RGB")
     if alpha is not None:

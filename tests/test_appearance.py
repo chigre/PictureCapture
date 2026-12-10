@@ -70,7 +70,23 @@ def test_dark_display_transform_preserves_source_and_reverses_paper_contrast(mon
         return original_convert(image, mode, *args, **kwargs)
 
     monkeypatch.setattr(Image.Image, "convert", convert)
+    # Both dark-mode lookup tables are fixed and must be reused on each crop.
+    tables = []
+    original_point = Image.Image.point
+
+    def point(image, lut, *args, **kwargs):
+        tables.append(lut)
+        return original_point(image, lut, *args, **kwargs)
+
+    monkeypatch.setattr(Image.Image, "point", point)
     rendered = themed_display_image(source, "dark")
+    with themed_display_image(source, "dark") as again:
+        assert again.tobytes() == rendered.tobytes()
+    assert len(tables) == 4
+    assert tables[0] is tables[2] and tables[1] is tables[3]
+    assert all(isinstance(table, tuple) and len(table) == 256 for table in tables)
+    assert tables[0] == tuple(max(0, min(255, 232 - round(204 * level / 255))) for level in range(256))
+    assert tables[1] == tuple(max(64, 255 - round(191 * level / 255)) for level in range(256))
 
     assert [source.getpixel((x, 0)) for x in range(3)] == before
     assert rendered is not source
