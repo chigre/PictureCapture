@@ -3640,7 +3640,8 @@ def test_v292_display_zoom_remains_display_only_and_main_image_is_rgb():
     cache_start = cache_source.index("def _get_cached_display_photo(")
     cache_end = cache_source.index("\ndef _current_effective_profile_settings(", cache_start)
     cache_block = cache_source[cache_start:cache_end]
-    assert 'self.image.resize(size, Image.Resampling.LANCZOS)' in cache_block
+    # Actual LANCZOS output and source immutability are exercised by
+    # test_display_photo_cache_reuses_same_photo_and_invalidates_on_mode.
     assert 'self.image.convert("RGB")' not in cache_block
 
     render_source = (source.parent / "ui/main_canvas_render_workflow.py").read_text(encoding="utf-8")

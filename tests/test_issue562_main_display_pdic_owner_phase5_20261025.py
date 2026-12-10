@@ -35,13 +35,17 @@ def test_display_photo_cache_reuses_same_photo_and_invalidates_on_mode(monkeypat
     seen=[]
     monkeypatch.setattr(app.ImageTk,"PhotoImage",lambda img: seen.append(img.copy()) or object())
     monkeypatch.setattr(app,"themed_display_image",lambda img,mode: img)
-    stub=SimpleNamespace(image=Image.new("RGB",(16,12),"white"),
+    source = Image.new("RGB", (16,12))
+    source.putdata([(x*15, y*20, (x+y)*8) for y in range(12) for x in range(16)])
+    stub=SimpleNamespace(image=source,
         binary_preview_var=SimpleNamespace(get=lambda:False),appearance_mode="light",
         photo=None,_display_photo_cache_key=None)
     try:
         first=app.PictureCaptureApp._get_cached_display_photo(stub,(8,6))
         assert app.PictureCaptureApp._get_cached_display_photo(stub,(8,6)) is first
         assert len(seen)==1
+        expected = source.resize((8,6), Image.Resampling.LANCZOS).tobytes()
+        assert seen[0].size == (8,6) and seen[0].tobytes() == expected
         stub.appearance_mode="dark"
         assert app.PictureCaptureApp._get_cached_display_photo(stub,(8,6)) is not first
         assert len(seen)==2
@@ -50,20 +54,30 @@ def test_display_photo_cache_reuses_same_photo_and_invalidates_on_mode(monkeypat
         real_resize = Image.Image.resize
         resized = []
 
-        def resize(image, size, *args, **kwargs):
-            resized.append((image, size))
-            return real_resize(image, size, *args, **kwargs)
+        def resize(image, size, resample=None, *args, **kwargs):
+            resized.append((image, size, resample))
+            return real_resize(image, size, resample, *args, **kwargs)
 
         monkeypatch.setattr(Image.Image, "resize", resize)
         stub.appearance_mode = "light"
         native = app.PictureCaptureApp._get_cached_display_photo(stub, stub.image.size)
         assert app.PictureCaptureApp._get_cached_display_photo(stub, stub.image.size) is native
         assert resized == [] and seen[-1].tobytes() == before
+        app.PictureCaptureApp._get_cached_display_photo(stub, (8,6))
+        assert resized == [(source, (8,6), Image.Resampling.LANCZOS)]
+        assert seen[-1].tobytes() == expected
+        resized.clear()
         stub.binary_preview_var = SimpleNamespace(get=lambda: True)
         assert app.PictureCaptureApp._get_cached_display_photo(stub, stub.image.size) is not native
         assert resized == [] and seen[-1].mode == "RGB"
+        with app.binary_preview_image(source) as binary:
+            assert seen[-1].tobytes() == binary.tobytes()
+            expected_binary = real_resize(binary, (8,6), Image.Resampling.LANCZOS).tobytes()
         app.PictureCaptureApp._get_cached_display_photo(stub, (8,6))
-        assert len(resized) == 1 and resized[0][1] == (8,6)
+        assert len(resized) == 1 and resized[0][0] is not source
+        assert resized[0][1:] == ((8,6), Image.Resampling.LANCZOS)
+        assert seen[-1].tobytes() == expected_binary
+        assert stub.image is source and source.size == (16,12)
         assert stub.image.tobytes() == before
     finally:
         stub.image.close()
