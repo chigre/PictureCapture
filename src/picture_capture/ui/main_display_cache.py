@@ -26,10 +26,9 @@ def _get_cached_display_photo(self, size: tuple[int, int], *, deps: dict[str, An
     binary = bool(self.binary_preview_var.get())
     key = (id(self.image), int(size[0]), int(size[1]), binary, self.appearance_mode)
     if self.photo is None or self._display_photo_cache_key != key:
-        display = (
-            binary_preview_image(self.image).resize(size, Image.Resampling.LANCZOS)
-            if binary else self.image.resize(size, Image.Resampling.LANCZOS)
-        )
+        display = binary_preview_image(self.image) if binary else self.image
+        if display.size != size:
+            display = display.resize(size, Image.Resampling.LANCZOS)
         display = themed_display_image(display, self.appearance_mode)
         self.photo = ImageTk.PhotoImage(display)
         self._display_photo_cache_key = key

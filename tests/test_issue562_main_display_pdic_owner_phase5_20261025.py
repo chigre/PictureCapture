@@ -45,6 +45,26 @@ def test_display_photo_cache_reuses_same_photo_and_invalidates_on_mode(monkeypat
         stub.appearance_mode="dark"
         assert app.PictureCaptureApp._get_cached_display_photo(stub,(8,6)) is not first
         assert len(seen)==2
+        # Native-size display must not allocate a second full source image.
+        before = stub.image.tobytes()
+        real_resize = Image.Image.resize
+        resized = []
+
+        def resize(image, size, *args, **kwargs):
+            resized.append((image, size))
+            return real_resize(image, size, *args, **kwargs)
+
+        monkeypatch.setattr(Image.Image, "resize", resize)
+        stub.appearance_mode = "light"
+        native = app.PictureCaptureApp._get_cached_display_photo(stub, stub.image.size)
+        assert app.PictureCaptureApp._get_cached_display_photo(stub, stub.image.size) is native
+        assert resized == [] and seen[-1].tobytes() == before
+        stub.binary_preview_var = SimpleNamespace(get=lambda: True)
+        assert app.PictureCaptureApp._get_cached_display_photo(stub, stub.image.size) is not native
+        assert resized == [] and seen[-1].mode == "RGB"
+        app.PictureCaptureApp._get_cached_display_photo(stub, (8,6))
+        assert len(resized) == 1 and resized[0][1] == (8,6)
+        assert stub.image.tobytes() == before
     finally:
         stub.image.close()
         for img in seen: img.close()
