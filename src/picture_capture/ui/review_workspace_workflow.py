@@ -1193,6 +1193,10 @@ def _clear_review_workspace(self, deps: ReviewWorkspaceDeps, message: str = "") 
     self.simplified_auto_refresh_flags.clear()
     self.editor_crop_widths.clear()
     self.thumbnails.clear()
+    # The ordinary rows no longer exist; do not retain their PIL crops
+    # or destroyed labels throughout a focused filtering session.
+    self._review_display_crops = []
+    self._review_row_pictures = []
     self.filter_vars = []
     self.filter_editors = []
     self.filter_thumbnails = []

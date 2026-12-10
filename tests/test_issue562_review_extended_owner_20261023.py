@@ -142,3 +142,47 @@ def test_review_zoom_clamped_with_exact_existing_callback_order():
     assert view.parent.settings.review_zoom_percent == 250.0
     assert [v[0] for v in calls] == ["commit", "save", "display", "render"]
     assert calls[-1][1] == {"focus_index": 4}
+
+
+def test_clearing_review_workspace_releases_old_crops_not_shared_images_or_dirty_records():
+    import gc
+    import weakref
+    from PIL import Image
+
+    destroyed = []
+
+    class Label:
+        def destroy(self):
+            destroyed.append(True)
+
+    fields = (
+        "vars row_entries editors editor_frames simplified_vars "
+        "simplified_editors simplified_search_buttons simplified_actual_values "
+        "simplified_manual_flags simplified_auto_refresh_flags editor_crop_widths "
+        "thumbnails filter_vars filter_editors filter_thumbnails "
+        "_filter_current_batch_targets"
+    ).split()
+    view = SimpleNamespace(**{name: [] for name in fields})
+    view._review_display_crops = [Image.new("RGB", (20, 10), "white") for _ in range(3)]
+    view._review_row_pictures = [Label() for _ in range(3)]
+    view.rows = SimpleNamespace(winfo_children=lambda: list(view._review_row_pictures))
+    crop_refs = [weakref.ref(crop) for crop in view._review_display_crops]
+    label_refs = [weakref.ref(label) for label in view._review_row_pictures]
+    shared = view._review_display_crops[-1]
+    before = shared.tobytes()
+    dirty = {"1,2": {"text": "current human edit"}}
+    view._simplified_page_cache = {"other": dirty}
+    view._simplified_dirty_pages = {"other"}
+    view._rendered_page_stem = "first"
+
+    chrome._clear_review_workspace(view, SimpleNamespace(ttk=None))
+    gc.collect()
+    assert len(destroyed) == 3
+    assert view._review_display_crops == [] and view._review_row_pictures == []
+    assert [ref() is not None for ref in crop_refs] == [False, False, True]
+    assert all(ref() is None for ref in label_refs)
+    assert shared.tobytes() == before
+    assert view._simplified_page_cache["other"] is dirty
+    assert view._simplified_dirty_pages == {"other"}
+    assert view._rendered_page_stem == "first"
+    shared.close()
