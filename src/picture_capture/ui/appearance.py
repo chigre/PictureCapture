@@ -216,8 +216,11 @@ def themed_display_image(image: Image.Image, mode: object) -> Image.Image:
         return image
 
     alpha = image.getchannel("A") if "A" in image.getbands() else None
-    rgb = image.convert("RGB")
+    # RGB page images already have the required mode. Avoid a full-size
+    # copy and release any necessary conversion before allocating the LUTs.
+    rgb = image if image.mode == "RGB" else image.convert("RGB")
     hue, saturation, value = rgb.convert("HSV").split()
+    del rgb
 
     # White paper: 255 -> 28. Black print: 0 -> 232.
     reversed_value = value.point(

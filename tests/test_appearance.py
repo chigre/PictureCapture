@@ -58,11 +58,18 @@ def test_cross_platform_system_theme_parsers(monkeypatch) -> None:
     assert detect_system_appearance_mode(platform="linux") == "dark"
 
 
-def test_dark_display_transform_preserves_source_and_reverses_paper_contrast() -> None:
+def test_dark_display_transform_preserves_source_and_reverses_paper_contrast(monkeypatch) -> None:
     source = Image.new("RGB", (3, 1))
     source.putdata([(255, 255, 255), (0, 0, 0), (255, 0, 0)])
     before = [source.getpixel((x, 0)) for x in range(3)]
+    # A same-mode RGB conversion copies the entire source page unnecessarily.
+    original_convert = Image.Image.convert
 
+    def convert(image, mode=None, *args, **kwargs):
+        assert not (image is source and mode == "RGB")
+        return original_convert(image, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Image.Image, "convert", convert)
     rendered = themed_display_image(source, "dark")
 
     assert [source.getpixel((x, 0)) for x in range(3)] == before
