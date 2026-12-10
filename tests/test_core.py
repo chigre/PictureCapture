@@ -4346,9 +4346,10 @@ def test_v2914_background_resort_does_not_snap_viewport_to_selection():
             if option == "values":
                 return self.rows[iid]
             return {"values": self.rows[iid]}
-        def move(self, iid, _parent, position):
-            self.order.remove(iid)
-            self.order.insert(position, iid)
+        def set_children(self, parent, *iids):
+            assert parent == ""
+            assert len(iids) == len(self.rows) and set(iids) == set(self.rows)
+            self.order[:] = iids
         def exists(self, iid):
             return iid in self.rows
         def see(self, iid):
@@ -4364,8 +4365,10 @@ def test_v2914_background_resort_does_not_snap_viewport_to_selection():
 
     PictureCaptureApp._apply_page_list_sort(app, ensure_current_visible=False)
     assert app.page_list.seen == []
+    assert app.page_list.order == ["1", "0"]
     PictureCaptureApp._apply_page_list_sort(app, ensure_current_visible=True)
     assert app.page_list.seen == ["0"]
+    assert app.page_list.order == ["1", "0"]
 
 
 def test_v2914_programmatic_page_selection_replaces_stale_selection():
