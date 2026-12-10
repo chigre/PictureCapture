@@ -31,3 +31,19 @@ def review_window_adapter_ast():
     return MappingProxyType({
         node.name: node for node in owner.body if isinstance(node, ast.FunctionDef)
     })
+
+
+@pytest.fixture(scope="session")
+def main_app_adapter_ast():
+    """Shared read-only method lookup for static main-window owner checks."""
+    import ast
+    from pathlib import Path
+    from types import MappingProxyType
+
+    source = Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "app.py"
+    tree = ast.parse(source.read_text(encoding="utf-8"))
+    owner = next(node for node in tree.body if isinstance(node, ast.ClassDef)
+                 and node.name == "PictureCaptureApp")
+    return MappingProxyType({
+        node.name: node for node in owner.body if isinstance(node, ast.FunctionDef)
+    })

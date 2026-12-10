@@ -21,12 +21,9 @@ GROUPS = [
 
 @pytest.mark.parametrize("filename,module,symbol,factory,names", GROUPS)
 def test_physical_implementation_delegates_maintain_original_native_abi(
-    filename, module, symbol, factory, names,
+    filename, module, symbol, factory, names, main_app_adapter_ast,
 ):
-    app_ast = ast.parse((ROOT / "app.py").read_text(encoding="utf-8"))
-    app_cls = next(n for n in app_ast.body if isinstance(n, ast.ClassDef)
-                   and n.name == "PictureCaptureApp")
-    callbacks = {n.name: n for n in app_cls.body if isinstance(n, ast.FunctionDef)}
+    callbacks = main_app_adapter_ast
     owner_ast = ast.parse((ROOT / "ui" / filename).read_text(encoding="utf-8"))
     owned = {n.name: n for n in owner_ast.body if isinstance(n, ast.FunctionDef)}
     assert set(names) <= set(owned)

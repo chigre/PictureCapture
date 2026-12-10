@@ -4051,8 +4051,6 @@ def test_v298_existing_word_source_selection_is_separate_and_refill_reuses_cache
     assert "请先点击[选择词条文件]" in fill_block
 
 def test_v298_action_row_exposes_select_then_fill_buttons():
-    source = Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "app.py"
-    text = source.read_text(encoding="utf-8")
     task = (Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "ui" / "compact_task_menus.py").read_text(encoding="utf-8")
     assert '("备份PDIC", "backup_pdic")' in task
     assert '("恢复PDIC", "restore_from_pdic_backup")' in task
@@ -4286,8 +4284,6 @@ def test_v2912_fill_status_cell_semantic_colors():
 
 
 def test_v2912_fill_status_overlay_targets_third_cell_and_keeps_legacy_warning():
-    source = Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "app.py"
-    text = source.read_text(encoding="utf-8")
     block = PAGE_INDEX_SOURCE.split("def _refresh_lined_cell_overlays(", 1)[1].split("\ndef _page_metadata(", 1)[0]
     assert 'bbox(iid, "fill_status")' in block
     assert 'self.page_list.set(iid, "fill_status")' in block
@@ -4320,8 +4316,6 @@ def test_v2913_page_overlay_refresh_is_coalesced():
 
 
 def test_v2913_overlay_repaint_only_walks_visible_rows():
-    source = Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "app.py"
-    text = source.read_text(encoding="utf-8")
     block = PAGE_INDEX_SOURCE.split("def _refresh_lined_cell_overlays(", 1)[1].split("\ndef _page_metadata(", 1)[0]
     assert "visible_iids = self._visible_page_list_iids()" in block
     assert "for iid in visible_iids:" in block
@@ -4855,8 +4849,6 @@ def test_page_list_compact_labels_navigation_order_and_consistency_minimum():
     assert '至少需要选择 2 页' in layout_actions
 
 def test_action_and_postproduction_rows_use_equal_width_grid_columns():
-    source = Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "app.py"
-    text = source.read_text(encoding="utf-8")
     from picture_capture.ui.compact_task_menus import ACTION_GROUPS, POSTPRODUCTION_ACTIONS
     tasks = (Path(__file__).resolve().parents[1] / "src/picture_capture/ui/compact_task_menus.py").read_text(encoding="utf-8")
     assert ACTION_GROUPS and POSTPRODUCTION_ACTIONS

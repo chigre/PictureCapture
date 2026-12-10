@@ -69,11 +69,8 @@ SYMBOLS = {
 
 
 @pytest.mark.parametrize("filename", list(GROUPS))
-def test_physical_ownership_native_signature_and_explicit_dispatch(filename):
-    app_tree = ast.parse((ROOT / "app.py").read_text(encoding="utf-8"))
-    klass = next(n for n in app_tree.body if isinstance(n, ast.ClassDef)
-                 and n.name == "PictureCaptureApp")
-    wrappers = {n.name: n for n in klass.body if isinstance(n, ast.FunctionDef)}
+def test_physical_ownership_native_signature_and_explicit_dispatch(filename, main_app_adapter_ast):
+    wrappers = main_app_adapter_ast
     module_ast = ast.parse((ROOT / "ui" / filename).read_text(encoding="utf-8"))
     owners = {n.name: n for n in module_ast.body if isinstance(n, ast.FunctionDef)}
     symbol, factory = SYMBOLS[filename]

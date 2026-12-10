@@ -13,10 +13,8 @@ from picture_capture.refinement import parallel
 ROOT = Path(__file__).resolve().parents[1] / "src/picture_capture"
 
 
-def test_native_method_delegates_and_original_bindings(monkeypatch):
-    tree=ast.parse((ROOT / "app.py").read_text(encoding="utf-8"))
-    klass=next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=="PictureCaptureApp")
-    methods={n.name:n for n in klass.body if isinstance(n,ast.FunctionDef)}
+def test_native_method_delegates_and_original_bindings(monkeypatch, main_app_adapter_ast):
+    methods=main_app_adapter_ast
     source=ast.parse((ROOT/"ui/selected_marker_actions.py").read_text(encoding="utf-8"))
     owned={n.name for n in source.body if isinstance(n,ast.FunctionDef)}
     for name in ("refine_lines_selected_scope","ocr_ordinary_lines_text_selected_scope"):
