@@ -256,8 +256,9 @@ def _apply_page_list_sort(self, deps: PageIndexDeps, *, ensure_current_visible: 
     ordered = _sorted_page_list_rows(
         rows, self._page_list_sort_column, self._page_list_sort_descending
     )
-    for position, (iid, _values) in enumerate(ordered):
-        self.page_list.move(iid, "", position)
+    order = tuple(iid for iid, _values in ordered)
+    if order != tuple(iid for iid, _values in rows):
+        self.page_list.set_children("", *order)
     self._update_page_list_sort_headings()
     self._schedule_page_cell_overlay_refresh()
     # Background metadata refreshes may re-sort the list many times.  Never

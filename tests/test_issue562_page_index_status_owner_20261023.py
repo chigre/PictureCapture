@@ -176,10 +176,17 @@ def test_fill_status_summaries_and_unchecked_defaults():
 def test_background_sort_never_autoscrolls_to_selected():
     calls = []
     rows = {"0": ("alpha",), "1": ("beta",)}
+    order = list(rows)
+
+    def set_children(parent, *iids):
+        assert parent == "" and set(iids) == set(rows)
+        calls.append(("reorder", iids))
+        order[:] = iids
+
     tree = SimpleNamespace(
         item=lambda iid, key: rows[iid],
-        get_children=lambda root: list(rows),
-        move=lambda *args: calls.append(("move", args)),
+        get_children=lambda root: tuple(order),
+        set_children=set_children,
         exists=lambda iid: True,
         see=lambda iid: calls.append(("see", iid)),
     )
@@ -190,11 +197,19 @@ def test_background_sort_never_autoscrolls_to_selected():
         _schedule_page_cell_overlay_refresh=lambda: None,
         _center_page_list_iid=lambda iid: calls.append(("center", iid)),
     )
-    deps = SimpleNamespace(_sorted_page_list_rows=lambda given, *_: given)
+    from picture_capture.project.page_list_helpers import _sorted_page_list_rows
+
+    deps = SimpleNamespace(_sorted_page_list_rows=_sorted_page_list_rows)
     page_index._apply_page_list_sort(view, deps)
-    assert not any(item[0] in {"see", "center"} for item in calls)
+    assert calls == []  # Unchanged order must not touch the Tk children.
+    view._page_list_sort_descending = True
+    page_index._apply_page_list_sort(view, deps)
+    assert calls == [("reorder", ("1", "0"))] and order == ["1", "0"]
+    page_index._apply_page_list_sort(view, deps)
+    assert calls == [("reorder", ("1", "0"))]
     page_index._apply_page_list_sort(view, deps, ensure_current_visible=True)
-    assert ("see", "1") in calls and ("center", "1") in calls
+    assert calls == [("reorder", ("1", "0")), ("see", "1"), ("center", "1")]
+    assert rows == {"0": ("alpha",), "1": ("beta",)}
 
 
 def test_bookmark_stems_ignores_empty_names():
