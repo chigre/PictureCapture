@@ -149,3 +149,66 @@ def test_help_panel_has_real_scroll_region_and_live_wrapping():
     assert "textvariable=self._settings_help_body_var" in panel
     assert "help_canvas.yview_scroll(" in panel
     assert '("<MouseWheel>", "<Button-4>", "<Button-5>")' in panel
+
+
+def test_audit_preserves_utf8_comparison_spans_and_setting_word_boundaries(tmp_path, monkeypatch):
+    import ast
+    import re
+
+    spec = importlib.util.spec_from_file_location(
+        "settings_runtime_audit", ROOT / "scripts" / "audit_settings_runtime.py"
+    )
+    audit = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(audit)
+    root = tmp_path / "source"
+    package = root / "src" / "picture_capture"
+    package.mkdir(parents=True)
+    fixture = (
+        'def check(settings, threshold=2, *, ratio=0.4):\n'
+        '    if (settings.阈值 > 2 and getattr(settings, "ratio", 3) < 5):\n'
+        '        settings.ratio = 0.3\n'
+        '    if ("😀\u2028\x0c" == "x" and settings.threshold > 7):\n'
+        '        pass\n'
+        '    if (settings.threshold +\n'
+        '        ' + ' ' * 250 + 'settings.ratio > 9):\n'
+        '        pass\n'
+    )
+    path = package / "ocr_fixture.py"
+    path.write_bytes(fixture.replace("\n", "\r\n").encode("utf-8"))
+    (package / "invalid.py").write_text("def :", encoding="utf-8")
+    monkeypatch.setattr(audit, "ROOT", root)
+    monkeypatch.setattr(audit, "PACKAGE", package)
+    fields = {"阈值", "threshold", "ratio"}
+    refs, literals = audit.scan_reads_writes(fields)
+    normalized = path.read_text(encoding="utf-8")
+    relative = path.relative_to(root).as_posix()
+    expected = []
+    for node in ast.walk(ast.parse(normalized)):
+        if isinstance(node, ast.Compare) and any(
+            isinstance(n, ast.Constant) and type(n.value) in (int, float)
+            and n.value not in (0, 1) for n in ast.walk(node)
+        ):
+            expression = ast.get_source_segment(normalized, node)
+            expected.append({
+                "file": relative, "line": node.lineno, "kind": "numeric_comparison",
+                "expression": expression if len(expression) <= 230 else expression[:227] + "...",
+            })
+    assert expected and any(item["expression"].endswith("...") for item in expected)
+    assert [item for item in literals if item["kind"] == "numeric_comparison"] == expected
+    assert refs["阈值"]["reads"] == [f"{relative}:2"]
+    assert refs["ratio"]["writes"] == [f"{relative}:3"]
+    assert any(item["kind"] == "parse_error" for item in literals)
+    assert {"numeric_function_default", "numeric_keyword_default"} <= {item["kind"] for item in literals}
+    candidates = [{"expression": expr} for expr in (
+        "thresholdish _threshold 阈值甲 ratio_2",
+        "阈值 + ratio + threshold", "a-b a.b", "a\u0301b",
+    )]
+    keys = fields | {"a-b", "a.b", "a", "b"}
+    expected_mentions = [
+        sorted(key for key in keys if re.search(r"\b" + re.escape(key) + r"\b", item["expression"]))
+        for item in candidates
+    ]
+    actual = list(audit.classified_candidates(candidates, keys))
+    assert [item["existing_settings_mentioned"] for item in actual] == expected_mentions
+    assert actual[0]["triage"] == "review_candidate_no_direct_settings"
+    assert all(item["reviewed"] is False for item in actual)
