@@ -706,11 +706,14 @@ def _update_page_row(self, deps: PageIndexDeps, index: int) -> None:
     page_stem = str(getattr(page, "stem", Path(str(page.name)).stem))
     bookmark = "●" if page_stem in self._bookmark_stems() else ""
     new_values = (bookmark, page_stem, section, lined, fill_status, illustrations)
-    self.page_list.item(iid, values=new_values)
+    changed = tuple(map(str, old_values)) != new_values
+    if changed:
+        self.page_list.item(iid, values=new_values)
     # Avoid Tk's __getattr__ when the shell is not initialized.
     mini = self.__dict__.get("workspace_mini_page_list")
     if mini is not None and mini.exists(iid):
-        mini.item(iid, values=new_values)
+        if changed or tuple(map(str, mini.item(iid, "values"))) != new_values:
+            mini.item(iid, values=new_values)
     active_column = self._page_list_sort_column
     if active_column:
         new_index = {

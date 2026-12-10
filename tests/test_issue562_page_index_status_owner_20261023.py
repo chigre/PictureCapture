@@ -254,3 +254,49 @@ def test_page_cell_visible_row_scanner_uses_injected_live_helper():
     fake_deps = SimpleNamespace(visible_page_iids=lambda w: calls.append(w) or ["11", "12"])
     assert page_index._visible_page_list_iids(view, fake_deps) == ["11", "12"]
     assert calls == [tree]
+
+
+def test_metadata_refresh_avoids_unchanged_row_writes_but_repairs_stale_mini():
+    class Tree:
+        def __init__(self, values):
+            self.values = values
+            self.writes = []
+        def exists(self, iid):
+            return iid == "0"
+        def item(self, iid, option=None, **kwargs):
+            if "values" in kwargs:
+                self.values = tuple(kwargs["values"])
+                self.writes.append(self.values)
+            elif option == "values":
+                return self.values
+            else:
+                raise AssertionError(option)
+
+    main = Tree(("●", "page1", 0, 2, "一致", ""))
+    mini = Tree(("●", "page1", 0, 99, "一致", ""))
+    events = []
+    view = SimpleNamespace(
+        project=SimpleNamespace(images=[Path("page1.png")]),
+        page_list=main, workspace_mini_page_list=mini,
+        _page_list_sort_column="lined",
+        _page_section_count_text=lambda i: "0",
+        _page_metadata=lambda i: "2",
+        _word_fill_status_text=lambda i: "一致",
+        _page_illustration_count_text=lambda i: "",
+        _bookmark_stems=lambda: {"page1"},
+        _schedule_page_list_resort=lambda: events.append("resort"),
+        _schedule_page_cell_overlay_refresh=lambda: events.append("paint"),
+    )
+    deps = SimpleNamespace(Path=Path)
+    page_index._update_page_row(view, deps, 0)
+    assert main.writes == []
+    assert mini.writes == [("●", "page1", "0", "2", "一致", "")]
+    assert events == ["paint"]
+    page_index._update_page_row(view, deps, 0)
+    assert main.writes == [] and len(mini.writes) == 1
+    assert events == ["paint", "paint"]
+    view._page_metadata = lambda i: "3"
+    page_index._update_page_row(view, deps, 0)
+    assert main.writes == [("●", "page1", "0", "3", "一致", "")]
+    assert mini.writes[-1] == main.writes[-1] and len(mini.writes) == 2
+    assert events == ["paint", "paint", "resort", "paint"]
