@@ -73,3 +73,24 @@ Once a row exists in the sidecar, that saved text is authoritative on reopen
 regardless of whether it was auto-generated or manually edited; reopening a page
 never silently regenerates or overwrites existing simplified review data.
 
+
+
+## OCR and sidecar publication integrity
+
+The current implementation is owned by `ocr/batch_publication.py`,
+`io/formats.py`, and `proofreading/transactions.py`. Existing-marker OCR
+must preserve original marker coordinates and must refuse publication when
+a pending proofreading transaction owns the page. Recheck sidecar and source
+ownership around slow operations, PDIC/OCRed publication and compensation;
+do not overwrite a foreign edit or claim success after an uncertain readback.
+Atomic text publication stages in the destination directory, flushes/fsyncs,
+replaces, and verifies actual bytes. Preserve original publication,
+verification, rollback and cleanup errors when reporting failures.
+These protections do not provide cross-process compare-and-swap or atomic
+multi-file commits.
+
+The dated Round 136–146 OCR/PDIC/PPP engineering notes are retained in
+[Git history at the pre-cleanup revision](https://github.com/chigre/PictureCapture/tree/9b549ba47e5c8a97db7e4303e8d1c7f883d1f05e/docs/architecture).
+The historical per-round acceptance text is no longer an active roadmap:
+#562 was completed; #483 and #503 were closed as redundant by the owner.
+Their existing runtime safeguards and regression tests remain in place.
