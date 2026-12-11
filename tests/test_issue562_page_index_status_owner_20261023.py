@@ -333,3 +333,64 @@ def test_bulk_clear_preserves_first_changed_order_and_writes_once(tmp_path):
     events.clear()
     status._clear_word_fill_checks_for_indices(view, deps, iter(indices), persist=True)
     assert events == [] and path.read_bytes() == before
+
+
+def test_page_name_width_reuses_measurements_until_names_font_or_scaling_change():
+    class Font:
+        def __init__(self):
+            self.size = 10
+            self.calls = []
+        def actual(self):
+            return {"size": self.size, "family": "test"}
+        def measure(self, text):
+            self.calls.append(text)
+            return len(text) * self.size
+
+    body, header = Font(), Font()
+    widths = {}
+    scale = [1.0]
+    events = []
+    tree = SimpleNamespace(
+        cget=lambda option: ("page", "lined") if option == "columns" else ("#all",),
+        winfo_width=lambda: 500,
+        column=lambda name, **kw: widths.update({name: kw}),
+    )
+    view = SimpleNamespace(
+        project=SimpleNamespace(images=[Path("alpha.png"), Path("longer-name.png")]),
+        page_list=tree,
+        tk=SimpleNamespace(splitlist=lambda value: value, call=lambda *_: scale[0]),
+        _page_list_heading_labels={"page": "页面", "lined": "画线"},
+        _schedule_page_cell_overlay_refresh=lambda: events.append("paint"),
+    )
+    deps = SimpleNamespace(
+        tk=SimpleNamespace(TclError=RuntimeError),
+        font=SimpleNamespace(nametofont=lambda name: body if name == "TkDefaultFont" else header),
+    )
+    def fit():
+        page_index._fit_page_list_columns(view, deps)
+
+    fit()
+    assert widths["page"]["width"] == 120
+    assert body.calls == ["alpha", "longer-name"]
+    fit()
+    assert body.calls == ["alpha", "longer-name"]
+    view.project.images[1] = Path("short.png")
+    fit()
+    assert widths["page"]["width"] == 60
+    assert len(body.calls) == 4
+    body.size = 20
+    fit()
+    assert widths["page"]["width"] == 110
+    assert len(body.calls) == 6
+    scale[0] = 2.0
+    fit()
+    assert len(body.calls) == 8
+    header.size = 100
+    fit()
+    assert widths["page"]["width"] == 206
+    assert len(body.calls) == 8
+    view.project = None
+    fit()
+    assert widths["page"]["width"] == 206
+    assert view._page_name_width_cache[0][0] == ()
+    assert len(body.calls) == 8 and len(events) == 7

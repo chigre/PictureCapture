@@ -115,9 +115,16 @@ def _fit_page_list_columns(self, deps: PageIndexDeps) -> None:
     page_names = (
         page.stem for page in getattr(self.project, "images", ())
     ) if self.project else ()
-    page_width = max(
-        (body_font.measure(name) for name in page_names), default=0
-    ) + 10
+    names = tuple(page_names)
+    # Resizing the sidebar does not change the content-sized page column.
+    # Invalidate on actual page names, font attributes or Tk scaling changes.
+    width_key = (names, body_font.actual(), float(self.tk.call("tk", "scaling")))
+    cached = self.__dict__.get("_page_name_width_cache")
+    if cached is not None and cached[0] == width_key:
+        page_width = cached[1]
+    else:
+        page_width = max((body_font.measure(name) for name in names), default=0) + 10
+        self._page_name_width_cache = (width_key, page_width)
     base = {
         "bookmark": 25, "page": max(52, page_width),
         "section": 36, "lined": 36,
