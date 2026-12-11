@@ -568,7 +568,7 @@ def _poll_batch_queue(
                 self._update_page_row(int(item_index))
                 if int(item_index) == self.current_index and self._foreground_batch_state(int(item_index)) == "done":
                     # Reload without stale save.
-                    self.load_page(int(item_index))
+                    self.load_page(int(item_index), skip_current_save=True)
             if not self._batch_pause_event.is_set() and not self._batch_stop_event.is_set():
                 self.batch_text_var.set(f"{self._batch_title}：已暂停 {completed}/{total}")
                 self.status_var.set(f"{self._batch_title}已暂停：完成 {completed}/{total} 页；点击“继续”恢复。")
@@ -606,7 +606,7 @@ def _poll_batch_queue(
                 if (item_index == self.current_index
                         and self._foreground_batch_state(item_index) == "done"):
                     # Reload saved PDIC after worker commit.
-                    self.load_page(item_index)
+                    self.load_page(item_index, skip_current_save=True)
             if not self._batch_pause_event.is_set() and not self._batch_stop_event.is_set():
                 if active:
                     self.batch_text_var.set(

@@ -2,6 +2,7 @@
 from __future__ import annotations
 import inspect
 from types import SimpleNamespace
+import pytest
 from PIL import Image
 from picture_capture import app
 from picture_capture.ui import review_crop_geometry, main_app_lifecycle, ocr_current_workflow
@@ -57,7 +58,8 @@ def test_review_crop_context_uses_current_page_profile(monkeypatch):
     assert seen==[("effective",(40,60),4),("analysis",4),("geometry","analysis")]
 
 
-def test_current_page_ocr_uses_live_writers_and_ui_done(monkeypatch,tmp_path):
+@pytest.mark.parametrize("stopped", [False, True])
+def test_current_page_ocr_uses_live_writers_and_ui_done(monkeypatch,tmp_path,stopped):
     page=tmp_path/"page.png"
     Image.new("RGB",(20,30),"white").save(page)
     project=SimpleNamespace(root=tmp_path)
@@ -77,12 +79,19 @@ def test_current_page_ocr_uses_live_writers_and_ui_done(monkeypatch,tmp_path):
         assert label=="当前页 OCR" and indices==[2]
         result=worker(indices[0],0,1)
         assert entry.word=="old"
-        done(1,1,False,[result],None)
+        done(1,1,stopped,[result],None)
+    def reload(index, *, skip_current_save):
+        assert index == 2 and skip_current_save
+        assert instance._batch_reload_required_page == page
+        events.append(("reload",))
+        entry.word = "new"
+        instance._batch_reload_required_page = None
     instance=SimpleNamespace(_batch_active=False,guard=lambda:True,
         _guard_transformed_geometry=lambda label:True,project=project,current_page=page,
         current_index=2,settings=SimpleNamespace(ocr_engine="tesseract"),
         entries=[entry],page_sections=[],pages_tuple=lambda i:(i,),
         _ordered_entries_reading_order=lambda:[entry],_start_batch_task=start,
+        load_page=reload,
         redraw=lambda:events.append(("redraw",)),
         status_var=SimpleNamespace(set=lambda s:events.append(("status",s))))
     app.PictureCaptureApp.ocr_current(instance)
@@ -90,7 +99,9 @@ def test_current_page_ocr_uses_live_writers_and_ui_done(monkeypatch,tmp_path):
     assert ("ocr",(20,30),2) in events
     assert ("pdic","page.pdic",20,"new") in events
     assert ("ocred","page.OCRed",["new"]) in events
-    assert ("redraw",) in events
+    assert ("reload",) in events
+    if stopped:
+        assert any("停止前已保存" in e[1] for e in events if e[0] == "status")
 
 
 def test_on_close_waits_for_batch_and_durable_file_worker(monkeypatch):

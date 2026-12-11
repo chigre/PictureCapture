@@ -162,4 +162,4 @@ def test_parallel_progress_events_carry_page_identity_for_safe_foreground_reload
     assert "len(futures) < workers" in block  # never pre-queue whole project
     assert "and not self._batch_stop_event.is_set()" in block
     assert 'and self._foreground_batch_state(item_index) == "done"' in block
-    assert "self.load_page(item_index)" in block
+    assert "self.load_page(item_index, skip_current_save=True)" in block

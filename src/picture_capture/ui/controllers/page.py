@@ -70,7 +70,9 @@ class PageController:
     ) -> bool:
         """Decode/read a target page off-thread, then commit it on the Tk thread."""
         app = self.app
-        if getattr(app, "_project_switch_committing", False) or getattr(app, "_batch_finishing", False):
+        if getattr(app, "_project_switch_committing", False):
+            return False
+        if getattr(app, "_batch_finishing", False) and not (current_already_saved and force):
             return False
         if not app.project or not (0 <= index < len(app.project.images)):
             return False

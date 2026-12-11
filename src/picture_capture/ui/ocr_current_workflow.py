@@ -53,21 +53,28 @@ def ocr_current(self, *, deps: dict[str, Any]) -> None:
         return texts
 
     def done(_completed, _total, stopped, results, error):
-        if error is not None or stopped or not results:
-            return
         if self.project is not project or self.current_page != page:
             return
+        if error is None and not results:
+            return
+        # Stop can arrive after the one-page worker has published both files.
+        # The committed disk PDIC must still replace the old editor state,
+        # especially when the batch dispatcher is about to close the window.
+        # On failure, a post-write exception can also leave disk newer.
+        self._batch_reload_required_page = page
+        try:
+            reloaded = self.load_page(page_index, skip_current_save=True)
+        except Exception:
+            reloaded = False
+        if reloaded is False or self._batch_reload_required_page is not None:
+            self.status_var.set("OCR 结果未确认，当前页需要重新加载后才能保存或退出。")
+            return
+        if error is not None:
+            self.status_var.set("OCR 发生异常，已重新读取磁盘 PDIC；请核对 OCRed 文件。")
+            return
         texts = list(results[-1])
-        current = self._ordered_entries_reading_order()
-        if len(current) == len(texts):
-            for entry, text in zip(current, texts):
-                entry.word = text
-            self.redraw()
-        else:
-            self._request_page_load(
-                page_index, current_already_saved=True, force=True,
-            )
-        self.status_var.set(f"{engine_name} OCR 完成：{len(texts)} 个词条")
+        suffix = "（停止前已保存）" if stopped else ""
+        self.status_var.set(f"{engine_name} OCR 完成：{len(texts)} 个词条{suffix}")
 
     self._start_batch_task(
         "当前页 OCR", [page_index], worker, done,
