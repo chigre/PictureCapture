@@ -94,3 +94,41 @@ def test_overlapping_globs_are_dispatched_once(tmp_path):
     output.normalize_project_crop_widths(tmp_path, config(), max_workers=2,
                                          progress=lambda *args: reports.append(args))
     assert reports == [(1, 1)]
+
+
+def test_worker_failure_drains_other_started_write_before_return(tmp_path, monkeypatch):
+    fixture(tmp_path)
+    barrier = Barrier(2, timeout=5)
+    failed = Event()
+    release = Event()
+    lock = Lock()
+    started = []
+    completed = []
+    original = output._pad_png
+
+    def wrapped(path, *args, **kwargs):
+        with lock:
+            started.append(path)
+            first = len(started) == 1
+        barrier.wait()
+        if first:
+            failed.set()
+            raise OSError("fixture encode failure")
+        assert release.wait(5)
+        result = original(path, *args, **kwargs)
+        completed.append(path)
+        return result
+
+    monkeypatch.setattr(output, "_pad_png", wrapped)
+    with ThreadPoolExecutor(max_workers=1) as owner:
+        future = owner.submit(output.normalize_project_crop_widths, tmp_path, config(), max_workers=2)
+        try:
+            assert failed.wait(5)
+            assert not future.done()
+        finally:
+            release.set()
+        with pytest.raises(OSError, match="fixture encode failure"):
+            future.result(timeout=5)
+    assert len(started) == 2
+    assert len(completed) == 1
+    assert not list(tmp_path.rglob("*.tmp.png"))

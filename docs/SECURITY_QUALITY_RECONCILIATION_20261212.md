@@ -58,3 +58,30 @@ disable GitHub default CodeQL setup or dismiss alerts without evidence.
 - P1 GPU actual Windows acceptance explicitly deferred; do not mark it passed.
 - Two-hour production endurance run [48853780862](https://github.com/chigre/PictureCapture/actions/runs/48853780862)
   was started, not yet complete at this checkpoint.
+
+
+## #541 PNG width normalization — isolated performance evidence
+
+Candidate 8c2ddd9 adds bounded two-thread normalization and enables it through
+the existing crop worker policy. Existing direct callers default to one
+worker. The coordinator alone dispatches work, aggregates output statistics,
+and calls progress callbacks. Cancellation and exceptions drain previously
+started work before returning. Duplicate glob matches are deduplicated and
+ambiguous destination aliases/symlinks are refused. PNG publication remains
+per-file atomic, not a whole-project atomic transaction.
+
+Independent Linux/Pillow 12.3.0 check used exact Git blob
+`b9efa8b3ca74a3b2bcd7954b4c32c90ee9adb1fd` and test blob
+`331fd30d8ac64a74388bb196bf9dadade1d162a9` with only the project-storage
+path resolver substituted by a synthetic QT directory. Four tests passed.
+A 48-image synthetic text/rule fixture (700–840 by 900 pixels, normalized to
+1000 pixels with alpha) was copied before each run. Serial: 1.840, 1.960,
+1.876 seconds. Two threads: 0.917, 0.956, 0.980 seconds. Median 1.876 vs
+0.956 seconds (1.962x), all 288 output files matched byte-for-byte across
+runs. This is isolated Linux evidence, not installed-wheel/Windows
+throughput or a full-project export speedup. Full candidate CI is pending.
+
+The dependency remediation workflow remains a candidate. No supported Python
+version has been removed, no registry hashes have been hand-edited and no
+security findings have been dismissed. Production endurance at b7a9e3b
+should be allowed to complete rather than cancelled by repeated PR pushes.
