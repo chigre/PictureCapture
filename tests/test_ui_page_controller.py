@@ -368,3 +368,69 @@ def test_async_worker_stamps_sources_before_and_after_decode(tmp_path, monkeypat
     finally:
         payload["image"].close()
         payload["display_image"].close()
+
+
+def test_superseded_navigation_workers_skip_decode(tmp_path, monkeypatch):
+    from PIL import Image
+    from picture_capture.ui.controllers import page as owner
+    controller, app, jobs, loaded, errors, selections = _async_navigation_scene(tmp_path)
+    for page in app.project.images:
+        Image.new("RGB", (24, 32), "white").save(page)
+    real_open = owner.Image.open
+    opened = []
+    def observe(path, *args, **kwargs):
+        opened.append(path)
+        return real_open(path, *args, **kwargs)
+    monkeypatch.setattr(owner.Image, "open", observe)
+    assert controller.request_page_load(1)
+    assert controller.request_page_load(2)
+    assert jobs[0][1]() is None
+    assert opened == []
+    payload = jobs[1][1]()
+    assert opened == [app.project.images[2]]
+    jobs[1][2](payload)
+    assert loaded[0][0] == 2
+    payload["image"].close()
+    payload["display_image"].close()
+
+
+def test_rapid_navigation_serializes_decode_and_discards_superseded_pixels(tmp_path, monkeypatch):
+    from threading import Event, Thread
+    from PIL import Image
+    from picture_capture.ui.controllers import page as owner
+    controller, app, jobs, loaded, errors, selections = _async_navigation_scene(tmp_path)
+    for page in app.project.images:
+        Image.new("RGB", (24, 32), "white").save(page)
+    entered, release, second_entered = Event(), Event(), Event()
+    original = owner.normalize_page_rgb
+    images, results = [], {}
+    def slow_decode(opened):
+        image = original(opened)
+        images.append(image)
+        if len(images) == 1:
+            entered.set()
+            assert release.wait(5)
+        else:
+            second_entered.set()
+        return image
+    monkeypatch.setattr(owner, "normalize_page_rgb", slow_decode)
+    assert controller.request_page_load(1)
+    first = Thread(target=lambda: results.update(first=jobs[0][1]()))
+    first.start()
+    try:
+        assert entered.wait(5)
+        assert controller.request_page_load(2)
+        second = Thread(target=lambda: results.update(second=jobs[1][1]()))
+        second.start()
+        assert not second_entered.wait(0.05)
+    finally:
+        release.set()
+        first.join(5)
+    second.join(5)
+    assert not first.is_alive() and not second.is_alive()
+    assert results["first"] is None
+    with pytest.raises(ValueError):
+        images[0].getpixel((0, 0))
+    assert results["second"]["index"] == 2
+    results["second"]["image"].close()
+    results["second"]["display_image"].close()

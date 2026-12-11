@@ -255,6 +255,22 @@ def _exercise_high_resolution(app, pump, directory: Path) -> dict:
             (f"large-{i:03d}", *marker)
         ]
 
+    # Burst navigation without pumping Tk: obsolete requests must not publish
+    # over the final selection. Then return to the OCR fixture page.
+    burst_start = time.perf_counter()
+    burst = [1, 7, 3, 11, 2, 9, 4, 10, 5, 8, 6, 11]
+    for index in burst:
+        assert app._request_page_load(index)
+    pump(lambda: app.current_page == pages[burst[-1]] and app._pending_page_index is None
+         and not app._ui_worker_key_active("page-load"), "rapid high-resolution navigation")
+    burst_seconds = time.perf_counter() - burst_start
+    assert app.image.getpixel((0, 0)) == (burst[-1], 99, 150)
+    assert [entry.word for entry in app.entries] == [f"large-{burst[-1]:03d}"]
+    assert app._request_page_load(0)
+    pump(lambda: app.current_page == pages[0] and app._pending_page_index is None,
+         "return after rapid navigation")
+    print("[installed-wheel] high-resolution rapid navigation final ownership: PASS", flush=True)
+
     # Complete the fixture only after resolving the actual application's
     # effective source-pixel crop. The production OCR and crop functions
     # below use the same settings; no OCR engine or file writer is mocked.
@@ -333,6 +349,8 @@ def _exercise_high_resolution(app, pump, directory: Path) -> dict:
     print("[installed-wheel] large scans native current OCR + PDIC/OCRed + pixel-exact crop export: PASS", flush=True)
     return {
         "pages": len(pages), "dimensions": list(size), "navigation_count": len(timings),
+        "rapid_navigation_requests": len(burst),
+        "rapid_navigation_seconds": round(burst_seconds, 4),
         "open_seconds": round(open_seconds, 4),
         "navigation_p50_seconds": round(statistics.median(timings), 4),
         "navigation_p95_seconds": round(sorted(timings)[int(.95 * (len(timings) - 1))], 4),

@@ -10,6 +10,7 @@ logic independently without turning ``PictureCaptureApp`` into a mixin stack.
 """
 
 import json
+from threading import Lock
 from tkinter import TclError
 from typing import Any
 
@@ -29,6 +30,9 @@ class PageController:
 
     def __init__(self, app: Any) -> None:
         self.app = app
+        # At most one high-resolution decode/resize per live controller.
+        # Superseded workers waiting for this slot exit without opening files.
+        self._decode_lock = Lock()
 
     def on_page_select(self, _event: Any) -> None:
         app = self.app
@@ -120,10 +124,26 @@ class PageController:
             )
 
         def worker():
+            with self._decode_lock:
+                if not owns_request():
+                    return None
+                return decode_current_request()
+
+        def decode_current_request():
             before = observe_sources()
             with Image.open(page) as opened:
                 source_dpi = image_dpi(opened.info)
                 image = normalize_page_rgb(opened)
+            if not owns_request():
+                image.close()
+                return None
+            try:
+                return prepare_payload(image, source_dpi, before)
+            except BaseException:
+                image.close()
+                raise
+
+        def prepare_payload(image, source_dpi, before):
             entries = read_pdic(pdic_path(page))
             polygons = read_ppp(ppp_read_path_for_image(page))
             page_sections = read_page_sections(page)
@@ -140,11 +160,28 @@ class PageController:
                 max(1, round(image.width * view_scale)),
                 max(1, round(image.height * view_scale)),
             )
-            display_image = themed_display_image(
-                image.resize(display_size, Image.Resampling.LANCZOS),
-                appearance_mode,
-            )
-            after = observe_sources()
+            if not owns_request():
+                image.close()
+                return None
+            # Release the intermediate resized image if the theme produces
+            # a different image; retain only the final display payload.
+            resized = image.resize(display_size, Image.Resampling.LANCZOS)
+            try:
+                display_image = themed_display_image(resized, appearance_mode)
+            except BaseException:
+                resized.close()
+                raise
+            if display_image is not resized:
+                resized.close()
+            try:
+                after = observe_sources()
+                if not owns_request():
+                    image.close()
+                    display_image.close()
+                    return None
+            except BaseException:
+                display_image.close()
+                raise
             return {
                 "page_load_source_stamp": before if before == after else None,
                 "project_root": str(project_root),
@@ -165,6 +202,10 @@ class PageController:
             if not owns_request():
                 return
             app._pending_page_index = None
+            if payload is None:
+                # A cancelled decode cannot be installed as a blank page.
+                app._set_page_list_selection(app.current_index, ensure_visible=True)
+                return
             app.load_page(
                 index,
                 reset_zoom=reset_zoom,
