@@ -40,7 +40,9 @@ def _foreground_batch_state(
     if not self._batch_active or not self._batch_foreground_pages:
         return ""
     with self._batch_state_lock:
-        return self._batch_page_states.get(int(index), "")
+        state = self._batch_page_states.get(int(index), "")
+        # The worker has published, but Tk has not acknowledged its result.
+        return "processing" if state == "committed" else state
 
 
 def _set_foreground_batch_state(
@@ -68,8 +70,8 @@ def _claim_page_for_manual_edit(
         return False
     with self._batch_state_lock:
         state = self._batch_page_states.get(int(index), "")
-        if state == "processing":
-            self.status_var.set("当前页正在后台处理，暂时只读；完成后即可校对。")
+        if state in {"processing", "committed"}:
+            self.status_var.set("当前页正在后台处理或等待刷新，暂时只读；完成后即可校对。")
             return False
         if state == "pending":
             self._batch_page_states[int(index)] = "manual_locked"
@@ -262,7 +264,7 @@ def _start_batch_task(
                 if foreground_page_edit:
                     with self._batch_state_lock:
                         if self._batch_page_states.get(item_index) == "processing":
-                            self._batch_page_states[item_index] = "done"
+                            self._batch_page_states[item_index] = "committed"
                 self._batch_queue.put(("progress", completed, total, label, result, item_index))
                 if self._batch_stop_event.is_set():
                     break
@@ -408,7 +410,7 @@ def _start_parallel_batch_task(
             if foreground_page_edit:
                 with self._batch_state_lock:
                     if self._batch_page_states.get(item_index) == "processing":
-                        self._batch_page_states[item_index] = "done"
+                        self._batch_page_states[item_index] = "committed"
             self._batch_queue.put((
                 "parallel_progress", completed, total, label, result,
                 len(futures), workers, item_index
@@ -527,6 +529,25 @@ def _start_parallel_batch_task(
     return _launch_batch_runner(self, threading, runner, f"PictureCapture-{title}-parallel")
 
 
+def _acknowledge_foreground_result(self, index: int) -> None:
+    """Release a committed page only with a fresh foreground view."""
+    with self._batch_state_lock:
+        if self._batch_page_states.get(index) != "committed":
+            return
+        if index != self.current_index:
+            self._batch_page_states[index] = "done"
+            return
+        self._batch_page_states[index] = "done"
+    # No Tk event dispatch between ownership change and recovery fence.
+    self._batch_reload_required_page = self.current_page
+    try:
+        self.load_page(index, skip_current_save=True)
+    except Exception:
+        # The existing reload fence blocks PDIC/PPP/review writes until
+        # the user explicitly reloads the authoritative disk page.
+        return
+
+
 def _poll_batch_queue(
     deps: BatchWorkflowDeps, self) -> None:
     queue = deps.queue
@@ -569,10 +590,8 @@ def _poll_batch_queue(
             self._batch_in_item = False
             self.batch_progress_var.set(100.0 * completed / max(1, total))
             if item_index is not None:
+                _acknowledge_foreground_result(self, int(item_index))
                 self._update_page_row(int(item_index))
-                if int(item_index) == self.current_index and self._foreground_batch_state(int(item_index)) == "done":
-                    # Reload without stale save.
-                    self.load_page(int(item_index), skip_current_save=True)
             if not self._batch_pause_event.is_set() and not self._batch_stop_event.is_set():
                 self.batch_text_var.set(f"{self._batch_title}：已暂停 {completed}/{total}")
                 self.status_var.set(f"{self._batch_title}已暂停：完成 {completed}/{total} 页；点击“继续”恢复。")
@@ -606,11 +625,8 @@ def _poll_batch_queue(
             self.batch_progress_var.set(100.0 * completed / max(1, total))
             if page_ids and page_ids[0] is not None:
                 item_index = int(page_ids[0])
+                _acknowledge_foreground_result(self, item_index)
                 self._update_page_row(item_index)
-                if (item_index == self.current_index
-                        and self._foreground_batch_state(item_index) == "done"):
-                    # Reload saved PDIC after worker commit.
-                    self.load_page(item_index, skip_current_save=True)
             if not self._batch_pause_event.is_set() and not self._batch_stop_event.is_set():
                 if active:
                     self.batch_text_var.set(
@@ -672,7 +688,7 @@ def _finalize_batch_task(
         index = self.current_index
         with self._batch_state_lock:
             state = self._batch_page_states.get(index)
-        if state == "processing":
+        if state in {"processing", "committed"}:
             self._batch_reload_required_page = self.current_page
             try:
                 self.load_page(index, skip_current_save=True)
@@ -717,7 +733,7 @@ def _finalize_batch_task(
     self.after(1800, self._hide_batch_bar_if_idle)
     if self._batch_close_after_stop:
         self._batch_close_after_stop = False
-        if error is None:
+        if error is None and self.__dict__.get("_batch_reload_required_page") is None:
             self.after_idle(self.on_close)
         else:
             self.status_var.set("批量任务异常，已取消自动退出；请核对已保存结果后再关闭。")

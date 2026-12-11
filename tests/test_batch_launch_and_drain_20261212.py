@@ -207,3 +207,54 @@ def test_completion_callback_cannot_start_another_batch():
     assert events[0] is False
     assert not app._batch_finishing and not app._batch_active
     assert app._batch_thread is None
+
+
+@pytest.mark.parametrize("parallel", [False, True])
+@pytest.mark.parametrize("reload_ok", [False, True])
+def test_committed_worker_page_stays_readonly_until_tk_acknowledges(parallel, reload_ok):
+    from pathlib import Path
+    app, deps, _, _ = scene()
+    app.current_index = 0
+    app.current_page = Path("page.png")
+    app._foreground_batch_state = lambda i: owner._foreground_batch_state(deps, app, i)
+    if parallel:
+        class Pool(ThreadPoolExecutor):
+            def __init__(self, max_workers, mp_context):
+                super().__init__(max_workers=max_workers)
+        deps = replace(deps, ProcessPoolExecutor=Pool)
+        assert owner._start_parallel_batch_task(
+            deps, app, "parallel", [0], lambda i: i, lambda i, *_: (i,),
+            foreground_page_edit=True, isolate_worker=True,
+        )
+    else:
+        assert owner._start_batch_task(deps, app, "serial", [0], lambda i, *_: i,
+                                       foreground_page_edit=True)
+    app._batch_thread.join(5)
+    assert not app._batch_thread.is_alive()
+    assert app._batch_page_states[0] == "committed"
+    assert app._foreground_batch_state(0) == "processing"
+    assert not owner._claim_page_for_manual_edit(deps, app)
+    assert not owner._can_save_current_during_batch_navigation(deps, app)
+
+    def reload(index, *, skip_current_save):
+        assert index == 0 and skip_current_save
+        assert app._batch_reload_required_page == app.current_page
+        assert not owner._claim_page_for_manual_edit(deps, app)
+        if reload_ok:
+            app._batch_reload_required_page = None
+        else:
+            return False
+
+    app.load_page = reload
+    owner._acknowledge_foreground_result(app, 0)
+    assert app._batch_page_states[0] == "done"
+    assert owner._claim_page_for_manual_edit(deps, app) is reload_ok
+    assert app._batch_reload_required_page == (None if reload_ok else app.current_page)
+
+
+def test_noncurrent_committed_page_acknowledges_without_reloading():
+    app, deps, _, _ = scene()
+    app.current_index = 0
+    app._batch_page_states = {1: "committed"}
+    owner._acknowledge_foreground_result(app, 1)
+    assert app._batch_page_states == {1: "done"}

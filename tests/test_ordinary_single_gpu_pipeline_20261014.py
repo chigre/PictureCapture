@@ -291,7 +291,7 @@ def test_one_gpu_preflight_process_two_cpu_pages_bounded_and_manual_skip(monkeyp
     assert gpu_peak == 1
     assert cpu_peak == 2
     assert fake._batch_page_states == {
-        0: "done", 1: "done", 2: "manual_locked",
+        0: "committed", 1: "committed", 2: "manual_locked",
     }
     event_types = [event[0] for event in list(fake._batch_queue.queue)]
     assert event_types.count("parallel_progress") == 2
