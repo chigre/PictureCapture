@@ -846,7 +846,80 @@ def _exercise_high_resolution(app, pump, directory: Path) -> dict:
     }
 
 
-def _run_installed(target: Path, *, gui_only: bool = False) -> None:
+def _endurance_memory_report(samples: list[int]) -> dict:
+    """Compare settled post-cycle RSS, ignoring the first two warm-up cycles."""
+    if len(samples) < 8:
+        raise RuntimeError("endurance requires at least eight complete production cycles")
+    baseline = statistics.median(samples[2:5])
+    tail = statistics.median(samples[-3:])
+    budget = max(128 * 1024**2, int(baseline * 0.25))
+    if tail > baseline + budget:
+        raise RuntimeError(
+            f"endurance sustained RSS growth: {tail-baseline:.0f} bytes > {budget} bytes"
+        )
+    return {"baseline_rss_bytes": int(baseline), "tail_rss_bytes": int(tail),
+            "growth_budget_bytes": budget, "rss_growth_bytes": int(tail - baseline)}
+
+
+def _exercise_production_endurance(app, pump, module, root, pages, hashes, minutes: float) -> dict:
+    """Keep one installed-wheel Tk process alive under repeated real workloads."""
+    import hashlib
+    import multiprocessing
+    import shutil
+    from picture_capture.io.formats import pdic_path, read_pdic
+
+    started = time.monotonic()
+    cycles = []
+    while time.monotonic() - started < minutes * 60 or len(cycles) < 8:
+        cycle_id = len(cycles) + 1
+        directory = Path.cwd() / f"endurance-{cycle_id:04d}"
+        directory.mkdir()
+        # These helpers exercise the same actual OCR, crop publication,
+        # proofreading, navigation and disk-integrity checks as normal CI.
+        high = _exercise_high_resolution(app, pump, directory / "high")
+        large = _exercise_large_project(app, pump, directory / "large")
+        index = _exercise_thousand_page_index(app, pump, directory / "index")
+        ocr = _exercise_batch_native_ocr(app, pump, directory / "ocr", module)
+        app._load_project(root)
+        pump(lambda: app.current_page == pages[0] and app.image is not None,
+             "endurance return to control project")
+        pump(lambda: not app._ui_worker_key_active("page-load")
+             and not app._ui_worker_key_active("project-load")
+             and app._page_meta_job is None, "endurance settled control project")
+        assert [entry.word for entry in app.entries] == ["edited-installed-wheel"]
+        assert [entry.word for entry in read_pdic(pdic_path(pages[0]))] == ["edited-installed-wheel"]
+        assert [hashlib.sha256(page.read_bytes()).hexdigest() for page in pages] == hashes
+        assert not app._batch_active and not app._batch_finishing
+        assert app._batch_reload_required_page is None and app.review_window is None
+        assert not multiprocessing.active_children(), "orphan crop worker after completed batch"
+        # Only remove synthetic data after switching away; no user project
+        # is ever selected or removed by this isolated temporary runtime.
+        shutil.rmtree(directory)
+        rss, peak = _process_memory_bytes()
+        cycle = {
+            "cycle": cycle_id, "elapsed_seconds": round(time.monotonic() - started, 3),
+            "rss_bytes": rss, "peak_rss_bytes": peak,
+            "navigation_count": high["navigation_count"] + large["navigation_count"] + index["navigation_count"],
+            "crop_images": large["parallel_crop_images"],
+            "exact_ocr_texts": ocr["exact_texts"],
+            "crop_seconds": large["parallel_crop_seconds"],
+            "ocr_seconds": ocr["seconds"],
+            "navigation_p50_seconds": large["navigation_p50_seconds"],
+        }
+        cycles.append(cycle)
+        print("[production-endurance-cycle] " + json.dumps(cycle, sort_keys=True), flush=True)
+    elapsed = time.monotonic() - started
+    assert elapsed >= minutes * 60
+    return {
+        "requested_minutes": minutes, "elapsed_seconds": round(elapsed, 3),
+        "cycles": cycles, "total_crop_images": sum(c["crop_images"] for c in cycles),
+        "total_exact_ocr_texts": sum(c["exact_ocr_texts"] for c in cycles),
+        "total_navigation_count": sum(c["navigation_count"] for c in cycles),
+        **_endurance_memory_report([c["rss_bytes"] for c in cycles]),
+    }
+
+
+def _run_installed(target: Path, *, gui_only: bool = False, endurance_minutes: float = 0) -> None:
     import hashlib
     import shutil
     from tkinter import TclError
@@ -937,6 +1010,7 @@ def _run_installed(target: Path, *, gui_only: bool = False) -> None:
     large_project = None
     thousand_page_index = None
     batch_native_ocr = None
+    endurance = None
     try:
         app.report_callback_exception = callback_failed
         app.withdraw()
@@ -973,6 +1047,11 @@ def _run_installed(target: Path, *, gui_only: bool = False) -> None:
                 pump(lambda: app.current_page == pages[0] and app.image is not None,
                      "return from high-resolution project")
                 assert [entry.word for entry in app.entries] == ["edited-installed-wheel"]
+            if endurance_minutes:
+                endurance = _exercise_production_endurance(
+                    app, pump, module, root, pages, hashes, endurance_minutes,
+                )
+                print("[production-endurance] " + json.dumps(endurance, sort_keys=True), flush=True)
             batch_directory = Path.cwd() / "batch-fixtures"
             _exercise_batch_controls(app, pump, batch_directory)
             assert app.load_page(0, skip_current_save=True) is not False
@@ -1007,14 +1086,26 @@ def _run_installed(target: Path, *, gui_only: bool = False) -> None:
         "large_project": large_project,
         "thousand_page_index": thousand_page_index,
         "batch_native_ocr": batch_native_ocr,
+        "production_endurance": endurance,
     }, sort_keys=True), flush=True)
 
 
 def main() -> int:
-    if len(sys.argv) >= 3 and sys.argv[1] == "--installed":
-        _run_installed(Path(sys.argv[2]), gui_only="--gui-only" in sys.argv[3:])
+    import argparse
+    import math
+    parser = argparse.ArgumentParser(description="Installed-wheel smoke and opt-in production endurance")
+    parser.add_argument("--installed", type=Path)
+    parser.add_argument("--gui-only", action="store_true")
+    parser.add_argument("--endurance-minutes", type=float, default=0)
+    args = parser.parse_args()
+    if not math.isfinite(args.endurance_minutes) or not 0 <= args.endurance_minutes <= 240:
+        parser.error("endurance minutes must be between 0 and 240")
+    if args.gui_only and args.endurance_minutes:
+        parser.error("endurance requires native OCR; cannot combine with --gui-only")
+    if args.installed is not None:
+        _run_installed(args.installed, gui_only=args.gui_only, endurance_minutes=args.endurance_minutes)
         return 0
-    gui_only = "--gui-only" in sys.argv[1:]
+    gui_only = args.gui_only
     repo = Path(__file__).resolve().parents[1]
     wheels = sorted((repo / "dist").glob("picture_capture_restored-*.whl"))
     if len(wheels) != 1:
@@ -1038,7 +1129,10 @@ def main() -> int:
         command = [sys.executable, "-P", str(Path(__file__).resolve()), "--installed", str(target)]
         if gui_only:
             command.append("--gui-only")
-        subprocess.run(command, cwd=directory, env=env, check=True, timeout=780)
+        if args.endurance_minutes:
+            command.extend(("--endurance-minutes", str(args.endurance_minutes)))
+        subprocess.run(command, cwd=directory, env=env, check=True,
+                       timeout=780 + args.endurance_minutes * 60 + (600 if args.endurance_minutes else 0))
     return 0
 
 

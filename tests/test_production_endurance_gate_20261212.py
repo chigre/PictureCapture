@@ -1,0 +1,27 @@
+"""Endurance gate must reject insufficient evidence and persistent growth."""
+import runpy
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+memory_report = runpy.run_path(str(ROOT / "scripts/gui_installed_wheel_smoke.py"))["_endurance_memory_report"]
+MIB = 1024**2
+
+
+def test_endurance_rejects_short_session():
+    with pytest.raises(RuntimeError, match="eight"):
+        memory_report([300 * MIB] * 7)
+
+
+def test_endurance_ignores_initial_allocator_warmup():
+    data = [100, 180, 300, 305, 301, 309, 305, 302]
+    report = memory_report([value * MIB for value in data])
+    assert report["baseline_rss_bytes"] == 301 * MIB
+    assert report["tail_rss_bytes"] == 305 * MIB
+
+
+def test_endurance_fails_persistent_growth():
+    data = [100, 200, 300, 300, 300, 500, 510, 520]
+    with pytest.raises(RuntimeError, match="sustained RSS growth"):
+        memory_report([value * MIB for value in data])
