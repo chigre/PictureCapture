@@ -119,3 +119,47 @@ def test_background_fast_path_preserves_original_pixel_contract(mode, transparen
     finally:
         result.close()
         crop.close()
+
+
+@pytest.mark.parametrize("transparent", [False, True])
+def test_matching_width_and_mode_is_header_only(tmp_path, monkeypatch, transparent):
+    path = page(tmp_path)
+    if not transparent:
+        with Image.open(path) as source:
+            rgb = source.convert("RGB")
+        try:
+            rgb.save(path)
+        finally:
+            rgb.close()
+    manifest(path, 5)
+    before = path.read_bytes()
+    opens = []
+    original = Image.open
+
+    def counted(*args, **kwargs):
+        opens.append(args[0])
+        return original(*args, **kwargs)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("No pixel validation needed for a fixed-width no-op")
+
+    monkeypatch.setattr(Image, "open", counted)
+    monkeypatch.setattr(output, "_verified_natural_width", forbidden)
+    stats = output.normalize_project_crop_widths(tmp_path, {
+        "entry_width_mode": "fixed", "entry_fixed_width": 12,
+        "entry_transparent_background": transparent,
+    })
+    assert stats == {"target_width": 12, "entries_padded": 0,
+                     "illustrations_padded": 0, "oversize": 0}
+    assert opens == [path]
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("tail", [(255, 255, 255), (254, 255, 255)])
+def test_opaque_rgb_tail_extrema_preserve_width_policy(tail):
+    image = Image.new("RGB", (12, 4), tail)
+    try:
+        image.paste("black", (0, 0, 5, 4))
+        assert output._verified_natural_width(image, 5) == (5 if tail == (255, 255, 255) else 12)
+    finally:
+        image.close()

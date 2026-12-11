@@ -62,6 +62,9 @@ def _verified_natural_width(source: Image.Image, declared: int | None) -> int:
         return source.width
     tail = source.crop((declared, 0, source.width, source.height))
     try:
+        if tail.mode == "RGB" and "transparency" not in tail.info:
+            # An opaque RGB tail needs only the three channel extrema.
+            return declared if all(low == high == 255 for low, high in tail.getextrema()) else source.width
         rgba = tail.convert("RGBA")
         try:
             rgb = rgba.convert("RGB")
@@ -87,14 +90,20 @@ def _verified_natural_width(source: Image.Image, declared: int | None) -> int:
 def _pad_png(
     path: Path, target_width: int, *, transparent: bool,
     original_width: int | None = None,
-) -> bool:
-    """Normalize width/alpha without mistaking previously added padding for ink."""
+) -> tuple[bool, int]:
+    """Normalize width/alpha and return (changed, actual output width)."""
+    target_width = int(target_width)
+    expected_mode = "RGBA" if transparent else "RGB"
     with Image.open(path) as source:
+        # Natural width can never exceed source.width. If the requested
+        # width and mode already match, no pixel decode or padding proof is
+        # needed because this branch cannot discard or rewrite any pixels.
+        if source.width == target_width and source.mode == expected_mode:
+            return False, source.width
         original_width = _verified_natural_width(source, original_width)
-        desired_width = max(original_width, int(target_width))
-        expected_mode = "RGBA" if transparent else "RGB"
+        desired_width = max(original_width, target_width)
         if source.width == desired_width and source.mode == expected_mode:
-            return False
+            return False, source.width
         # A recorded natural width allows a previously padded file to shrink
         # safely when the desired width decreases. Never crop genuine pixels.
         source_crop = source.crop((0, 0, original_width, source.height))
@@ -115,7 +124,9 @@ def _pad_png(
     finally:
         canvas.close()
         temp.unlink(missing_ok=True)
-    return True
+    # Preserve the existing post-publication header read for changed files.
+    with Image.open(path) as published:
+        return True, published.width
 
 
 def _natural_entry_widths(root: Path) -> dict[str, int]:
@@ -215,10 +226,8 @@ def normalize_project_crop_widths(
 
     def normalize(job):
         group, path, transparency, source_width = job
-        padded = _pad_png(path, target, transparent=transparency, original_width=source_width)
-        with Image.open(path) as image:
-            oversize = image.width > target
-        return group, padded, oversize
+        padded, width = _pad_png(path, target, transparent=transparency, original_width=source_width)
+        return group, padded, width > target
 
     def consume(result):
         nonlocal processed
