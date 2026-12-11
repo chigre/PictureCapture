@@ -392,3 +392,57 @@ def test_bad_simplified_coordinate_does_not_erase_valid_records(tmp_path, bad, a
     assert direct_review_save.direct_save_review(review)
     assert read_records(sidecar)["30,40"] == unrelated
     assert read_records(sidecar)["10,20"]["text"] == "新简体"
+
+
+@pytest.mark.parametrize("failure", ["apply", "reconcile", "manual", "candidate", "add", "fill", "row", None])
+def test_direct_save_isolates_post_commit_failures(tmp_path, monkeypatch, failure):
+    from picture_capture.proofreading import main_editor_sync
+
+    page, sidecar, row, review = case(tmp_path)
+    app = review.parent
+    events = []
+
+    def observe(name):
+        events.append(name)
+        if name == failure:
+            raise OSError("injected post-commit failure")
+
+    actual_apply = direct_review_save.apply_record
+
+    def apply(*args):
+        observe("apply")
+        actual_apply(*args)
+
+    monkeypatch.setattr(direct_review_save, "apply_record", apply)
+    monkeypatch.setattr(main_editor_sync, "reconcile_main_editors_after_review",
+                        lambda *args: observe("reconcile"))
+    app._flush_pending_manual_override = lambda: observe("manual")
+    app._flush_proofreading_candidate_evidence = lambda: observe("candidate")
+    app._flush_proofreading_add_evidence = lambda: observe("add")
+    app._refresh_word_fill_check_from_line_count = lambda *a, **kw: observe("fill")
+    app._update_page_row = lambda *a: observe("row")
+    assert direct_review_save.direct_save_review(review)
+    expected = ["apply", "reconcile", "manual"]
+    if failure != "manual":
+        expected.extend(["candidate", "add"])
+    expected.extend(["fill", "row"])
+    assert events == expected
+    assert read_pdic(pdic_path(page))[0].word == row.word == "新詞"
+    assert read_records(sidecar)["10,20"]["text"] == "新简体"
+    assert ("附属界面或状态未刷新" in app.status_var.get()) is (failure is not None)
+
+
+def test_first_failed_row_update_does_not_skip_second_row(monkeypatch):
+    events = []
+    def apply(review, index, original, record):
+        events.append(index)
+        if index == 0:
+            raise RuntimeError("row destroyed")
+    monkeypatch.setattr(direct_review_save, "apply_record", apply)
+    app = SimpleNamespace(_last_pdic_write_changed=False)
+    review = SimpleNamespace(parent=app)
+    assert direct_review_save._finish_review_side_effects(
+        review, [(0, "a", {}), (1, "b", {})], [],
+        lambda *_: events.append("reconcile"),
+    )
+    assert events == [0, 1, "reconcile"]

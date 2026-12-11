@@ -103,6 +103,40 @@ def apply_record(review, index: int, original: str, record: dict) -> None:
         variable.set(display)
 
 
+def _finish_review_side_effects(review, chosen, rendered_entries, reconcile) -> bool:
+    """Keep independent post-commit updates running; evidence needs manual publication."""
+    app = review.parent
+    failed = False
+
+    def attempt(callback, *args, **kwargs):
+        nonlocal failed
+        try:
+            callback(*args, **kwargs)
+            return True
+        except Exception:
+            failed = True
+            return False
+
+    for index, original, record in chosen:
+        attempt(apply_record, review, index, original, record)
+    attempt(reconcile, app, rendered_entries)
+
+    def flush(name):
+        callback = getattr(app, name, None)
+        if callable(callback):
+            callback()
+
+    if attempt(flush, "_flush_pending_manual_override"):
+        attempt(flush, "_flush_proofreading_candidate_evidence")
+        attempt(flush, "_flush_proofreading_add_evidence")
+    if app._last_pdic_write_changed:
+        attempt(lambda: app._refresh_word_fill_check_from_line_count(
+            app.current_index, len(app.entries), persist=True,
+        ))
+        attempt(lambda: app._update_page_row(app.current_index))
+    return failed
+
+
 def direct_save_review(review: Any, *, delete_entry=None) -> bool:
     """Write visible current text, including ordinary single-row deletion."""
     app = review.parent
@@ -235,19 +269,10 @@ def direct_save_review(review: Any, *, delete_entry=None) -> bool:
     ) else None
     if app._review_opencc_pending_page is not None:
         notice = "原词已保存；OpenCC不可用的词条暂用原词，之后可重新简体化。"
-    try:
-        for index, original, record in chosen:
-            apply_record(review, index, original, record)
-        reconcile_main_editors_after_review(app, [row for row in rows if row is not delete_entry])
-        for name in ("_flush_pending_manual_override", "_flush_proofreading_candidate_evidence",
-                     "_flush_proofreading_add_evidence"):
-            callback = getattr(app, name, None)
-            if callable(callback):
-                callback()
-        if app._last_pdic_write_changed:
-            app._refresh_word_fill_check_from_line_count(app.current_index, len(app.entries), persist=True)
-            app._update_page_row(app.current_index)
-    except Exception:
+    if _finish_review_side_effects(
+        review, chosen, [row for row in rows if row is not delete_entry],
+        reconcile_main_editors_after_review,
+    ):
         notice += " 附属界面或状态未刷新。"
     try:
         app.status_var.set(notice)

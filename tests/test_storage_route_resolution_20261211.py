@@ -81,3 +81,42 @@ def test_route_is_rechecked_after_manifest_replacement(tmp_path):
     storage.os.replace(replacement, manifest)
     assert storage.ppp_read_path_for_image(page) == root / "data" / "PPP" / "page.ppp"
     assert storage.page_sections_read_path_for_image(page) == root / "data" / "PageSections" / "page.json"
+
+
+@pytest.mark.parametrize("error", [PermissionError, FileNotFoundError, OSError])
+def test_transient_manifest_read_failure_is_not_cached(tmp_path, monkeypatch, error):
+    storage.ensure_project_storage(tmp_path, "test")
+    path = storage.manifest_path(tmp_path)
+    storage.clear_managed_manifest_cache()
+    original = Path.read_text
+    before = path.stat()
+    calls = []
+
+    def read(p, *args, **kwargs):
+        if p == path:
+            calls.append(p)
+            if len(calls) == 1:
+                raise error("injected transient read failure")
+        return original(p, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read)
+    assert not storage.is_managed_project(tmp_path)
+    assert storage._parse_managed_manifest_cached.cache_info().currsize == 0
+    assert storage.is_managed_project(tmp_path)
+    assert storage.is_managed_project(tmp_path)
+    assert calls == [path, path]
+    after = path.stat()
+    assert (before.st_ino, before.st_mtime_ns, before.st_ctime_ns) == (
+        after.st_ino, after.st_mtime_ns, after.st_ctime_ns,
+    )
+
+
+@pytest.mark.parametrize("raw", ["bad json", "[]", '{"format":"picture_capture_project","format_version":1}'])
+def test_stable_invalid_manifest_result_still_cached(tmp_path, raw):
+    path = storage.manifest_path(tmp_path)
+    path.parent.mkdir()
+    path.write_text(raw, encoding="utf-8")
+    storage.clear_managed_manifest_cache()
+    assert not storage.is_managed_project(tmp_path)
+    assert not storage.is_managed_project(tmp_path)
+    assert storage._parse_managed_manifest_cached.cache_info().hits == 1

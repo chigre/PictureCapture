@@ -59,7 +59,7 @@ def _parse_managed_manifest_cached(path_string: str, identity: tuple[int, ...]) 
             return False
         version = int(payload.get("format_version", 0) or 0)
         return version >= PROJECT_FORMAT_VERSION
-    except (OSError, TypeError, ValueError, OverflowError):
+    except (TypeError, ValueError, OverflowError):
         return False
 
 
@@ -77,7 +77,11 @@ def is_managed_project(project_root: Path) -> bool:
             int(stat.st_dev), int(stat.st_ino), int(stat.st_size),
             int(stat.st_mtime_ns), int(stat.st_ctime_ns),
         )
-        return _parse_managed_manifest_cached(str(path), identity)
+        try:
+            return _parse_managed_manifest_cached(str(path), identity)
+        except OSError:
+            # A transient read failure is not a property of this file version.
+            return False
 
 
 def clear_managed_manifest_cache() -> None:
