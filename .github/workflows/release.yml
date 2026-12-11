@@ -12,17 +12,28 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
 
 jobs:
-  release:
+  build:
     runs-on: ubuntu-latest
     steps:
+      - name: Validate release tag before checkout
+        shell: bash
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid release tag (expected vMAJOR.MINOR.PATCH)" >&2
+            exit 1
+          fi
       - name: Check out tagged revision
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref }}
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          persist-credentials: false
 
       - name: Install uv and Python 3.13
         uses: astral-sh/setup-uv@v6
@@ -109,8 +120,36 @@ jobs:
         working-directory: dist
         run: sha256sum *.whl *.zip > SHA256SUMS.txt
 
-      - name: Create GitHub Release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-release-assets
+          path: |
+            dist/*.whl
+            dist/*.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-release-assets
+          path: dist
+      - name: Create or publish to existing verified GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
-        run: gh release create "${RELEASE_TAG}" dist/*.whl dist/*.zip dist/SHA256SUMS.txt --generate-notes --verify-tag
+          REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          (cd dist && sha256sum --check SHA256SUMS.txt)
+          if ! gh release view "$RELEASE_TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --repo "$REPO" --generate-notes --verify-tag \
+              || gh release view "$RELEASE_TAG" --repo "$REPO" >/dev/null
+          fi
+          gh release upload "$RELEASE_TAG" --repo "$REPO" dist/*.whl dist/*.zip dist/SHA256SUMS.txt
