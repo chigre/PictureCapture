@@ -394,3 +394,45 @@ def test_page_name_width_reuses_measurements_until_names_font_or_scaling_change(
     assert widths["page"]["width"] == 206
     assert view._page_name_width_cache[0][0] == ()
     assert len(body.calls) == 8 and len(events) == 7
+
+
+def test_sort_mirrors_complete_mini_order_without_background_scroll():
+    import tkinter as tk
+    from types import SimpleNamespace
+    calls = []
+    rows = {"0": ("alpha",), "1": ("beta",)}
+    order = ["0", "1"]
+    mini_order = ["0", "1"]
+
+    def reorder(target, label, parent, *iids):
+        assert parent == ""
+        calls.append((label, iids))
+        target[:] = iids
+
+    tree = SimpleNamespace(get_children=lambda _root: tuple(order),
+                           item=lambda iid, key: rows[iid],
+                           set_children=lambda *a: reorder(order, "main", *a),
+                           exists=lambda iid: iid in order,
+                           see=lambda iid: calls.append(("main-see", iid)))
+    mini = SimpleNamespace(get_children=lambda: tuple(mini_order),
+                           set_children=lambda *a: reorder(mini_order, "mini", *a),
+                           exists=lambda iid: iid in mini_order,
+                           see=lambda iid: calls.append(("mini-see", iid)))
+    view = SimpleNamespace(page_list=tree, workspace_mini_page_list=mini,
+                           _page_list_sort_column="page", _page_list_sort_descending=True,
+                           current_index=0, _update_page_list_sort_headings=lambda: None,
+                           _schedule_page_cell_overlay_refresh=lambda: None,
+                           _center_page_list_iid=lambda iid: calls.append(("center", iid)))
+    deps = SimpleNamespace(tk=tk, _sorted_page_list_rows=lambda items, column, descending: sorted(
+        items, key=lambda row: row[1][0], reverse=descending))
+    page_index._apply_page_list_sort(view, deps)
+    assert calls == [("main", ("1", "0")), ("mini", ("1", "0"))]
+    calls.clear()
+    page_index._apply_page_list_sort(view, deps)
+    assert calls == []
+    page_index._apply_page_list_sort(view, deps, ensure_current_visible=True)
+    assert calls == [("mini-see", "0"), ("main-see", "0"), ("center", "0")]
+    calls.clear()
+    mini_order[:] = ["0", "stale"]
+    page_index._apply_page_list_sort(view, deps)
+    assert calls == [] and mini_order == ["0", "stale"]

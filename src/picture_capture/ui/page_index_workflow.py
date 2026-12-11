@@ -266,6 +266,20 @@ def _apply_page_list_sort(self, deps: PageIndexDeps, *, ensure_current_visible: 
     order = tuple(iid for iid, _values in ordered)
     if order != tuple(iid for iid, _values in rows):
         self.page_list.set_children("", *order)
+    # Keep the compact mirror in the authoritative sort order without
+    # rebuilding rows or scrolling during background metadata refresh.
+    mini = self.__dict__.get("workspace_mini_page_list")
+    if mini is not None:
+        try:
+            mini_order = mini.get_children()
+            if mini_order != order and set(mini_order) == set(order):
+                mini.set_children("", *order)
+            if ensure_current_visible and self.current_index >= 0:
+                iid = str(self.current_index)
+                if mini.exists(iid):
+                    mini.see(iid)
+        except deps.tk.TclError:
+            pass
     self._update_page_list_sort_headings()
     self._schedule_page_cell_overlay_refresh()
     # Background metadata refreshes may re-sort the list many times.  Never

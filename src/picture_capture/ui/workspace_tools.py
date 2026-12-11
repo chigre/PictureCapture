@@ -855,21 +855,37 @@ def size_compact_page_columns(app: Any) -> None:
 
 
 def refresh_compact_page_index(app: Any) -> None:
-    """Mirror page names and order without creating another page state."""
+    """Reconcile the compact mirror without rebuilding unchanged Tk rows."""
     mini = getattr(app, "workspace_mini_page_list", None)
     source = getattr(app, "page_list", None)
     if mini is None or source is None:
         return
     try:
         selected = source.selection()
-        mini.delete(*mini.get_children())
+        existing = set(mini.get_children())
+        desired = []
         for iid in source.get_children():
             values = source.item(iid, "values")
-            if len(values) >= 2:
+            if len(values) < 2:
+                continue
+            desired.append(iid)
+            if iid in existing:
+                if tuple(map(str, mini.item(iid, "values"))) != tuple(map(str, values)):
+                    mini.item(iid, values=values)
+            else:
                 mini.insert("", "end", iid=iid, values=values)
+        stale = existing.difference(desired)
+        if stale:
+            mini.delete(*stale)
+        if tuple(desired) != mini.get_children():
+            mini.set_children("", *desired)
+        current_selection = mini.selection()
         if selected and mini.exists(selected[0]):
-            mini.selection_set(selected[0])
-            mini.see(selected[0])
+            if current_selection != (selected[0],):
+                mini.selection_set(selected[0])
+                mini.see(selected[0])
+        elif current_selection:
+            mini.selection_remove(*current_selection)
         size_compact_page_columns(app)
     except tk.TclError:
         pass
