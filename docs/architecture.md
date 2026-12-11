@@ -94,3 +94,13 @@ The dated Round 136–146 OCR/PDIC/PPP engineering notes are retained in
 The historical per-round acceptance text is no longer an active roadmap:
 #562 was completed; #483 and #503 were closed as redundant by the owner.
 Their existing runtime safeguards and regression tests remain in place.
+
+
+## Canonical implementation owners
+
+- `preprocess/homography_ops.py` owns homography mapping, raster replay and paper fill. `preprocess/horizontal_{rows,alignment_audit,strength,vanishing}.py`, `preprocess/structural_perspective.py` and `preprocess/text_scale_audit.py` own numerical operations; retain the public geometry facade, model/pickle identities, coordinate conventions and safety thresholds.
+- `ui/controller_lifecycle.py` owns per-app controller caching; `ui/main_pdic_persistence.py` and `ui/main_app_lifecycle.py` own save and lifecycle behavior. Keep public Tk callback contracts.
+- `proofreading/entry_classification_fields.py` owns Entry descriptors; `ocr/channel_policy.py` and `ocr/channel_results.py` own channel policy and result access; `ui/settings/help_catalog.py` owns shared help dictionaries. Preserve existing model identities, settings keys and live callback injection.
+
+The historical owner-by-owner migration checkpoints remain available in the
+[pre-cleanup Git tree](https://github.com/chigre/PictureCapture/tree/9b549ba47e5c8a97db7e4303e8d1c7f883d1f05e/docs/architecture).
