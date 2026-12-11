@@ -366,6 +366,8 @@ class CropController:
             return
         if not app._guard_transformed_geometry("单行切图"):
             return
+        if not _commit_current_entry_inputs(app):
+            return
 
         project = app.project
         page = app.current_page

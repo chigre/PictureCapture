@@ -210,7 +210,10 @@ def _exercise_high_resolution(app, pump, directory: Path) -> dict:
     from picture_capture.io.formats import pdic_path, read_pdic, write_pdic
     from picture_capture.models import AppSettings, Entry
     from picture_capture.ocr.text_io import import_ocred
-    from picture_capture.persistence.project_storage import ensure_project_storage, qt_root, settings_path
+    from picture_capture.persistence.project_storage import (
+        ensure_project_storage, qt_root, settings_path, simplified_review_path_for_image,
+    )
+    from picture_capture.proofreading.simplified_review import entry_key, read_records
 
     root = directory.resolve()
     root.mkdir()
@@ -281,6 +284,37 @@ def _exercise_high_resolution(app, pump, directory: Path) -> dict:
     assert [e.word for e in app.entries] == [expected]
     assert import_ocred(qt_root(root) / f"{pages[0].stem}.OCRed") == [expected]
 
+    # Real modeless proofreading editor, followed by the actual text-export
+    # action. It must commit visible edits first, not serialize stale OCR.
+    app.autosave_var.set(False)
+    app.toggle_autosave()
+    app.open_review()
+    review = app.review_window
+    assert review is not None
+    pump(lambda: review._rendered_page_stem == pages[0].stem
+         and len(review.vars) == len(review.simplified_vars) == 1,
+         "render OCR result for proofreading")
+    assert review.vars[0].get() == expected
+    corrected = "Picture Capture 123 revised"
+    simplified = "人工校对"
+    review.vars[0].set(corrected)
+    review.simplified_vars[0].set(simplified)
+    app.export_text()
+    assert import_ocred(qt_root(root) / f"{pages[0].stem}.OCRed") == [corrected]
+    assert [(e.word, e.x, e.y) for e in read_pdic(pdic_path(pages[0]))] == [(corrected, *marker)]
+    record = read_records(simplified_review_path_for_image(pages[0]))[entry_key(*marker)]
+    assert record["source_word"] == corrected and record["text"] == simplified and record["manual"]
+    review._close_review()
+    pump(lambda: app.review_window is None, "close saved proofreading window")
+    assert app._request_page_load(1)
+    pump(lambda: app.current_page == pages[1] and app._pending_page_index is None,
+         "leave corrected page")
+    assert app._request_page_load(0)
+    pump(lambda: app.current_page == pages[0] and app._pending_page_index is None,
+         "reopen corrected page")
+    assert [e.word for e in app.entries] == [corrected]
+    print("[installed-wheel] real OCR -> proofreading -> PDIC/simplified/OCRed -> reopen: PASS", flush=True)
+
     start = time.perf_counter()
     app.split_lines_current()
     assert app._batch_active, app.status_var.get()
@@ -304,6 +338,7 @@ def _exercise_high_resolution(app, pump, directory: Path) -> dict:
         "navigation_p95_seconds": round(sorted(timings)[int(.95 * (len(timings) - 1))], 4),
         "native_current_ocr_seconds": round(ocr_seconds, 4),
         "crop_export_seconds": round(crop_seconds, 4),
+        "proofreading_and_text_export": True,
         "source_images_unchanged": True,
     }
 
@@ -412,6 +447,7 @@ def _run_installed(target: Path, *, gui_only: bool = False) -> None:
                 assert [entry.word for entry in app.entries] == [f"word-{i:03d}"]
             app.entries[0].word = "edited-installed-wheel"
             app.save_pdic(silent=True, sync_editors=False)
+            app.redraw()
             assert [entry.word for entry in read_pdic(pdic_path(pages[0]))] == ["edited-installed-wheel"]
             assert [hashlib.sha256(p.read_bytes()).hexdigest() for p in pages] == hashes
             assert not callback_errors

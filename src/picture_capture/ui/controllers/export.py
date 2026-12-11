@@ -84,10 +84,20 @@ class ExportController:
         app = self.app
         if not app.guard():
             return
-        export_ocred(
-            qt_root(app.project.root) / f"{app.current_page.stem}.OCRed",
-            [entry.word for entry in app._ordered_entries_reading_order()],
-        )
+        project, page = app.project, app.current_page
+        try:
+            # The active ReviewWindow or canvas editor may own newer text
+            # than the Entry objects. Export only after its save confirms.
+            app.save_pdic(silent=True)
+            if app.project is not project or app.current_page != page:
+                raise RuntimeError("导出期间页面已切换")
+            export_ocred(
+                qt_root(project.root) / f"{page.stem}.OCRed",
+                [entry.word for entry in app._ordered_entries_reading_order()],
+            )
+        except Exception as exc:
+            app.show_error("当前文本导出失败", exc)
+            return
         app.status_var.set("当前文本已导出")
 
     def import_text(self) -> None:

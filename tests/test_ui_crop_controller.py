@@ -147,6 +147,18 @@ def test_single_line_action_snapshots_current_page_and_starts_original_batch(mon
     assert app.batch["item_label"](object()) == "page001.png"
 
 
+def test_single_line_action_refuses_uncommitted_editor_input() -> None:
+    app = _App()
+    failures = []
+    def save(silent=False):
+        raise OSError("write refused")
+    app.save_pdic = save
+    app.show_error = lambda title, exc: failures.append((title, exc))
+    CropController(app).split_lines_current()
+    assert app.batch is None
+    assert len(failures) == 1 and isinstance(failures[0][1], OSError)
+
+
 def test_worker_uses_snapshots_logs_records_and_returns_record_count(monkeypatch) -> None:
     app = _App()
     captured: dict[str, object] = {}
