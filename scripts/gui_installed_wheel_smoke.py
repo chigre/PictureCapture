@@ -495,6 +495,106 @@ def _exercise_large_project(app, pump, directory: Path) -> dict:
     }
 
 
+def _exercise_thousand_page_index(app, pump, directory: Path) -> dict:
+    """Real 1,000-page index, sidecar metadata, sorting and sparse navigation."""
+    import hashlib
+    from PIL import Image
+    from picture_capture import __version__
+    from picture_capture.io.formats import pdic_path, read_pdic, write_pdic
+    from picture_capture.models import AppSettings, Entry
+    from picture_capture.persistence.project_storage import ensure_project_storage, settings_path
+
+    root = directory.resolve()
+    root.mkdir()
+    ensure_project_storage(root, __version__)
+    count = 1000
+    size = (320, 480)
+    bookmarks = [0, 249, 499, 749, 999]
+    settings = AppSettings(
+        columns=1, layout_columns_policy="fixed", column_width=280,
+        start_y=30, bottom_y=450, manual_x=20, character_height=48,
+        row_padding=4, ordinary_auto_layout=False, layout_scale_enabled=False,
+        page_bookmarks=[f"index-{i:04d}" for i in bookmarks],
+        page_list_show_thumbnails=False,
+    )
+    settings.to_json(settings_path(root))
+    pages = [root / f"index-{i:04d}.png" for i in range(count)]
+
+    def rows(index):
+        return [(f"index-{index:04d}-{n}", 20, 60 + n * 70)
+                for n in range(1 + index % 5)]
+
+    def marker(index):
+        return (index % 256, index // 256, 151)
+
+    hashes = []
+    for index, page in enumerate(pages):
+        with Image.new("RGB", size, "white") as image:
+            image.putpixel((0, 0), marker(index))
+            image.save(page, dpi=(300, 300))
+        hashes.append(hashlib.sha256(page.read_bytes()).hexdigest())
+        assert write_pdic(pdic_path(page), [Entry(*row) for row in rows(index)],
+                          size[0], (page.stem, "@", "@"))
+
+    start = time.perf_counter()
+    app._load_project(root)
+    pump(lambda: app.current_page == pages[0] and app.image is not None,
+         "1000-page index project open")
+    open_seconds = time.perf_counter() - start
+    assert len(app.project.images) == count
+    assert set(app.page_list.get_children("")) == {str(i) for i in range(count)}
+    pump(lambda: app._page_meta_job is None, "1000-page metadata sweep")
+    metadata_seconds = time.perf_counter() - start
+    for index in range(count):
+        values = app.page_list.item(str(index), "values")
+        assert values[1] == pages[index].stem
+        assert int(values[3]) == len(rows(index))
+        assert bool(values[0]) == (index in bookmarks)
+    app.page_range_var.set("bookmarks")
+    assert app.selected_page_indices() == bookmarks
+    app.page_range_var.set("current")
+
+    # Explicitly exercise both real Tk sort orders, keeping stable page ids.
+    app._page_list_sort_column = None
+    sort_times = []
+    for reverse in (False, True):
+        started = time.perf_counter()
+        app._sort_page_list("lined")
+        sort_times.append(time.perf_counter() - started)
+        order = [int(iid) for iid in app.page_list.get_children("")]
+        assert len(order) == count and set(order) == set(range(count))
+        assert [len(rows(i)) for i in order] == sorted(
+            (len(rows(i)) for i in range(count)), reverse=reverse,
+        )
+
+    timings = []
+    for index in (999, 1, 749, 249, 500, 997, 42, 499, 0):
+        start = time.perf_counter()
+        assert app._request_page_load(index)
+        pump(lambda: app.current_page == pages[index] and app._pending_page_index is None,
+             f"1000-page index navigation {index}")
+        timings.append(time.perf_counter() - start)
+        assert app.current_index == index and app.image.getpixel((0, 0)) == marker(index)
+        assert [(e.word, e.x, e.y) for e in app.entries] == rows(index)
+        assert tuple(app.page_list.selection()) == (str(index),)
+    for index, page in enumerate(pages):
+        assert hashlib.sha256(page.read_bytes()).hexdigest() == hashes[index]
+        assert [(e.word, e.x, e.y) for e in read_pdic(pdic_path(page))] == rows(index)
+    current, peak = _process_memory_bytes()
+    print("[installed-wheel-stress] 1000-page index, metadata, sorting, bookmarks and navigation: PASS", flush=True)
+    return {
+        "pages": count, "markers": sum(len(rows(i)) for i in range(count)),
+        "open_seconds": round(open_seconds, 4),
+        "metadata_ready_seconds": round(metadata_seconds, 4),
+        "sort_ascending_seconds": round(sort_times[0], 4),
+        "sort_descending_seconds": round(sort_times[1], 4),
+        "navigation_p50_seconds": round(statistics.median(timings), 4),
+        "navigation_count": len(timings),
+        "rss_bytes": current, "peak_rss_bytes": peak,
+        "all_markers_and_source_images_verified": True,
+    }
+
+
 def _exercise_high_resolution(app, pump, directory: Path) -> dict:
     """Native OCR -> durable PDIC/OCRed -> GUI crop export on large scans."""
     import hashlib
@@ -743,6 +843,7 @@ def _run_installed(target: Path, *, gui_only: bool = False) -> None:
     timings = []
     high_resolution = None
     large_project = None
+    thousand_page_index = None
     try:
         app.report_callback_exception = callback_failed
         app.withdraw()
@@ -773,6 +874,7 @@ def _run_installed(target: Path, *, gui_only: bool = False) -> None:
             if not gui_only:
                 high_resolution = _exercise_high_resolution(app, pump, Path.cwd() / "large-project")
                 large_project = _exercise_large_project(app, pump, Path.cwd() / "stress-project")
+                thousand_page_index = _exercise_thousand_page_index(app, pump, Path.cwd() / "index-project")
                 app._load_project(root)
                 pump(lambda: app.current_page == pages[0] and app.image is not None,
                      "return from high-resolution project")
@@ -809,6 +911,7 @@ def _run_installed(target: Path, *, gui_only: bool = False) -> None:
         "real_batch_close_failure_and_success": True,
         "high_resolution": high_resolution,
         "large_project": large_project,
+        "thousand_page_index": thousand_page_index,
     }, sort_keys=True), flush=True)
 
 
