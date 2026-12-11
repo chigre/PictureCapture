@@ -356,6 +356,51 @@ def _exercise_large_project(app, pump, directory: Path) -> dict:
         samples.append(sample(f"repeat-{round_index + 1}"))
 
     navigate(0)
+    # Real proofreading navigation under the new optional pixel budget.
+    # Keep source geometry/words intact even when a cache build is refused.
+    from picture_capture.ui import review_page_lifecycle as review_owner
+    app.autosave_var.set(False)
+    app.toggle_autosave()
+    app.open_review()
+    review = app.review_window
+    assert review is not None
+
+    def await_review(index):
+        pump(lambda: app.current_page == pages[index]
+             and review._rendered_page_stem == pages[index].stem
+             and len(review.vars) == len(review.simplified_vars) == len(markers),
+             f"stress proofreading page {index}")
+        verify(index)
+        assert [var.get() for var in review.vars] == [row[0] for row in expected_rows(index)]
+
+    await_review(0)
+    samples.append(sample("review-open"))
+    review_cache_max = 0
+    review_navigation = []
+    for target in (1, 2, 3, 2, 1, 0):
+        start = time.perf_counter()
+        review.change_page(target - app.current_index)
+        await_review(target)
+        review_navigation.append(time.perf_counter() - start)
+
+        def prefetch_idle():
+            with review._prefetch_lock:
+                return not review._prefetch_inflight
+
+        pump(prefetch_idle, "settled optional review prefetch")
+        with review._prefetch_lock:
+            cached = review._prefetched_pages
+            assert all(abs(index - target) == 1 for index in cached)
+            estimate = sum(review_owner._prefetch_payload_pixel_bytes(value)
+                           for value in cached.values())
+            assert estimate <= review_owner._REVIEW_PREFETCH_CACHE_BYTES
+            review_cache_max = max(review_cache_max, estimate)
+        samples.append(sample(f"review-page-{target}"))
+    review._close_review()
+    pump(lambda: app.review_window is None, "close stress proofreading")
+    samples.append(sample("review-closed"))
+    print("[installed-wheel-stress] real review navigation and bounded adjacent pixel cache: PASS", flush=True)
+
     app.entries[0].word = "corrected-stress-marker"
     app.save_pdic(silent=True, sync_editors=False)
     app.redraw()
@@ -383,6 +428,9 @@ def _exercise_large_project(app, pump, directory: Path) -> dict:
         "navigation_p50_seconds": round(statistics.median(timings), 4),
         "navigation_p95_seconds": round(sorted(timings)[int(.95 * (len(timings) - 1))], 4),
         "rounds": round_metrics, "memory_samples": samples,
+        "review_navigation_count": len(review_navigation),
+        "review_navigation_p50_seconds": round(statistics.median(review_navigation), 4),
+        "review_cache_max_estimated_pixel_bytes": review_cache_max,
         "source_images_unchanged": True, "all_page_markers_verified": True,
     }
 
