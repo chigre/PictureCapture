@@ -153,6 +153,16 @@ jobs:
       - name: Build wheel
         run: uv build --wheel
 
+      - name: Install native Tesseract for packaged runtime smoke (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tesseract-ocr tesseract-ocr-eng fonts-dejavu-core
+
+      - name: Installed wheel Tk and native OCR runtime smoke (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a uv run --locked python scripts/gui_installed_wheel_smoke.py
+
 
   python310-compat:
     name: "Python 3.10 / ${{ matrix.os }}"
