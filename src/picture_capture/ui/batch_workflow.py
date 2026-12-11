@@ -381,6 +381,23 @@ def _start_parallel_batch_task(
         futures = {}
         executor = gpu_executor = None
         failure = None
+
+        def publish_completed(future):
+            nonlocal completed
+            item, _position, label, item_index = futures.pop(future)
+            raw = future.result()
+            result = result_consumer(item, raw) if result_consumer is not None else raw
+            results.append(result)
+            completed += 1
+            if foreground_page_edit:
+                with self._batch_state_lock:
+                    if self._batch_page_states.get(item_index) == "processing":
+                        self._batch_page_states[item_index] = "done"
+            self._batch_queue.put((
+                "parallel_progress", completed, total, label, result,
+                len(futures), workers, item_index
+            ))
+
         try:
             context = multiprocessing.get_context("spawn")
             executor = ProcessPoolExecutor(max_workers=workers, mp_context=context)
@@ -449,19 +466,7 @@ def _start_parallel_batch_task(
                 if not done_set:
                     continue
                 for future in done_set:
-                    item, _position, label, item_index = futures.pop(future)
-                    raw = future.result()
-                    result = result_consumer(item, raw) if result_consumer is not None else raw
-                    results.append(result)
-                    completed += 1
-                    if foreground_page_edit:
-                        with self._batch_state_lock:
-                            if self._batch_page_states.get(item_index) == "processing":
-                                self._batch_page_states[item_index] = "done"
-                    self._batch_queue.put((
-                        "parallel_progress", completed, total, label, result,
-                        len(futures), workers, item_index
-                    ))
+                    publish_completed(future)
 
         except Exception as exc:
             self._batch_stop_event.set()
@@ -485,6 +490,17 @@ def _start_parallel_batch_task(
 
         if failure is not None:
             self._batch_stop_event.set()
+            # Another already-started page may have written successfully while
+            # its peer failed. Consume completed results exactly once so the
+            # foreground refresh and report include those durable successes.
+            # Do not retry the failed consumer or dispatch additional pages.
+            for future in tuple(futures):
+                if not future.done() or future.cancelled():
+                    continue
+                try:
+                    publish_completed(future)
+                except Exception:
+                    pass
             exc, detail = failure
             self._batch_queue.put(("error", completed, total, exc, detail, results))
         else:

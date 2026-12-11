@@ -100,6 +100,7 @@ def _exercise_batch_controls(app, pump, directory: Path) -> None:
             (parallel / "release").touch()
         pump(lambda: bool(done) and not app._batch_active, "parallel pool drain")
     assert errors and done[0][4] is not None
+    assert done[0][:4] == (1, 3, True, [1]), done[0][:4]
     assert (parallel / "result-1").read_text(encoding="utf-8") == "1"
     assert not (parallel / "started-2").exists()
     print("[installed-wheel] real process failure drains other writer before unlock: PASS", flush=True)
