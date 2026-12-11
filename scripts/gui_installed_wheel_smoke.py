@@ -612,7 +612,10 @@ def _exercise_batch_native_ocr(app, pump, directory: Path, module) -> dict:
     count = 16
     size = (1600, 2200)
     markers = [(80, 300), (80, 1000)]
-    expected = ["Picture Capture 123", "Dictionary Entry 456"]
+    # Each page has a unique pair: repeated phrases on every page would
+    # fail to detect cross-page recognition/result-association errors.
+    def expected(index):
+        return [f"Picture Capture {123 + index}", f"Dictionary Entry {456 + index}"]
     settings = AppSettings(
         columns=1, layout_columns_policy="fixed", column_width=1440,
         start_y=100, bottom_y=2100, manual_x=80, character_height=160,
@@ -633,7 +636,7 @@ def _exercise_batch_native_ocr(app, pump, directory: Path, module) -> dict:
             boxes = [processing_core.line_box(entry, geometry, source, effective)
                      for entry in entries]
             draw = ImageDraw.Draw(image)
-            for box, word in zip(boxes, expected):
+            for box, word in zip(boxes, expected(i)):
                 assert box[2] - box[0] >= 1000 and box[3] - box[1] >= 140, box
                 draw.text((box[0] + 40, box[1] + 25), word, font=font, fill="black")
             image.putpixel((0, 0), (i, 73, 141))
@@ -662,23 +665,23 @@ def _exercise_batch_native_ocr(app, pump, directory: Path, module) -> dict:
     assert not app._batch_finishing
     assert app._batch_reload_required_page is None
     assert "批量 OCR 完成：32 个词条" == app.status_var.get(), app.status_var.get()
-    assert [e.word for e in app.entries] == expected
+    assert [e.word for e in app.entries] == expected(0)
     for index, page in enumerate(pages):
         assert [(e.word, e.x, e.y) for e in read_pdic(pdic_path(page))] == [
-            (word, *xy) for word, xy in zip(expected, markers)
+            (word, *xy) for word, xy in zip(expected(index), markers)
         ]
-        assert import_ocred(qt_root(root) / f"{page.stem}.OCRed") == expected
+        assert import_ocred(qt_root(root) / f"{page.stem}.OCRed") == expected(index)
         assert hashlib.sha256(page.read_bytes()).hexdigest() == hashes[index]
     assert app._request_page_load(count - 1)
     pump(lambda: app.current_page == pages[-1] and app._pending_page_index is None,
          "reopen final OCR batch page")
-    assert [e.word for e in app.entries] == expected
+    assert [e.word for e in app.entries] == expected(count - 1)
     current, peak = _process_memory_bytes()
     print("[installed-wheel-stress] 16-page native batch OCR, 32 exact texts and durable source coordinates: PASS", flush=True)
     return {
-        "pages": count, "exact_texts": count * len(expected),
+        "pages": count, "exact_texts": count * len(markers),
         "seconds": round(elapsed, 4),
-        "entries_per_second": round(count * len(expected) / elapsed, 2),
+        "entries_per_second": round(count * len(markers) / elapsed, 2),
         "rss_bytes": current, "peak_rss_bytes": peak,
         "all_sources_unchanged": True,
     }
