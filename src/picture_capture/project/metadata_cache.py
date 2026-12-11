@@ -33,10 +33,11 @@ def _stat_signature(path: Path) -> list[int] | None:
 
 
 def identity(root: Path) -> dict[str, object]:
+    settings = settings_path(root)
     return {
         "root": _stat_signature(root),
-        "settings": _stat_signature(settings_path(root)),
-        "qt": _stat_signature(settings_path(root).parent),
+        "settings": _stat_signature(settings),
+        "qt": _stat_signature(settings.parent),
         "activity": _stat_signature(project_activity_path(root)),
     }
 
@@ -72,6 +73,7 @@ def store_details(details: list[dict[str, Any]]) -> None:
     """Atomic best-effort write from the background metadata worker."""
     path = _path()
     projects = read_index()
+    previous = projects.copy()
     for detail in details:
         root = Path(str(detail.get("path") or "")).expanduser()
         if not detail.get("exists") or not root.is_dir():
@@ -81,6 +83,8 @@ def store_details(details: list[dict[str, Any]]) -> None:
             "identity": identity(root),
             "detail": {k: detail[k] for k in FIELDS if k in detail},
         }
+    if projects == previous:
+        return
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary: Path | None = None

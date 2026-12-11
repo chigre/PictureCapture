@@ -116,3 +116,76 @@ def test_card_batch_reuses_index_but_reloads_after_manual_clear(tmp_path, monkey
     assert [detail["image_count"] for detail in refreshed] == [1, 1, 2]
     assert scanned == roots[1:]
     assert cache.cached_details(roots[2])["image_count"] == 2
+
+
+def test_registry_mutations_do_not_read_project_card_metadata(tmp_path, monkeypatch):
+    from picture_capture.project import recent_projects
+
+    monkeypatch.setattr(cache, "user_config_root", lambda: tmp_path / "home")
+    roots = [tmp_path / f"project-{i}" for i in range(3)]
+    for root in roots:
+        root.mkdir()
+        (root / "0001.png").touch()
+    registry = tmp_path / "recent.json"
+    rows = [{"path": str(root), "last_page_index": i, "last_page": "0001.png",
+             "pinned": i == 1} for i, root in enumerate(roots)]
+    recent_projects.save_recent_projects(rows, registry)
+    cache.store_details([recent_project_details(row) for row in rows])
+    assert all("card_cache" in row for row in load_recent_projects(registry))
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("registry write must not load or validate card metadata")
+
+    with monkeypatch.context() as m:
+        m.setattr(cache, "read_index", forbidden)
+        m.setattr(cache, "cached_details", forbidden)
+        touched = recent_projects.touch_recent_project(
+            roots[0], registry, last_page="0002.png", last_page_index=7)
+        assert touched[0]["last_page_index"] == 7
+        assert touched[0]["last_page"] == "0002.png"
+        assert all("card_cache" not in row for row in touched)
+        pinned = recent_projects.set_recent_project_pinned(roots[2], True, registry)
+        assert pinned[0]["pinned"] and pinned[1]["pinned"]
+        remaining = recent_projects.remove_recent_project(roots[1], registry)
+        assert {row["path"] for row in remaining} == {str(roots[0]), str(roots[2])}
+        assert roots[1].is_dir()
+    persisted = json.loads(registry.read_text(encoding="utf-8"))
+    assert all("card_cache" not in row for row in persisted)
+    assert all("card_cache" in row for row in load_recent_projects(registry))
+    assert next(row for row in persisted if row["path"] == str(roots[0]))["last_page_index"] == 7
+
+
+def test_metadata_store_skips_unchanged_publications_but_persists_edits(tmp_path, monkeypatch):
+    monkeypatch.setattr(cache, "user_config_root", lambda: tmp_path / "home")
+    root = tmp_path / "dictionary"
+    root.mkdir()
+    (root / "0001.png").touch()
+    detail = recent_project_details({"path": str(root)})
+    cache.store_details([detail])
+    before = cache._path().read_bytes()
+    replacements, syncs = [], []
+    real_replace, real_sync = cache.os.replace, cache.os.fsync
+
+    def replace(source, destination):
+        replacements.append(destination)
+        return real_replace(source, destination)
+
+    def sync(fd):
+        syncs.append(fd)
+        return real_sync(fd)
+
+    monkeypatch.setattr(cache.os, "replace", replace)
+    monkeypatch.setattr(cache.os, "fsync", sync)
+    cache.store_details([detail])
+    assert cache._path().read_bytes() == before
+    assert replacements == syncs == []
+    changed = dict(detail, image_count=2)
+    cache.store_details([changed])
+    assert cache.cached_details(root)["image_count"] == 2
+    assert len(replacements) == len(syncs) == 1
+    cache.store_details([dict(changed, exists=False)])
+    assert cache.cached_details(root) is None
+    assert len(replacements) == len(syncs) == 2
+    cache.store_details([dict(changed, exists=False)])
+    assert len(replacements) == len(syncs) == 2
+    assert not list(cache._path().parent.glob("*.tmp"))
