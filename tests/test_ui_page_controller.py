@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import pytest
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -208,3 +209,68 @@ def test_async_page_payload_keeps_worker_theme_after_live_appearance_change(tmp_
         assert target.read_bytes() == before
         payload["image"].close()
         payload["display_image"].close()
+
+
+def _async_navigation_scene(tmp_path):
+    jobs, loaded, errors, selections = [], [], [], []
+    pages = [tmp_path / f"{index:03}.png" for index in range(3)]
+    app = SimpleNamespace(
+        project=SimpleNamespace(root=tmp_path, images=pages),
+        current_index=0, image=object(), _pending_page_index=None,
+        view_scale=1.0, appearance_mode="light", status_var=_Status(),
+        _start_ui_worker=lambda *args: jobs.append(args),
+        _invalidate_ui_worker=lambda *_: None,
+        _set_page_list_selection=lambda index, **kw: selections.append(index),
+        load_page=lambda index, **kw: loaded.append((index, kw)),
+        show_error=lambda *args: errors.append(args),
+    )
+    return PageController(app), app, jobs, loaded, errors, selections
+
+
+@pytest.mark.parametrize("kind", ["different", "same_force", "cancel", "project", "target_replaced"])
+@pytest.mark.parametrize("callback", ["done", "failed"])
+def test_stale_async_navigation_callback_cannot_change_new_request(tmp_path, kind, callback, capsys):
+    controller, app, jobs, loaded, errors, selections = _async_navigation_scene(tmp_path)
+    assert controller.request_page_load(1)
+    _, _, done, failed = jobs[0]
+    if kind == "different":
+        controller.request_page_load(2)
+    elif kind == "same_force":
+        controller.request_page_load(1, force=True)
+    elif kind == "cancel":
+        controller.request_page_load(0)
+    elif kind == "project":
+        app.project = SimpleNamespace(root=tmp_path, images=list(app.project.images))
+    else:
+        app.project.images[1] = app.project.images[2]
+    before = app._pending_page_index, app.status_var.value, list(selections)
+    if callback == "done":
+        done({"old": True})
+    else:
+        failed(OSError("old"), "OLD DETAIL")
+    assert not loaded and not errors
+    assert (app._pending_page_index, app.status_var.value, selections) == before
+    assert "OLD DETAIL" not in capsys.readouterr().out
+
+
+def test_current_async_decode_failure_restores_committed_selection(tmp_path):
+    controller, app, jobs, loaded, errors, selections = _async_navigation_scene(tmp_path)
+    assert controller.request_page_load(1)
+    _, _, _, failed = jobs[0]
+    failure = OSError("synthetic decode failure")
+    failed(failure, "")
+    assert not loaded
+    assert errors == [("加载页面失败：001.png", failure)]
+    assert app._pending_page_index is None and selections == [0]
+
+
+def test_duplicate_async_completion_cannot_load_twice(tmp_path):
+    controller, app, jobs, loaded, errors, selections = _async_navigation_scene(tmp_path)
+    assert controller.request_page_load(1, reset_zoom=True, current_already_saved=True)
+    _, _, done, failed = jobs[0]
+    payload = {"current": True}
+    done(payload)
+    done(payload)
+    failed(OSError("duplicate"), "")
+    assert loaded == [(1, {"reset_zoom": True, "preloaded": payload, "skip_current_save": True})]
+    assert not errors and not selections and app._pending_page_index is None

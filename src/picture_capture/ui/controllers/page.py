@@ -80,8 +80,19 @@ class PageController:
         project_root = project.root
         view_scale = float(app.view_scale)
         appearance_mode = app.appearance_mode
+        token = object()
+        self._page_request_token = token
         app._pending_page_index = index
         app.status_var.set(f"正在后台加载 {page.name}…")
+
+        def owns_request():
+            return (
+                self._page_request_token is token
+                and app.project is project
+                and app._pending_page_index == index
+                and 0 <= index < len(project.images)
+                and project.images[index] == page
+            )
 
         def worker():
             with Image.open(page) as opened:
@@ -123,7 +134,7 @@ class PageController:
             }
 
         def done(payload) -> None:
-            if app.project is not project:
+            if not owns_request():
                 return
             app._pending_page_index = None
             app.load_page(
@@ -134,11 +145,14 @@ class PageController:
             )
 
         def failed(exc, detail) -> None:
+            if not owns_request():
+                return
             if detail:
                 print(detail)
-            if app.project is project:
-                app._pending_page_index = None
-                app.show_error(f"加载页面失败：{page.name}", exc)
+            app._pending_page_index = None
+            if app.current_index >= 0:
+                app._set_page_list_selection(app.current_index, ensure_visible=True)
+            app.show_error(f"加载页面失败：{page.name}", exc)
 
         app._start_ui_worker("page-load", worker, done, failed)
         return True
