@@ -19,6 +19,7 @@ from functools import lru_cache
 import json
 import os
 import shutil
+import stat as stat_module
 import tempfile
 import threading
 
@@ -69,7 +70,7 @@ def is_managed_project(project_root: Path) -> bool:
             stat = path.stat()
         except OSError:
             return False
-        if not path.is_file():
+        if not stat_module.S_ISREG(stat.st_mode):
             return False
         # File IDs detect atomic replace. ctime catches edits where mtime was reset.
         identity = (
@@ -320,11 +321,14 @@ def ensure_project_storage(project_root: Path, software_version: str) -> Path:
     # Otherwise another same-process opener may hold a Windows read handle while
     # os.replace runs, or prepare its payload from an outdated manifest.
     with _MANIFEST_WRITE_LOCK:
+        previous = None
         if manifest.exists():
             try:
                 payload = json.loads(manifest.read_text(encoding="utf-8"))
                 if not isinstance(payload, dict):
                     payload = _manifest_payload(root, software_version)
+                else:
+                    previous = json.dumps(payload, ensure_ascii=False, indent=2)
             except Exception:
                 payload = _manifest_payload(root, software_version)
             payload.update({
@@ -337,8 +341,9 @@ def ensure_project_storage(project_root: Path, software_version: str) -> Path:
             })
         else:
             payload = _manifest_payload(root, software_version)
-        _write_json_atomic(manifest, payload)
-        clear_managed_manifest_cache()
+        if previous != json.dumps(payload, ensure_ascii=False, indent=2):
+            _write_json_atomic(manifest, payload)
+            clear_managed_manifest_cache()
     return target
 
 

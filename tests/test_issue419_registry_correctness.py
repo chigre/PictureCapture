@@ -59,26 +59,39 @@ def test_recent_touch_serializes_entire_read_modify_write(tmp_path, monkeypatch)
     p2.mkdir()
     entered = threading.Event()
     unblock = threading.Event()
-    original_load = recent_projects.load_recent_projects
+    second_entered = threading.Event()
+    second_attempt = threading.Event()
+    original_load = recent_projects._load_recent_projects
     once = [False]
 
-    def paused_first_load(path=None):
-        result = original_load(path)
+    def paused_first_load(path=None, *, include_card_cache):
+        assert include_card_cache is False
+        result = original_load(path, include_card_cache=include_card_cache)
         if not once[0]:
             once[0] = True
             entered.set()
             assert unblock.wait(5), "first transaction stuck"
+        else:
+            second_entered.set()
         return result
 
-    monkeypatch.setattr(recent_projects, "load_recent_projects", paused_first_load)
+    def second_call():
+        second_attempt.set()
+        return recent_projects.touch_recent_project(p2, target)
+
+    monkeypatch.setattr(recent_projects, "_load_recent_projects", paused_first_load)
     with ThreadPoolExecutor(max_workers=2) as pool:
         first = pool.submit(recent_projects.touch_recent_project, p1, target)
-        assert entered.wait(5)
-        second = pool.submit(recent_projects.touch_recent_project, p2, target)
-        unblock.set()
+        try:
+            assert entered.wait(5)
+            second = pool.submit(second_call)
+            assert second_attempt.wait(5)
+            assert not second_entered.wait(0.25), "second read bypassed transaction lock"
+        finally:
+            unblock.set()
         first.result(timeout=10)
         second.result(timeout=10)
-    rows = original_load(target)
+    rows = original_load(target, include_card_cache=False)
     assert {row["path"] for row in rows} == {str(p1), str(p2)}
 
 
