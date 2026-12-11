@@ -137,7 +137,7 @@ def _point(value: object) -> tuple[int, int] | None:
         return None
     try:
         return int(value[0]), int(value[1])
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -170,7 +170,7 @@ def read_page_sections(image_path: Path) -> list[PageSection]:
     if not isinstance(payload, dict):
         return []
     rows = payload.get("sections")
-    if not isinstance(rows, list):
+    if not isinstance(rows, list) or not rows:
         return []
 
     coordinate_space = str(payload.get("coordinate_space") or "")

@@ -6,6 +6,7 @@ Dependencies bind at each call, without importing heavyweight app.py.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import tempfile
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -82,17 +83,21 @@ def _persist_word_fill_status(self, deps: WordFillStatusDeps) -> None:
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {"version": 2, "pages": self._word_fill_check_status}
-    temp = path.with_name(f".{path.name}.tmp")
+    temp: Path | None = None
     try:
-        with temp.open("w", encoding="utf-8") as handle:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent,
+            prefix=f".{path.name}.", suffix=".tmp", delete=False,
+        ) as handle:
+            temp = Path(handle.name)
             json.dump(payload, handle, ensure_ascii=False, indent=2)
         os.replace(temp, path)
     finally:
-        try:
-            if temp.exists():
-                temp.unlink()
-        except OSError:
-            pass
+        if temp is not None:
+            try:
+                temp.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def _word_fill_status_text(self, deps: WordFillStatusDeps, index: int) -> str:
