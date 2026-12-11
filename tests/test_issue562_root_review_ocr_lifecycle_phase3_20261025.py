@@ -71,9 +71,16 @@ def test_current_page_ocr_uses_live_writers_and_ui_done(monkeypatch,tmp_path,sto
     monkeypatch.setattr(app,"load_replace_rules",lambda p:events.append(("rules",p.name)) or [])
     monkeypatch.setattr(app,"ocr_entries",lambda image,entries,s,rules,**kw:
         events.append(("ocr",image.size,kw["profile_page_index"])) or ["new"])
-    monkeypatch.setattr(app,"export_ocred",lambda p,texts:events.append(("ocred",p.name,list(texts))))
-    monkeypatch.setattr(app,"write_pdic",lambda p,entries,width,pages:
-        events.append(("pdic",p.name,width,entries[0].word)))
+    from picture_capture.ocr.text_io import export_ocred
+    from picture_capture.io.formats import write_pdic
+    def export(p,texts):
+        events.append(("ocred",p.name,list(texts)))
+        export_ocred(p,texts)
+    def write(p,entries,width,pages):
+        events.append(("pdic",p.name,width,entries[0].word))
+        return write_pdic(p,entries,width,pages)
+    monkeypatch.setattr(app,"export_ocred",export)
+    monkeypatch.setattr(app,"write_pdic",write)
     monkeypatch.setattr(app,"pdic_path",lambda p:tmp_path/(p.stem+".pdic"))
     def start(label,indices,worker,done,**kwargs):
         assert label=="当前页 OCR" and indices==[2]
@@ -89,7 +96,9 @@ def test_current_page_ocr_uses_live_writers_and_ui_done(monkeypatch,tmp_path,sto
     instance=SimpleNamespace(_batch_active=False,guard=lambda:True,
         _guard_transformed_geometry=lambda label:True,project=project,current_page=page,
         current_index=2,settings=SimpleNamespace(ocr_engine="tesseract"),
-        entries=[entry],page_sections=[],pages_tuple=lambda i:(i,),
+        entries=[entry],page_sections=[],pages_tuple=lambda i:("page","@","@"),
+        _flush_deferred_page_save=lambda:None,save_pdic=lambda **kw:None,
+        _invalidate_ui_worker=lambda key:None,
         _ordered_entries_reading_order=lambda:[entry],_start_batch_task=start,
         load_page=reload,
         redraw=lambda:events.append(("redraw",)),
@@ -99,6 +108,7 @@ def test_current_page_ocr_uses_live_writers_and_ui_done(monkeypatch,tmp_path,sto
     assert ("ocr",(20,30),2) in events
     assert ("pdic","page.pdic",20,"new") in events
     assert ("ocred","page.OCRed",["new"]) in events
+    assert (tmp_path/"page.OCRed").read_text(encoding="utf-8") == "000|`new\n"
     assert ("reload",) in events
     if stopped:
         assert any("停止前已保存" in e[1] for e in events if e[0] == "status")
