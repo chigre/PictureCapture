@@ -63,9 +63,11 @@ def test_current_page_ocr_uses_live_writers_and_ui_done(monkeypatch,tmp_path,sto
     page=tmp_path/"page.png"
     Image.new("RGB",(20,30),"white").save(page)
     project=SimpleNamespace(root=tmp_path)
-    entry=SimpleNamespace(word="old",x=3,y=4)
+    from copy import copy
+    from picture_capture.models import Entry
+    entry=Entry("old",3,4)
     events=[]
-    monkeypatch.setattr(app,"replace",lambda obj:SimpleNamespace(**vars(obj)))
+    monkeypatch.setattr(app,"replace",copy)
     monkeypatch.setattr(app,"replace_rules_path",lambda r:tmp_path/"rules.txt")
     monkeypatch.setattr(app,"qt_root",lambda r:tmp_path)
     monkeypatch.setattr(app,"load_replace_rules",lambda p:events.append(("rules",p.name)) or [])
