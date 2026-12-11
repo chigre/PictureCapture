@@ -105,3 +105,35 @@ def test_refinement_and_lined_exports_inherit_navigable_batch_runner_defaults():
     assert 'self._start_parallel_batch_task(\n        "精修画线",' in refine
     assert "foreground_page_edit=True" in refine
     assert '"单行切图",\n            indices,' in crop
+
+
+
+def test_read_only_batch_rejects_direct_async_navigation_and_review_save():
+    from picture_capture.ui import review_page_lifecycle as review_owner
+    status = _Status()
+    app = SimpleNamespace(
+        _batch_active=True, _batch_foreground_pages=False,
+        _batch_allow_page_navigation=False, _batch_allow_pdic_edits=False,
+        project=SimpleNamespace(images=[Path("a.png"), Path("b.png")]),
+        current_index=0, status_var=status,
+    )
+    controller = PageController(app)
+    assert controller.request_page_load(1) is False
+    assert "暂不允许切换页面" in status.value
+    for focused in (False, True):
+        review = SimpleNamespace(parent=app, _filter_rows_active=focused)
+        assert review_owner.save(review, None) is False
+        assert review_owner.autosave_commit(review, None) is True
+        assert review._r3_autosave_unconfirmed
+
+
+def test_recovery_fence_blocks_review_and_manual_edit_after_batch():
+    from picture_capture.ui import review_page_lifecycle as review_owner
+    app = SimpleNamespace(
+        _batch_active=False, _batch_reload_required_page=Path("a.png"),
+        current_index=0, status_var=_Status(),
+    )
+    review = SimpleNamespace(parent=app)
+    assert review_owner.save(review, None) is False
+    assert not PictureCaptureApp._claim_page_for_manual_edit(app)
+    assert review_owner.autosave_commit(review, None) is True

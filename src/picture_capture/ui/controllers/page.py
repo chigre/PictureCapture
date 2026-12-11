@@ -76,7 +76,16 @@ class PageController:
             return False
         if not app.project or not (0 <= index < len(app.project.images)):
             return False
+        if (app.__dict__.get("_batch_active", False)
+                and not app.__dict__.get("_batch_foreground_pages", False)
+                and not app.__dict__.get("_batch_allow_page_navigation", True)):
+            app.status_var.set("当前批量任务运行中，暂不允许切换页面；可先暂停/停止。")
+            return False
         if getattr(app, "_batch_reload_required_page", None) is not None:
+            # Re-establish the uncertain page first; do not silently clear
+            # the recovery fence by navigating to a different page.
+            index = app.current_index
+            current_already_saved = True
             force = True
         if index == app.current_index and app.image is not None and not force:
             app._pending_page_index = None

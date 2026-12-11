@@ -136,6 +136,19 @@ def _owns_rendered_simplified_rows(self, rows) -> bool:
 
 
 
+def _refuse_batch_review_write(self) -> bool:
+    state = self.parent.__dict__
+    if (state.get("_batch_reload_required_page") is not None
+            or state.get("_batch_finishing", False)
+            or (state.get("_batch_active", False)
+                and not state.get("_batch_foreground_pages", False)
+                and not state.get("_batch_allow_pdic_edits", False))):
+        self._r3_autosave_unconfirmed = True
+        self.parent.status_var.set("后台结果尚未确认或当前任务只读；校对输入仍保留，未保存。")
+        return True
+    return False
+
+
 def _refuse_uncertain_review_save(self) -> bool:
     if not getattr(self.parent, "_deferred_save_uncertain", False):
         return False
@@ -193,6 +206,8 @@ def _commit_current_review(self) -> bool:
 
 def autosave_commit(self, deps: ReviewPageDeps) -> bool:
     """Commit review edits for the shared main-window autosave timer."""
+    if _refuse_batch_review_write(self):
+        return True
     if getattr(self, "_filter_rows_active", False):
         # This periodic timer cannot authorize replay of a write whose
         # launch or disk outcome must be checked before an explicit retry.
@@ -361,6 +376,8 @@ def _safe_review_save_failure(error: Exception) -> str:
 
 
 def save(self, deps: ReviewPageDeps, *, redraw_main: bool = True) -> bool:
+    if _refuse_batch_review_write(self):
+        return False
     if getattr(self, "_filter_rows_active", False):
         self._flush_focused_changes_now()
         unresolved = bool(

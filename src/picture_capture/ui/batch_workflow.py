@@ -55,6 +55,10 @@ def _claim_page_for_manual_edit(
     """ claim page for manual edit."""
     if index is None:
         index = self.current_index
+    if (self.__dict__.get("_batch_finishing", False)
+            or self.__dict__.get("_batch_reload_required_page") is not None):
+        self.status_var.set("后台结果尚未确认，请重新加载页面后再编辑。")
+        return False
     if not self._batch_active:
         return True
     if not self._batch_foreground_pages:

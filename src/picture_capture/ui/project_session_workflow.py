@@ -1047,7 +1047,16 @@ def load_page(
     if not self.project or not (0 <= index < len(self.project.images)):
         return
     from .review_page_sync import save_review_before_page_change, refresh_review_after_page_change
-    reload_required = getattr(self, "_batch_reload_required_page", None)
+    if (self.__dict__.get("_batch_active", False)
+            and not self.__dict__.get("_batch_foreground_pages", False)
+            and not self.__dict__.get("_batch_allow_page_navigation", True)
+            and index != self.current_index):
+        self.status_var.set("当前批量任务运行中，暂不允许切换页面；可先暂停/停止。")
+        return False
+    reload_required = self.__dict__.get("_batch_reload_required_page")
+    if reload_required is not None and self.project.images[index] != reload_required:
+        self.status_var.set("请先重新加载写入状态未确认的原页面。")
+        return False
     if reload_required is not None:
         # The disk is authoritative after a possibly partial batch write.
         # Do not consume a stale page prefetch or publish old editor text.

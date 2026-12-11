@@ -1767,6 +1767,10 @@ def _flush_focused_changes(self, deps: FocusedFilterDeps) -> None:
         return
     if self._filter_save_running or not self._filter_pending_changes:
         return
+    from .review_page_lifecycle import _refuse_batch_review_write
+    if _refuse_batch_review_write(self):
+        # Retain the pending changes for an explicit retry after the batch.
+        return
     project = self.parent.project
     if project is None:
         return
