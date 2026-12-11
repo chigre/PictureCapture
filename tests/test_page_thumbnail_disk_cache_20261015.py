@@ -362,3 +362,36 @@ def test_previous_v4_bilevel_cache_is_invalidated_in_flat_folder(tmp_path, monke
         assert cached.info[disk.FINGERPRINT_KEY] == disk.source_fingerprint(source)
         assert cached.getpixel((0, 0)) != (255, 0, 0)
     assert len(list(disk.thumbnail_cache_dir(tmp_path).glob("*.png"))) == 1
+
+
+def test_disposable_thumbnail_cache_does_not_require_disk_fsync(tmp_path, monkeypatch):
+    scan = make_scan(tmp_path / "scan.png", (80, 120, 160))
+    original = scan.read_bytes()
+    def forbidden(_fd):
+        raise AssertionError("disposable cache must not block on fsync")
+    monkeypatch.setattr(disk.os, "fsync", forbidden)
+    preview = disk.get_page_thumbnail(tmp_path, scan)
+    cache = disk.thumbnail_cache_path(tmp_path, scan)
+    assert preview.getpixel((0, 0)) == (80, 120, 160)
+    assert cache.is_file()
+    # Even a truncated cache is disposable; source data must never change.
+    cache.write_bytes(b"interrupted")
+    assert disk.get_page_thumbnail(tmp_path, scan).getpixel((0, 0)) == (80, 120, 160)
+    assert scan.read_bytes() == original
+    assert not list(cache.parent.glob(".thumbnail-*.tmp"))
+
+
+def test_thumbnail_atomic_replace_failure_preserves_previous_cache(tmp_path, monkeypatch):
+    scan = make_scan(tmp_path / "scan.png", (80, 120, 160))
+    disk.get_page_thumbnail(tmp_path, scan)
+    cache = disk.thumbnail_cache_path(tmp_path, scan)
+    previous = cache.read_bytes()
+    make_scan(scan, (10, 30, 50))
+    changed = scan.read_bytes()
+    def deny_replace(*args):
+        raise PermissionError("cache destination locked")
+    monkeypatch.setattr(disk.os, "replace", deny_replace)
+    assert disk.get_page_thumbnail(tmp_path, scan).getpixel((0, 0)) == (10, 30, 50)
+    assert cache.read_bytes() == previous
+    assert scan.read_bytes() == changed
+    assert not list(cache.parent.glob(".thumbnail-*.tmp"))

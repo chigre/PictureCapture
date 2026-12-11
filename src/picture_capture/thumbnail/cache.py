@@ -180,8 +180,11 @@ def _publish_cache(
                 for key, value in _metadata_identity(source_path).items():
                     meta.add_text(key, value)
             image.save(stream, format="PNG", pnginfo=meta)
-            stream.flush()
-            os.fsync(stream.fileno())
+            # This file is a disposable, source-validated preview, not user
+            # data. Closing the stream before atomic replacement is enough
+            # for concurrent readers; a crash-lost/corrupt cache is rebuilt
+            # on next access. Avoid per-thumbnail disk durability barriers
+            # that can stall viewport refresh on Windows/network storage.
         os.replace(temporary, destination)
     finally:
         Path(temporary).unlink(missing_ok=True)
