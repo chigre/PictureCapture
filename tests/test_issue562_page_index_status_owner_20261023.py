@@ -300,3 +300,36 @@ def test_metadata_refresh_avoids_unchanged_row_writes_but_repairs_stale_mini():
     assert main.writes == [("●", "page1", "0", "3", "一致", "")]
     assert mini.writes[-1] == main.writes[-1] and len(mini.writes) == 2
     assert events == ["paint", "paint", "resort", "paint"]
+
+
+def test_bulk_clear_preserves_first_changed_order_and_writes_once(tmp_path):
+    pages = [tmp_path / f"page{i}.png" for i in range(5)]
+    path = tmp_path / "fill.json"
+    records = {pages[i].stem: {"state": "match", "line_count": 3, "word_count": 3}
+               for i in (0, 2, 3, 4)}
+    survivor = records["page3"].copy()
+    events = []
+    view = SimpleNamespace(
+        project=SimpleNamespace(images=pages), page_list=object(),
+        _word_fill_check_status=records, _word_fill_mismatch_pages={0, 1, 4},
+        _word_fill_status_path=lambda: path,
+        _update_page_row=lambda i: events.append(("row", i)),
+        _schedule_page_cell_overlay_refresh=lambda: events.append(("paint",)),
+    )
+    deps = SimpleNamespace(json=json, os=__import__("os"))
+
+    def persist():
+        events.append(("persist",))
+        status._persist_word_fill_status(view, deps)
+
+    view._persist_word_fill_status = persist
+    indices = [4, 1, 4, 0, -1, 99, "2"]
+    status._clear_word_fill_checks_for_indices(view, deps, iter(indices), persist=True)
+    assert events == [("persist",), ("row", 4), ("row", 1), ("row", 0), ("row", 2), ("paint",)]
+    assert not view._word_fill_mismatch_pages
+    assert view._word_fill_check_status == {"page3": survivor}
+    assert json.loads(path.read_text(encoding="utf-8")) == {"version": 2, "pages": {"page3": survivor}}
+    before = path.read_bytes()
+    events.clear()
+    status._clear_word_fill_checks_for_indices(view, deps, iter(indices), persist=True)
+    assert events == [] and path.read_bytes() == before

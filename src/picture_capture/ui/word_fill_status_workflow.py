@@ -206,7 +206,7 @@ def _clear_word_fill_checks_for_indices(self, deps: WordFillStatusDeps, indices,
     if "_word_fill_mismatch_pages" not in self.__dict__:
         self._word_fill_mismatch_pages = set()
     changed = False
-    changed_indices: list[int] = []
+    changed_indices: dict[int, None] = {}
     for index in indices:
         if not (0 <= int(index) < len(self.project.images)):
             continue
@@ -215,12 +215,11 @@ def _clear_word_fill_checks_for_indices(self, deps: WordFillStatusDeps, indices,
         if stem in self._word_fill_check_status:
             self._word_fill_check_status.pop(stem, None)
             changed = True
-            changed_indices.append(i)
+            changed_indices[i] = None
         if i in self._word_fill_mismatch_pages:
             self._word_fill_mismatch_pages.discard(i)
             changed = True
-            if i not in changed_indices:
-                changed_indices.append(i)
+            changed_indices[i] = None
     if changed and persist:
         self._persist_word_fill_status()
     if changed and "page_list" in self.__dict__:
