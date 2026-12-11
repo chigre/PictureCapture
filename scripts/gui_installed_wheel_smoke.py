@@ -421,6 +421,62 @@ def _exercise_large_project(app, pump, directory: Path) -> dict:
             assert [(e.word, e.x, e.y) for e in read_pdic(pdic_path(page))] == expected_rows(index)
     samples.append(sample("final"))
     print("[installed-wheel] 128-page/1024-marker full traversal and repeated navigation: PASS", flush=True)
+
+    # Actual selected-scope postproduction command, with two spawned CPU
+    # workers and coordinator-owned log. No mocked crop or file publication.
+    from PIL import ImageChops
+    from picture_capture.persistence.project_storage import crop_settings_path, crop_log_path, qt_root
+    from picture_capture.crop.single_line_parallel import configured_single_line_workers
+    config = crop_settings_path(root, "_CropSettings.json")
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(json.dumps({"parallel_workers": 2}), encoding="utf-8")
+    assert configured_single_line_workers(root) == 2
+    app.page_range_var.set("to_end")
+    assert app.selected_page_indices() == list(range(count))
+    start = time.perf_counter()
+    app.split_single_lines_selected_scope()
+    assert app._batch_active and app._batch_parallel, app.status_var.get()
+    # Heartbeat verifies progress without mistaking a long valid batch for a
+    # stuck GUI. Absolute deadline also bounds a continuously slow run.
+    deadline = time.monotonic() + 180
+    while app._batch_active:
+        previous = app.batch_progress_var.get()
+        pump(lambda: not app._batch_active or app.batch_progress_var.get() > previous,
+             "large selected-scope crop progress")
+        assert time.monotonic() < deadline, "large crop batch exceeded liveness bound"
+    crop_seconds = time.perf_counter() - start
+    assert not app._batch_finishing
+    assert "共 1024 行" in app.status_var.get(), app.status_var.get()
+    output = qt_root(root) / "PSW"
+    rows = crop_log_path(root).read_text(encoding="utf-8").splitlines()
+    assert len(rows) == 1 + count * len(markers)
+    assert rows[0].startswith("# coordinate_space=source_image_pixels;")
+    by_page = {}
+    filenames = set()
+    for row in rows[1:]:
+        page_name, filename, *coordinates = row.split("\t")
+        assert filename not in filenames
+        filenames.add(filename)
+        by_page.setdefault(page_name, []).append((filename, tuple(map(int, coordinates))))
+    assert set(by_page) == {page.name for page in pages}
+    assert {path.name for path in output.glob("*.png")} == filenames
+    assert not list(output.glob("*.PSWords"))  # postproduction is manifest-free
+    for index, page in enumerate(pages):
+        assert len(by_page[page.name]) == len(markers)
+        with Image.open(page) as original:
+            for filename, (x, y, width, height) in by_page[page.name]:
+                assert 0 <= x < x + width <= size[0] and 0 <= y < y + height <= size[1]
+                with Image.open(output / filename) as exported, original.crop((x, y, x + width, y + height)) as expected:
+                    assert exported.size == expected.size
+                    assert ImageChops.difference(exported.convert("RGB"), expected.convert("RGB")).getbbox() is None
+        assert hashlib.sha256(page.read_bytes()).hexdigest() == hashes[index]
+        expected = expected_rows(index)
+        if index == 0:
+            expected[0] = ("corrected-stress-marker", *markers[0])
+        assert [(e.word, e.x, e.y) for e in read_pdic(pdic_path(page))] == expected
+    app.page_range_var.set("current")
+    samples.append(sample("after-batch-crop"))
+    print("[installed-wheel-stress] 128-page parallel crop, 1024 PNGs and log/pixel parity: PASS", flush=True)
     return {
         "pages": count, "dimensions": list(size), "markers": count * len(markers),
         "navigation_count": len(timings) + 2,
@@ -431,6 +487,10 @@ def _exercise_large_project(app, pump, directory: Path) -> dict:
         "review_navigation_count": len(review_navigation),
         "review_navigation_p50_seconds": round(statistics.median(review_navigation), 4),
         "review_cache_max_estimated_pixel_bytes": review_cache_max,
+        "parallel_crop_seconds": round(crop_seconds, 4),
+        "parallel_crop_workers": 2,
+        "parallel_crop_images": len(filenames),
+        "parallel_crop_images_per_second": round(len(filenames) / crop_seconds, 2),
         "source_images_unchanged": True, "all_page_markers_verified": True,
     }
 
@@ -780,7 +840,7 @@ def main() -> int:
         command = [sys.executable, "-P", str(Path(__file__).resolve()), "--installed", str(target)]
         if gui_only:
             command.append("--gui-only")
-        subprocess.run(command, cwd=directory, env=env, check=True, timeout=600)
+        subprocess.run(command, cwd=directory, env=env, check=True, timeout=780)
     return 0
 
 
