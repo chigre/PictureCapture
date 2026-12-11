@@ -163,9 +163,35 @@ jobs:
         if: runner.os == 'Linux'
         run: xvfb-run -a uv run --locked python scripts/gui_installed_wheel_smoke.py
 
-      - name: Installed wheel Tk runtime smoke (Windows/macOS)
+      - name: Install native Tesseract for packaged runtime smoke (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew list --versions tesseract || brew install tesseract
+          tesseract --version
+          tesseract --list-langs
+
+      - name: Install native Tesseract for packaged runtime smoke (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $exe = Get-Command tesseract -ErrorAction SilentlyContinue
+          $installed = Join-Path $env:ProgramFiles "Tesseract-OCR\tesseract.exe"
+          if (-not $exe -and -not (Test-Path $installed)) {
+            choco install tesseract --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          if (Test-Path $installed) {
+            (Split-Path $installed) | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            & $installed --version
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            tesseract --version
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Installed wheel Tk and native OCR runtime smoke (Windows/macOS)
         if: runner.os != 'Linux'
-        run: uv run --locked python scripts/gui_installed_wheel_smoke.py --gui-only
+        run: uv run --locked python scripts/gui_installed_wheel_smoke.py
 
 
   python310-compat:

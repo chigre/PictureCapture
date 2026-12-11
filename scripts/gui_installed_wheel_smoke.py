@@ -202,10 +202,28 @@ def _exercise_batch_close(app, pump, directory, page, module) -> None:
     print("[installed-wheel] active batch safely stopped and real Tk root destroyed: PASS", flush=True)
 
 
+def _fixture_font(size: int):
+    """Use a scalable, machine-local font; never require a network font fetch."""
+    from PIL import ImageFont
+    if sys.platform == "win32":
+        candidates = [Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts" / "arial.ttf"]
+    elif sys.platform == "darwin":
+        candidates = [Path("/System/Library/Fonts/Supplemental/Arial.ttf")]
+    else:
+        candidates = [Path("DejaVuSans.ttf")]
+    for candidate in candidates:
+        try:
+            return ImageFont.truetype(str(candidate), size)
+        except OSError:
+            continue
+    # Pillow ships a scalable default face in the locked runtime.
+    return ImageFont.load_default(size=size)
+
+
 def _exercise_high_resolution(app, pump, directory: Path) -> dict:
     """Native OCR -> durable PDIC/OCRed -> GUI crop export on large scans."""
     import hashlib
-    from PIL import Image, ImageChops, ImageDraw, ImageFont
+    from PIL import Image, ImageChops, ImageDraw
     from picture_capture import __version__, processing_core
     from picture_capture.io.formats import pdic_path, read_pdic, write_pdic
     from picture_capture.models import AppSettings, Entry
@@ -280,7 +298,7 @@ def _exercise_high_resolution(app, pump, directory: Path) -> dict:
     box = processing_core.line_box(app.entries[0], geometry, source, effective)
     assert box[2] - box[0] >= 1000 and box[3] - box[1] >= 150, box
     expected = "Picture Capture 123"
-    font = ImageFont.truetype("DejaVuSans.ttf", 72)
+    font = _fixture_font(72)
     with Image.open(pages[0]) as original:
         fixture = original.convert("RGB")
     with fixture:
@@ -363,11 +381,12 @@ def _exercise_high_resolution(app, pump, directory: Path) -> dict:
 
 def _run_installed(target: Path, *, gui_only: bool = False) -> None:
     import hashlib
+    import shutil
     from tkinter import TclError
     from unittest.mock import patch
 
     import picture_capture
-    from PIL import Image, ImageDraw, ImageFont
+    from PIL import Image, ImageDraw
     from picture_capture import __version__
     from picture_capture.bootstrap.application import build_application
     from picture_capture.models import AppSettings, Entry
@@ -399,8 +418,13 @@ def _run_installed(target: Path, *, gui_only: bool = False) -> None:
 
     ocr_times = []
     if not gui_only:
+        executable = shutil.which("tesseract")
+        assert executable, "native Tesseract is missing from PATH"
+        languages = subprocess.run([executable, "--list-langs"], capture_output=True,
+                                   text=True, check=True, timeout=30)
+        assert "eng" in languages.stdout.splitlines(), languages.stdout
         # Real native Tesseract through the shipped channel, including TSV boxes.
-        font = ImageFont.truetype("DejaVuSans.ttf", 70)
+        font = _fixture_font(70)
         expected = "Picture Capture 123"
         with Image.new("RGB", (1100, 220), "white") as crop:
             ImageDraw.Draw(crop).text((50, 35), expected, font=font, fill="black")
