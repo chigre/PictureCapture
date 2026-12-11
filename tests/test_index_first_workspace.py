@@ -1,4 +1,5 @@
 """Regression guards for minimalist icon navigation and the page index."""
+from functools import lru_cache
 from pathlib import Path
 from picture_capture.ui import workspace_tools
 
@@ -10,7 +11,9 @@ REVIEW_CROP_SOURCE = (ROOT / "ui/review_crop_actions.py").read_text(encoding="ut
 REVIEW_ENTRY_SOURCE = (ROOT / "ui/review_entry_actions.py").read_text(encoding="utf-8")
 
 
+@lru_cache(maxsize=1)
 def sources():
+    """Read the immutable source snapshot once for this test module."""
     app = (ROOT / "app.py").read_text(encoding="utf-8")
     owner = (ROOT / "ui/main_workspace_build.py").read_text(encoding="utf-8")
     assert "_main_workspace_build.build_ui(" in app
@@ -98,7 +101,8 @@ def test_index_width_and_treeview_columns_fit_available_space():
     horizontal_handler = PAGE_INDEX_SOURCE.split("def _page_list_hscroll(", 1)[1].split("\ndef _page_list_yscroll(", 1)[0]
     assert 'self.page_list.xview(*args)' in horizontal_handler
     assert 'self._schedule_page_cell_overlay_refresh()' in horizontal_handler
-    assert 'body_font.measure(name) for name in page_names' in PAGE_INDEX_SOURCE
+    # Actual page-name measurements, cache hits and invalidation are checked
+    # in test_page_name_width_reuses_measurements_until_names_font_or_scaling_change.
     assert '"page": max(52, page_width)' in PAGE_INDEX_SOURCE
     assert 'self.page_list.column(column, width=width, anchor="center", stretch=False)' in PAGE_INDEX_SOURCE
     assert '("上页", lambda: self.change_page(-1)' in app
