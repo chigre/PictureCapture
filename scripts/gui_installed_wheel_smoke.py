@@ -220,6 +220,173 @@ def _fixture_font(size: int):
     return ImageFont.load_default(size=size)
 
 
+def _process_memory_bytes() -> tuple[int, int]:
+    """Current and peak resident/working-set bytes, without new dependencies."""
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        class ProcessMemoryCounters(ctypes.Structure):
+            _fields_ = [
+                ("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD),
+                ("PeakWorkingSetSize", ctypes.c_size_t), ("WorkingSetSize", ctypes.c_size_t),
+                ("QuotaPeakPagedPoolUsage", ctypes.c_size_t), ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t), ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t),
+            ]
+
+        counters = ProcessMemoryCounters()
+        counters.cb = ctypes.sizeof(counters)
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.GetCurrentProcess.argtypes = []
+        kernel.GetCurrentProcess.restype = wintypes.HANDLE
+        psapi = ctypes.WinDLL("psapi", use_last_error=True)
+        read = psapi.GetProcessMemoryInfo
+        read.argtypes = [wintypes.HANDLE, ctypes.POINTER(ProcessMemoryCounters), wintypes.DWORD]
+        read.restype = wintypes.BOOL
+        if not read(kernel.GetCurrentProcess(), ctypes.byref(counters), counters.cb):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return int(counters.WorkingSetSize), int(counters.PeakWorkingSetSize)
+    import resource
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    if sys.platform == "darwin":
+        current = subprocess.check_output(
+            ["ps", "-o", "rss=", "-p", str(os.getpid())], text=True, timeout=10
+        )
+        return int(current.strip()) * 1024, int(peak)
+    with open("/proc/self/status", encoding="ascii") as status:
+        for line in status:
+            if line.startswith("VmRSS:"):
+                return int(line.split()[1]) * 1024, int(peak * 1024)
+    raise RuntimeError("Unable to observe current process resident memory")
+
+
+def _exercise_large_project(app, pump, directory: Path) -> dict:
+    """128 distinct scans, 1,024 markers, full traversal and repeated browsing."""
+    import hashlib
+    from PIL import Image, ImageDraw
+    from picture_capture import __version__
+    from picture_capture.io.formats import pdic_path, read_pdic, write_pdic
+    from picture_capture.models import AppSettings, Entry
+    from picture_capture.persistence.project_storage import ensure_project_storage, settings_path
+
+    root = directory.resolve()
+    root.mkdir()
+    ensure_project_storage(root, __version__)
+    size = (1600, 2200)
+    count = 128
+    markers = [(80, 200 + n * 220) for n in range(8)]
+    settings = AppSettings(
+        columns=1, layout_columns_policy="fixed", column_width=1440,
+        start_y=100, bottom_y=2100, manual_x=80, character_height=110,
+        row_padding=8, ordinary_auto_layout=False, layout_scale_enabled=False,
+    )
+    settings.to_json(settings_path(root))
+    pages = [root / f"volume-{i:03d}.png" for i in range(count)]
+    hashes = []
+
+    def expected_rows(index):
+        return [(f"entry-{index:03d}-{n}", x, y) for n, (x, y) in enumerate(markers)]
+
+    font = _fixture_font(40)
+    for i, page in enumerate(pages):
+        with Image.new("RGB", size, "white") as image:
+            draw = ImageDraw.Draw(image)
+            for word, x, y in expected_rows(i):
+                draw.text((x + 35, y + 15), word, font=font, fill="black")
+                for offset in (70, 100):
+                    draw.line((x + 35, y + offset, 1200, y + offset), fill=(90, 90, 90), width=2)
+            image.putpixel((0, 0), (i, 83, 157))
+            image.save(page, dpi=(300, 300))
+        hashes.append(hashlib.sha256(page.read_bytes()).hexdigest())
+        assert write_pdic(pdic_path(page), [Entry(*row) for row in expected_rows(i)],
+                          size[0], (page.stem, "@", "@"))
+
+    def verify(index, corrected=False):
+        assert app.current_index == index and app.current_page == pages[index]
+        assert app.image.size == size and app.image.getpixel((0, 0)) == (index, 83, 157)
+        rows = expected_rows(index)
+        if corrected:
+            rows[0] = ("corrected-stress-marker", *markers[0])
+        assert [(e.word, e.x, e.y) for e in app.entries] == rows
+
+    def sample(label):
+        pump(lambda: not app._ui_worker_key_active("page-load"), label)
+        current, peak = _process_memory_bytes()
+        assert current > 0 and peak > 0
+        value = {"stage": label, "rss_bytes": current, "peak_rss_bytes": peak}
+        print("[installed-wheel-stress] " + json.dumps(value, sort_keys=True), flush=True)
+        return value
+
+    started = time.perf_counter()
+    app._load_project(root)
+    pump(lambda: app.current_page == pages[0] and app.image is not None,
+         "128-page project open")
+    open_seconds = time.perf_counter() - started
+    assert len(app.project.images) == count
+    verify(0)
+    samples = [sample("initial")]
+    timings = []
+
+    def navigate(index):
+        start = time.perf_counter()
+        assert app._request_page_load(index)
+        pump(lambda: app.current_page == pages[index] and app._pending_page_index is None,
+             f"stress page {index}")
+        timings.append(time.perf_counter() - start)
+        verify(index)
+
+    for index in range(1, count):
+        navigate(index)
+        if index % 16 == 0 or index == count - 1:
+            samples.append(sample(f"traversal-{index}"))
+
+    # Repeat the same widely spaced working set to expose retained images
+    # and progressive memory growth after the initial filesystem warm-up.
+    repeated = [0, 127, 16, 111, 32, 95, 48, 79, 64, 63, 80, 47, 96, 31, 112, 15]
+    round_metrics = []
+    for round_index in range(3):
+        start = len(timings)
+        for index in repeated:
+            navigate(index)
+        round_metrics.append({
+            "round": round_index + 1,
+            "navigation_p50_seconds": round(statistics.median(timings[start:]), 4),
+        })
+        samples.append(sample(f"repeat-{round_index + 1}"))
+
+    navigate(0)
+    app.entries[0].word = "corrected-stress-marker"
+    app.save_pdic(silent=True, sync_editors=False)
+    app.redraw()
+    assert app._request_page_load(127)
+    pump(lambda: app.current_page == pages[127] and app._pending_page_index is None,
+         "leave stress correction")
+    verify(127)
+    assert app._request_page_load(0)
+    pump(lambda: app.current_page == pages[0] and app._pending_page_index is None,
+         "reopen stress correction")
+    verify(0, corrected=True)
+    assert [(e.word, e.x, e.y) for e in read_pdic(pdic_path(pages[0]))] == [
+        ("corrected-stress-marker", *markers[0]), *expected_rows(0)[1:]
+    ]
+    for index, page in enumerate(pages):
+        assert hashlib.sha256(page.read_bytes()).hexdigest() == hashes[index]
+        if index:
+            assert [(e.word, e.x, e.y) for e in read_pdic(pdic_path(page))] == expected_rows(index)
+    samples.append(sample("final"))
+    print("[installed-wheel] 128-page/1024-marker full traversal and repeated navigation: PASS", flush=True)
+    return {
+        "pages": count, "dimensions": list(size), "markers": count * len(markers),
+        "navigation_count": len(timings) + 2,
+        "open_seconds": round(open_seconds, 4),
+        "navigation_p50_seconds": round(statistics.median(timings), 4),
+        "navigation_p95_seconds": round(sorted(timings)[int(.95 * (len(timings) - 1))], 4),
+        "rounds": round_metrics, "memory_samples": samples,
+        "source_images_unchanged": True, "all_page_markers_verified": True,
+    }
+
+
 def _exercise_high_resolution(app, pump, directory: Path) -> dict:
     """Native OCR -> durable PDIC/OCRed -> GUI crop export on large scans."""
     import hashlib
@@ -467,6 +634,7 @@ def _run_installed(target: Path, *, gui_only: bool = False) -> None:
 
     timings = []
     high_resolution = None
+    large_project = None
     try:
         app.report_callback_exception = callback_failed
         app.withdraw()
@@ -496,6 +664,7 @@ def _run_installed(target: Path, *, gui_only: bool = False) -> None:
             print("[installed-wheel] real Tk navigation and PDIC persistence: PASS", flush=True)
             if not gui_only:
                 high_resolution = _exercise_high_resolution(app, pump, Path.cwd() / "large-project")
+                large_project = _exercise_large_project(app, pump, Path.cwd() / "stress-project")
                 app._load_project(root)
                 pump(lambda: app.current_page == pages[0] and app.image is not None,
                      "return from high-resolution project")
@@ -514,11 +683,7 @@ def _run_installed(target: Path, *, gui_only: bool = False) -> None:
             pass
 
     p95 = sorted(timings)[int(0.95 * (len(timings) - 1))]
-    peak_rss_bytes = None
-    if sys.platform != "win32":
-        import resource
-        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-        peak_rss_bytes = int(peak if sys.platform == "darwin" else peak * 1024)
+    current_rss_bytes, peak_rss_bytes = _process_memory_bytes()
     print(json.dumps({
         "platform": sys.platform,
         "installed_version": __version__,
@@ -529,11 +694,13 @@ def _run_installed(target: Path, *, gui_only: bool = False) -> None:
         "navigation_max_seconds": round(max(timings), 4),
         "native_ocr_p50_seconds": round(statistics.median(ocr_times), 4) if ocr_times else None,
         "peak_rss_bytes": peak_rss_bytes,
+        "final_rss_bytes": current_rss_bytes,
         "source_images_unchanged": True,
         "real_batch_pause_resume_stop": True,
         "real_parallel_failure_drain": True,
         "real_batch_close_failure_and_success": True,
         "high_resolution": high_resolution,
+        "large_project": large_project,
     }, sort_keys=True), flush=True)
 
 
@@ -565,7 +732,7 @@ def main() -> int:
         command = [sys.executable, "-P", str(Path(__file__).resolve()), "--installed", str(target)]
         if gui_only:
             command.append("--gui-only")
-        subprocess.run(command, cwd=directory, env=env, check=True, timeout=420)
+        subprocess.run(command, cwd=directory, env=env, check=True, timeout=600)
     return 0
 
 
