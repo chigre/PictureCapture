@@ -85,3 +85,47 @@ The dependency remediation workflow remains a candidate. No supported Python
 version has been removed, no registry hashes have been hand-edited and no
 security findings have been dismissed. Production endurance at b7a9e3b
 should be allowed to complete rather than cancelled by repeated PR pushes.
+
+
+## Subsequent 2026-12-12 reconciliation
+
+Issue [#562](https://github.com/chigre/PictureCapture/issues/562#issuecomment-7632015136)
+is now **closed as completed for physical architecture relocation**, based on
+merged main `8d85fec7397a9c8a657d81304fad50a3ae8f37a9` rather than an unmerged
+candidate. Main [CI 47915481000](https://github.com/chigre/PictureCapture/actions/runs/47915481000)
+six matrix + final gate passed, Linux 6019 tests, architecture policy passed;
+[OCR 47915480408](https://github.com/chigre/PictureCapture/actions/runs/47915480408)
+three jobs passed. [Default CodeQL 47915481172](https://github.com/chigre/PictureCapture/actions/runs/47915481172)
+Python and Actions both succeeded. Thus CodeQL configuration was not absent:
+GitHub default setup performed the analysis without a checked-in workflow.
+This still does not prove an empty native alert list. Five retained root
+owners are documented. Real-scan operator acceptance and outstanding
+security/quality work remain separate under #483, #503, #541 and #669.
+
+Actual GitHub Dependabot [run 47915704409](https://github.com/chigre/PictureCapture/actions/runs/47915704409/job/146964867000)
+reported no resolvable security update for Pillow/filelock and a 403 Forbidden
+response from the configured official Paddle CPU index during aiohttp/certifi
+resolution. Setuptools also reported an updater error. Therefore moving to
+Python 3.11 alone may not solve every lock resolution failure. The candidate
+workflow must use the real resolver and preserve diagnostics; do not replace
+official packages with an unverified mirror or fabricate hashes.
+
+Persisted publication recovery candidate 6486f06 and the follow-up distinguish
+target, backup and stage file roles before writes or deletes, reject malformed
+journal shape, duplicate keys, relative paths, overlapping roles, non-files
+and symlinks; pending/committed state is determined from the terminal suffix.
+Exact old production blob `ace698473c9b5789a64dd62b27e781dc46751050`:
+11 failures, 4 passes in the first 15 targeted tests; repaired source
+`b7e588eda2006f57f334842ea36fda396566e635`: 15 passes.
+Final source `acf396af38a11c513ea5e36c7bfd5725ae4c1d9a`, test blob
+`7124f38535c2dacdcf1c490f0896a900cee1a8fd`: 16 passes on Linux,
+with only QT project path resolution substituted. No production data-loss
+incident alleged. This is role/path validation, not authentication of arbitrary
+hostile journal content or proof against concurrent filesystem races. Full
+CI remains required, including preprocessing recovery.
+
+The previous full matrix on b7a9e3b has succeeded. Production endurance
+concurrency is now revision-specific with cancellation disabled: new security
+fixes should not discard the running b7a9e3b two-hour measurement. Each run
+must be interpreted at its own checked-out revision. GPU hardware remains
+deferred.

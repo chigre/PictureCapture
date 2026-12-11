@@ -12,8 +12,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: production-endurance-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: true
+  # A new security/quality revision must not discard an older two-hour run.
+  # Each revision has independent acceptance evidence and retains its logs.
+  group: production-endurance-revision-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: false
 
 jobs:
   linux-production-120-minutes:

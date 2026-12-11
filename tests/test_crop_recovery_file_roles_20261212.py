@@ -69,3 +69,14 @@ def test_valid_recovery_retains_original_contract(tmp_path, state, expected):
     assert target.read_bytes() == expected
     assert pdic.read_bytes() == b"markers"
     assert not backup.exists() and not staged.exists() and not journal.exists()
+
+
+def test_pending_suffix_is_authoritative_even_with_committed_word_in_token(tmp_path):
+    folder, target, backup, staged, pdic = fixture(tmp_path)
+    journal = _journal_path(folder, "fixture.committed.token", "pending")
+    _write_journal(journal, {"version": 1, "originals": [
+        {"target": str(target), "backup": str(backup), "existed": True}
+    ], "staged": [str(staged)]})
+    assert recover_incomplete_crop_publications(tmp_path) == 1
+    assert target.read_bytes() == b"old"
+    assert pdic.read_bytes() == b"markers"

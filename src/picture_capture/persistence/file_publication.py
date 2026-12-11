@@ -88,11 +88,17 @@ def _validate_persisted_recovery(journal: Path, originals, staged, boundary: Pat
 
 def recover_journal(journal: Path, *, allowed_root: Path | None = None) -> None:
     journal = Path(journal)
+    pending = journal.name.endswith(".pending.json")
+    committed = journal.name.endswith(".committed.json")
+    if not (pending or committed):
+        raise ValueError("Invalid publication journal state")
     # A journal and the paths it names must stay inside the recovery boundary.
     if allowed_root is not None:
         boundary = Path(allowed_root).resolve()
         if not journal.resolve().is_relative_to(boundary):
             raise ValueError(f"Publication journal is outside its project: {journal}")
+        if journal.is_symlink() or not journal.is_file():
+            raise ValueError("Publication journal is a symlink or non-file")
     payload = json.loads(journal.read_text(encoding="utf-8"), object_pairs_hook=_unique_json_keys)
     if not isinstance(payload, dict) or type(payload.get("version")) is not int or payload["version"] != 1:
         raise ValueError(f"Unsupported publication transaction: {journal}")
@@ -107,7 +113,7 @@ def recover_journal(journal: Path, *, allowed_root: Path | None = None) -> None:
     staged = [_recovery_path(path) for path in payload["staged"]]
     if allowed_root is not None:
         _validate_persisted_recovery(journal, originals, staged, boundary)
-    if ".committed." not in journal.name:
+    if pending:
         # Roll back a transaction that never received the durable commit marker.
         for target, backup, existed in reversed(originals):
             if backup.exists():
