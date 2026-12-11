@@ -8,6 +8,9 @@ from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
+from tkinter import TclError
+
+import pytest
 
 from picture_capture.ui.review_page_sync import save_review_before_page_change
 from picture_capture.ui import project_session_workflow, review_page_lifecycle
@@ -261,3 +264,52 @@ def test_preloaded_page_uses_recovered_disk_words_and_reports_recovery_refusal(
                                          if state == "foreign" else after)
         app.image.close()
         preloaded["image"].close()
+
+
+@pytest.mark.parametrize("key", [
+    "_filter_save_running", "_filter_pending_changes", "_filter_save_uncertain_pages",
+    "_filter_save_launch_failed", "_pending_manual_override_path",
+    "_pending_manual_override_payload", "_pending_manual_override_origin",
+])
+@pytest.mark.parametrize("batch", [False, True])
+def test_skip_current_save_cannot_discard_pending_review(tmp_path, key, batch):
+    app, review, statuses, selections = _app_with_refusing_review()
+    if key.startswith("_filter"):
+        review._filter_rows_active = True
+        setattr(review, key, True)
+    else:
+        setattr(app, key, object())
+    app._batch_active = batch
+    app._can_save_current_during_batch_navigation = lambda: not batch
+    assert project_session_workflow.load_page(
+        app, _deps(), 1, skip_current_save=not batch,
+    ) is False
+    assert review.attempts == 0
+    assert app.current_index == 0 and app.current_page == Path("001.png")
+    assert app._pending_page_index is None and selections == [0]
+    assert statuses
+
+
+@pytest.mark.parametrize("stage", ["review", "deferred", "mode"])
+@pytest.mark.parametrize("error", [OSError, RuntimeError, ValueError, TclError])
+def test_save_exception_restores_selection_without_loading_target(stage, error):
+    app, review, statuses, selections = _app_with_refusing_review()
+    app.image = object()
+    app._invalidate_ui_worker = lambda *_: None
+    app._flush_deferred_page_save = lambda: None
+    app._preprocess_mode_active = lambda: False
+    app.polygon_draw_var = SimpleNamespace(get=lambda: False)
+    def fail(*args, **kwargs):
+        raise error("private path / secret word")
+    if stage == "review":
+        review.save = fail
+    elif stage == "deferred":
+        review.save = lambda **kw: True
+        app._flush_deferred_page_save = fail
+    else:
+        app.review_window = None
+        app._save_current_page_by_mode = fail
+    assert project_session_workflow.load_page(app, _deps(), 1) is False
+    assert app.current_index == 0 and app.current_page == Path("001.png")
+    assert app._pending_page_index is None and selections == [0]
+    assert statuses and "private" not in statuses[-1] and "secret" not in statuses[-1]

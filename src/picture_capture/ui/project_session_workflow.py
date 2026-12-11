@@ -7,6 +7,7 @@ the native static tooltip helper, with runtime patchpoint-compatible delegation.
 """
 from __future__ import annotations
 from dataclasses import dataclass
+from tkinter import TclError
 from .controller_lifecycle import get_or_create_controller
 from typing import TYPE_CHECKING
 
@@ -968,29 +969,41 @@ def load_page(
     from .review_page_sync import save_review_before_page_change, refresh_review_after_page_change
     if self._batch_active and not self._can_save_current_during_batch_navigation():
         skip_current_save = True
-    review_saved = save_review_before_page_change(self, index, already_saved=skip_current_save)
+
+    def cancel_unsaved_page_change():
+        # Restore the committed selection without exposing private I/O errors.
+        self._pending_page_index = None
+        if self.current_index >= 0:
+            self._set_page_list_selection(self.current_index, ensure_visible=True)
+        self.status_var.set("校对内容尚未成功保存，已取消切换页面；请检查当前页并重试。")
+        return False
+
+    try:
+        review_saved = save_review_before_page_change(self, index, already_saved=skip_current_save)
+    except (OSError, RuntimeError, ValueError, TclError):
+        return cancel_unsaved_page_change()
     if review_saved is None:
         # A refused save must not discard the old ReviewWindow editor state,
         # even when the new page was decoded asynchronously beforehand.
-        self._pending_page_index = None
-        self._set_page_list_selection(self.current_index, ensure_visible=True)
-        self.status_var.set("校对内容尚未成功保存，已取消切换页面；请检查当前页并重试。")
-        return False
+        return cancel_unsaved_page_change()
     self._pending_page_index = None
     self._invalidate_ui_worker("page-load")
-    self._flush_deferred_page_save()
-    if (
-        self.current_page and self.image and index != self.current_index
-        and not skip_current_save and not self._preprocess_mode_active()
-    ):
-        # A successful ordinary ReviewWindow save has already committed
-        # PDIC. Only the independent polygon mode can still need this save.
-        if self._can_save_current_during_batch_navigation():
-            if not review_saved or (
-                self.polygon_draw_var.get()
-                and not getattr(self, "_batch_allow_pdic_edits", False)
-            ):
-                self._save_current_page_by_mode(sync_editors=not review_saved)
+    try:
+        self._flush_deferred_page_save()
+        if (
+            self.current_page and self.image and index != self.current_index
+            and not skip_current_save and not self._preprocess_mode_active()
+        ):
+            # A successful ordinary ReviewWindow save has already committed
+            # PDIC. Only the independent polygon mode can still need this save.
+            if self._can_save_current_during_batch_navigation():
+                if not review_saved or (
+                    self.polygon_draw_var.get()
+                    and not getattr(self, "_batch_allow_pdic_edits", False)
+                ):
+                    self._save_current_page_by_mode(sync_editors=not review_saved)
+    except (OSError, RuntimeError, ValueError, TclError):
+        return cancel_unsaved_page_change()
     from ..proofreading.transactions import _marker_present, _recovery_path, recover_pending_for_page
     try:
         target_page = self.project.images[index]

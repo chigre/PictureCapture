@@ -9,6 +9,8 @@ from __future__ import annotations
 import tkinter as tk
 from typing import Any
 
+from ..proofreading.save_notices import manual_selection_pending
+
 
 def focused_review_save_pending(review: Any) -> bool:
     """Whether focused proofreading still owns unconfirmed changes."""
@@ -45,7 +47,14 @@ def save_review_before_page_change(app: Any, index: int, *, already_saved: bool 
     """
     review = _live_review(app)
     page = getattr(app, "current_page", None)
-    if review is None or already_saved or page is None:
+    if review is None or page is None:
+        return False
+    if already_saved:
+        # A caller's skip flag is not proof that a focused writer or queued
+        # manual selection has actually completed. Do not launch a write
+        # here: the page may be read-only under a background batch.
+        if focused_review_save_pending(review) or manual_selection_pending(app):
+            return None
         return False
     if getattr(review, "_filter_rows_active", False):
         if (
