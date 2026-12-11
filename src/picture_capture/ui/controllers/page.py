@@ -32,7 +32,7 @@ class PageController:
 
     def on_page_select(self, _event: Any) -> None:
         app = self.app
-        if getattr(app, "_project_switch_committing", False):
+        if getattr(app, "_project_switch_committing", False) or getattr(app, "_batch_finishing", False):
             return
         if (
             getattr(app, "_batch_active", False)
@@ -70,10 +70,12 @@ class PageController:
     ) -> bool:
         """Decode/read a target page off-thread, then commit it on the Tk thread."""
         app = self.app
-        if getattr(app, "_project_switch_committing", False):
+        if getattr(app, "_project_switch_committing", False) or getattr(app, "_batch_finishing", False):
             return False
         if not app.project or not (0 <= index < len(app.project.images)):
             return False
+        if getattr(app, "_batch_reload_required_page", None) is not None:
+            force = True
         if index == app.current_index and app.image is not None and not force:
             app._pending_page_index = None
             app._invalidate_ui_worker("page-load")

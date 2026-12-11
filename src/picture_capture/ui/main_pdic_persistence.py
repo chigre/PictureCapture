@@ -46,6 +46,8 @@ def save_pdic(self, silent: bool = False, sync_editors: bool = True, *, deps: di
     pdic_path = deps["pdic_path"]
     write_pdic = deps["write_pdic"]
     if not self.project or not self.current_page or self.image is None: return
+    if getattr(self, "_batch_reload_required_page", None) == self.current_page:
+        raise RuntimeError("批量结果未确认，拒绝用旧页面覆盖 PDIC；请重新加载")
     if self.__dict__.get("_batch_active", False) and not self._can_save_current_during_batch_navigation():
         return
     from ..proofreading.transactions import _recovery_path, _marker_present

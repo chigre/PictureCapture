@@ -77,6 +77,11 @@ class IllustrationController:
             if strict:
                 raise RuntimeError("没有可保存的 PPP 页面")
             return False
+        if getattr(app, "_batch_reload_required_page", None) == page:
+            if strict:
+                raise RuntimeError("批量结果未确认，拒绝用旧页面覆盖 PPP")
+            app.status_var.set("批量结果未确认，请重新加载当前页。")
+            return False
         current = list(app.polygons if proposed is None else proposed)
         try:
             previous_ref = self.previous_entry_ref() if associate else None

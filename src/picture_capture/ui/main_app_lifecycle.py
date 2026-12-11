@@ -15,7 +15,15 @@ def on_close(self, *, deps: dict[str, Any]) -> None:
     if getattr(self, "_project_switch_committing", False):
         self.status_var.set("项目正在切换，请完成后再退出。")
         return
+    if getattr(self, "_batch_finishing", False):
+        self.status_var.set("批量任务正在确认结果，请完成后再退出。")
+        return
+    if getattr(self, "_batch_reload_required_page", None) is not None:
+        self.status_var.set("当前页写入状态未确认，请重新加载并核对后再退出。")
+        return
     if getattr(self, "_batch_active", False):
+        if getattr(self, "_batch_close_after_stop", False):
+            return
         if not messagebox.askyesno(
             "批量任务正在运行",
             "当前批量任务尚未结束。是否停止任务并在当前页处理完成后退出？",
@@ -131,6 +139,9 @@ def transformed_geometry_pending(settings: Any) -> bool:
 
 def guard(self, *, deps: dict[str, Any]) -> bool:
     messagebox = deps["messagebox"]
+    if getattr(self, "_batch_finishing", False) or getattr(self, "_batch_reload_required_page", None) is not None:
+        self.status_var.set("批量结果尚未确认，请重新加载页面后再编辑。")
+        return False
     if self._preprocess_mode_active():
         self.status_var.set("预处理模式中：普通编辑已锁定，请先退出预处理模式。")
         return False

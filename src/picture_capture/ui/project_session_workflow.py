@@ -556,7 +556,7 @@ def _load_project(
     read_ppp = deps.read_ppp
     normalize_page_rgb = deps.normalize_page_rgb
     themed_display_image = deps.themed_display_image
-    if self._batch_active:
+    if self._batch_active or getattr(self, "_batch_finishing", False):
         self.status_var.set("批量任务运行中，结束或停止后再切换项目。")
         return
     if getattr(self, "_project_switch_committing", False) or self._ui_worker_key_active("project-load"):
@@ -1047,6 +1047,12 @@ def load_page(
     if not self.project or not (0 <= index < len(self.project.images)):
         return
     from .review_page_sync import save_review_before_page_change, refresh_review_after_page_change
+    reload_required = getattr(self, "_batch_reload_required_page", None)
+    if reload_required is not None:
+        # The disk is authoritative after a possibly partial batch write.
+        # Do not consume a stale page prefetch or publish old editor text.
+        skip_current_save = True
+        preloaded = None
     if self._batch_active and not self._can_save_current_during_batch_navigation():
         skip_current_save = True
 
@@ -1239,5 +1245,7 @@ def load_page(
     self._restore_workspace_layout()
     refresh_review_after_page_change(self, preloaded if use_preloaded else None)
     self._save_session_state()
+    if reload_required is not None:
+        self._batch_reload_required_page = None
 
 

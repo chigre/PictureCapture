@@ -156,6 +156,12 @@ def _start_batch_task(
     threading = deps.threading
     traceback = deps.traceback
     messagebox = deps.messagebox
+    if getattr(self, "_batch_finishing", False):
+        self.status_var.set("批量任务正在完成结果确认；请稍后重试。")
+        return False
+    if getattr(self, "_batch_reload_required_page", None) is not None:
+        self.status_var.set("当前页需要重新读取磁盘结果；请先重新加载页面。")
+        return False
     if self._batch_active:
         messagebox.showinfo("批量任务正在运行", "已有批量任务正在运行，请先暂停或停止。", parent=self)
         return False
@@ -283,6 +289,12 @@ def _start_parallel_batch_task(
     traceback = deps.traceback
     messagebox = deps.messagebox
     resolve_crop_worker_count = deps.resolve_crop_worker_count
+    if getattr(self, "_batch_finishing", False):
+        self.status_var.set("批量任务正在完成结果确认；请稍后重试。")
+        return False
+    if getattr(self, "_batch_reload_required_page", None) is not None:
+        self.status_var.set("当前页需要重新读取磁盘结果；请先重新加载页面。")
+        return False
     if self._batch_active:
         messagebox.showinfo("批量任务正在运行", "已有批量任务正在运行，请先暂停或停止。", parent=self)
         return False
@@ -636,8 +648,32 @@ def _poll_batch_queue(
 
 def _finish_batch_task(
     deps: BatchWorkflowDeps, self, completed: int, total: int, stopped: bool, results, error) -> None:
+    if getattr(self, "_batch_finishing", False):
+        return
+    self._batch_finishing = True
+    try:
+        _finalize_batch_task(deps, self, completed, total, stopped, results, error)
+    finally:
+        self._batch_finishing = False
+
+
+def _finalize_batch_task(
+    deps: BatchWorkflowDeps, self, completed: int, total: int, stopped: bool, results, error,
+) -> None:
     callback = self._batch_on_done
     title = self._batch_title
+    # A failed foreground worker can have published its PDIC before a
+    # companion hook failed. Re-read the authoritative page before unlocking.
+    if error is not None and self._batch_foreground_pages:
+        index = self.current_index
+        with self._batch_state_lock:
+            state = self._batch_page_states.get(index)
+        if state == "processing":
+            self._batch_reload_required_page = self.current_page
+            try:
+                self.load_page(index, skip_current_save=True)
+            except Exception:
+                pass
     self._batch_active = False
     self._batch_in_item = False
     self._batch_parallel = False
@@ -677,7 +713,10 @@ def _finish_batch_task(
     self.after(1800, self._hide_batch_bar_if_idle)
     if self._batch_close_after_stop:
         self._batch_close_after_stop = False
-        self.after_idle(self.on_close)
+        if error is None:
+            self.after_idle(self.on_close)
+        else:
+            self.status_var.set("批量任务异常，已取消自动退出；请核对已保存结果后再关闭。")
 
 
 def _hide_batch_bar_if_idle(
