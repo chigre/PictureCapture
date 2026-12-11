@@ -123,6 +123,13 @@ def cleanup_paddleocr_temp_selected_scope(self, deps: PageScopeDeps) -> None:
     if not self.project:
         messagebox.showinfo("压缩OCR缓存", "请先打开项目。", parent=self)
         return
+    if (self._batch_active or getattr(self, "_batch_finishing", False)
+            or getattr(self, "_batch_reload_required_page", None) is not None
+            or getattr(self, "_project_switch_committing", False)):
+        self.status_var.set("后台任务尚未结束，请稍后压缩 OCR 缓存。")
+        return
+    project = self.project
+    images = tuple(project.images)
     try:
         indices = self.selected_page_indices()
     except Exception as exc:
@@ -141,11 +148,11 @@ def cleanup_paddleocr_temp_selected_scope(self, deps: PageScopeDeps) -> None:
         )
         return
 
-    page_stems = [
-        self.project.images[index].stem
+    page_stems = tuple(dict.fromkeys(
+        images[index].stem
         for index in indices
-        if 0 <= int(index) < len(self.project.images)
-    ]
+        if 0 <= int(index) < len(images)
+    ))
     sidecar_suffixes = (
         "_ocr_diagnostics.txt", "_ocr_comparison.txt", "_issues.tsv",
         "_ocr_engines.tsv", "_fusion.tsv",
@@ -160,7 +167,7 @@ def cleanup_paddleocr_temp_selected_scope(self, deps: PageScopeDeps) -> None:
             value /= 1024.0
         return f"{size} B"
 
-    existing_pages = 0
+    existing_stems = []
     estimated_bytes = 0
     legacy_sidecars = 0
     for stem in page_stems:
@@ -179,9 +186,9 @@ def cleanup_paddleocr_temp_selected_scope(self, deps: PageScopeDeps) -> None:
             if path != cache_path:
                 legacy_sidecars += 1
         if found:
-            existing_pages += 1
+            existing_stems.append(stem)
 
-    if not existing_pages:
+    if not existing_stems:
         messagebox.showinfo(
             "压缩OCR缓存",
             f"所选 {len(indices)} 页没有对应的 PaddleOCR 缓存。",
@@ -192,7 +199,7 @@ def cleanup_paddleocr_temp_selected_scope(self, deps: PageScopeDeps) -> None:
     confirmed = messagebox.askyesno(
         "压缩 PaddleOCR 缓存",
         (
-            f"将优化所选范围内 {existing_pages} 页的 PaddleOCR 数据。\n\n"
+            f"将优化所选范围内 {len(existing_stems)} 页的 PaddleOCR 数据。\n\n"
             f"当前相关缓存/诊断约 {human_size(estimated_bytes)}；"
             f"发现 {legacy_sidecars} 个旧式可再生诊断文件。\n\n"
             "操作会：\n"
@@ -208,43 +215,52 @@ def cleanup_paddleocr_temp_selected_scope(self, deps: PageScopeDeps) -> None:
     if not confirmed:
         return
 
-    before_total = 0
-    after_total = 0
-    removed_sidecars = 0
-    compacted = 0
-    failed: list[str] = []
-    for stem in page_stems:
+    if (self.project is not project or tuple(project.images) != images
+            or cache_root != ocr_cache_root(project.root)
+            or self._batch_active or getattr(self, "_batch_finishing", False)
+            or getattr(self, "_batch_reload_required_page", None) is not None
+            or getattr(self, "_project_switch_committing", False)):
+        self.status_var.set("确认期间项目或后台状态已变化，请重新选择缓存范围。")
+        return
+
+    def worker(stem, _position, _total):
+        # No Tk calls or mutable application state from this worker. A page
+        # completes atomically with respect to the batch's pause/stop boundary.
         cache_path = cache_root / f"{stem}.json"
         try:
             before, after, removed = compact_ocr_cache_file(cache_path)
-            if before <= 0 and removed <= 0:
-                continue
-            before_total += before
-            after_total += after
-            removed_sidecars += removed
-            compacted += 1
+            return (before, after, removed, None)
         except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
-            failed.append(f"{stem}: {exc}")
+            return (0, 0, 0, f"{stem}: {exc}")
 
-    released = max(0, before_total - after_total)
-    summary = (
-        f"已优化 {compacted} 页 PaddleOCR 缓存；"
-        f"删除 {removed_sidecars} 个重复诊断文件；"
-        f"释放约 {human_size(released)}"
-    )
-    self.status_var.set(summary)
-    if failed:
-        messagebox.showwarning(
-            "OCR缓存压缩部分完成",
-            summary + "\n\n以下页面未能压缩：\n" + "\n".join(failed[:12])
-            + ("\n…" if len(failed) > 12 else ""),
-            parent=self,
+    def done(completed, total, stopped, results, error):
+        if self.project is not project or error is not None:
+            return
+        successful = [row for row in results if row[3] is None and (row[0] > 0 or row[2] > 0)]
+        failed = [row[3] for row in results if row[3] is not None]
+        released = max(0, sum(row[0] - row[1] for row in successful))
+        summary = (
+            f"已优化 {len(successful)} 页 PaddleOCR 缓存；"
+            f"删除 {sum(row[2] for row in successful)} 个重复诊断文件；"
+            f"释放约 {human_size(released)}"
         )
-        return
-    messagebox.showinfo(
-        "OCR缓存压缩完成",
-        summary + "\n\n人工选择、可复用 OCR 原始记录、PDIC/PPP 和校对结果均已保留。",
-        parent=self,
+        if stopped:
+            summary += f"；已停止（{completed}/{total}）"
+        if failed:
+            summary += f"；{len(failed)} 页未能压缩"
+        self.status_var.set(summary)
+        if getattr(self, "_batch_close_after_stop", False) or getattr(self, "_ui_close_requested", False):
+            return
+        if failed:
+            messagebox.showwarning(
+                "OCR缓存压缩部分完成", summary + "\n\n" + "\n".join(failed[:12]),
+                parent=self,
+            )
+
+    self._start_batch_task(
+        "压缩 OCR 缓存", tuple(existing_stems), worker, done,
+        item_label=str, refresh_page_quality=False,
+        allow_page_navigation=False, allow_pdic_edits=False,
     )
 
 def jump_to_page_spec(self, deps: PageScopeDeps) -> None:
