@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import pytest
+from tkinter import TclError
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -274,3 +275,69 @@ def test_duplicate_async_completion_cannot_load_twice(tmp_path):
     failed(OSError("duplicate"), "")
     assert loaded == [(1, {"reset_zoom": True, "preloaded": payload, "skip_current_save": True})]
     assert not errors and not selections and app._pending_page_index is None
+
+
+@pytest.mark.parametrize("fault", [-1, OSError, RuntimeError, TclError])
+def test_rejected_page_launch_clears_pending_and_permits_retry(tmp_path, fault):
+    controller, app, jobs, loaded, errors, selections = _async_navigation_scene(tmp_path)
+
+    def reject(*args):
+        jobs.append(args)
+        if isinstance(fault, int):
+            return fault
+        raise fault("private path")
+
+    app._start_ui_worker = reject
+    assert controller.request_page_load(1) is False
+    assert app._pending_page_index is None and selections == [0]
+    assert "请重试" in app.status_var.value and "private path" not in app.status_var.value
+    _, _, done, failed = jobs[-1]
+    done({})
+    failed(OSError("late"), "")
+    assert not loaded and not errors
+    app._start_ui_worker = lambda *args: jobs.append(args) or 3
+    assert controller.request_page_load(1) is True
+    assert len(jobs) == 2 and app._pending_page_index == 1
+    jobs[-1][2]({"retry": True})
+    assert len(loaded) == 1 and app._pending_page_index is None
+
+
+@pytest.mark.parametrize("prior_target", [1, 2])
+def test_rejected_replacement_does_not_revive_previous_request(tmp_path, prior_target):
+    controller, app, jobs, loaded, errors, selections = _async_navigation_scene(tmp_path)
+    assert controller.request_page_load(prior_target)
+    _, _, old_done, old_failed = jobs[0]
+    app._start_ui_worker = lambda *args: -1
+    assert controller.request_page_load(1, force=True) is False
+    old_done({})
+    old_failed(RuntimeError("late"), "")
+    assert not loaded and not errors and app._pending_page_index is None
+    assert selections == [0]
+
+
+@pytest.mark.parametrize("generation", [None, 1, 5])
+def test_accepted_page_launch_still_completes(tmp_path, generation):
+    controller, app, jobs, loaded, errors, selections = _async_navigation_scene(tmp_path)
+
+    def start(*args):
+        jobs.append(args)
+        return generation
+
+    app._start_ui_worker = start
+    assert controller.request_page_load(1)
+    assert app._pending_page_index == 1
+    jobs[-1][2]({"ok": True})
+    assert len(loaded) == 1 and app._pending_page_index is None
+    assert not errors and not selections
+
+
+def test_rejected_page_launch_clears_pending_during_tk_teardown(tmp_path):
+    controller, app, jobs, loaded, errors, selections = _async_navigation_scene(tmp_path)
+    app._start_ui_worker = lambda *args: -1
+
+    def destroyed(*args, **kwargs):
+        raise TclError("destroyed")
+
+    app._set_page_list_selection = destroyed
+    assert controller.request_page_load(1) is False
+    assert app._pending_page_index is None

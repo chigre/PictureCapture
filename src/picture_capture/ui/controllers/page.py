@@ -10,6 +10,7 @@ logic independently without turning ``PictureCaptureApp`` into a mixin stack.
 """
 
 import json
+from tkinter import TclError
 from typing import Any
 
 from PIL import Image
@@ -154,7 +155,26 @@ class PageController:
                 app._set_page_list_selection(app.current_index, ensure_visible=True)
             app.show_error(f"加载页面失败：{page.name}", exc)
 
-        app._start_ui_worker("page-load", worker, done, failed)
+        def reject_launch() -> bool:
+            if owns_request():
+                app._pending_page_index = None
+                try:
+                    if app.current_index >= 0:
+                        app._set_page_list_selection(app.current_index, ensure_visible=True)
+                    app.status_var.set("后台页面加载未能启动，已保留当前页；请重试。")
+                except TclError:
+                    # Tk may already be tearing down; pending state is cleared.
+                    pass
+            return False
+
+        try:
+            generation = app._start_ui_worker("page-load", worker, done, failed)
+        except (OSError, RuntimeError, TclError):
+            return reject_launch()
+        # The runtime returns -1 during close/shutdown without launching.
+        # Older adapters returning None still represent an accepted request.
+        if isinstance(generation, int) and generation < 0:
+            return reject_launch()
         return True
 
     def change_page(
