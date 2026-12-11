@@ -730,6 +730,7 @@ def _load_project(
         self._display_geometry_cache = None
         self._display_geometry_cache_key = None
         self.project = project
+        self.__dict__.pop("_review_save_warning_state", None)
         self._project_words = set(project.words)
         self.settings = project.settings
         previews = self.__dict__.get("_page_thumbnails")

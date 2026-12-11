@@ -10,6 +10,10 @@ from tkinter import TclError
 from typing import TYPE_CHECKING
 
 from ..runtime.source_file_stamp import source_file_digest, source_file_stamp
+from ..proofreading.save_notices import (
+    EVIDENCE_WARNING, MANUAL_PENDING_WARNING, add_review_save_warning,
+    manual_selection_pending,
+)
 
 if TYPE_CHECKING:
     import tkinter as tk
@@ -141,34 +145,40 @@ def _refuse_uncertain_review_save(self) -> bool:
     return True
 
 
-def _finish_committed_review_save(self, evidence_before) -> None:
+def _finish_committed_review_save(self, evidence_before) -> bool:
     """Finish a direct save without recording or validating history."""
     from .review_transaction_actions import invalidate_review_history
 
-    self._r3_autosave_unconfirmed = False
+    pending = manual_selection_pending(self.parent)
+    self._r3_autosave_unconfirmed = pending
     try:
         self.parent.settings.review_zoom_percent = self._stored_review_zoom_percent()
     except Exception:
         pass
-    try:
-        failed = bool(self._review_evidence_after_save(evidence_before))
-    except Exception:
-        failed = True
-    if failed:
+    if pending:
+        self.parent.status_var.set(MANUAL_PENDING_WARNING)
+    else:
         try:
-            status = self.parent.status_var
-            notice = str(status.get()).strip()
-            status.set(f"{notice} 本地校对操作日志写入失败。".strip())
-        except (TclError, RuntimeError, AttributeError):
-            pass
+            failed = bool(self._review_evidence_after_save(evidence_before))
+        except Exception:
+            failed = True
+        if failed:
+            add_review_save_warning(self.parent, EVIDENCE_WARNING)
+            try:
+                status = self.parent.status_var
+                notice = str(status.get()).strip()
+                status.set(f"{notice} {EVIDENCE_WARNING}".strip())
+            except (TclError, RuntimeError, AttributeError):
+                pass
     try:
         invalidate_review_history(self)
     except Exception:
         self.__dict__.pop("_r3_saved_edit_history", None)
+    return not pending
 
 
 
-def _commit_current_review(self) -> None:
+def _commit_current_review(self) -> bool:
     """Single direct writer for ordinary Save and periodic autosave."""
     from ..proofreading.direct_review_save import direct_save_review
     # Evidence is opt-in; even an unavailable diagnostic reader is harmless.
@@ -177,7 +187,7 @@ def _commit_current_review(self) -> None:
     except Exception:
         evidence_before = None
     direct_save_review(self)
-    _finish_committed_review_save(self, evidence_before)
+    return _finish_committed_review_save(self, evidence_before)
 
 
 def autosave_commit(self, deps: ReviewPageDeps) -> bool:
@@ -256,7 +266,7 @@ def autosave_commit(self, deps: ReviewPageDeps) -> bool:
         current_stem in self._simplified_dirty_pages
         or _has_unreported_simplified_input(self)
     )
-    dirty = word_dirty or simplified_dirty
+    dirty = word_dirty or simplified_dirty or manual_selection_pending(self.parent)
     if state == "pending" and dirty and not self.parent._claim_page_for_manual_edit():
         # The caller consumes True to prevent a competing main-canvas write.
         # PPP may then save independently: its success is NOT proof that these
@@ -409,7 +419,7 @@ def save(self, deps: ReviewPageDeps, *, redraw_main: bool = True) -> bool:
         )
         return False
     if state == "pending":
-        if not (word_dirty or simplified_dirty):
+        if not (word_dirty or simplified_dirty or manual_selection_pending(self.parent)):
             # Browsing a pending page must not accidentally reserve it.
             self.parent.settings.review_zoom_percent = self._stored_review_zoom_percent()
             self._r3_autosave_unconfirmed = False
@@ -417,7 +427,8 @@ def save(self, deps: ReviewPageDeps, *, redraw_main: bool = True) -> bool:
         if not self.parent._claim_page_for_manual_edit():
             return False
     try:
-        _commit_current_review(self)
+        if _commit_current_review(self) is False:
+            return False
     except (OSError, RuntimeError, ValueError, UnicodeError, TclError) as error:
         # Only fixed diagnostic classes go to the UI. Do not print exception
         # arguments, filenames, user words or machine paths.

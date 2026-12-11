@@ -14,6 +14,7 @@ from typing import Any
 from ..io.formats import native_text_bytes, pdic_path, serialize_pdic_text
 from ..persistence.project_storage import simplified_review_path_for_image
 from .simplified_review import parse_records_bytes, serialize_records_text
+from .save_notices import manual_selection_pending, reset_review_save_warnings, review_save_warning_suffix
 from .transactions import _bytes_or_absent, _marker_present, _publish, _recovery_path
 
 
@@ -126,9 +127,11 @@ def _finish_review_side_effects(review, chosen, rendered_entries, reconcile) -> 
         if callable(callback):
             callback()
 
-    if attempt(flush, "_flush_pending_manual_override"):
+    if attempt(flush, "_flush_pending_manual_override") and not manual_selection_pending(app):
         attempt(flush, "_flush_proofreading_candidate_evidence")
         attempt(flush, "_flush_proofreading_add_evidence")
+    else:
+        failed = True
     if app._last_pdic_write_changed:
         attempt(lambda: app._refresh_word_fill_check_from_line_count(
             app.current_index, len(app.entries), persist=True,
@@ -159,6 +162,11 @@ def direct_save_review(review: Any, *, delete_entry=None) -> bool:
     marker = _recovery_path(page)
     if _marker_present(marker):
         raise RuntimeError("存在未完成的文件写入恢复标记")
+    # Ordinary edits do not require historical authority. A separately queued
+    # candidate choice, however, still owns its original page and source.
+    if manual_selection_pending(app):
+        from ..ui.review_selection_workflow import verify_pending_manual_source
+        verify_pending_manual_source(app, page.stem)
     # Only current bytes needed for this write; never require a render-time
     # pin, matching historical source_word, or an OCR/history fingerprint.
     old_pdic = _bytes_or_absent(path)
@@ -269,11 +277,12 @@ def direct_save_review(review: Any, *, delete_entry=None) -> bool:
     ) else None
     if app._review_opencc_pending_page is not None:
         notice = "原词已保存；OpenCC不可用的词条暂用原词，之后可重新简体化。"
-    if _finish_review_side_effects(
+    auxiliary_failed = _finish_review_side_effects(
         review, chosen, [row for row in rows if row is not delete_entry],
         reconcile_main_editors_after_review,
-    ):
-        notice += " 附属界面或状态未刷新。"
+    )
+    reset_review_save_warnings(app, auxiliary_failed=auxiliary_failed)
+    notice += review_save_warning_suffix(app)
     try:
         app.status_var.set(notice)
     except (TclError, RuntimeError):

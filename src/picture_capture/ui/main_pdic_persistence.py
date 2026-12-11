@@ -8,6 +8,7 @@ from typing import Any, TYPE_CHECKING
 from pathlib import Path
 
 from .review_page_sync import focused_review_save_pending
+from ..proofreading.save_notices import manual_selection_pending, review_save_warning_suffix
 
 if TYPE_CHECKING:
     from ..models import Entry as WordEntry
@@ -179,14 +180,17 @@ def autosave_tick(self, *, deps: dict[str, Any]) -> None:
                 ):
                     # A successful PPP polygon save does not prove that
                     # a stale ordinary ReviewWindow text row was committed.
-                    self.status_var.set(
-                        "其他页面内容已自动保存，但校对文字未保存或未确认；"
-                        "输入仍保留，请核对校对页面后重试。"
-                    )
+                    if manual_selection_pending(self):
+                        self.status_var.set("人工选择记录未确认；请核对后重试，不要切页。")
+                    else:
+                        self.status_var.set(
+                            "其他页面内容已自动保存，但校对文字未保存或未确认；"
+                            "输入仍保留，请核对校对页面后重试。"
+                        )
                 elif getattr(self, "_review_opencc_pending_page", None) == self.current_page:
-                    self.status_var.set("原词已保存；OpenCC不可用的词条暂用原词，之后可重新简体化。")
+                    self.status_var.set("原词已保存；OpenCC不可用的词条暂用原词，之后可重新简体化。" + review_save_warning_suffix(self))
                 else:
-                    self.status_var.set("已自动保存")
+                    self.status_var.set("已自动保存" + review_save_warning_suffix(self))
     except (OSError, RuntimeError, ValueError, tk.TclError):
         # In particular, never fall back to stale main-canvas buffers when
         # ReviewWindow's PDIC transaction failed.
@@ -245,7 +249,7 @@ def save_current_page(self, *, deps: dict[str, Any]) -> None:
             pending = getattr(self, "_review_opencc_pending_page", None)
             if pending is not None and pending == self.current_page:
                 notice += "；部分简体因OpenCC不可用暂未更新。"
-            self.status_var.set(notice)
+            self.status_var.set(notice + review_save_warning_suffix(self))
     except Exception as exc:
         self.show_error("保存当前页失败", exc)
 

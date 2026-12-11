@@ -446,3 +446,90 @@ def test_first_failed_row_update_does_not_skip_second_row(monkeypatch):
         lambda *_: events.append("reconcile"),
     )
     assert events == [0, 1, "reconcile"]
+
+
+@pytest.mark.parametrize("opencc", [False, True])
+@pytest.mark.parametrize("mode", ["auto", "explicit"])
+def test_main_save_wrappers_preserve_page_owned_auxiliary_warnings(tmp_path, opencc, mode):
+    from picture_capture.proofreading.save_notices import add_review_save_warning, AUXILIARY_WARNING, EVIDENCE_WARNING
+    from picture_capture.ui import main_pdic_persistence
+    import tkinter as tk
+
+    page, sidecar, row, review = case(tmp_path)
+    app = review.parent
+    app.autosave_job = "scheduled"
+    app.autosave_var = Value(True)
+    app._batch_active = False
+    app.review_window = review
+    review.winfo_exists = lambda: True
+    app._save_normalized_ppp = lambda: False
+    app.save_pdic = lambda **_kw: pytest.fail("duplicate writer")
+    app.toggle_autosave = lambda: None
+    app.guard = lambda: True
+    app.polygon_draw_var = Value(False)
+    app.show_error = lambda *args: pytest.fail(str(args))
+    app._flush_proofreading_candidate_evidence = lambda: (_ for _ in ()).throw(OSError("injected"))
+    def save():
+        direct_review_save.direct_save_review(review)
+        add_review_save_warning(app, EVIDENCE_WARNING)
+        app._review_opencc_pending_page = page if opencc else None
+        return True
+    review.autosave_commit = save
+    app._save_current_page_by_mode = lambda: pdic_path(page) if save() else None
+    if mode == "auto":
+        main_pdic_persistence.autosave_tick(app, deps={"tk": tk})
+    else:
+        main_pdic_persistence.save_current_page(app, deps={})
+    notice = app.status_var.get()
+    assert AUXILIARY_WARNING in notice and EVIDENCE_WARNING in notice
+    assert ("OpenCC不可用" in notice) is opencc
+
+
+def test_pending_manual_choice_refuses_wrong_page_before_pdic_publication(tmp_path):
+    page, sidecar, row, review = case(tmp_path)
+    app = review.parent
+    manual = tmp_path / "manual.json"
+    app._pending_manual_override_path = manual
+    app._pending_manual_override_payload = {"page": "other", "version": 1, "overrides": {}}
+    app._pending_manual_override_origin = (manual.resolve(), None)
+    before = pdic_path(page).read_bytes(), sidecar.read_bytes()
+    with pytest.raises(RuntimeError, match="归属"):
+        direct_review_save.direct_save_review(review)
+    assert (pdic_path(page).read_bytes(), sidecar.read_bytes()) == before
+    assert row.word == "原詞" and app._pending_manual_override_payload["page"] == "other"
+
+
+def test_pending_manual_failure_refuses_commit_and_allows_checked_retry(tmp_path, monkeypatch):
+    from picture_capture.ui import review_page_lifecycle, review_selection_workflow, review_transaction_actions
+    import json
+
+    page, sidecar, row, review = case(tmp_path)
+    app = review.parent
+    manual = tmp_path / "manual.json"
+    payload = {"page": page.stem, "version": 1, "overrides": {}}
+    app._pending_manual_override_path = manual
+    app._pending_manual_override_payload = payload
+    app._pending_manual_override_origin = (manual.resolve(), None)
+    calls = []
+    review._review_evidence_before_save = lambda: []
+    review._review_evidence_after_save = lambda before: calls.append("evidence") or False
+    review._stored_review_zoom_percent = lambda: 100
+    monkeypatch.setattr(review_transaction_actions, "invalidate_review_history", lambda *_: None)
+    def fail():
+        raise OSError("injected manual failure")
+    app._flush_pending_manual_override = fail
+    assert review_page_lifecycle._commit_current_review(review) is False
+    assert review._r3_autosave_unconfirmed
+    assert app._pending_manual_override_payload is payload
+    assert not manual.exists()
+    assert read_pdic(pdic_path(page))[0].word == "新詞"
+    assert "人工选择记录未确认" in app.status_var.get()
+    assert calls == []
+    app._flush_pending_manual_override = lambda: review_selection_workflow._flush_pending_manual_override(
+        app, SimpleNamespace(json=json),
+    )
+    assert review_page_lifecycle._commit_current_review(review) is True
+    assert not review._r3_autosave_unconfirmed
+    assert app._pending_manual_override_payload is None
+    assert json.loads(manual.read_text(encoding="utf-8")) == payload
+    assert calls == ["evidence"]
