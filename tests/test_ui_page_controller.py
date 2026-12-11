@@ -341,3 +341,30 @@ def test_rejected_page_launch_clears_pending_during_tk_teardown(tmp_path):
     app._set_page_list_selection = destroyed
     assert controller.request_page_load(1) is False
     assert app._pending_page_index is None
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_async_worker_stamps_sources_before_and_after_decode(tmp_path, monkeypatch, changed):
+    from PIL import Image
+    from picture_capture.ui.controllers import page as owner
+
+    controller, app, jobs, loaded, errors, selections = _async_navigation_scene(tmp_path)
+    page = app.project.images[1]
+    Image.new("RGB", (12, 16), "white").save(page)
+    pdic = page.with_suffix(".pdic")
+    pdic.write_bytes(b"old")
+    monkeypatch.setattr(owner, "pdic_path", lambda _: pdic)
+
+    def read(path):
+        if changed:
+            path.write_bytes(b"new longer record")
+        return []
+
+    monkeypatch.setattr(owner, "read_pdic", read)
+    assert controller.request_page_load(1)
+    payload = jobs[0][1]()
+    try:
+        assert (payload["page_load_source_stamp"] is None) is changed
+    finally:
+        payload["image"].close()
+        payload["display_image"].close()

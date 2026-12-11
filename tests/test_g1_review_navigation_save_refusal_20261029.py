@@ -313,3 +313,61 @@ def test_save_exception_restores_selection_without_loading_target(stage, error):
     assert app.current_index == 0 and app.current_page == Path("001.png")
     assert app._pending_page_index is None and selections == [0]
     assert statuses and "private" not in statuses[-1] and "secret" not in statuses[-1]
+
+
+@pytest.mark.parametrize("source", ["image", "pdic", "ppp", "section", "ocr"])
+@pytest.mark.parametrize("stage", ["after_decode", "during_old_save"])
+def test_changed_async_source_refuses_before_live_page_commit(tmp_path, monkeypatch, source, stage):
+    from PIL import Image
+    from picture_capture.io.formats import pdic_path
+    from picture_capture.persistence import project_storage as storage
+    from picture_capture.proofreading import transactions
+    from picture_capture.ui.page_load_freshness import page_load_source_stamp
+
+    app, review, statuses, selections = _app_with_refusing_review()
+    first, target = tmp_path / "001.png", tmp_path / "002.png"
+    Image.new("RGB", (12, 16), "white").save(target)
+    app.project.root = tmp_path
+    app.project.images = [first, target]
+    app.current_page = first
+    app.review_window = None
+    app.image = object()
+    app._invalidate_ui_worker = lambda *_: None
+    app._flush_deferred_page_save = lambda: None
+    app._preprocess_mode_active = lambda: False
+    app._save_current_page_by_mode = lambda **kw: None
+    deps = _deps()
+    deps.pdic_path = pdic_path
+    deps.ppp_read_path_for_image = storage.ppp_read_path_for_image
+    deps.ocr_cache_root = storage.ocr_cache_root
+    monkeypatch.setattr(transactions, "_marker_present", lambda *_: False)
+    monkeypatch.setattr(transactions, "recover_pending_for_page", lambda *a, **kw: True)
+    stamp = page_load_source_stamp(
+        target, tmp_path, pdic_path=pdic_path,
+        ppp_read_path=storage.ppp_read_path_for_image, ocr_root=storage.ocr_cache_root,
+    )
+    assert stamp is not None
+    changed = {
+        "image": target, "pdic": pdic_path(target),
+        "ppp": storage.ppp_read_path_for_image(target),
+        "section": storage.page_sections_read_path_for_image(target),
+        "ocr": storage.ocr_cache_root(tmp_path) / "002.json",
+    }[source]
+
+    def mutate(**kwargs):
+        changed.parent.mkdir(parents=True, exist_ok=True)
+        if source == "image":
+            Image.new("RGB", (14, 17), "black").save(changed)
+        else:
+            changed.write_bytes(b"new")
+
+    if stage == "after_decode":
+        mutate()
+    else:
+        app._save_current_page_by_mode = mutate
+    assert project_session_workflow.load_page(
+        app, deps, 1, preloaded={"page_load_source_stamp": stamp},
+    ) is False
+    assert app.current_page == first and app.current_index == 0
+    assert app._pending_page_index is None and selections == [0]
+    assert "无法核验" in statuses[-1]

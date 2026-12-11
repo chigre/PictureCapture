@@ -1030,6 +1030,18 @@ def load_page(
         return False
     if recovery_pending:
         preloaded = None
+    if preloaded is not None and "page_load_source_stamp" in preloaded:
+        from .page_load_freshness import page_load_source_stamp
+        expected = preloaded["page_load_source_stamp"]
+        observed = page_load_source_stamp(
+            target_page, self.project.root, pdic_path=pdic_path,
+            ppp_read_path=deps.ppp_read_path_for_image, ocr_root=ocr_cache_root,
+        )
+        if expected is None or expected != observed:
+            if self.current_index >= 0:
+                self._set_page_list_selection(self.current_index, ensure_visible=True)
+            self.status_var.set("目标页文件在后台加载期间变化或无法核验，已保留当前页；请重新切换。")
+            return False
     left_opencc_pending = (
         self.current_page is not None and self.current_page != target_page
         and getattr(self, "_review_opencc_pending_page", None) == self.current_page

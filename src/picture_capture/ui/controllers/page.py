@@ -16,6 +16,7 @@ from typing import Any
 from PIL import Image
 
 from ..appearance import themed_display_image
+from ..page_load_freshness import page_load_source_stamp
 from ...io.formats import pdic_path, read_pdic, read_ppp
 from ...preprocess.analysis_image import normalize_page_rgb
 from ...preprocess.image_metadata_status import image_dpi
@@ -95,7 +96,14 @@ class PageController:
                 and project.images[index] == page
             )
 
+        def observe_sources():
+            return page_load_source_stamp(
+                page, project_root, pdic_path=pdic_path,
+                ppp_read_path=ppp_read_path_for_image, ocr_root=ocr_cache_root,
+            )
+
         def worker():
+            before = observe_sources()
             with Image.open(page) as opened:
                 source_dpi = image_dpi(opened.info)
                 image = normalize_page_rgb(opened)
@@ -119,7 +127,9 @@ class PageController:
                 image.resize(display_size, Image.Resampling.LANCZOS),
                 appearance_mode,
             )
+            after = observe_sources()
             return {
+                "page_load_source_stamp": before if before == after else None,
                 "project_root": str(project_root),
                 "index": index,
                 "image": image,
