@@ -114,6 +114,94 @@ def test_current_page_ocr_uses_live_writers_and_ui_done(monkeypatch,tmp_path,sto
         assert any("停止前已保存" in e[1] for e in events if e[0] == "status")
 
 
+@pytest.mark.parametrize("failure", ["count", "coordinate", "pdic", "ocred", "image", "writer"])
+def test_current_page_ocr_refuses_stale_or_partial_publication(tmp_path, failure):
+    from copy import copy
+    from picture_capture.io.formats import read_pdic, write_pdic
+    from picture_capture.models import AppSettings, Entry
+    from picture_capture.ocr.text_io import export_ocred, import_ocred
+
+    page = tmp_path / "page.png"
+    pdic = tmp_path / "page.pdic"
+    ocred = tmp_path / "page.OCRed"
+    pages = ("page", "@", "@")
+    Image.new("RGB", (100, 80), "white").save(page)
+    entry = Entry("original", 12, 30)
+    write_pdic(pdic, [entry], 100, pages)
+    export_ocred(ocred, ["original"])
+    before_pdic, before_ocred = pdic.read_bytes(), ocred.read_bytes()
+    errors, status, reloads = [], [], []
+    project = SimpleNamespace(root=tmp_path)
+
+    def recognize(image, entries, settings, rules, **kwargs):
+        if failure == "count":
+            return []
+        if failure == "coordinate":
+            entries[0].x += 1
+        if failure == "pdic":
+            write_pdic(pdic, [Entry("external", 12, 30)], 100, pages)
+        if failure == "ocred":
+            export_ocred(ocred, ["external"])
+        if failure == "image":
+            Image.new("RGB", (100, 80), "gray").save(page)
+        return ["recognized"]
+
+    def publish(path, entries, width, page_info):
+        if failure == "writer":
+            raise OSError("synthetic PDIC write refusal")
+        return write_pdic(path, entries, width, page_info)
+
+    def launch(title, indices, worker, done, **kwargs):
+        assert not kwargs["allow_page_navigation"]
+        assert not kwargs["flush_deferred_save"]
+        try:
+            worker(0, 1, 1)
+        except (OSError, RuntimeError, ValueError) as exc:
+            errors.append(exc)
+            done(0, 1, True, [], (exc, "synthetic failure"))
+        else:
+            pytest.fail("stale or incomplete OCR publication was accepted")
+        return True
+
+    instance = SimpleNamespace(
+        _batch_active=False, guard=lambda: True,
+        _guard_transformed_geometry=lambda _: True,
+        project=project, current_page=page, current_index=0,
+        settings=AppSettings(), entries=[entry], page_sections=[],
+        pages_tuple=lambda _: pages, _ordered_entries_reading_order=lambda: [entry],
+        _flush_deferred_page_save=lambda: None, save_pdic=lambda **kw: None,
+        _invalidate_ui_worker=lambda _: None, _start_batch_task=launch,
+        status_var=SimpleNamespace(set=status.append),
+    )
+
+    def reload(index, *, skip_current_save):
+        assert skip_current_save and index == 0
+        assert instance._batch_reload_required_page == page
+        instance.entries = read_pdic(pdic)
+        instance._batch_reload_required_page = None
+        reloads.append(index)
+
+    instance.load_page = reload
+    ocr_current_workflow.ocr_current(instance, deps={
+        "replace": copy, "replace_rules_path": lambda _: tmp_path / "rules.txt",
+        "qt_root": lambda _: tmp_path, "OCR_ENGINE_LABELS": {},
+        "load_replace_rules": lambda _: [], "Image": Image,
+        "normalize_page_rgb": lambda image: image.convert("RGB"),
+        "ocr_entries": recognize, "export_ocred": export_ocred,
+        "write_pdic": publish, "pdic_path": lambda _: pdic,
+    })
+    assert len(errors) == 1 and reloads == [0]
+    assert entry.word == "original" and entry.x == 12
+    if failure == "pdic":
+        assert [e.word for e in read_pdic(pdic)] == ["external"]
+    else:
+        assert pdic.read_bytes() == before_pdic
+    if failure == "ocred":
+        assert import_ocred(ocred) == ["external"]
+    else:
+        assert ocred.read_bytes() == before_ocred
+
+
 def test_on_close_waits_for_batch_and_durable_file_worker(monkeypatch):
     prompts=[]
     monkeypatch.setattr(app.messagebox,"askyesno",lambda *a,**k:prompts.append("ask") or True)

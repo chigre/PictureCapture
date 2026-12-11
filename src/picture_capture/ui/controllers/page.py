@@ -54,7 +54,7 @@ class PageController:
             index = int(chosen)
         except (TypeError, ValueError):
             return
-        if index != app.current_index:
+        if index != app.current_index or getattr(app, "_batch_reload_required_page", None) is not None:
             self.request_page_load(index)
         else:
             app._pending_page_index = None
@@ -204,6 +204,8 @@ class PageController:
         async_allowed: bool = True,
     ) -> bool:
         app = self.app
+        if getattr(app, "_batch_finishing", False) or getattr(app, "_project_switch_committing", False):
+            return False
         if (
             getattr(app, "_batch_active", False)
             and not app._batch_foreground_pages
@@ -211,6 +213,8 @@ class PageController:
         ):
             app.status_var.set("当前批量任务运行中，暂不允许切换页面；可先暂停/停止。")
             return False
+        if getattr(app, "_batch_reload_required_page", None) is not None:
+            return self.request_page_load(app.current_index, current_already_saved=True, force=True)
         if not app.project:
             return False
         base_index = (

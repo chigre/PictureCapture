@@ -5,6 +5,7 @@ existing batch dispatcher callback on the Tk main thread.
 """
 from __future__ import annotations
 from typing import Any
+from tkinter import TclError
 
 from ..ocr.batch_existing_entries import _source_image_sha256, _verify_pdic_serialized_rows
 from ..ocr.batch_publication import publish_existing_pdic_ocr
@@ -53,6 +54,8 @@ def ocr_current(self, *, deps: dict[str, Any]) -> None:
     try:
         self._flush_deferred_page_save()
         self.save_pdic(silent=True)
+        if self.project is not project or self.current_page != page or self.current_index != page_index:
+            raise RuntimeError("OCR source session changed during save")
         self._pending_page_index = None
         self._invalidate_ui_worker("page-load")
         pdic_file = pdic_path(page)
@@ -62,7 +65,7 @@ def ocr_current(self, *, deps: dict[str, Any]) -> None:
         source_sections = _optional_bytes(section_path)
         ocred_path = qt_root(project.root) / f"{page.stem}.OCRed"
         source_ocred = _optional_bytes(ocred_path)
-    except (OSError, RuntimeError, ValueError):
+    except (OSError, RuntimeError, ValueError, TclError):
         self.status_var.set("当前页 OCR 启动前保存或来源核验失败，已取消识别。")
         return
     settings = replace(self.settings)
