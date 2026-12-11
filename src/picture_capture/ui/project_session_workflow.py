@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from tkinter import TclError
 from .controller_lifecycle import get_or_create_controller
 from .page_load_freshness import page_load_source_stamp
-from .project_switch_guard import prepare_project_switch
+from .project_switch_guard import prepare_project_switch, verify_project_page_ready
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -716,20 +716,21 @@ def _load_project(
             "display_size": display_size, "display_image": display_image,
             "view_scale": view_scale, "appearance_mode": appearance_mode,
         }
-        try:
-            touch_recent_project(project.root)
-            recent_warning = ""
-        except (OSError, ValueError, TypeError) as exc:
-            recent_warning = str(exc)
-        return project, selected_index, payload, view_scale, migration_detail, recent_warning
+        return project, selected_index, payload, view_scale, migration_detail
 
     def done(result) -> None:
-        project, selected_index, payload, view_scale, migration_detail, recent_warning = result
+        project, selected_index, payload, view_scale, migration_detail = result
 
         def sources_current():
-            expected = payload.get("page_load_source_stamp")
-            return expected is not None and expected == observe_sources(
-                project, project.images[selected_index],
+            from ..proofreading.transactions import _marker_present, _recovery_path, recover_pending_for_page
+
+            page = project.images[selected_index]
+            manual_path = ocr_cache_root(project.root) / f"{page.stem}_manual_selection.json"
+            return verify_project_page_ready(
+                expected=payload.get("page_load_source_stamp"),
+                observe_sources=lambda: observe_sources(project, page),
+                marker_present=lambda: _marker_present(_recovery_path(page)),
+                recover_pending=lambda: recover_pending_for_page(page, manual_path=manual_path),
             )
 
         if not prepare_project_switch(
@@ -884,8 +885,6 @@ def _load_project(
             )
         )
         self.preprocess_status_var.set("未分析")
-        if recent_warning:
-            self._recent_projects_warning = recent_warning
         if hasattr(self, "_page_column_vars"):
             self._page_column_vars["lined"].set(bool(getattr(self.settings, "page_list_show_lined", True)))
             self._page_column_vars["fill_status"].set(bool(getattr(self.settings, "page_list_show_fill_status", False)))
@@ -996,7 +995,6 @@ def load_page(
     Image = deps.Image
     ImageTk = deps.ImageTk
     json = deps.json
-    touch_recent_project = deps.touch_recent_project
     ocr_cache_root = deps.ocr_cache_root
     pdic_path = deps.pdic_path
     read_page_sections = deps.read_page_sections
@@ -1186,7 +1184,7 @@ def load_page(
             last_page_index=self.current_index,
         )
     except (OSError, ValueError, TypeError):
-        pass
+        self._recent_projects_warning = "最近项目记录未能保存。"
     self._restore_workspace_layout()
     refresh_review_after_page_change(self, preloaded if use_preloaded else None)
     self._save_session_state()
