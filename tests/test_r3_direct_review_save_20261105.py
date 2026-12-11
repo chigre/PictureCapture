@@ -329,3 +329,66 @@ def test_focusout_after_model_word_change_does_not_claim_old_placeholder(
         "text": shown if human else ("新词" if available else "新詞"),
         "manual": human,
     }
+
+
+@pytest.mark.parametrize("mode", ["both", "pdic", "sidecar"])
+@pytest.mark.parametrize("foreign", [b"foreign revision", None])
+def test_final_readback_detects_late_change_to_companion(tmp_path, monkeypatch, mode, foreign):
+    if mode == "pdic":
+        page, sidecar, row, review = case(
+            tmp_path, actual="新简体", shown="新简体", source_word="新詞",
+        )
+        review._simplified_page_cache[page.stem] = read_records(sidecar)
+    elif mode == "sidecar":
+        page, sidecar, row, review = case(
+            tmp_path, original="原詞", source_word="原詞",
+        )
+    else:
+        page, sidecar, row, review = case(tmp_path)
+    pdic = pdic_path(page)
+    before = {pdic: pdic.read_bytes(), sidecar: sidecar.read_bytes()}
+    old_word = row.word
+    textboxes = review.vars[0].get(), review.simplified_vars[0].get()
+    last = pdic if mode == "pdic" else sidecar
+    target = sidecar if last == pdic else pdic
+    actual_publish = direct_review_save._publish
+    injected = []
+
+    def race(path, content):
+        actual_publish(path, content)
+        if path == last and not injected:
+            injected.append(path)
+            actual_publish(target, foreign)
+
+    monkeypatch.setattr(direct_review_save, "_publish", race)
+    with pytest.raises(OSError, match="最终核对|部分写入"):
+        direct_review_save.direct_save_review(review)
+    assert injected == [last]
+    assert direct_review_save._bytes_or_absent(target) == foreign
+    assert last.read_bytes() == before[last]
+    assert row.word == old_word
+    assert (review.vars[0].get(), review.simplified_vars[0].get()) == textboxes
+    assert not review.parent.status_var.get().startswith("校对保存成功")
+
+
+@pytest.mark.parametrize("bad", [float("inf"), float("-inf"), float("nan"), None, "bad"])
+@pytest.mark.parametrize("axis", ["x", "y"])
+def test_bad_simplified_coordinate_does_not_erase_valid_records(tmp_path, bad, axis):
+    import json
+    from picture_capture.proofreading.simplified_review import parse_records_bytes
+
+    page, sidecar, row, review = case(tmp_path)
+    before = read_records(sidecar)["10,20"]
+    unrelated = {"x": 30, "y": 40, "source_word": "保留", "text": "保留", "manual": True}
+    payload = json.loads(sidecar.read_text(encoding="utf-8"))
+    payload["entries"].extend([
+        {"x": 5, "y": 6, axis: bad, "text": "bad"}, unrelated,
+    ])
+    sidecar.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    assert parse_records_bytes(sidecar.read_bytes()) == {
+        "10,20": before, "30,40": unrelated,
+    }
+    assert read_records(sidecar)["30,40"] == unrelated
+    assert direct_review_save.direct_save_review(review)
+    assert read_records(sidecar)["30,40"] == unrelated
+    assert read_records(sidecar)["10,20"]["text"] == "新简体"

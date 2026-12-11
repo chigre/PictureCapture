@@ -176,6 +176,12 @@ def direct_save_review(review: Any, *, delete_entry=None) -> bool:
             _publish(dest, new)
             if _bytes_or_absent(dest) != new:
                 raise OSError("校对文件写盘后读取不一致")
+        # A later publication can overlap a foreign revision of the first
+        # file, or of a companion that did not need writing. Confirm the pair
+        # before changing live words or reporting success.
+        if changes and (_bytes_or_absent(path) != new_pdic
+                        or _bytes_or_absent(sidecar) != new_sidecar):
+            raise OSError("校对文件在最终核对期间改变；请核对后重试")
     except Exception:
         # Even a publisher that raises AFTER replacing a file must be
         # rolled back. Only restore exact bytes written by THIS attempt;

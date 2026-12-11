@@ -49,7 +49,7 @@ def _normalize_records(payload) -> dict[str, dict]:
         try:
             x = int(item.get("x"))
             y = int(item.get("y"))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue
         key = entry_key(x, y)
         result[key] = {
