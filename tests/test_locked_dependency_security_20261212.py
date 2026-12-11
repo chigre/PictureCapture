@@ -46,3 +46,9 @@ def test_incomplete_response_is_not_clean():
 def test_repeated_page_token_is_not_clean():
     with pytest.raises(ValueError, match="pagination"):
         collect([("a", "1")], lambda _: {"results": [{"next_page_token": "same"}]})
+
+
+@pytest.mark.parametrize("invalid", [{"error": "unavailable"}, {"vulns": None}, {"vulns": "wrong"}])
+def test_osv_malformed_row_is_not_clean(invalid):
+    with pytest.raises(ValueError, match="Malformed"):
+        collect([("a", "1")], lambda _: {"results": [invalid]})

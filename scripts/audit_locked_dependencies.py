@@ -61,7 +61,9 @@ def collect_findings(pairs, query=query_osv):
                 raise ValueError("Incomplete OSV response")
             next_queries = []
             for item, result in zip(pending, results):
-                if not isinstance(result, dict):
+                if (not isinstance(result, dict)
+                        or set(result) - {"vulns", "next_page_token"}
+                        or not isinstance(result.get("vulns", []), list)):
                     raise ValueError("Malformed OSV result")
                 for vuln in result.get("vulns", []):
                     advisory = vuln["id"]
