@@ -4163,7 +4163,10 @@ def test_v299_load_project_restores_word_fill_status_before_page_list_refresh():
     end = text.index("def on_page_select(", start)
     block = text[start:end]
     assert "self._load_word_fill_status()" in block
-    assert block.index("self._load_word_fill_status()") < block.index("self.page_list.insert(")
+    assert block.index("self._load_word_fill_status()") < block.index("_populate_project_page_rows(self, project)")
+    helper = text[text.index("def _populate_project_page_rows("):start]
+    assert "self.page_list.insert(" in helper
+    assert "self._word_fill_status_text(index)" in helper
 
 
 def test_v2910_page_list_has_persistent_fill_status_column():
