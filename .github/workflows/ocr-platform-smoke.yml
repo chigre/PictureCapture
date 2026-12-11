@@ -8,6 +8,10 @@ on:
       - "uv.lock"
       - "scripts/ocr_setup.py"
       - "scripts/verify_ocr_environment.py"
+      - "scripts/paddle_model_runtime_smoke.py"
+      - "src/picture_capture/ocr/**"
+      - "src/picture_capture/ocr_channel.py"
+      - "src/picture_capture/quality/inference_performance.py"
       - ".github/workflows/ocr-platform-smoke.yml"
   push:
     branches: [main]
@@ -16,6 +20,10 @@ on:
       - "uv.lock"
       - "scripts/ocr_setup.py"
       - "scripts/verify_ocr_environment.py"
+      - "scripts/paddle_model_runtime_smoke.py"
+      - "src/picture_capture/ocr/**"
+      - "src/picture_capture/ocr_channel.py"
+      - "src/picture_capture/quality/inference_performance.py"
       - ".github/workflows/ocr-platform-smoke.yml"
   workflow_dispatch:
 
@@ -48,3 +56,25 @@ jobs:
 
       - name: Verify CPU OCR runtime
         run: uv run --no-sync python scripts/verify_ocr_environment.py --expect cpu --profile ocr-cpu
+
+  paddle-model-inference:
+    # Synthetic English test only. Model download is an explicit dependency
+    # of this job; a failed download or inference must not become a pass.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PICTURE_CAPTURE_PADDLE_DEVICE: cpu
+      PICTURE_CAPTURE_PADDLE_MKLDNN: "off"
+      PICTURE_CAPTURE_PADDLE_CPU_THREADS: "2"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+          enable-cache: true
+      - name: Install CPU OCR profile
+        run: uv sync --locked --no-dev --extra ocr-cpu
+      - name: Install synthetic test font
+        run: sudo apt-get update && sudo apt-get install -y fonts-dejavu-core
+      - name: Run real PaddleOCR model through PictureCapture
+        run: uv run --no-sync python scripts/paddle_model_runtime_smoke.py
