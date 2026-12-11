@@ -1,0 +1,74 @@
+name: Dependency remediation candidate
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/dependency-remediation-candidate.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    name: Resolve lock (${{ matrix.policy }})
+    strategy:
+      fail-fast: false
+      matrix:
+        policy: [preserve-python310, evaluate-python311]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.5"
+          python-version: "3.13"
+          enable-cache: true
+      - name: Prepare candidate only (never commit or publish)
+        env:
+          POLICY: ${{ matrix.policy }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p candidate
+          git rev-parse HEAD > candidate/source-head.txt
+          if [[ "$POLICY" == "evaluate-python311" ]]; then
+            python - <<'PY'
+          from pathlib import Path
+          path = Path("pyproject.toml")
+          text = path.read_text(encoding="utf-8")
+          old = 'requires-python = ">=3.10,<3.14"'
+          assert text.count(old) == 1
+          text = text.replace(old, 'requires-python = ">=3.11,<3.14"')
+          # Enforce verified minimum versions in this *experimental* copy.
+          old = '[tool.uv]\n'
+          assert text.count(old) == 1
+          text = text.replace(old, old + 'constraint-dependencies = ["aiohttp>=3.14.4", "certifi>=2026.10.18", "filelock>=4.3.0", "multidict>=6.9.1", "Pillow>=13.0.0", "setuptools>=84.1.0"]\n')
+          text = text.replace('requires = ["setuptools>=77"]', 'requires = ["setuptools>=84.1.0"]')
+          path.write_text(text, encoding="utf-8")
+          PY
+          fi
+          cp pyproject.toml candidate/pyproject.toml
+      - name: Resolve targeted upgrades with real registry metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv lock --upgrade-package aiohttp --upgrade-package certifi \
+            --upgrade-package filelock --upgrade-package multidict \
+            --upgrade-package pillow --upgrade-package setuptools 2>&1 | tee candidate/resolution.log
+          uv lock --check
+          cp uv.lock candidate/uv.lock
+          git diff -- pyproject.toml uv.lock > candidate/dependency.patch
+      - name: Scan resolved candidate before considering adoption
+        run: python scripts/audit_locked_dependencies.py --lock candidate/uv.lock --output candidate/dependency-audit.json
+      - name: Keep candidate lock and diagnostics even on failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dependency-remediation-${{ matrix.policy }}
+          path: candidate/
+          if-no-files-found: error
