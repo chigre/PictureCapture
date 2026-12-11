@@ -596,6 +596,41 @@ def _take_prefetched_page(self, deps: ReviewPageDeps, index: int) -> dict | None
     return payload
 
 
+# PIL RGB pixel storage can occupy four bytes per pixel. Count source,
+# scaled display and every scaled review crop, not compressed PNG sizes.
+# These bounds apply only to retained optional PIL pixels, not process RSS.
+_REVIEW_PREFETCH_CACHE_BYTES = 96 * 1024 * 1024
+_REVIEW_PREFETCH_PAGE_BYTES = 48 * 1024 * 1024
+
+
+def _prefetch_pixel_bytes(size) -> int:
+    return int(size[0]) * int(size[1]) * 4
+
+
+def _prefetch_payload_pixel_bytes(payload: dict) -> int:
+    images = [payload.get("image"), payload.get("display_image")]
+    images.extend(payload.get("review_crops") or ())
+    return sum(_prefetch_pixel_bytes(image.size) for image in images if image is not None)
+
+
+def _store_prefetched_page(cache: dict, page_index: int, payload: dict, anchor_index: int) -> bool:
+    """Keep only nearby, bounded optional pixels; a miss is always safe."""
+    if abs(page_index - anchor_index) != 1:
+        return False
+    if _prefetch_payload_pixel_bytes(payload) > _REVIEW_PREFETCH_PAGE_BYTES:
+        return False
+    cache[page_index] = payload
+    for index in tuple(cache):
+        if abs(index - anchor_index) != 1:
+            cache.pop(index, None)
+    while len(cache) > 4 or sum(
+        _prefetch_payload_pixel_bytes(value) for value in cache.values()
+    ) > _REVIEW_PREFETCH_CACHE_BYTES:
+        stale = max(cache, key=lambda i: (abs(i - anchor_index), i != page_index))
+        cache.pop(stale, None)
+    return page_index in cache
+
+
 def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
     replace = deps.replace
     Image = deps.Image
@@ -631,6 +666,10 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
         i for i in (anchor_index - 1, anchor_index + 1)
         if 0 <= i < len(project.images)
     ]
+    with self._prefetch_lock:
+        for cached_index in tuple(self._prefetched_pages):
+            if cached_index not in targets:
+                self._prefetched_pages.pop(cached_index, None)
     for index in targets:
         page = project.images[index]
         with self._prefetch_lock:
@@ -680,7 +719,16 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
                     del cached
                 local_ppp_path = ppp_read_path_for_image(page_path)
                 with Image.open(page_path) as opened:
+                    if _prefetch_pixel_bytes(opened.size) > _REVIEW_PREFETCH_PAGE_BYTES:
+                        return
                     image = normalize_page_rgb(opened)
+                display_size = (
+                    max(1, round(image.width * local_view_scale)),
+                    max(1, round(image.height * local_view_scale)),
+                )
+                pixel_bytes = _prefetch_pixel_bytes(image.size) + _prefetch_pixel_bytes(display_size)
+                if pixel_bytes > _REVIEW_PREFETCH_PAGE_BYTES:
+                    return
                 entries = read_pdic(pdic_path(page_path))
                 effective_settings = effective_page_settings(
                     local_settings, image.size, page_index,
@@ -711,23 +759,24 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
                         return
                     next_entry = entries[row + 1] if row + 1 < len(entries) else None
                     box = _review_line_box(entry, review_geometry, image, review_settings, next_entry)
+                    raw_size = (max(0, box[2] - box[0]), max(0, box[3] - box[1]))
+                    crop_size = (
+                        max(1, round(raw_size[0] * local_review_zoom)),
+                        max(1, round(raw_size[1] * local_review_zoom)),
+                    )
+                    crop_bytes = _prefetch_pixel_bytes(crop_size)
+                    if pixel_bytes + max(crop_bytes, _prefetch_pixel_bytes(raw_size)) > _REVIEW_PREFETCH_PAGE_BYTES:
+                        return
                     crop = image.crop(box)
                     if crop.mode != "RGB":
                         crop = crop.convert("RGB")
-                    crop_size = (
-                        max(1, round(crop.width * local_review_zoom)),
-                        max(1, round(crop.height * local_review_zoom)),
-                    )
                     if crop.size != crop_size:
                         crop = crop.resize(crop_size, Image.Resampling.LANCZOS)
                     review_crops.append(crop)
+                    pixel_bytes += crop_bytes
 
                 if self._prefetch_closed:
                     return
-                display_size = (
-                    max(1, round(image.width * local_view_scale)),
-                    max(1, round(image.height * local_view_scale)),
-                )
                 display_image = image.resize(display_size, Image.Resampling.LANCZOS)
                 # A file rewritten while it was being prefetched is rejected
                 # rather than exposing a mixed old/new page snapshot.
@@ -754,16 +803,14 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
             finally:
                 with self._prefetch_lock:
                     self._prefetch_inflight.discard(page_index)
-                    if payload is not None and not self._prefetch_closed:
-                        self._prefetched_pages[page_index] = payload
-                        # Keep memory bounded to nearby pages even if the
-                        # user navigates rapidly back and forth.
-                        while len(self._prefetched_pages) > 4:
-                            stale = max(
-                                self._prefetched_pages,
-                                key=lambda i: abs(i - local_anchor_index),
-                            )
-                            self._prefetched_pages.pop(stale, None)
+                    if (payload is not None and not self._prefetch_closed
+                            and self.parent.project is project):
+                        # Recheck the *live* anchor: slow obsolete builds
+                        # must not displace the current page's neighbors.
+                        _store_prefetched_page(
+                            self._prefetched_pages, page_index, payload,
+                            int(self.parent.current_index),
+                        )
 
         # Optional prefetch must not disrupt the active ReviewWindow if the
         # OS cannot start another background thread. No worker ran, so its

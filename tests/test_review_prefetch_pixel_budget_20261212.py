@@ -1,0 +1,43 @@
+"""Optional proofreading prefetch has a pixel budget, not just a page count."""
+from types import SimpleNamespace
+
+from picture_capture.ui import review_page_lifecycle as owner
+
+
+def payload(source=(100, 100), display=(100, 100), crops=()):
+    return {
+        "image": SimpleNamespace(size=source),
+        "display_image": SimpleNamespace(size=display),
+        "review_crops": [SimpleNamespace(size=size) for size in crops],
+    }
+
+
+def test_prefetch_budget_counts_source_display_and_all_crops():
+    value = payload((100, 200), (50, 100), [(20, 30), (40, 50)])
+    assert owner._prefetch_payload_pixel_bytes(value) == 4 * (20000 + 5000 + 600 + 2000)
+
+
+def test_large_prefetch_payload_is_not_cached():
+    cache = {}
+    value = payload((6000, 8000), (1200, 1600))
+    assert not owner._store_prefetched_page(cache, 1, value, 0)
+    assert not cache
+
+
+def test_prefetch_only_keeps_current_neighbors():
+    cache = {0: payload(), 1: payload(), 2: payload(), 3: payload()}
+    newest = payload(crops=[(100, 100)])
+    assert owner._store_prefetched_page(cache, 8, newest, 7)
+    assert cache == {8: newest}
+    assert not owner._store_prefetched_page(cache, 2, payload(), 7)
+    assert cache == {8: newest}
+
+
+def test_prefetch_total_budget_evicts_old_neighbor(monkeypatch):
+    monkeypatch.setattr(owner, "_REVIEW_PREFETCH_CACHE_BYTES", 100_000)
+    monkeypatch.setattr(owner, "_REVIEW_PREFETCH_PAGE_BYTES", 80_000)
+    cache = {}
+    assert owner._store_prefetched_page(cache, 1, payload(), 2)
+    newest = payload()
+    assert owner._store_prefetched_page(cache, 3, newest, 2)
+    assert cache == {3: newest}
