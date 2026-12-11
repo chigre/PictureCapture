@@ -104,6 +104,43 @@ def _entry_keypress_batch_guard(
     return None
 
 
+def _launch_batch_runner(self, threading, runner, name: str) -> bool:
+    """Register the Tk observer before starting a potentially durable writer."""
+    poll_job = None
+    try:
+        poll_job = self.after(80, self._poll_batch_queue)
+        self._batch_poll_job = poll_job
+        self._batch_thread = threading.Thread(target=runner, name=name, daemon=True)
+        self._batch_thread.start()
+    except Exception:
+        if poll_job is not None:
+            try:
+                self.after_cancel(poll_job)
+            except Exception:
+                pass
+        self._batch_poll_job = None
+        self._batch_thread = None
+        self._batch_active = False
+        self._batch_in_item = False
+        self._batch_parallel = False
+        self._batch_foreground_pages = False
+        self._batch_allow_page_navigation = False
+        self._batch_allow_pdic_edits = False
+        self._batch_on_done = None
+        self._batch_title = ""
+        self._batch_refresh_page_quality = True
+        self._batch_stop_event.set()
+        self._batch_pause_event.set()
+        with self._batch_state_lock:
+            self._batch_page_states = {}
+        self.batch_pause_button.configure(text="暂停", state="disabled")
+        self.batch_stop_button.configure(text="停止", state="disabled")
+        self.batch_text_var.set("后台任务未能启动")
+        self.status_var.set("后台任务未能启动，未派发页面；请重试。")
+        return False
+    return True
+
+
 def _start_batch_task(
     deps: BatchWorkflowDeps, 
     self, title: str, items, worker, on_done=None, item_label=None,
@@ -125,7 +162,7 @@ def _start_batch_task(
     if self._ui_worker_key_active("crop-width-normalization"):
         self.status_var.set("PNG 宽度标准化仍在运行；请先完成或停止。")
         return False
-    if self._ui_worker_key_active("project-load"):
+    if getattr(self, "_project_switch_committing", False) or self._ui_worker_key_active("project-load"):
         self.status_var.set("项目仍在后台打开；完成后再启动批量任务。")
         return False
     if self._ui_worker_key_active("profile-validation"):
@@ -144,6 +181,7 @@ def _start_batch_task(
         return False
 
     self._batch_active = True
+    self._batch_parallel = False
     self._batch_refresh_page_quality = bool(refresh_page_quality)
     self._batch_foreground_pages = bool(foreground_page_edit)
     self._batch_allow_page_navigation = bool(allow_page_navigation)
@@ -222,10 +260,7 @@ def _start_batch_task(
         except Exception as exc:
             self._batch_queue.put(("error", completed, total, exc, traceback.format_exc(), results))
 
-    self._batch_thread = threading.Thread(target=runner, name=f"PictureCapture-{title}", daemon=True)
-    self._batch_thread.start()
-    self._batch_poll_job = self.after(80, self._poll_batch_queue)
-    return True
+    return _launch_batch_runner(self, threading, runner, f"PictureCapture-{title}")
 
 
 def _start_parallel_batch_task(
@@ -254,7 +289,7 @@ def _start_parallel_batch_task(
     if self._ui_worker_key_active("crop-width-normalization"):
         self.status_var.set("PNG 宽度标准化仍在运行；请先完成或停止。")
         return False
-    if self._ui_worker_key_active("project-load"):
+    if getattr(self, "_project_switch_committing", False) or self._ui_worker_key_active("project-load"):
         self.status_var.set("项目仍在后台打开；完成后再启动批量任务。")
         return False
     if self._ui_worker_key_active("profile-validation"):
@@ -344,13 +379,15 @@ def _start_parallel_batch_task(
         completed = 0
         next_index = 0
         futures = {}
-        context = multiprocessing.get_context("spawn")
-        executor = ProcessPoolExecutor(max_workers=workers, mp_context=context)
-        gpu_executor = (
-            ProcessPoolExecutor(max_workers=1, mp_context=context)
-            if gpu_preflight_func is not None else None
-        )
+        executor = gpu_executor = None
+        failure = None
         try:
+            context = multiprocessing.get_context("spawn")
+            executor = ProcessPoolExecutor(max_workers=workers, mp_context=context)
+            gpu_executor = (
+                ProcessPoolExecutor(max_workers=1, mp_context=context)
+                if gpu_preflight_func is not None else None
+            )
             while True:
                 # Bound submissions so pause/stop halts new dispatches.
                 while (
@@ -426,25 +463,36 @@ def _start_parallel_batch_task(
                         len(futures), workers, item_index
                     ))
 
+        except Exception as exc:
+            self._batch_stop_event.set()
+            failure = (exc, traceback.format_exc())
+        finally:
+            # Never release foreground ownership before every started process
+            # has finished its filesystem operations. Try both shutdowns even
+            # if initialization or one shutdown raises.
+            try:
+                if executor is not None:
+                    executor.shutdown(wait=True, cancel_futures=True)
+            except Exception as exc:
+                if failure is None:
+                    failure = (exc, traceback.format_exc())
+            try:
+                if gpu_executor is not None:
+                    gpu_executor.shutdown(wait=True, cancel_futures=True)
+            except Exception as exc:
+                if failure is None:
+                    failure = (exc, traceback.format_exc())
+
+        if failure is not None:
+            self._batch_stop_event.set()
+            exc, detail = failure
+            self._batch_queue.put(("error", completed, total, exc, detail, results))
+        else:
             self._batch_queue.put((
                 "done", completed, total, self._batch_stop_event.is_set(), results
             ))
-        except Exception as exc:
-            self._batch_stop_event.set()
-            self._batch_queue.put((
-                "error", completed, total, exc, traceback.format_exc(), results
-            ))
-        finally:
-            executor.shutdown(wait=True, cancel_futures=True)
-            if gpu_executor is not None:
-                gpu_executor.shutdown(wait=True, cancel_futures=True)
 
-    self._batch_thread = threading.Thread(
-        target=runner, name=f"PictureCapture-{title}-parallel", daemon=True
-    )
-    self._batch_thread.start()
-    self._batch_poll_job = self.after(80, self._poll_batch_queue)
-    return True
+    return _launch_batch_runner(self, threading, runner, f"PictureCapture-{title}-parallel")
 
 
 def _poll_batch_queue(
@@ -624,7 +672,7 @@ def _hide_batch_bar_if_idle(
 
 def _toggle_batch_pause(
     deps: BatchWorkflowDeps, self) -> None:
-    if not self._batch_active:
+    if not self._batch_active or self._batch_stop_event.is_set():
         return
     if self._batch_pause_event.is_set():
         self._batch_pause_event.clear()
