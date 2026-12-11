@@ -30,9 +30,23 @@ def page_geometry_context(
     page_template_analysis_image = deps["page_template_analysis_image"]
     derive_geometry = deps["derive_geometry"]
     source = normalize_page_rgb(image)
-    effective = effective_page_settings(settings, source.size, profile_page_index)
-    analysis_source = page_template_analysis_image(
-        source, effective, profile_page_index,
-    )
-    geometry = derive_geometry(analysis_source, effective)
-    return source, effective, analysis_source, geometry
+    analysis_source = source
+    try:
+        effective = effective_page_settings(settings, source.size, profile_page_index)
+        analysis_source = page_template_analysis_image(
+            source, effective, profile_page_index,
+        )
+        geometry = derive_geometry(analysis_source, effective)
+        return source, effective, analysis_source, geometry
+    except BaseException:
+        # Ownership is transferred only by a successful return. A failed
+        # geometry build can retain traceback frames and large pixel buffers.
+        if analysis_source is not source and analysis_source is not image:
+            close = getattr(analysis_source, "close", None)
+            if callable(close):
+                close()
+        if source is not image:
+            close = getattr(source, "close", None)
+            if callable(close):
+                close()
+        raise
