@@ -107,14 +107,16 @@ def test_failed_first_neighbor_does_not_block_independent_next_neighbor():
     assert view._prefetched_pages == {}
 
 
-def test_successful_prefetch_launch_keeps_single_flight_guard():
+def test_successful_prefetch_launch_keeps_single_flight_guard(monkeypatch):
     view = _review()
     launches, callbacks, reads = [], [], []
     caller = get_ident()
     page = view.parent.project.images[1]
     signature = ("synthetic-signature", page.name)
+    stamp = ("synthetic-source-version",)
+    monkeypatch.setattr(lifecycle, "page_load_source_stamp", lambda *a, **kw: stamp)
     cached = dict(project_root=str(view.parent.project.root), signature=signature,
-                  review_key=view._review_prefetch_key())
+                  page_load_source_stamp=stamp, review_key=view._review_prefetch_key())
     view._prefetched_pages[1] = cached
 
     def defer(*, target, name, daemon):

@@ -10,6 +10,7 @@ from tkinter import TclError
 from typing import TYPE_CHECKING
 
 from ..runtime.source_file_stamp import source_file_digest, source_file_stamp
+from .page_load_freshness import page_load_source_stamp
 from ..proofreading.save_notices import (
     EVIDENCE_WARNING, MANUAL_PENDING_WARNING, add_review_save_warning,
     manual_selection_pending,
@@ -564,6 +565,13 @@ def _take_prefetched_page(self, deps: ReviewPageDeps, index: int) -> dict | None
     page = self.parent.project.images[index]
     if payload.get("project_root") != str(self.parent.project.root):
         return None
+    if "page_load_source_stamp" in payload:
+        expected = payload["page_load_source_stamp"]
+        if expected is None or expected != page_load_source_stamp(
+            page, self.parent.project.root, pdic_path=deps.pdic_path,
+            ppp_read_path=deps.ppp_read_path_for_image, ocr_root=deps.ocr_cache_root,
+        ):
+            return None
     if payload.get("signature") != self._page_prefetch_signature(page):
         return None
     if payload.get("review_key") != self._review_prefetch_key():
@@ -633,6 +641,15 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
                 expected_signature = self._page_prefetch_signature_for(
                     Path(local_project_root), page_path,
                 )
+                def observe_sources():
+                    return page_load_source_stamp(
+                        page_path, Path(local_project_root), pdic_path=pdic_path,
+                        ppp_read_path=ppp_read_path_for_image, ocr_root=ocr_cache_root,
+                    )
+
+                expected_stamp = observe_sources()
+                if expected_stamp is None:
+                    return
                 with self._prefetch_lock:
                     if self._prefetch_closed:
                         return
@@ -640,6 +657,7 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
                     if (cached is not None
                             and cached.get("project_root") == local_project_root
                             and cached.get("signature") == expected_signature
+                            and cached.get("page_load_source_stamp") == expected_stamp
                             and cached.get("review_key") == local_review_key):
                         return
                     del cached
@@ -698,8 +716,9 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
                 # rather than exposing a mixed old/new page snapshot.
                 if expected_signature == self._page_prefetch_signature_for(
                     Path(local_project_root), page_path,
-                ):
+                ) and expected_stamp == observe_sources():
                     payload = {
+                        "page_load_source_stamp": expected_stamp,
                         "project_root": local_project_root,
                         "index": page_index,
                         "signature": expected_signature,
