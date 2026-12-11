@@ -10,7 +10,9 @@ OCR and OCRed/PDIC publication remain in ocr.batch_existing_entries.
 
 from dataclasses import replace
 from typing import Any, Callable, Mapping
+from tkinter import TclError
 
+from ..runtime.environment import casefold_lookup_scope
 from .batch_ocr_completion import complete_existing_pdic_batch
 
 
@@ -27,11 +29,16 @@ def run_existing_pdic_batch(
     project = app.project
     page_index = getattr(app, "current_index", -1)
     current = dependencies()
-    indices = [
-        i
-        for i, page in enumerate(project.images)
-        if current["read_pdic"](current["pdic_path"](page))
-    ]
+    # Case-insensitive legacy sidecar lookup can otherwise enumerate the
+    # same large directory for each missing or differently-cased PDIC.
+    # Scope the inventory to this read-only pass; never keep it over a dialog
+    # or reuse it for publication.
+    with casefold_lookup_scope({}):
+        indices = [
+            i
+            for i, page in enumerate(project.images)
+            if current["read_pdic"](current["pdic_path"](page))
+        ]
     if not indices:
         app.status_var.set("没有含 PDIC 词条的页面可执行批量 OCR")
         return
@@ -63,7 +70,7 @@ def run_existing_pdic_batch(
             if callable(flush):
                 flush()
             app.save_pdic(silent=True, sync_editors=True)
-        except (OSError, RuntimeError, ValueError) as exc:
+        except (OSError, RuntimeError, ValueError, TclError) as exc:
             app.status_var.set(f"批量 OCR 启动前保存失败，已取消：{exc}")
             return
     if (app.project is not project or getattr(app, "current_index", -1) != page_index
@@ -72,8 +79,9 @@ def run_existing_pdic_batch(
         return
     # The save can remove the final marker from an eligible page. Never run
     # an empty or stale pre-confirmation work item; do not add unconfirmed pages.
-    indices = [i for i in indices
-               if current["read_pdic"](current["pdic_path"](project.images[i]))]
+    with casefold_lookup_scope({}):
+        indices = [i for i in indices
+                   if current["read_pdic"](current["pdic_path"](project.images[i]))]
     if not indices:
         app.status_var.set("没有含 PDIC 词条的页面可执行批量 OCR")
         return

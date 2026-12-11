@@ -203,3 +203,40 @@ def test_batch_ocr_rechecks_saved_marker_eligibility(tmp_path):
     run_existing_pdic_batch(app, dependencies=deps)
     assert app.batch is None
     assert app.status_var.value == "没有含 PDIC 词条的页面可执行批量 OCR"
+
+
+def test_batch_ocr_legacy_inventory_is_scoped_around_each_read_pass(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    from picture_capture.ui import batch_ocr_flow
+    app = FakeApp(tmp_path)
+    deps, _, live = make_deps(app)
+    inventories = []
+    active = []
+    original_read = live["read_pdic"]
+    original_prompt = live["messagebox"].askyesno
+
+    @contextmanager
+    def scope(cache):
+        assert not active
+        inventories.append(cache)
+        active.append(cache)
+        try:
+            yield
+        finally:
+            active.pop()
+
+    def read(path):
+        assert active
+        return original_read(path)
+
+    def prompt(*args, **kwargs):
+        assert not active
+        return original_prompt(*args, **kwargs)
+
+    monkeypatch.setattr(batch_ocr_flow, "casefold_lookup_scope", scope)
+    live["read_pdic"] = read
+    live["messagebox"].askyesno = prompt
+    run_existing_pdic_batch(app, dependencies=deps)
+    assert app.batch is not None
+    assert len(inventories) == 2 and inventories[0] is not inventories[1]
+    assert not active
