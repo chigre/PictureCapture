@@ -9,6 +9,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from tkinter import TclError
 from .controller_lifecycle import get_or_create_controller
+from .page_load_freshness import page_load_source_stamp
+from .project_switch_guard import prepare_project_switch
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -585,17 +587,27 @@ def _load_project(
                 "请先关闭词条校对窗口并完成保存，再切换项目。"
             )
             return
-    self._flush_deferred_page_save()
-    for job_name in ("_page_meta_job", "_page_list_sort_job"):
-        job = getattr(self, job_name, None)
-        if job is not None:
-            try:
-                self.after_cancel(job)
-            except tk.TclError:
-                pass
-            setattr(self, job_name, None)
-    self._page_meta_generation = int(getattr(self, "_page_meta_generation", 0)) + 1
-    self.__dict__.pop("_page_meta_directory_index", None)
+    previous_project = self.project
+
+    def save_previous(*, flush=True):
+        if flush:
+            self._flush_deferred_page_save()
+        if self.project and self.current_page and self.image is not None:
+            self.save_pdic(silent=True)
+            self._save_normalized_ppp()
+            self.settings.to_json(settings_path(self.project.root))
+
+    def observe_sources(project, page):
+        return page_load_source_stamp(
+            page, project.root, pdic_path=pdic_path,
+            ppp_read_path=ppp_read_path_for_image, ocr_root=ocr_cache_root,
+        )
+
+    try:
+        self._flush_deferred_page_save()
+    except (OSError, RuntimeError, ValueError, tk.TclError):
+        self.status_var.set("当前项目保存未确认，已取消切换项目；请检查后重试。")
+        return
     pending_quick_job = getattr(self, "_quick_autosave_job", None)
     if pending_quick_job is not None:
         try:
@@ -605,10 +617,11 @@ def _load_project(
         self._quick_autosave_job = None
         if self.project is not None:
             self.apply_quick_settings(show_status=False, persist=True, silent_errors=True)
-    if self.project and self.current_page and self.image is not None:
-        self.save_pdic(silent=True)
-        self._save_normalized_ppp()
-        self.settings.to_json(settings_path(self.project.root))
+    try:
+        save_previous(flush=False)
+    except (OSError, RuntimeError, ValueError, tk.TclError):
+        self.status_var.set("当前项目保存未确认，已取消切换项目；请检查后重试。")
+        return
 
     migrate = False
     if has_legacy_project_data(root) and not is_managed_project(root):
@@ -667,6 +680,7 @@ def _load_project(
                 pass
 
         page = project.images[selected_index]
+        before = observe_sources(project, page)
         with Image.open(page) as opened:
             image = normalize_page_rgb(opened)
         entries = read_pdic(pdic_path(page))
@@ -693,7 +707,9 @@ def _load_project(
             image.resize(display_size, Image.Resampling.LANCZOS),
             appearance_mode,
         )
+        after = observe_sources(project, page)
         payload = {
+            "page_load_source_stamp": before if before == after else None,
             "project_root": str(project.root), "index": selected_index, "image": image,
             "entries": entries, "polygons": polygons, "page_sections": page_sections,
             "ocr_payload": ocr_payload,
@@ -709,11 +725,26 @@ def _load_project(
 
     def done(result) -> None:
         project, selected_index, payload, view_scale, migration_detail, recent_warning = result
-        if self.project and self.current_page and self.image is not None:
-            self._flush_deferred_page_save()
-            self.save_pdic(silent=True)
-            self._save_normalized_ppp()
-            self.settings.to_json(settings_path(self.project.root))
+
+        def sources_current():
+            expected = payload.get("page_load_source_stamp")
+            return expected is not None and expected == observe_sources(
+                project, project.images[selected_index],
+            )
+
+        if not prepare_project_switch(
+            self, previous_project, save_previous=save_previous, sources_current=sources_current,
+        ):
+            return
+        # Do not interrupt the old project's metadata sweep on a refused load.
+        for job_name in ("_page_meta_job", "_page_list_sort_job"):
+            job = getattr(self, job_name, None)
+            if job is not None:
+                try:
+                    self.after_cancel(job)
+                except tk.TclError:
+                    pass
+                setattr(self, job_name, None)
         self._pending_page_index = None
         self._invalidate_ui_worker("page-load")
         self.current_page = None
@@ -873,7 +904,7 @@ def _load_project(
             self._quick_trace_ready = trace_was_ready
         self._display_geometry_cache = None
         self._display_geometry_cache_key = None
-        self._page_meta_generation += 1
+        self._page_meta_generation = int(getattr(self, "_page_meta_generation", 0)) + 1
         self.__dict__.pop("_page_meta_directory_index", None)
         generation = self._page_meta_generation
         self._word_fill_mismatch_pages.clear()
@@ -900,7 +931,10 @@ def _load_project(
             self._update_page_list_sort_headings()
         self.view_scale = view_scale
         self._set_page_list_selection(selected_index, ensure_visible=True)
-        self.load_page(selected_index, preloaded=payload, skip_current_save=True)
+        if self.load_page(selected_index, preloaded=payload, skip_current_save=True) is False:
+            # The final page gate can still refuse after the session changes.
+            # Do not advertise success or launch profile setup on a blank page.
+            return
         # load_page may process idle callbacks while preparing the first canvas.
         # Start the background scan only after the selected page has committed.
         if generation == self._page_meta_generation:
@@ -928,9 +962,15 @@ def _load_project(
             print(detail)
         self.show_error("无法打开项目", exc)
 
-    self._start_ui_worker(
-        "project-load", worker, done, failed, wait_on_close=True,
-    )
+    try:
+        generation = self._start_ui_worker(
+            "project-load", worker, done, failed, wait_on_close=True,
+        )
+    except (OSError, RuntimeError, tk.TclError):
+        self.status_var.set("后台项目加载未能启动，已保留当前项目；请重试。")
+        return
+    if isinstance(generation, int) and generation < 0:
+        self.status_var.set("后台项目加载未能启动，已保留当前项目；请重试。")
 
 
 def on_page_select(self, deps: ProjectSessionDeps, _event: tk.Event) -> None:
