@@ -156,6 +156,79 @@ def main() -> int:
                 )
                 _assert(len(app.polygons) == 1, "initial GUI PPP polygon missing")
 
+                # Exercise two real projects, the original asynchronous Tk
+                # callbacks, and an injected failure at the actual PPP writer.
+                from picture_capture.ui.controllers import illustration as illustration_owner
+                other_root = (Path(temp) / "other-dictionary").resolve()
+                other_first, _other_second = _sample_project(other_root)
+                original_project = app.project
+                original_image = app.image
+                original_polygons = list(app.polygons)
+                original_ppp_hash = _source_hash(ppp_read_path_for_image(first))
+                unsaved = PolygonRegion("", [(20, 20), (45, 20), (45, 45), (20, 45)])
+                app.polygons.append(unsaved)
+                with patch.object(illustration_owner, "write_ppp", side_effect=OSError("synthetic write failure")):
+                    app._load_project(other_root)
+                    app.update()
+                _assert(app.project is original_project and app.current_page == first
+                        and app.image is original_image and app.current_index == 0,
+                        "failed PPP save discarded the current Tk project/page")
+                _assert(any(region is unsaved for region in app.polygons),
+                        "failed PPP save discarded unsaved polygon edits")
+                _assert(_source_hash(ppp_read_path_for_image(first)) == original_ppp_hash,
+                        "failed PPP save mutated the original file")
+                _assert("保存未确认" in app.status_var.get(),
+                        "failed PPP save did not report project-switch refusal")
+                _assert(not app._ui_worker_key_active("project-load"),
+                        "failed PPP save launched a target project worker")
+                app.polygons = original_polygons
+                print("[managed-project-smoke] strict PPP failure: old session and edit retained", flush=True)
+
+                # Change the target scan after actual decoding, immediately
+                # before the real Tk completion callback. No fake loader.
+                start_worker = app._start_ui_worker
+                delivered = []
+                def intercept_start(key, worker, on_done, on_error=None, **kwargs):
+                    if key != "project-load":
+                        return start_worker(key, worker, on_done, on_error, **kwargs)
+                    def deliver(result):
+                        with Image.new("RGB", (640, 460), "gray") as replacement:
+                            replacement.save(other_first)
+                        on_done(result)
+                        delivered.append(True)
+                    return start_worker(key, worker, deliver, on_error, **kwargs)
+                with patch.object(app, "_start_ui_worker", side_effect=intercept_start):
+                    app._load_project(other_root)
+                    _pump_until(app, lambda: bool(delivered), seconds=15,
+                                description="changed target project completion")
+                _assert(app.project is original_project and app.current_page == first
+                        and app.image is original_image,
+                        "stale project payload replaced the active session")
+                _assert("无法核验" in app.status_var.get(),
+                        "stale project payload was not reported as refused")
+                print("[managed-project-smoke] stale target refused before session commit", flush=True)
+
+                # Reopen the now-current target, then switch back with an
+                # actual worker and verify page identity and saved geometry.
+                app._load_project(other_root)
+                _pump_until(app, lambda: app.project.root == other_root
+                            and app.current_page == other_first and app.image is not None,
+                            seconds=15, description="successful target project retry")
+                app._load_project(root)
+                _pump_until(app, lambda: app.project.root == root
+                            and app.current_page == first and app.image is not None,
+                            seconds=15, description="return to original project")
+                _assert(len(app.entries) == 2 and len(app.polygons) == 1,
+                        "project retry/return lost original PDIC or PPP")
+                for index, target in ((1, second), (0, first)):
+                    _assert(app._request_page_load(index), "real async page request refused")
+                    _pump_until(app, lambda: app.current_page == target
+                                and app._pending_page_index is None,
+                                seconds=15, description="real async page navigation")
+                _assert(len(app.entries) == 2 and len(app.polygons) == 1,
+                        "async page roundtrip lost original PDIC or PPP")
+                print("[managed-project-smoke] real project retry, return and async page roundtrip: OK", flush=True)
+
                 # Round 64: exercise the ORIGINAL user-facing detection
                 # actions and OCR-engine preflight on the live Tk workspace.
                 # The detector backend is a dispatch spy, not a model run;

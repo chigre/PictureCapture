@@ -547,7 +547,6 @@ def _load_project(
     has_legacy_project_data = deps.has_legacy_project_data
     is_managed_project = deps.is_managed_project
     migrate_legacy_project = deps.migrate_legacy_project
-    touch_recent_project = deps.touch_recent_project
     settings_path = deps.settings_path
     ocr_cache_root = deps.ocr_cache_root
     pdic_path = deps.pdic_path
@@ -594,7 +593,7 @@ def _load_project(
             self._flush_deferred_page_save()
         if self.project and self.current_page and self.image is not None:
             self.save_pdic(silent=True)
-            self._save_normalized_ppp()
+            self._save_normalized_ppp(strict=True)
             self.settings.to_json(settings_path(self.project.root))
 
     def observe_sources(project, page):
@@ -680,8 +679,10 @@ def _load_project(
                 pass
 
         page = project.images[selected_index]
+        from ..preprocess.image_metadata_status import image_dpi
         before = observe_sources(project, page)
         with Image.open(page) as opened:
+            source_dpi = image_dpi(opened.info)
             image = normalize_page_rgb(opened)
         entries = read_pdic(pdic_path(page))
         polygons = read_ppp(ppp_read_path_for_image(page))
@@ -711,6 +712,7 @@ def _load_project(
         payload = {
             "page_load_source_stamp": before if before == after else None,
             "project_root": str(project.root), "index": selected_index, "image": image,
+            "source_dpi": source_dpi,
             "entries": entries, "polygons": polygons, "page_sections": page_sections,
             "ocr_payload": ocr_payload,
             "display_size": display_size, "display_image": display_image,

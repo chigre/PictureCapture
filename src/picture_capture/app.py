@@ -2454,8 +2454,9 @@ class PictureCaptureApp(tk.Tk):
     def _ppp_read_path(page: Path) -> Path:
         return ppp_read_path_for_image(page)
 
-    def _save_normalized_ppp(self) -> bool:
-        return self._illustration_controller_for_call().persist_current()
+    def _save_normalized_ppp(self, *, strict: bool = False) -> bool:
+        controller = self._illustration_controller_for_call()
+        return controller.persist_current(strict=True) if strict else controller.persist_current()
 
     def associate_illustrations(self) -> None:
         self._illustration_controller_for_call().associate_selected_scope()

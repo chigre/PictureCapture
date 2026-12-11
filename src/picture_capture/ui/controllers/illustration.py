@@ -57,18 +57,25 @@ class IllustrationController:
         self, proposed: list[PolygonRegion] | None = None,
         *, associate: bool = False, redraw: bool = False,
         label_overrides: dict[int, str] | None = None,
+        strict: bool = False,
     ) -> bool:
         """Atomic disk-first PPP commit; publish edited labels only on success.
 
         Staged PolygonRegion copies prevent write failures from partially
         renumbering the live objects or changing their geometry/selection.
+        Strict callers distinguish a failed save from an unchanged file and
+        retain their proposed in-memory edits for retry.
         """
         app = self.app
         if getattr(app, "_batch_active", False):
+            if strict:
+                raise RuntimeError("批量任务运行中禁止修改 PPP")
             app.status_var.set("批量任务运行中禁止修改 PPP；可继续校对允许编辑的 PDIC。")
             return False
         page = getattr(app, "current_page", None)
         if page is None:
+            if strict:
+                raise RuntimeError("没有可保存的 PPP 页面")
             return False
         current = list(app.polygons if proposed is None else proposed)
         try:
@@ -90,6 +97,10 @@ class IllustrationController:
             ]
             changed = write_ppp(app._ppp_write_path(page), staged, page.stem)
         except Exception as exc:
+            if strict:
+                # A failed write (including a post-write hook) is not a
+                # successful no-op. Do not replace unsaved editor state.
+                raise RuntimeError("PPP 保存未确认") from exc
             # The canonical PPP writer uses atomic replacement. If its
             # post-write sidecar hook failed, prefer the persisted source over
             # the prior live snapshot and report the non-atomic hook failure.
