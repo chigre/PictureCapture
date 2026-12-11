@@ -246,7 +246,7 @@ def _run_installed(target: Path, *, gui_only: bool = False) -> None:
         with Image.new("RGB", (1100, 220), "white") as crop:
             ImageDraw.Draw(crop).text((50, 35), expected, font=font, fill="black")
             session = OcrChannelSession(AppSettings(tesseract_language="eng", ocr_executable="tesseract"))
-                for _ in range(3):
+            for _ in range(3):
                 begin = time.perf_counter()
                 candidate = session.run_tesseract_records(crop, 7)
                 ocr_times.append(time.perf_counter() - begin)

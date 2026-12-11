@@ -151,3 +151,59 @@ def test_stop_cannot_be_repaused():
     owner._toggle_batch_pause(deps, app)
     assert app._batch_stop_event.is_set()
     assert app._batch_pause_event.is_set()
+
+
+@pytest.mark.parametrize("reload_ok", [False, True])
+def test_failed_foreground_batch_cancels_close_and_fences_stale_page(reload_ok):
+    app, deps, events, messages = scene()
+    from pathlib import Path
+    page = Path("synthetic.png")
+    app.current_page = page
+    app.current_index = 0
+    app._batch_active = True
+    app._batch_foreground_pages = True
+    app._batch_page_states = {0: "processing"}
+    app._batch_on_done = lambda *args: events.append("callback")
+    app._batch_title = "failed foreground"
+    app._batch_close_after_stop = True
+    app._batch_refresh_page_quality = False
+    app._hide_batch_bar_if_idle = lambda: None
+    app.after_idle = lambda fn: events.append("close")
+    app.on_close = lambda: events.append("closed")
+    app.show_error = lambda *args: events.append("error")
+
+    def reload(index, *, skip_current_save):
+        assert app._batch_active and app._batch_finishing
+        assert skip_current_save and index == 0
+        assert app._batch_reload_required_page == page
+        events.append("reload")
+        if reload_ok:
+            app._batch_reload_required_page = None
+            return None
+        return False
+
+    app.load_page = reload
+    owner._finish_batch_task(deps, app, 0, 2, True, [], (RuntimeError("failed"), "trace"))
+    assert not app._batch_active and not app._batch_finishing
+    assert not app._batch_close_after_stop
+    assert app._batch_reload_required_page == (None if reload_ok else page)
+    assert events[:3] == ["reload", "error", "callback"]
+    assert "close" not in events and "closed" not in events
+    assert "已取消自动退出" in messages[-1]
+
+
+def test_completion_callback_cannot_start_another_batch():
+    app, deps, events, messages = scene()
+    app._batch_active = True
+    app._batch_foreground_pages = False
+    app._batch_title = "old"
+    app._batch_close_after_stop = False
+    app._batch_refresh_page_quality = False
+    app._hide_batch_bar_if_idle = lambda: None
+    app._batch_on_done = lambda *args: events.append(
+        owner._start_batch_task(deps, app, "new", [0], lambda *_: 1)
+    )
+    owner._finish_batch_task(deps, app, 1, 1, False, [1], None)
+    assert events[0] is False
+    assert not app._batch_finishing and not app._batch_active
+    assert app._batch_thread is None
