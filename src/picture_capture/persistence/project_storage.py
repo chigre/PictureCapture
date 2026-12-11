@@ -351,7 +351,7 @@ def _legacy_page_artifacts(project_root: Path) -> list[Path]:
     root = Path(project_root)
     found: list[Path] = []
     for path in root.iterdir() if root.is_dir() else ():
-        if path.is_file() and path.suffix.lower() in {".pdic", ".ppp"}:
+        if path.suffix.lower() in {".pdic", ".ppp"} and path.is_file():
             found.append(path)
     return sorted(found, key=lambda p: p.name.casefold())
 
@@ -365,13 +365,19 @@ def has_legacy_project_data(project_root: Path) -> bool:
         LEGACY_SETTINGS_FILENAME, LEGACY_INI_FILENAME, PROFILE_FILENAME,
         "_Replace.txt", "headword_filter_rules.txt", "QT", "TrainingExports",
     )
-    if any(case_insensitive_child(root, name) is not None for name in fixed):
+    # Preserve exact-name priority on case-insensitive filesystems as well.
+    if any((root / name).exists() for name in fixed):
         return True
-    if _legacy_page_artifacts(root):
-        return True
-    if any(root.glob("PicDic_index_*.txt")) or any(root.glob("all_pdic_backup_*.txt")):
-        return True
-    return False
+    counts = dict.fromkeys((name.casefold() for name in fixed), 0)
+    for path in root.iterdir() if root.is_dir() else ():
+        folded = path.name.casefold()
+        if folded in counts:
+            counts[folded] += 1
+        if path.suffix.lower() in {".pdic", ".ppp"} and path.is_file():
+            return True
+        if path.match("PicDic_index_*.txt") or path.match("all_pdic_backup_*.txt"):
+            return True
+    return 1 in counts.values()
 
 
 @dataclass(slots=True)

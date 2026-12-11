@@ -147,11 +147,18 @@ def case_insensitive_child(parent: Path, name: str) -> Path | None:
     exact = parent / name
     if exact.exists():
         return exact
+    folded = name.casefold()
+    match = None
     try:
-        matches = [item for item in parent.iterdir() if item.name.casefold() == name.casefold()]
+        with os.scandir(parent) as entries:
+            for entry in entries:
+                if entry.name.casefold() == folded:
+                    if match is not None:
+                        return None
+                    match = entry.name
     except OSError:
         return None
-    return matches[0] if len(matches) == 1 else None
+    return parent / match if match is not None else None
 
 
 def portable_project_file(root: Path, configured: str | Path | None, *, fallback_name: str) -> Path:
