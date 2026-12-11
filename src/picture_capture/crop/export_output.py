@@ -27,6 +27,12 @@ def prepare_crop_background(crop: Image.Image, *, transparent: bool) -> Image.Im
     When disabled, polygon-mask transparency is composited onto solid white.
     In particular, this must not turn near-white scans into transparent pixels.
     """
+    # RGB without a transparency key is already opaque. Return an independent
+    # copy, retaining the previous white-composite result's metadata policy.
+    if not transparent and crop.mode == "RGB" and "transparency" not in crop.info:
+        result = crop.copy()
+        result.info.clear()
+        return result
     rgba = crop.convert("RGBA")
     if not transparent:
         background = Image.new("RGBA", rgba.size, "white")
@@ -36,17 +42,17 @@ def prepare_crop_background(crop: Image.Image, *, transparent: bool) -> Image.Im
         background.close()
         return result
 
-    rgb_channels = rgba.split()[:3]
-    whites = [
-        channel.point(lambda v: 255 if v == 255 else 0)
-        for channel in rgb_channels
-    ]
-    white_mask = ImageChops.multiply(
-        ImageChops.multiply(whites[0], whites[1]), whites[2],
-    )
-    nonwhite_mask = ImageChops.invert(white_mask)
-    alpha = ImageChops.multiply(rgba.getchannel("A"), nonwhite_mask)
+    # A pixel is pure white exactly when its minimum RGB channel is 255.
+    # One lookup replaces three threshold passes, two mask products and an invert.
+    rgb_min = ImageChops.darker(rgba.getchannel("R"), rgba.getchannel("G"))
+    darkest = ImageChops.darker(rgb_min, rgba.getchannel("B"))
+    rgb_min.close()
+    nonwhite = darkest.point([255] * 255 + [0])
+    darkest.close()
+    alpha = ImageChops.multiply(rgba.getchannel("A"), nonwhite)
+    nonwhite.close()
     rgba.putalpha(alpha)
+    alpha.close()
     return rgba
 
 

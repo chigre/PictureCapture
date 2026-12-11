@@ -73,3 +73,49 @@ def test_verified_white_or_transparent_padding_can_shrink(tmp_path, tail):
     assert run(tmp_path)['oversize'] == 0
     with Image.open(path) as image:
         assert image.width == 6 and image.getpixel((4, 0)) == (0, 0, 0, 255)
+
+
+@pytest.mark.parametrize("mode", ["RGB", "RGBA", "L", "LA", "P", "RGB-key", "P-key"])
+@pytest.mark.parametrize("transparent", [False, True])
+def test_background_fast_path_preserves_original_pixel_contract(mode, transparent):
+    from random import Random
+
+    rng = Random(781)
+    source = Image.new("RGBA", (41, 31))
+    source.putdata([(rng.randrange(256), rng.randrange(256), rng.randrange(256), rng.randrange(256))
+                    for _ in range(source.width * source.height)])
+    source.putpixel((0, 0), (255, 255, 255, 255))
+    source.putpixel((1, 0), (254, 255, 255, 255))
+    source.putpixel((2, 0), (10, 20, 30, 0))
+    crop = source.convert(mode.split("-")[0])
+    if mode == "RGB-key":
+        crop.info["transparency"] = (254, 255, 255)
+    elif mode == "P-key":
+        crop.info["transparency"] = crop.getpixel((0, 0))
+    source.close()
+    reference = crop.convert("RGBA")
+    if transparent:
+        expected = [(r, g, b, 0 if (r, g, b) == (255, 255, 255) else a)
+                    for r, g, b, a in reference.getdata()]
+        expected_mode = "RGBA"
+    else:
+        white = Image.new("RGBA", reference.size, "white")
+        white.alpha_composite(reference)
+        rgb = white.convert("RGB")
+        expected = list(rgb.getdata())
+        rgb.close()
+        white.close()
+        expected_mode = "RGB"
+    reference.close()
+    before = crop.tobytes()
+    result = output.prepare_crop_background(crop, transparent=transparent)
+    try:
+        assert result.mode == expected_mode
+        assert list(result.getdata()) == expected
+        assert crop.tobytes() == before
+        assert result is not crop
+        result.putpixel((0, 0), (1, 2, 3, 4) if transparent else (1, 2, 3))
+        assert crop.tobytes() == before
+    finally:
+        result.close()
+        crop.close()
