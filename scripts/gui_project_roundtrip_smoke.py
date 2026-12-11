@@ -116,7 +116,7 @@ def main() -> int:
     complete = threading.Event()
 
     def watchdog() -> None:
-        if complete.wait(95):
+        if complete.wait(150):
             return
         print("[managed-project-smoke] hard timeout", flush=True)
         faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
@@ -208,6 +208,30 @@ def main() -> int:
                         "stale project payload was not reported as refused")
                 print("[managed-project-smoke] stale target refused before session commit", flush=True)
 
+                # Inject a late refusal at the final target page gate, after
+                # ownership has already transferred. The real old-project
+                # installer must rebuild the previous saved page and index.
+                real_load_page = app.load_page
+                late_refusal = []
+                def refuse_target(index, **kwargs):
+                    if app.project.root == other_root:
+                        late_refusal.append(True)
+                        return False
+                    return real_load_page(index, **kwargs)
+                with patch.object(app, "load_page", side_effect=refuse_target):
+                    app._load_project(other_root)
+                    _pump_until(app, lambda: bool(late_refusal)
+                                and not app._ui_worker_key_active("project-load"),
+                                seconds=15, description="late project commit refusal")
+                _assert(app.project is original_project and app.current_page == first
+                        and app.current_index == 0 and app.image is not None
+                        and len(app.entries) == 2 and len(app.polygons) == 1,
+                        "late project commit refusal did not restore original page")
+                _assert("已重新打开原项目" in app.status_var.get(),
+                        "late project failure did not report actual restoration")
+                original_image = app.image
+                print("[managed-project-smoke] late project refusal restored old saved page", flush=True)
+
                 # Reopen the now-current target, then switch back with an
                 # actual worker and verify page identity and saved geometry.
                 app._load_project(other_root)
@@ -228,6 +252,22 @@ def main() -> int:
                 _assert(len(app.entries) == 2 and len(app.polygons) == 1,
                         "async page roundtrip lost original PDIC or PPP")
                 print("[managed-project-smoke] real project retry, return and async page roundtrip: OK", flush=True)
+
+                # A corrupt scan must not transfer page ownership or replace
+                # the canvas with a mismatched image on the synchronous path.
+                valid_second = second.read_bytes()
+                old_image = app.image
+                old_entries = app.entries
+                try:
+                    second.write_bytes(b"invalid image")
+                    _assert(app.load_page(1, skip_current_save=True) is False,
+                            "corrupt synchronous page was accepted")
+                    _assert(app.current_page == first and app.current_index == 0
+                            and app.image is old_image and app.entries is old_entries,
+                            "corrupt page changed live page ownership")
+                finally:
+                    second.write_bytes(valid_second)
+                print("[managed-project-smoke] corrupt target page retained old canvas and data", flush=True)
 
                 # Round 64: exercise the ORIGINAL user-facing detection
                 # actions and OCR-engine preflight on the live Tk workspace.

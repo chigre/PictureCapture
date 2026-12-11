@@ -1896,7 +1896,7 @@ def test_v2810_save_current_page_is_mode_specific():
     assert 'if self.polygon_draw_var.get() and not getattr(self, "_batch_allow_pdic_edits", False):' in block
     # PPP still has its own mode-specific save path, but now passes through
     # the disk-first canonical-label writer rather than serializing raw labels.
-    assert "self._save_normalized_ppp()" in block
+    assert "self._save_normalized_ppp(strict=True)" in block
     assert 'return target' in block
     assert 'self._illustration_controller_for_call().persist_current()' in text
     assert "self.save_pdic(silent=True, sync_editors=sync_editors)" in block

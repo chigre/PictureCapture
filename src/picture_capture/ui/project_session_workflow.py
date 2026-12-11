@@ -559,7 +559,7 @@ def _load_project(
     if self._batch_active:
         self.status_var.set("批量任务运行中，结束或停止后再切换项目。")
         return
-    if self._ui_worker_key_active("project-load"):
+    if getattr(self, "_project_switch_committing", False) or self._ui_worker_key_active("project-load"):
         self.status_var.set("已有项目正在后台打开，请完成后再选择其他项目。")
         return
     if self._ui_worker_key_active("profile-validation"):
@@ -568,7 +568,9 @@ def _load_project(
     if self._preprocess_mode_active():
         self._set_preprocess_mode(False, analyze=False)
     root = root.expanduser().resolve()
-    if self.project is not None and root == Path(self.project.root).expanduser().resolve():
+    if (self.project is not None and getattr(self, "current_page", None) is not None
+            and getattr(self, "image", None) is not None
+            and root == Path(self.project.root).expanduser().resolve()):
         self.status_var.set("当前项目已经打开；保留当前编辑状态，不执行后台重载。")
         return
     # ReviewWindow is a non-modal Toplevel that owns scan/crop/save callbacks
@@ -739,6 +741,54 @@ def _load_project(
             self, previous_project, save_previous=save_previous, sources_current=sources_current,
         ):
             return
+        old_index = self.current_index
+        old_scale = self.view_scale
+        old_settings = self.settings
+        self._project_switch_committing = True
+        try:
+            try:
+                installed = install_project(project, selected_index, payload, view_scale)
+            except (OSError, RuntimeError, ValueError, tk.TclError):
+                installed = False
+            if not installed:
+                # The previous project was saved before any new session
+                # state was published. Rebuild it from its authoritative
+                # files, never autosave the partially installed target.
+                restored = False
+                if previous_project is not None and 0 <= old_index < len(previous_project.images):
+                    try:
+                        restored = install_project(previous_project, old_index, None, old_scale)
+                    except (OSError, RuntimeError, ValueError, tk.TclError):
+                        pass
+                if restored:
+                    self.status_var.set("目标项目打开失败，已重新打开原项目及页面。")
+                else:
+                    # A second failure must never make a partial page eligible
+                    # for autosave. The same project may be explicitly reopened.
+                    self.project = previous_project
+                    self.settings = old_settings
+                    self.current_page = self.image = None
+                    self.current_index = -1
+                    self.entries = []
+                    self.polygons = []
+                    self.page_sections = []
+                    self._pending_page_index = None
+                    self._invalidate_ui_worker("page-load")
+                    self.status_var.set("项目打开失败，原页面未能恢复；请重新打开项目。")
+                return
+        finally:
+            self._project_switch_committing = False
+        if launch_profile_setup:
+            self._apply_new_project_sidebar_defaults()
+        storage_hint = f"｜数据目录 {STORAGE_DIRNAME}" if is_managed_project(project.root) else "｜旧版目录结构"
+        prefix = f"{migration_detail}｜" if migration_detail else ""
+        self.status_var.set(
+            f"{prefix}已打开 {project.root}｜{len(project.images)} 页｜图片后缀 {self.settings.image_suffix}｜词表 {len(project.words)} 条{storage_hint}"
+        )
+        if launch_profile_setup:
+            self.after_idle(lambda: self.open_project_profile(new_project=True))
+
+    def install_project(project, selected_index, payload, view_scale) -> bool:
         # Do not interrupt the old project's metadata sweep on a refused load.
         for job_name in ("_page_meta_job", "_page_list_sort_job"):
             job = getattr(self, job_name, None)
@@ -933,9 +983,7 @@ def _load_project(
         self.view_scale = view_scale
         self._set_page_list_selection(selected_index, ensure_visible=True)
         if self.load_page(selected_index, preloaded=payload, skip_current_save=True) is False:
-            # The final page gate can still refuse after the session changes.
-            # Do not advertise success or launch profile setup on a blank page.
-            return
+            return False
         # load_page may process idle callbacks while preparing the first canvas.
         # Start the background scan only after the selected page has committed.
         if generation == self._page_meta_generation:
@@ -945,18 +993,7 @@ def _load_project(
         # Only warm after the selected page and Treeview viewport are ready.
         self._page_thumbnails.project_rows_ready()
         self._save_session_state()
-        if launch_profile_setup:
-            # A new project starts from the documented release workspace even
-            # when the previous project/session left other sections expanded.
-            # Existing projects still restore the user's remembered session.
-            self._apply_new_project_sidebar_defaults()
-        storage_hint = f"｜数据目录 {STORAGE_DIRNAME}" if is_managed_project(project.root) else "｜旧版目录结构"
-        prefix = f"{migration_detail}｜" if migration_detail else ""
-        self.status_var.set(
-            f"{prefix}已打开 {project.root}｜{len(project.images)} 页｜图片后缀 {self.settings.image_suffix}｜词表 {len(project.words)} 条{storage_hint}"
-        )
-        if launch_profile_setup:
-            self.after_idle(lambda: self.open_project_profile(new_project=True))
+        return True
 
     def failed(exc, detail) -> None:
         if detail:
@@ -997,6 +1034,7 @@ def load_page(
     Image = deps.Image
     ImageTk = deps.ImageTk
     json = deps.json
+    touch_recent_project = deps.touch_recent_project
     ocr_cache_root = deps.ocr_cache_root
     pdic_path = deps.pdic_path
     read_page_sections = deps.read_page_sections
@@ -1086,9 +1124,6 @@ def load_page(
         self.current_page is not None and self.current_page != target_page
         and getattr(self, "_review_opencc_pending_page", None) == self.current_page
     )
-    self.current_index = index; self.current_page = self.project.images[index]
-    self._auxiliary_controller.load_page(self.current_page)
-    self.ref_box_controller.load_page(self.current_page)
     use_preloaded = bool(
         preloaded
         and preloaded.get("index") == index
@@ -1096,33 +1131,45 @@ def load_page(
         and isinstance(preloaded.get("image"), Image.Image)
     )
     from ..preprocess.image_metadata_status import image_dpi, image_status
+    # Stage all primary files before changing the live page pointer.
+    try:
+        if use_preloaded:
+            source_dpi = preloaded.get("source_dpi")
+            next_image = preloaded["image"]
+            next_sections = read_page_sections(target_page)
+            next_entries = list(preloaded.get("entries") or [])
+            next_polygons = list(preloaded.get("polygons") or [])
+        else:
+            with Image.open(target_page) as opened:
+                source_dpi = image_dpi(opened.info)
+                next_image = normalize_page_rgb(opened)
+            next_sections = read_page_sections(target_page)
+            next_entries = read_pdic(pdic_path(target_page))
+            next_polygons = read_ppp(self._ppp_read_path(target_page))
+    except (OSError, RuntimeError, ValueError):
+        if self.current_index >= 0:
+            self._set_page_list_selection(self.current_index, ensure_visible=True)
+        self.status_var.set("目标页面读取失败，已保留当前页；请检查图片和数据文件。")
+        return False
+    self.current_index = index
+    self.current_page = target_page
+    self.image = next_image
+    self.page_sections = next_sections
+    self.entries = next_entries
+    self.polygons = next_polygons
+    self._auxiliary_controller.load_page(self.current_page)
+    self.ref_box_controller.load_page(self.current_page)
+    self._sort_entries_reading_order()
     if use_preloaded:
-        source_dpi = preloaded.get("source_dpi")
-        self.image = preloaded["image"]
-        self.page_sections = list(preloaded.get("page_sections") or [])
-        # Use authoritative SECTION state after preload.
-        latest_sections = read_page_sections(self.current_page)
-        if latest_sections != self.page_sections:
-            self.page_sections = latest_sections
-        self.entries = list(preloaded.get("entries") or [])
-        self._sort_entries_reading_order()
         ocr_payload = preloaded.get("ocr_payload") if isinstance(preloaded.get("ocr_payload"), dict) else {}
         self.ocr_review_candidates = list(ocr_payload.get("review_candidates") or [])
         self._restore_entry_ocr_metadata(ocr_payload)
         self._review_controller_for_call().load_ocr_review_candidates(
             preloaded_candidates=self.ocr_review_candidates,
         )
-        self.polygons = list(preloaded.get("polygons") or [])
     else:
-        with Image.open(self.current_page) as opened:
-            source_dpi = image_dpi(opened.info)
-            self.image = normalize_page_rgb(opened)
-        self.page_sections = read_page_sections(self.current_page)
-        self.entries = read_pdic(pdic_path(self.current_page))
-        self._sort_entries_reading_order()
         self._restore_entry_ocr_metadata()
         self._load_ocr_review_candidates()
-        self.polygons = read_ppp(self._ppp_read_path(self.current_page))
     self.image_metadata_status_var.set(image_status(self.image.width, self.image.height, source_dpi))
     self.new_polygon = []
     self._preprocess_photo = None

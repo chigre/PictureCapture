@@ -32,6 +32,8 @@ class PageController:
 
     def on_page_select(self, _event: Any) -> None:
         app = self.app
+        if getattr(app, "_project_switch_committing", False):
+            return
         if (
             getattr(app, "_batch_active", False)
             and not app._batch_foreground_pages
@@ -68,6 +70,8 @@ class PageController:
     ) -> bool:
         """Decode/read a target page off-thread, then commit it on the Tk thread."""
         app = self.app
+        if getattr(app, "_project_switch_committing", False):
+            return False
         if not app.project or not (0 <= index < len(app.project.images)):
             return False
         if index == app.current_index and app.image is not None and not force:

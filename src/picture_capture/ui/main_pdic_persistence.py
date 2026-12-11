@@ -232,7 +232,7 @@ def _save_current_page_by_mode(self, *, sync_editors: bool = True, deps: dict[st
         return None
     if self.polygon_draw_var.get() and not getattr(self, "_batch_allow_pdic_edits", False):
         target = self._ppp_write_path(self.current_page)
-        self._save_normalized_ppp()
+        self._save_normalized_ppp(strict=True)
         self._update_page_row(self.current_index)
         return target
     self.save_pdic(silent=True, sync_editors=sync_editors)

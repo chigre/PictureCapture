@@ -23,12 +23,14 @@ def dist_version(name: str) -> str | None:
         return None
 
 
-def _gpu_smoke_test(paddle) -> str:
-    paddle.set_device("gpu:0")
+def _kernel_smoke_test(paddle, device: str) -> str:
+    paddle.set_device(device)
     x = paddle.ones([1, 1, 5, 5], dtype="float32")
     weight = paddle.ones([1, 1, 3, 3], dtype="float32")
     y = paddle.nn.functional.conv2d(x, weight)
     total = float(y.numpy().sum())
+    if tuple(y.shape) != (1, 1, 3, 3) or total != 81.0:
+        raise RuntimeError(f"Unexpected convolution result: shape={tuple(y.shape)}, sum={total}")
     return f"conv2d sum={total:.1f}"
 
 
@@ -103,7 +105,7 @@ def main() -> int:
             errors.append("GPU profile selected but Paddle was not compiled with CUDA")
         elif args.expect == "gpu":
             try:
-                detail = _gpu_smoke_test(paddle)
+                detail = _kernel_smoke_test(paddle, "gpu:0")
                 print(f"Paddle GPU/cuDNN smoke test: OK ({detail})")
             except Exception as exc:
                 errors.append(
@@ -112,6 +114,12 @@ def main() -> int:
                 )
         if args.expect == "cpu" and compiled_cuda:
             errors.append("CPU profile selected but CUDA Paddle runtime is active")
+        elif args.expect == "cpu":
+            try:
+                detail = _kernel_smoke_test(paddle, "cpu")
+                print(f"Paddle CPU kernel smoke test: OK ({detail})")
+            except Exception as exc:
+                errors.append(f"Paddle CPU kernel smoke test failed: {exc}")
     except Exception as exc:
         errors.append(f"Paddle import/runtime check failed: {exc}")
 

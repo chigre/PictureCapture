@@ -12,6 +12,9 @@ def on_close(self, *, deps: dict[str, Any]) -> None:
     messagebox = deps["messagebox"]
     tk = deps["tk"]
     settings_path = deps["settings_path"]
+    if getattr(self, "_project_switch_committing", False):
+        self.status_var.set("项目正在切换，请完成后再退出。")
+        return
     if getattr(self, "_batch_active", False):
         if not messagebox.askyesno(
             "批量任务正在运行",
@@ -85,7 +88,7 @@ def on_close(self, *, deps: dict[str, Any]) -> None:
     try:
         if self.project and self.current_page and self.image is not None:
             self.save_pdic(silent=True)
-            self._save_normalized_ppp()
+            self._save_normalized_ppp(strict=True)
             self.settings.to_json(settings_path(self.project.root))
         else:
             self._flush_deferred_page_save()
