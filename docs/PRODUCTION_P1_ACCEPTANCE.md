@@ -3,6 +3,22 @@
 These are separate from the existing three-platform regression gate; do not
 report P1 hardware acceptance on a simulated device or after a short run.
 
+## Acceptance scope and current status
+
+- Three-platform synthetic production acceptance (128 high-resolution pages,
+  1,024 exported images, 1,000 indexed pages, 3,000 index markers, and 32
+  distinct native OCR results): passed at `d2795c7`. See CI run
+  [48848792425](https://github.com/chigre/PictureCapture/actions/runs/48848792425)
+  for installed-wheel job logs. The final compatibility gate is tracked
+  independently of these individual production results.
+- Two-hour CPU/Tesseract production endurance: active P1 acceptance item.
+  Requires a complete measured run; ordinary smoke results are not a substitute.
+- NVIDIA GPU hardware acceptance: explicitly deferred at the owner's request.
+  Preserve the test script and evidence criteria for later local Windows
+  execution. It is not a blocker for current CPU-focused development or
+  acceptance. Do not report GPU validation or speedup before obtaining the
+  actual hardware evidence.
+
 ## Two-hour production endurance
 
 The Production endurance Actions workflow runs the installed wheel in one
@@ -15,7 +31,11 @@ orphan crop workers. Synthetic cycle directories are removed after switch.
 The test verifies settled RSS against an explicit tolerance (larger of
 128 MiB and 25% of the median after warm-up). This is a practical leak
 screen, not proof of zero leaks. RSS is the main process only; crop child
-peaks are not included. Preserve the complete log and final JSON.
+peaks are not included. Missing, zero or invalid RSS samples fail the
+acceptance rather than being silently treated as low memory use. The job
+prints the active cycle and phase before each major operation, and flushes
+each completed cycle's metrics to the log. Preserve the complete log and
+final JSON, including failed or interrupted attempts.
 
 Local Linux run (with Xvfb, English Tesseract and a fixture font installed):
 

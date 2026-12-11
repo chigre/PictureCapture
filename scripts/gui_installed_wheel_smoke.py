@@ -850,6 +850,8 @@ def _endurance_memory_report(samples: list[int]) -> dict:
     """Compare settled post-cycle RSS, ignoring the first two warm-up cycles."""
     if len(samples) < 8:
         raise RuntimeError("endurance requires at least eight complete production cycles")
+    if any(not isinstance(sample, int) or sample <= 0 for sample in samples):
+        raise RuntimeError("endurance RSS measurements are missing or invalid")
     baseline = statistics.median(samples[2:5])
     tail = statistics.median(samples[-3:])
     budget = max(128 * 1024**2, int(baseline * 0.25))
@@ -876,10 +878,15 @@ def _exercise_production_endurance(app, pump, module, root, pages, hashes, minut
         directory.mkdir()
         # These helpers exercise the same actual OCR, crop publication,
         # proofreading, navigation and disk-integrity checks as normal CI.
+        print(f"[production-endurance] cycle={cycle_id} phase=high-resolution", flush=True)
         high = _exercise_high_resolution(app, pump, directory / "high")
+        print(f"[production-endurance] cycle={cycle_id} phase=large-project-crop", flush=True)
         large = _exercise_large_project(app, pump, directory / "large")
+        print(f"[production-endurance] cycle={cycle_id} phase=thousand-page-index", flush=True)
         index = _exercise_thousand_page_index(app, pump, directory / "index")
+        print(f"[production-endurance] cycle={cycle_id} phase=batch-native-ocr", flush=True)
         ocr = _exercise_batch_native_ocr(app, pump, directory / "ocr", module)
+        print(f"[production-endurance] cycle={cycle_id} phase=settle-and-verify", flush=True)
         app._load_project(root)
         pump(lambda: app.current_page == pages[0] and app.image is not None,
              "endurance return to control project")
@@ -896,6 +903,8 @@ def _exercise_production_endurance(app, pump, module, root, pages, hashes, minut
         # is ever selected or removed by this isolated temporary runtime.
         shutil.rmtree(directory)
         rss, peak = _process_memory_bytes()
+        if rss <= 0 or peak <= 0:
+            raise RuntimeError("endurance process RSS sampling failed")
         cycle = {
             "cycle": cycle_id, "elapsed_seconds": round(time.monotonic() - started, 3),
             "rss_bytes": rss, "peak_rss_bytes": peak,

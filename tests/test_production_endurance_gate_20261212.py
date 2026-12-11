@@ -25,3 +25,11 @@ def test_endurance_fails_persistent_growth():
     data = [100, 200, 300, 300, 300, 500, 510, 520]
     with pytest.raises(RuntimeError, match="sustained RSS growth"):
         memory_report([value * MIB for value in data])
+
+
+@pytest.mark.parametrize("invalid", [0, -1, None, 300.5])
+def test_endurance_rejects_invalid_rss_measurement(invalid):
+    data = [300 * MIB] * 8
+    data[4] = invalid
+    with pytest.raises(RuntimeError, match="RSS measurements"):
+        memory_report(data)
