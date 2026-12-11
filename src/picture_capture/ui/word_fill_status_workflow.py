@@ -6,12 +6,12 @@ Dependencies bind at each call, without importing heavyweight app.py.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 import tempfile
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     import tkinter as tk
-    from pathlib import Path
 
 @dataclass(frozen=True)
 class WordFillStatusDeps:
@@ -49,7 +49,7 @@ def _load_word_fill_status(self, deps: WordFillStatusDeps) -> None:
             try:
                 line_count = max(0, int(raw.get("line_count", 0)))
                 word_count = max(0, int(raw.get("word_count", 0)))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 continue
             # v1 sidecars had only mismatch. Infer their state so old projects
             # open cleanly, while v2 sidecars retain stale/no-data states.

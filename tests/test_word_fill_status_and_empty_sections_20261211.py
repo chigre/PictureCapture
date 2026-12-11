@@ -94,3 +94,27 @@ def test_nonfinite_or_invalid_section_point_is_ignored(point):
 
 def test_valid_section_point_keeps_integer_conversion():
     assert sections._point(["4", 5]) == (4, 5)
+
+
+@pytest.mark.parametrize("invalid", [float("inf"), float("-inf"), float("nan"), None, "bad"])
+@pytest.mark.parametrize("field", ["line_count", "word_count"])
+def test_invalid_fill_count_does_not_erase_other_pages(tmp_path, invalid, field):
+    path = tmp_path / "status.json"
+    path.write_text(json.dumps({"version": 2, "pages": {
+        "first": {"line_count": 3, "word_count": 2, "state": "mismatch"},
+        "bad": {"line_count": 3, "word_count": 3, field: invalid},
+        "last": {"line_count": 4, "word_count": 4, "state": "match"},
+    }}), encoding="utf-8")
+    view = SimpleNamespace(
+        project=SimpleNamespace(images=[tmp_path / (name + ".png") for name in ("first", "bad", "last")]),
+        _word_fill_status_path=lambda: path, _word_fill_mismatch_pages=set(),
+    )
+    deps = SimpleNamespace(json=json, os=os)
+    status._load_word_fill_status(view, deps)
+    assert set(view._word_fill_check_status) == {"first", "last"}
+    assert view._word_fill_mismatch_pages == {0}
+    assert [status._word_fill_status_text(view, deps, i) for i in range(3)] == ["多 1", "未核对", "一致"]
+    status._persist_word_fill_status(view, deps)
+    status._load_word_fill_status(view, deps)
+    assert set(view._word_fill_check_status) == {"first", "last"}
+    assert view._word_fill_mismatch_pages == {0}
