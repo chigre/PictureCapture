@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 from uuid import uuid4
 from typing import Callable
@@ -107,6 +108,7 @@ def normalize_project_crop_widths(
     project_root: Path, config: dict, *,
     progress: Callable[[int, int], None] | None = None,
     cancelled: Callable[[], bool] | None = None,
+    max_workers: int = 1,
 ) -> dict[str, int]:
     """Normalize PNG sizes and alpha after page publication.
 
@@ -143,26 +145,76 @@ def normalize_project_crop_widths(
         *(root / "PIC").glob("*_PIC_*.png"),
         *(root / "PIC").glob("*_WW_*.png"),
     ]) if bool(config.get(ILLUSTRATION_PAD_WIDTH_KEY, True)) else []
-    total = len(entries) + len(pictures)
-    processed = 0
+    # A filename may match both PIC glob patterns. Never dispatch a path
+    # twice, even if two patterns or aliases refer to the same destination.
+    pictures = sorted(set(pictures))
+    jobs = []
+    destinations = set()
     for group, paths, transparency in (
         ("entries_padded", entries, bool(config.get(ENTRY_TRANSPARENT_KEY, False))),
         ("illustrations_padded", pictures, bool(config.get(ILLUSTRATION_TRANSPARENT_KEY, False))),
     ):
         for path in paths:
-            if cancelled is not None and cancelled():
-                raise InterruptedError("切图宽度标准化已取消")
+            destination = path.resolve()
+            if path.is_symlink() or destination in destinations:
+                raise ValueError(f"切图输出路径重复或为符号链接：{path}")
+            destinations.add(destination)
             source_width = original_widths.get(path.name) if group == "entries_padded" else None
-            if _pad_png(path, target, transparent=transparency, original_width=source_width):
-                stats[group] += 1
-            if source_width is not None:
-                if source_width > target:
-                    stats["oversize"] += 1
-            else:
-                with Image.open(path) as image:
-                    if image.width > target:
-                        stats["oversize"] += 1
-            processed += 1
-            if progress is not None:
-                progress(processed, total)
+            jobs.append((group, path, transparency, source_width))
+
+    total = len(jobs)
+    processed = 0
+
+    def check_cancel():
+        if cancelled is not None and cancelled():
+            raise InterruptedError("切图宽度标准化已取消")
+
+    def normalize(job):
+        group, path, transparency, source_width = job
+        padded = _pad_png(path, target, transparent=transparency, original_width=source_width)
+        if source_width is not None:
+            oversize = source_width > target
+        else:
+            with Image.open(path) as image:
+                oversize = image.width > target
+        return group, padded, oversize
+
+    def consume(result):
+        nonlocal processed
+        group, padded, oversize = result
+        stats[group] += int(padded)
+        stats["oversize"] += int(oversize)
+        processed += 1
+        if progress is not None:
+            progress(processed, total)
+
+    # Pillow's encode/decode work can overlap in threads; keep at most two
+    # independent PNG jobs in flight to bound extra full-resolution buffers.
+    # The coordinator exclusively owns counters, callbacks and dispatch.
+    workers = min(2, max(1, int(max_workers)), total)
+    if workers <= 1:
+        for job in jobs:
+            check_cancel()
+            consume(normalize(job))
+        return stats
+
+    pending_jobs = iter(jobs)
+    active = set()
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="png-width") as executor:
+        while True:
+            check_cancel()
+            while len(active) < workers:
+                check_cancel()
+                job = next(pending_jobs, None)
+                if job is None:
+                    break
+                active.add(executor.submit(normalize, job))
+            if not active:
+                break
+            completed, _ = wait(active, timeout=0.1, return_when=FIRST_COMPLETED)
+            # Read all finished results before replenishing. A failed job
+            # raises immediately; executor exit drains already-started writes.
+            for future in completed:
+                active.remove(future)
+                consume(future.result())
     return stats

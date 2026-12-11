@@ -65,6 +65,7 @@ def complete_crop_widths(app: Any, root: Path, config: dict, prefix: str) -> Non
     def worker():
         return normalize_project_crop_widths(
             root, config, progress=progress_callback, cancelled=cancel.is_set,
+            max_workers=min(2, configured_single_line_workers(root)),
         )
 
     def finish(result) -> None:
