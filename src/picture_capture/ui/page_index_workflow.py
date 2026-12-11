@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any, TYPE_CHECKING
+from ..runtime.environment import casefold_lookup_scope
 
 if TYPE_CHECKING:
     import tkinter as tk
@@ -763,12 +764,27 @@ def _refresh_page_metadata_step(self, deps: PageIndexDeps, generation: int, star
         return
     batch = 8
     stop = min(len(self.project.images), start + batch)
-    for index in range(start, stop):
-        self._update_page_row(index)
-    if stop < len(self.project.images):
-        self._page_meta_job = self.after(1, lambda g=generation, s=stop: self._refresh_page_metadata_step(g, s))
-    else:
-        self._page_meta_job = None
+    state = self.__dict__.get("_page_meta_directory_index")
+    if start == 0 or state is None or state[0] != generation:
+        state = (generation, {})
+        self._page_meta_directory_index = state
+    try:
+        with casefold_lookup_scope(state[1]):
+            for index in range(start, stop):
+                if generation != self._page_meta_generation:
+                    break
+                self._update_page_row(index)
+        if generation == self._page_meta_generation and stop < len(self.project.images):
+            self._page_meta_job = self.after(1, lambda g=generation, s=stop: self._refresh_page_metadata_step(g, s))
+            return
+        if generation == self._page_meta_generation:
+            self._page_meta_job = None
+    except BaseException:
+        if self.__dict__.get("_page_meta_directory_index") is state:
+            self.__dict__.pop("_page_meta_directory_index", None)
+        raise
+    if self.__dict__.get("_page_meta_directory_index") is state:
+        self.__dict__.pop("_page_meta_directory_index", None)
 
 
 def _refresh_page_quality_colors(self, deps: PageIndexDeps) -> None:
@@ -777,6 +793,7 @@ def _refresh_page_quality_colors(self, deps: PageIndexDeps) -> None:
     if not self.project:
         return
     self._page_meta_generation += 1
+    self.__dict__.pop("_page_meta_directory_index", None)
     generation = self._page_meta_generation
     if self._page_meta_job:
         try: self.after_cancel(self._page_meta_job)

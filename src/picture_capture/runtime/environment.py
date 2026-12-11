@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import lru_cache
 import json
 import os
@@ -141,6 +143,54 @@ def is_foreign_absolute_path(value: str | os.PathLike[str], *, system: str | Non
     return win_abs
 
 
+_directory_lookup_cache: ContextVar[dict | None] = ContextVar("directory_lookup_cache", default=None)
+
+
+@contextmanager
+def casefold_lookup_scope(cache: dict):
+    """Reuse directory names only during an explicitly scoped read-only scan."""
+    token = _directory_lookup_cache.set(cache)
+    try:
+        yield
+    finally:
+        _directory_lookup_cache.reset(token)
+
+
+def _directory_identity(parent: Path) -> tuple[int, ...] | None:
+    try:
+        info = parent.stat()
+        return (info.st_dev, info.st_ino, info.st_size,
+                info.st_mtime_ns, info.st_ctime_ns)
+    except OSError:
+        return None
+
+
+def _casefold_directory_names(parent: Path, cache: dict) -> dict[str, str | None] | None:
+    identity = _directory_identity(parent)
+    if identity is None:
+        cache.pop(parent, None)
+        return None
+    previous = cache.get(parent)
+    if previous is not None and previous[0] == identity:
+        return previous[1]
+    cache.pop(parent, None)
+    names: dict[str, str | None] = {}
+    try:
+        with os.scandir(parent) as entries:
+            for entry in entries:
+                folded = entry.name.casefold()
+                names[folded] = None if folded in names else entry.name
+    except OSError:
+        return None
+    # An inventory that changed while enumerating is not safe to reuse.
+    if _directory_identity(parent) != identity:
+        return None
+    if len(cache) >= 4:
+        cache.pop(next(iter(cache)))
+    cache[parent] = (identity, names)
+    return names
+
+
 def case_insensitive_child(parent: Path, name: str) -> Path | None:
     """Resolve one child by exact spelling first, then unique case-insensitive match."""
     parent = Path(parent)
@@ -148,6 +198,12 @@ def case_insensitive_child(parent: Path, name: str) -> Path | None:
     if exact.exists():
         return exact
     folded = name.casefold()
+    cache = _directory_lookup_cache.get()
+    if cache is not None:
+        names = _casefold_directory_names(parent, cache)
+        if names is not None:
+            match = names.get(folded)
+            return parent / match if match is not None else None
     match = None
     try:
         with os.scandir(parent) as entries:

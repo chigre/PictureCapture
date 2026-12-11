@@ -594,6 +594,7 @@ def _load_project(
                 pass
             setattr(self, job_name, None)
     self._page_meta_generation = int(getattr(self, "_page_meta_generation", 0)) + 1
+    self.__dict__.pop("_page_meta_directory_index", None)
     pending_quick_job = getattr(self, "_quick_autosave_job", None)
     if pending_quick_job is not None:
         try:
@@ -871,6 +872,7 @@ def _load_project(
         self._display_geometry_cache = None
         self._display_geometry_cache_key = None
         self._page_meta_generation += 1
+        self.__dict__.pop("_page_meta_directory_index", None)
         generation = self._page_meta_generation
         self._word_fill_mismatch_pages.clear()
         self._word_fill_check_status = {}
