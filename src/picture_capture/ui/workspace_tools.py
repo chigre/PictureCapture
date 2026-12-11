@@ -813,9 +813,13 @@ def compact_page_column_widths(
     widths: dict[str, int] = {}
     for index, key in enumerate(columns):
         header = max(minima.get(key, 25), int(measure(labels.get(key, key))) + 16)
-        samples = (str(row[index]) for row in rows if index < len(row))
+        if key == "page":
+            # Page names consume the remaining viewport, not their text width.
+            widths[key] = header
+            continue
+        samples = dict.fromkeys(str(row[index]) for row in rows if index < len(row))
         body = max((int(measure(value)) for value in samples), default=0) + 10
-        widths[key] = header if key == "page" else max(header, min(maxima.get(key, 80), body))
+        widths[key] = max(header, min(maxima.get(key, 80), body))
     if "page" in shown:
         remaining = int(rail_width) - sum(widths[key] for key in shown if key != "page")
         widths["page"] = max(widths["page"], remaining)
