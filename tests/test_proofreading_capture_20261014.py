@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
 
 REVIEW_SELECTION_SOURCE = (
     Path(__file__).resolve().parents[1]
@@ -224,11 +227,50 @@ def test_review_rename_capture_hooks_follow_both_save_paths():
         assert "_commit_current_review(self)" in snippet
         assert "capture_review_before" not in snippet
     finish = review.split("def _finish_committed_review_save(", 1)[1].split("\ndef ", 1)[0]
-    assert finish.index("self._r3_autosave_unconfirmed = False") < finish.index(
-        "_review_evidence_after_save(evidence_before)"
-    )
+    # The confirmation flag is conditional on the pending manual choice.
+    # Check ordering here and exercise the decision itself below.
+    assert finish.index("pending = manual_selection_pending(self.parent)") < finish.index(
+        "self._r3_autosave_unconfirmed = pending"
+    ) < finish.index("_review_evidence_after_save(evidence_before)")
     assert not (root / "proofreading/review_bundle.py").exists()
     assert "proofreading_event_capture" in review
+
+
+@pytest.mark.parametrize("pending_key", [None, "_pending_manual_override_path", "_pending_manual_override_payload", "_pending_manual_override_origin"])
+@pytest.mark.parametrize("log_result", [False, True, "raise"])
+def test_review_finish_evidence_requires_confirmed_manual_selection(monkeypatch, pending_key, log_result):
+    from picture_capture.ui import review_page_lifecycle, review_transaction_actions
+    from picture_capture.proofreading.save_notices import EVIDENCE_WARNING, review_save_warning_suffix
+
+    status = SimpleNamespace(value="core saved")
+    status.get = lambda: status.value
+    status.set = lambda value: setattr(status, "value", value)
+    app = SimpleNamespace(project=object(), current_page=Path("page.png"), settings=SimpleNamespace(), status_var=status)
+    if pending_key is not None:
+        setattr(app, pending_key, object())
+    events = []
+    before = object()
+    review = SimpleNamespace(parent=app, _r3_autosave_unconfirmed=True, _stored_review_zoom_percent=lambda: 100)
+
+    def evidence(prior):
+        assert prior is before
+        assert review._r3_autosave_unconfirmed is False
+        events.append("evidence")
+        if log_result == "raise":
+            raise OSError("injected log failure")
+        return log_result
+
+    review._review_evidence_after_save = evidence
+    monkeypatch.setattr(review_transaction_actions, "invalidate_review_history", lambda _: events.append("invalidate"))
+    confirmed = pending_key is None
+    assert review_page_lifecycle._finish_committed_review_save(review, before) is confirmed
+    assert review._r3_autosave_unconfirmed is not confirmed
+    assert events == (["evidence", "invalidate"] if confirmed else ["invalidate"])
+    assert app.settings.review_zoom_percent == 100
+    assert ("人工选择记录未确认" in status.value) is not confirmed
+    warned = confirmed and bool(log_result)
+    assert (EVIDENCE_WARNING in status.value) is warned
+    assert (EVIDENCE_WARNING in review_save_warning_suffix(app)) is warned
 
 
 def test_candidate_toggle_only_records_one_confirmed_pdic_and_manual_override_save(tmp_path):
