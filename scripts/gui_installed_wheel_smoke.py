@@ -202,6 +202,112 @@ def _exercise_batch_close(app, pump, directory, page, module) -> None:
     print("[installed-wheel] active batch safely stopped and real Tk root destroyed: PASS", flush=True)
 
 
+def _exercise_high_resolution(app, pump, directory: Path) -> dict:
+    """Native OCR -> durable PDIC/OCRed -> GUI crop export on large scans."""
+    import hashlib
+    from PIL import Image, ImageChops, ImageDraw, ImageFont
+    from picture_capture import __version__, processing_core
+    from picture_capture.io.formats import pdic_path, read_pdic, write_pdic
+    from picture_capture.models import AppSettings, Entry
+    from picture_capture.ocr.text_io import import_ocred
+    from picture_capture.persistence.project_storage import ensure_project_storage, qt_root, settings_path
+
+    root = directory.resolve()
+    root.mkdir()
+    ensure_project_storage(root, __version__)
+    settings = AppSettings(
+        columns=1, layout_columns_policy="fixed", column_width=2000,
+        start_y=100, bottom_y=3000, manual_x=80,
+        character_height=160, row_padding=10, ordinary_auto_layout=False,
+        ocr_engine="tesseract", ocr_language="eng", tesseract_language="eng",
+        ocr_replace=False, layout_scale_enabled=False,
+    )
+    settings.to_json(settings_path(root))
+    size = (2400, 3200)
+    pages = [root / f"large-{i:03d}.png" for i in range(12)]
+    marker = (100, 300)
+    for i, page in enumerate(pages):
+        with Image.new("RGB", size, "white") as image:
+            image.putpixel((0, 0), (i, 99, 150))
+            image.save(page, dpi=(300, 300))
+        assert write_pdic(pdic_path(page), [Entry(f"large-{i:03d}", *marker)],
+                          size[0], (page.stem, "@", "@"))
+
+    start = time.perf_counter()
+    app._load_project(root)
+    pump(lambda: app.current_page == pages[0] and app.image is not None,
+         "large project open")
+    open_seconds = time.perf_counter() - start
+    assert app.image.size == size and len(app.entries) == 1
+    timings = []
+    for i in list(range(1, len(pages))) + list(range(len(pages) - 2, -1, -1)):
+        start = time.perf_counter()
+        assert app._request_page_load(i)
+        pump(lambda: app.current_page == pages[i] and app._pending_page_index is None,
+             f"large page {i}")
+        timings.append(time.perf_counter() - start)
+        assert app.image.size == size
+        assert app.image.getpixel((0, 0)) == (i, 99, 150)
+        assert [(entry.word, entry.x, entry.y) for entry in app.entries] == [
+            (f"large-{i:03d}", *marker)
+        ]
+
+    # Complete the fixture only after resolving the actual application's
+    # effective source-pixel crop. The production OCR and crop functions
+    # below use the same settings; no OCR engine or file writer is mocked.
+    source, effective, _analysis, geometry = processing_core._page_geometry_context(
+        app.image, app.settings, 0
+    )
+    box = processing_core.line_box(app.entries[0], geometry, source, effective)
+    assert box[2] - box[0] >= 1000 and box[3] - box[1] >= 150, box
+    expected = "Picture Capture 123"
+    font = ImageFont.truetype("DejaVuSans.ttf", 72)
+    with Image.open(pages[0]) as original:
+        fixture = original.convert("RGB")
+    with fixture:
+        ImageDraw.Draw(fixture).text((box[0] + 55, box[1] + 35), expected, font=font, fill="black")
+        fixture.save(pages[0], dpi=(300, 300))
+    assert app.load_page(0, skip_current_save=True) is not False
+    hashes = [hashlib.sha256(page.read_bytes()).hexdigest() for page in pages]
+    assert app.settings.ocr_engine == "tesseract"
+    start = time.perf_counter()
+    app.ocr_current()
+    assert app._batch_active, app.status_var.get()
+    pump(lambda: not app._batch_active and not app._batch_finishing, "native current-page OCR")
+    ocr_seconds = time.perf_counter() - start
+    assert [(e.word, e.x, e.y) for e in read_pdic(pdic_path(pages[0]))] == [
+        (expected, *marker)
+    ], app.status_var.get()
+    assert [e.word for e in app.entries] == [expected]
+    assert import_ocred(qt_root(root) / f"{pages[0].stem}.OCRed") == [expected]
+
+    start = time.perf_counter()
+    app.split_lines_current()
+    assert app._batch_active, app.status_var.get()
+    pump(lambda: not app._batch_active and not app._batch_finishing, "native crop export")
+    crop_seconds = time.perf_counter() - start
+    output = qt_root(root) / "PSW"
+    png = output / f"{pages[0].stem}_SW_000.png"
+    assert (output / f"{pages[0].stem}.PSWords").read_text(encoding="utf-8").splitlines() == [png.name]
+    source, effective, _analysis, geometry = processing_core._page_geometry_context(
+        app.image, app.settings, 0
+    )
+    final_box = processing_core.line_box(app.entries[0], geometry, source, effective)
+    with Image.open(png) as exported, source.crop(final_box) as expected_pixels:
+        assert ImageChops.difference(exported.convert("RGB"), expected_pixels.convert("RGB")).getbbox() is None
+    assert [hashlib.sha256(page.read_bytes()).hexdigest() for page in pages] == hashes
+    print("[installed-wheel] large scans native current OCR + PDIC/OCRed + pixel-exact crop export: PASS", flush=True)
+    return {
+        "pages": len(pages), "dimensions": list(size), "navigation_count": len(timings),
+        "open_seconds": round(open_seconds, 4),
+        "navigation_p50_seconds": round(statistics.median(timings), 4),
+        "navigation_p95_seconds": round(sorted(timings)[int(.95 * (len(timings) - 1))], 4),
+        "native_current_ocr_seconds": round(ocr_seconds, 4),
+        "crop_export_seconds": round(crop_seconds, 4),
+        "source_images_unchanged": True,
+    }
+
+
 def _run_installed(target: Path, *, gui_only: bool = False) -> None:
     import hashlib
     from tkinter import TclError
@@ -283,6 +389,7 @@ def _run_installed(target: Path, *, gui_only: bool = False) -> None:
         raise AssertionError(f"unexpected dialog: {args!r}")
 
     timings = []
+    high_resolution = None
     try:
         app.report_callback_exception = callback_failed
         app.withdraw()
@@ -309,6 +416,12 @@ def _run_installed(target: Path, *, gui_only: bool = False) -> None:
             assert [hashlib.sha256(p.read_bytes()).hexdigest() for p in pages] == hashes
             assert not callback_errors
             print("[installed-wheel] real Tk navigation and PDIC persistence: PASS", flush=True)
+            if not gui_only:
+                high_resolution = _exercise_high_resolution(app, pump, Path.cwd() / "large-project")
+                app._load_project(root)
+                pump(lambda: app.current_page == pages[0] and app.image is not None,
+                     "return from high-resolution project")
+                assert [entry.word for entry in app.entries] == ["edited-installed-wheel"]
             batch_directory = Path.cwd() / "batch-fixtures"
             _exercise_batch_controls(app, pump, batch_directory)
             assert app.load_page(0, skip_current_save=True) is not False
@@ -342,6 +455,7 @@ def _run_installed(target: Path, *, gui_only: bool = False) -> None:
         "real_batch_pause_resume_stop": True,
         "real_parallel_failure_drain": True,
         "real_batch_close_failure_and_success": True,
+        "high_resolution": high_resolution,
     }, sort_keys=True), flush=True)
 
 
@@ -373,7 +487,7 @@ def main() -> int:
         command = [sys.executable, "-P", str(Path(__file__).resolve()), "--installed", str(target)]
         if gui_only:
             command.append("--gui-only")
-        subprocess.run(command, cwd=directory, env=env, check=True, timeout=240)
+        subprocess.run(command, cwd=directory, env=env, check=True, timeout=420)
     return 0
 
 
