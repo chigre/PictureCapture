@@ -28,6 +28,25 @@ def run_existing_pdic_batch(
         return
     project = app.project
     page_index = getattr(app, "current_index", -1)
+    images = tuple(project.images)
+    project_root = project.root
+
+    def source_session_changed() -> bool:
+        return (app.project is not project or tuple(project.images) != images
+                or project.root != project_root
+                or getattr(app, "current_index", -1) != page_index
+                or app._batch_active
+                or getattr(app, "_batch_finishing", False)
+                or getattr(app, "_project_switch_committing", False)
+                or getattr(app, "_batch_reload_required_page", None) is not None
+                or getattr(app, "_pending_page_index", None) is not None)
+
+    if source_session_changed():
+        app.status_var.set("页面或后台任务尚未确认，请完成后再启动批量 OCR。")
+        return
+    guard = getattr(app, "guard", None)
+    if callable(guard) and not guard():
+        return
     current = dependencies()
     # Case-insensitive legacy sidecar lookup can otherwise enumerate the
     # same large directory for each missing or differently-cased PDIC.
@@ -36,8 +55,9 @@ def run_existing_pdic_batch(
     with casefold_lookup_scope({}):
         indices = [
             i
-            for i, page in enumerate(project.images)
-            if current["read_pdic"](current["pdic_path"](page))
+            for i, page in enumerate(images)
+            if (current["read_pdic"](current["pdic_path"](page))
+                or (i == page_index and getattr(app, "entries", ())))
         ]
     if not indices:
         app.status_var.set("没有含 PDIC 词条的页面可执行批量 OCR")
@@ -54,11 +74,7 @@ def run_existing_pdic_batch(
     if app.project is not project:
         return
 
-    if (app._batch_active or getattr(app, "_batch_finishing", False)
-            or getattr(app, "_project_switch_committing", False)
-            or getattr(app, "_batch_reload_required_page", None) is not None
-            or getattr(app, "current_index", -1) != page_index
-            or getattr(app, "_pending_page_index", None) is not None):
+    if source_session_changed():
         app.status_var.set("批量 OCR 确认期间页面或后台任务状态已变化，请重新启动。")
         return
 
@@ -73,28 +89,27 @@ def run_existing_pdic_batch(
         except (OSError, RuntimeError, ValueError, TclError) as exc:
             app.status_var.set(f"批量 OCR 启动前保存失败，已取消：{exc}")
             return
-    if (app.project is not project or getattr(app, "current_index", -1) != page_index
-            or app._batch_active or getattr(app, "_pending_page_index", None) is not None):
+    if source_session_changed():
         app.status_var.set("批量 OCR 保存期间页面已切换，请重新启动。")
         return
     # The save can remove the final marker from an eligible page. Never run
     # an empty or stale pre-confirmation work item; do not add unconfirmed pages.
     with casefold_lookup_scope({}):
         indices = [i for i in indices
-                   if current["read_pdic"](current["pdic_path"](project.images[i]))]
+                   if current["read_pdic"](current["pdic_path"](images[i]))]
     if not indices:
         app.status_var.set("没有含 PDIC 词条的页面可执行批量 OCR")
         return
     settings = replace(app.settings)
     rules = current["load_replace_rules"](
-        current["replace_rules_path"](project.root)
+        current["replace_rules_path"](project_root)
     )
     pages_info = {i: app.pages_tuple(i) for i in indices}
 
     def worker(index: int, _position: int, _total: int):
         live = dependencies()
         return live["process_existing_pdic_page"](
-            project.images[index], index, project.root,
+            images[index], index, project_root,
             settings, rules, pages_info[index],
             deps={
                 "read_pdic": live["read_pdic"],
@@ -124,11 +139,14 @@ def run_existing_pdic_batch(
             error=error,
         )
 
+    if source_session_changed():
+        app.status_var.set("批量 OCR 准备期间页面已变化，请重新启动。")
+        return
     app._start_batch_task(
         "批量 OCR",
         indices,
         worker,
         done,
-        item_label=lambda i: project.images[i].name,
+        item_label=lambda i: images[i].name,
         foreground_page_edit=True, allow_pdic_edits=True,
     )

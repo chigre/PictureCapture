@@ -240,3 +240,50 @@ def test_batch_ocr_legacy_inventory_is_scoped_around_each_read_pass(tmp_path, mo
     assert app.batch is not None
     assert len(inventories) == 2 and inventories[0] is not inventories[1]
     assert not active
+
+
+def test_batch_ocr_includes_new_current_markers_after_confirmed_save(tmp_path):
+    app = FakeApp(tmp_path)
+    app.entries = [object()]
+    deps, calls, live = make_deps(app, eligible=False)
+    def save(**kwargs):
+        live["read_pdic"] = lambda path: ["saved"] if path.stem == "first" else []
+    app.save_pdic = save
+    run_existing_pdic_batch(app, dependencies=deps)
+    assert app.batch is not None
+    assert calls[0][0] == "prompt"
+    assert app.events[-1][2] == [0]
+
+
+def test_batch_ocr_refuses_recovery_before_reading_sidecars(tmp_path):
+    app = FakeApp(tmp_path)
+    app._batch_reload_required_page = app.project.images[0]
+    def forbidden():
+        raise AssertionError("must not inspect any sidecars during recovery")
+    run_existing_pdic_batch(app, dependencies=forbidden)
+    assert app.batch is None
+
+
+def test_batch_ocr_refuses_same_project_image_reorder_during_prompt(tmp_path):
+    app = FakeApp(tmp_path)
+    deps, _, live = make_deps(app)
+    def consent(*args, **kwargs):
+        app.project.images.reverse()
+        return True
+    live["messagebox"].askyesno = consent
+    run_existing_pdic_batch(app, dependencies=deps)
+    assert app.batch is None
+    assert app.events == [("geometry", "批量 OCR")]
+
+
+def test_batch_worker_uses_confirmed_image_paths_not_mutable_project_list(tmp_path):
+    app = FakeApp(tmp_path)
+    deps, _, live = make_deps(app)
+    run_existing_pdic_batch(app, dependencies=deps)
+    worker, _ = app.batch
+    original = app.project.images[0]
+    app.project.images.reverse()
+    captured = []
+    live["process_existing_pdic_page"] = lambda page, *args, **kwargs: captured.append(page) or 1
+    assert worker(0, 1, 1) == 1
+    assert captured == [original]
