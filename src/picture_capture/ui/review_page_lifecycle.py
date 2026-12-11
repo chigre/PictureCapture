@@ -667,6 +667,8 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
         if 0 <= i < len(project.images)
     ]
     with self._prefetch_lock:
+        # Publish only Tk-thread snapshots to optional prefetch workers.
+        self._prefetch_anchor = (project, anchor_index)
         for cached_index in tuple(self._prefetched_pages):
             if cached_index not in targets:
                 self._prefetched_pages.pop(cached_index, None)
@@ -803,13 +805,13 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
             finally:
                 with self._prefetch_lock:
                     self._prefetch_inflight.discard(page_index)
+                    latest = self._prefetch_anchor
                     if (payload is not None and not self._prefetch_closed
-                            and self.parent.project is project):
-                        # Recheck the *live* anchor: slow obsolete builds
-                        # must not displace the current page's neighbors.
+                            and latest[0] is project):
+                        # Read only a lock-protected Tk-published snapshot,
+                        # not mutable live application state from a worker.
                         _store_prefetched_page(
-                            self._prefetched_pages, page_index, payload,
-                            int(self.parent.current_index),
+                            self._prefetched_pages, page_index, payload, latest[1],
                         )
 
         # Optional prefetch must not disrupt the active ReviewWindow if the

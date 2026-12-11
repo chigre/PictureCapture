@@ -180,3 +180,18 @@ def test_rapid_navigation_bounds_prefetch_jobs_and_releases_closed_window():
     assert len(reads) == 1  # closed tasks never hash their sources
     assert not view._prefetch_inflight
     assert not view._prefetched_pages
+
+
+def test_prefetch_anchor_is_published_on_tk_thread_before_worker_launch():
+    view = _review(current_index=1, page_count=5)
+    observed = []
+    def launch(*, target, name, daemon):
+        observed.append(view._prefetch_anchor)
+        return SimpleNamespace(start=lambda: None)
+    deps = _deps(launch)
+    lifecycle._schedule_adjacent_preload(view, deps)
+    assert observed == [(view.parent.project, 1)] * 2
+    view.parent.current_index = 3
+    lifecycle._schedule_adjacent_preload(view, deps)
+    assert view._prefetch_anchor == (view.parent.project, 3)
+    assert len(observed) == 2  # saturated workers, but anchor still updated
