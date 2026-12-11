@@ -568,8 +568,7 @@ def _load_project(
     if self._preprocess_mode_active():
         self._set_preprocess_mode(False, analyze=False)
     root = root.expanduser().resolve()
-    if (self.project is not None and getattr(self, "current_page", None) is not None
-            and getattr(self, "image", None) is not None
+    if (self.project is not None and not getattr(self, "_project_recovery_required", False)
             and root == Path(self.project.root).expanduser().resolve()):
         self.status_var.set("当前项目已经打开；保留当前编辑状态，不执行后台重载。")
         return
@@ -761,8 +760,10 @@ def _load_project(
                     except (OSError, RuntimeError, ValueError, tk.TclError):
                         pass
                 if restored:
+                    self._project_recovery_required = False
                     self.status_var.set("目标项目打开失败，已重新打开原项目及页面。")
                 else:
+                    self._project_recovery_required = True
                     # A second failure must never make a partial page eligible
                     # for autosave. The same project may be explicitly reopened.
                     self.project = previous_project
@@ -778,6 +779,7 @@ def _load_project(
                 return
         finally:
             self._project_switch_committing = False
+        self._project_recovery_required = False
         if launch_profile_setup:
             self._apply_new_project_sidebar_defaults()
         storage_hint = f"｜数据目录 {STORAGE_DIRNAME}" if is_managed_project(project.root) else "｜旧版目录结构"

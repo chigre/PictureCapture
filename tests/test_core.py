@@ -3736,7 +3736,8 @@ def test_v293_all_primary_page_loaders_use_alpha_safe_normalization():
     layout_text = (package / "layout/detection.py").read_text(encoding="utf-8")
     paddle_text = (package / "paddle_headwords/__init__.py").read_text(encoding="utf-8")
 
-    assert "self.image = normalize_page_rgb(opened)" in project_session
+    assert "next_image = normalize_page_rgb(opened)" in project_session
+    assert project_session.index("next_image = normalize_page_rgb(opened)") < project_session.index("self.image = next_image")
     assert "image = normalize_page_rgb(opened)" in (app_text + project_session)
     assert "_page_v2.export_training_page(" in training_text
     assert "image = normalize_page_rgb(opened)" in training_owner_text
