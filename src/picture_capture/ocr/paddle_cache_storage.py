@@ -42,6 +42,10 @@ def atomic_write_text_impl(
         raise
 
 
+def _compact_json(payload: dict[str, Any]) -> str:
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
 def atomic_write_json_impl(
     path: Path,
     payload: dict[str, Any],
@@ -50,7 +54,7 @@ def atomic_write_json_impl(
 ) -> None:
     write_text(
         path,
-        json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+        _compact_json(payload),
         encoding="utf-8",
     )
 
@@ -144,10 +148,15 @@ def compact_ocr_cache_file_impl(
                 pass
 
     if cache_path.exists():
-        payload = json.loads(cache_path.read_text(encoding="utf-8"))
+        raw_text = cache_path.read_text(encoding="utf-8")
+        payload = json.loads(raw_text)
         if not isinstance(payload, dict):
             raise ValueError(f"OCR cache is not a JSON object: {cache_path.name}")
-        write_json(cache_path, compact_payload(payload))
+        compacted = compact_payload(payload)
+        # Keep validating compact-v1 contents; the marker alone is not proof.
+        # Skip atomic replacement/fsync only when the canonical bytes agree.
+        if payload.get("cache_storage") != "compact-v1" or raw_text != _compact_json(compacted):
+            write_json(cache_path, compacted)
 
     removed = 0
     for path in sidecars:
