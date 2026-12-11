@@ -163,6 +163,10 @@ jobs:
         if: runner.os == 'Linux'
         run: xvfb-run -a uv run --locked python scripts/gui_installed_wheel_smoke.py
 
+      - name: Installed wheel Tk runtime smoke (Windows/macOS)
+        if: runner.os != 'Linux'
+        run: uv run --locked python scripts/gui_installed_wheel_smoke.py --gui-only
+
 
   python310-compat:
     name: "Python 3.10 / ${{ matrix.os }}"

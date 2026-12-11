@@ -1,7 +1,8 @@
 """Install the built wheel outside the checkout; run real Tk/OCR on synthetic data.
 
-Linux release smoke: no real dictionary scans, external OCR services, model
-downloads, or guessed performance threshold. Record latency and peak RSS;
+Cross-platform release smoke: no real dictionary scans, external OCR services,
+model downloads, or guessed performance threshold. Record latency and peak RSS
+where supported;
 per-operation timeouts are correctness/liveness bounds, not benchmarks.
 """
 from __future__ import annotations
@@ -106,9 +107,104 @@ def _exercise_batch_controls(app, pump, directory: Path) -> None:
     print("[installed-wheel] real process failure drains other writer before unlock: PASS", flush=True)
 
 
-def _run_installed(target: Path) -> None:
+def _exercise_batch_close(app, pump, directory, page, module) -> None:
+    """Check real Tk close intent against a failed and then a successful writer."""
+    from threading import Event
+    from unittest.mock import patch
+    from tkinter import TclError
+    from picture_capture.io.formats import pdic_path, read_pdic, write_pdic
+    from picture_capture.models import Entry
+
+    entered, release = Event(), Event()
+    done, errors, prompts = [], [], []
+    page_path = pdic_path(page)
+
+    def fail_after_write(index, position, total):
+        entered.set()
+        if not release.wait(15):
+            raise RuntimeError("close fixture release timed out")
+        assert write_pdic(page_path, [Entry("durable-before-error", 80, 76)],
+                          640, (page.stem, "@", "@"))
+        raise RuntimeError("synthetic post-PDIC failure")
+
+    def accept_close(*args, **kwargs):
+        prompts.append(True)
+        return True
+
+    with patch.object(module.messagebox, "askyesno", side_effect=accept_close), patch.object(
+        app, "show_error", side_effect=lambda title, exc: errors.append(str(exc))
+    ):
+        assert app._start_batch_task("failed close fixture", [0, 1], fail_after_write,
+                                     foreground_page_edit=True,
+                                     on_done=lambda *args: done.append(args),
+                                     refresh_page_quality=False)
+        try:
+            pump(entered.is_set, "foreground write before close")
+            app.on_close()
+            app.on_close()  # do not open another modal for the same stop intent
+            assert app._batch_active and app._batch_close_after_stop
+            assert len(prompts) == 1 and app.winfo_exists()
+        finally:
+            release.set()
+        pump(lambda: bool(done) and not app._batch_active and not app._batch_finishing,
+             "failed batch close cancellation")
+        assert app.winfo_exists() and not app._batch_close_after_stop
+        assert errors and done[0][4] is not None
+        assert [entry.word for entry in app.entries] == ["durable-before-error"]
+        assert [entry.word for entry in read_pdic(page_path)] == ["durable-before-error"]
+        assert app._batch_reload_required_page is None
+        assert "已取消自动退出" in app.status_var.get()
+
+    print("[installed-wheel] failed batch close refused; durable PDIC restored: PASS", flush=True)
+
+    entered.clear()
+    release.clear()
+    done.clear()
+    prompts.clear()
+    destroyed = []
+    original_destroy = app.destroy
+
+    def record_destroy():
+        original_destroy()
+        destroyed.append(True)
+
+    def final_worker(index, position, total):
+        entered.set()
+        if not release.wait(15):
+            raise RuntimeError("final close fixture release timed out")
+        (directory / "close-finished").write_text(str(index), encoding="utf-8")
+        return index
+
+    with patch.object(module.messagebox, "askyesno", side_effect=accept_close), patch.object(
+        app, "destroy", side_effect=record_destroy
+    ):
+        assert app._start_batch_task("safe close fixture", [0, 1], final_worker,
+                                     on_done=lambda *args: done.append(args),
+                                     refresh_page_quality=False)
+        try:
+            pump(entered.is_set, "active writer before safe close")
+            app.on_close()
+            assert app.winfo_exists() and app._batch_active
+            assert not (directory / "close-finished").exists()
+        finally:
+            release.set()
+        deadline = time.monotonic() + 20
+        while not destroyed and time.monotonic() < deadline:
+            try:
+                app.update()
+            except TclError:
+                if not destroyed:
+                    raise
+            time.sleep(0.01)
+        assert destroyed and done[0] == (1, 2, True, [0], None)
+        assert (directory / "close-finished").read_text(encoding="utf-8") == "0"
+        assert [entry.word for entry in read_pdic(page_path)] == ["durable-before-error"]
+    print("[installed-wheel] active batch safely stopped and real Tk root destroyed: PASS", flush=True)
+
+
+def _run_installed(target: Path, *, gui_only: bool = False) -> None:
     import hashlib
-    import resource
+    from tkinter import TclError
     from unittest.mock import patch
 
     import picture_capture
@@ -123,7 +219,7 @@ def _run_installed(target: Path) -> None:
     assert Path(picture_capture.__file__).resolve().is_relative_to(target.resolve()), (
         "smoke imported the checkout rather than the installed wheel"
     )
-    root = Path.cwd() / "synthetic-project"
+    root = (Path.cwd() / "synthetic-project").resolve()
     root.mkdir()
     ensure_project_storage(root, __version__)
     settings = AppSettings()
@@ -142,25 +238,29 @@ def _run_installed(target: Path) -> None:
         colors.append(color)
     hashes = [hashlib.sha256(p.read_bytes()).hexdigest() for p in pages]
 
-    # Real native Tesseract through the shipped channel, including TSV boxes.
-    font = ImageFont.truetype("DejaVuSans.ttf", 70)
-    expected = "Picture Capture 123"
-    with Image.new("RGB", (1100, 220), "white") as crop:
-        ImageDraw.Draw(crop).text((50, 35), expected, font=font, fill="black")
-        session = OcrChannelSession(AppSettings(tesseract_language="eng", ocr_executable="tesseract"))
-        ocr_times = []
-        for _ in range(3):
-            begin = time.perf_counter()
-            candidate = session.run_tesseract_records(crop, 7)
-            ocr_times.append(time.perf_counter() - begin)
-            assert not candidate.error, candidate.error
-            assert candidate.text == expected, candidate.text
-            assert len(candidate.records) == 3
-            for record in candidate.records:
-                x1, y1, x2, y2 = record.box
-                assert 0 <= x1 < x2 <= crop.width and 0 <= y1 < y2 <= crop.height
-                assert 0 <= record.confidence <= 1
-    print("[installed-wheel] native Tesseract channel: 3/3 exact matches", flush=True)
+    ocr_times = []
+    if not gui_only:
+        # Real native Tesseract through the shipped channel, including TSV boxes.
+        font = ImageFont.truetype("DejaVuSans.ttf", 70)
+        expected = "Picture Capture 123"
+        with Image.new("RGB", (1100, 220), "white") as crop:
+            ImageDraw.Draw(crop).text((50, 35), expected, font=font, fill="black")
+            session = OcrChannelSession(AppSettings(tesseract_language="eng", ocr_executable="tesseract"))
+                for _ in range(3):
+                begin = time.perf_counter()
+                candidate = session.run_tesseract_records(crop, 7)
+                ocr_times.append(time.perf_counter() - begin)
+                assert not candidate.error, candidate.error
+                assert candidate.text == expected, candidate.text
+                assert len(candidate.records) == 3
+                for record in candidate.records:
+                    x1, y1, x2, y2 = record.box
+                    assert 0 <= x1 < x2 <= crop.width and 0 <= y1 < y2 <= crop.height
+                    assert 0 <= record.confidence <= 1
+        print("[installed-wheel] native Tesseract channel: 3/3 exact matches", flush=True)
+    
+    else:
+        print("[installed-wheel] native OCR not requested on this platform; GUI/runtime only", flush=True)
 
     module = build_application()
     app = module.PictureCaptureApp()
@@ -209,32 +309,47 @@ def _run_installed(target: Path) -> None:
             assert [hashlib.sha256(p.read_bytes()).hexdigest() for p in pages] == hashes
             assert not callback_errors
             print("[installed-wheel] real Tk navigation and PDIC persistence: PASS", flush=True)
-            _exercise_batch_controls(app, pump, Path.cwd() / "batch-fixtures")
+            batch_directory = Path.cwd() / "batch-fixtures"
+            _exercise_batch_controls(app, pump, batch_directory)
+            assert app.load_page(0, skip_current_save=True) is not False
+            _exercise_batch_close(app, pump, batch_directory, pages[0], module)
             assert not callback_errors
             assert [hashlib.sha256(p.read_bytes()).hexdigest() for p in pages] == hashes
     finally:
-        app.destroy()
+        try:
+            if app.winfo_exists():
+                app.destroy()
+        except TclError:
+            pass
 
     p95 = sorted(timings)[int(0.95 * (len(timings) - 1))]
+    peak_rss_bytes = None
+    if sys.platform != "win32":
+        import resource
+        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        peak_rss_bytes = int(peak if sys.platform == "darwin" else peak * 1024)
     print(json.dumps({
+        "platform": sys.platform,
         "installed_version": __version__,
         "pages": len(pages), "async_navigation_count": len(timings),
         "project_open_seconds": round(open_seconds, 4),
         "navigation_p50_seconds": round(statistics.median(timings), 4),
         "navigation_p95_seconds": round(p95, 4),
         "navigation_max_seconds": round(max(timings), 4),
-        "native_ocr_p50_seconds": round(statistics.median(ocr_times), 4),
-        "peak_rss_kib_linux": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
+        "native_ocr_p50_seconds": round(statistics.median(ocr_times), 4) if ocr_times else None,
+        "peak_rss_bytes": peak_rss_bytes,
         "source_images_unchanged": True,
         "real_batch_pause_resume_stop": True,
         "real_parallel_failure_drain": True,
+        "real_batch_close_failure_and_success": True,
     }, sort_keys=True), flush=True)
 
 
 def main() -> int:
-    if len(sys.argv) == 3 and sys.argv[1] == "--installed":
-        _run_installed(Path(sys.argv[2]))
+    if len(sys.argv) >= 3 and sys.argv[1] == "--installed":
+        _run_installed(Path(sys.argv[2]), gui_only="--gui-only" in sys.argv[3:])
         return 0
+    gui_only = "--gui-only" in sys.argv[1:]
     repo = Path(__file__).resolve().parents[1]
     wheels = sorted((repo / "dist").glob("picture_capture_restored-*.whl"))
     if len(wheels) != 1:
@@ -249,8 +364,16 @@ def main() -> int:
         env = os.environ.copy()
         env.update(PYTHONPATH=str(target), HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"),
                    XDG_CACHE_HOME=str(home / ".cache"), XDG_DATA_HOME=str(home / ".local/share"))
-        subprocess.run([sys.executable, "-P", str(Path(__file__).resolve()), "--installed", str(target)],
-                       cwd=directory, env=env, check=True, timeout=240)
+        if sys.platform == "win32":
+            for name in ("APPDATA", "LOCALAPPDATA"):
+                folder = home / name
+                folder.mkdir()
+                env[name] = str(folder)
+            env["USERPROFILE"] = str(home)
+        command = [sys.executable, "-P", str(Path(__file__).resolve()), "--installed", str(target)]
+        if gui_only:
+            command.append("--gui-only")
+        subprocess.run(command, cwd=directory, env=env, check=True, timeout=240)
     return 0
 
 
