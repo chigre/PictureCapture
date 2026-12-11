@@ -161,23 +161,31 @@ def test_project_rows_rebuild_preserves_identity_and_snapshots_bookmarks_once():
             self.rows[iid] = values
 
     calls = []
-    view = SimpleNamespace(page_list=Tree())
+    view = SimpleNamespace(page_list=Tree(), workspace_mini_page_list=Tree())
+    view.workspace_mini_page_list.rows["9"] = ("previous project",)
     view._bookmark_stems = lambda: calls.append("bookmarks") or {"page2", "missing"}
-    view._page_section_count_text = lambda i: calls.append(("section", i)) or str(i)
+    def unexpected_read(index):
+        raise AssertionError(f"SECTION read during row seeding: {index}")
+    view._page_section_count_text = unexpected_read
     view._word_fill_status_text = lambda i: calls.append(("fill", i)) or ["", "一致", "少 2"][i]
     project = SimpleNamespace(images=[Path("page10.png"), Path("page2.png"), Path("页3.png")])
     owner._populate_project_page_rows(view, project)
     assert view.page_list.deletions == [("0", "4")]
-    assert view.page_list.rows == {
-        "0": ("", "page10", "0", "", "", ""),
-        "1": ("●", "page2", "1", "", "一致", ""),
-        "2": ("", "页3", "2", "", "少 2", ""),
+    assert view.workspace_mini_page_list.deletions == [("0", "4", "9")]
+    expected = {
+        "0": ("", "page10", "", "", "", ""),
+        "1": ("●", "page2", "", "", "一致", ""),
+        "2": ("", "页3", "", "", "少 2", ""),
     }
-    assert calls == ["bookmarks", ("section", 0), ("fill", 0),
-                     ("section", 1), ("fill", 1), ("section", 2), ("fill", 2)]
+    assert view.page_list.rows == view.workspace_mini_page_list.rows == expected
+    assert calls == ["bookmarks", ("fill", 0), ("fill", 1), ("fill", 2)]
     project.images = []
     owner._populate_project_page_rows(view, project)
-    assert view.page_list.rows == {}
-    assert view.page_list.deletions[-1] == ("0", "1", "2")
+    assert view.page_list.rows == view.workspace_mini_page_list.rows == {}
+    assert view.page_list.deletions[-1] == view.workspace_mini_page_list.deletions[-1] == ("0", "1", "2")
     owner._populate_project_page_rows(view, project)
-    assert len(view.page_list.deletions) == 2
+    assert len(view.page_list.deletions) == len(view.workspace_mini_page_list.deletions) == 2
+    del view.workspace_mini_page_list
+    project.images = [Path("page10.png")]
+    owner._populate_project_page_rows(view, project)
+    assert view.page_list.rows == {"0": expected["0"]}

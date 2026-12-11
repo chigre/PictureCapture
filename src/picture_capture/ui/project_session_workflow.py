@@ -506,19 +506,23 @@ def open_project(self, deps: ProjectSessionDeps) -> None:
 
 
 def _populate_project_page_rows(self, project) -> None:
-    """Rebuild project row identities with a single bookmark snapshot."""
-    children = self.page_list.get_children()
-    if children:
-        self.page_list.delete(*children)
+    """Seed both page indexes; defer disk metadata to the existing idle scan."""
+    mini = self.__dict__.get("workspace_mini_page_list")
+    for tree in (self.page_list, mini):
+        if tree is not None:
+            children = tree.get_children()
+            if children:
+                tree.delete(*children)
     bookmarks = self._bookmark_stems()
     for index, page in enumerate(project.images):
-        self.page_list.insert(
-            "", "end", iid=str(index), values=(
-                "●" if page.stem in bookmarks else "",
-                page.stem, self._page_section_count_text(index),
-                "", self._word_fill_status_text(index), "",
-            ),
+        # Blank SECTION means not loaded yet, not an authoritative zero.
+        values = (
+            "●" if page.stem in bookmarks else "",
+            page.stem, "", "", self._word_fill_status_text(index), "",
         )
+        self.page_list.insert("", "end", iid=str(index), values=values)
+        if mini is not None:
+            mini.insert("", "end", iid=str(index), values=values)
 
 
 def _load_project(
@@ -890,10 +894,15 @@ def _load_project(
             self._apply_page_list_sort(ensure_current_visible=False)
         else:
             self._update_page_list_sort_headings()
-        self._page_meta_job = self.after_idle(lambda g=generation: self._refresh_page_metadata_step(g, 0))
         self.view_scale = view_scale
         self._set_page_list_selection(selected_index, ensure_visible=True)
         self.load_page(selected_index, preloaded=payload, skip_current_save=True)
+        # load_page may process idle callbacks while preparing the first canvas.
+        # Start the background scan only after the selected page has committed.
+        if generation == self._page_meta_generation:
+            if self.current_index == selected_index:
+                self._update_page_row(selected_index)
+            self._page_meta_job = self.after_idle(lambda g=generation: self._refresh_page_metadata_step(g, 0))
         # Only warm after the selected page and Treeview viewport are ready.
         self._page_thumbnails.project_rows_ready()
         self._save_session_state()

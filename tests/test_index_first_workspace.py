@@ -29,7 +29,8 @@ def test_index_page_controls_and_extension_free_display():
     assert '("至指定", "to_specified")' in app
     assert '("至末页", "to_end")' in app
     assert 'text="指定:"' not in app
-    assert 'page.stem, self._page_section_count_text(index)' in project_session
+    assert 'page.stem, "", "", self._word_fill_status_text(index)' in project_session
+    assert 'section = self._page_section_count_text(index)' in PAGE_INDEX_SOURCE
     assert 'new_values = (bookmark, page_stem, section, lined, fill_status, illustrations)' in PAGE_INDEX_SOURCE
     assert 'if mode == "to_specified":' in PAGE_SCOPE_SOURCE
     assert 'len(indices) != 1' in PAGE_SCOPE_SOURCE
