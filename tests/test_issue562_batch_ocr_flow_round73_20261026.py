@@ -89,12 +89,11 @@ def test_batch_selection_prompts_flushes_editor_and_schedules_first_pdic(tmp_pat
     deps, calls, live = make_deps(app)
     run_existing_pdic_batch(app, dependencies=deps)
     assert calls == [("prompt", "批量 OCR", app)]
-    assert app.events[:3] == [
+    assert app.events[:2] == [
         ("geometry", "批量 OCR"),
-        ("sync-editor",),
-        ("save-pdic", True, False),
+        ("save-pdic", True, True),
     ]
-    item = app.events[3]
+    item = app.events[2]
     assert item[0:3] == ("schedule", "批量 OCR", [0])
     assert item[3]["foreground_page_edit"] is True
     assert item[3]["allow_pdic_edits"] is True
@@ -168,3 +167,39 @@ def test_busy_batch_never_inspects_other_page_markers(tmp_path):
     assert calls == []
     assert app.events == []
     assert app.batch is None
+
+
+def test_batch_ocr_preflight_save_failure_cannot_dispatch(tmp_path):
+    app = FakeApp(tmp_path)
+    deps, _, _ = make_deps(app)
+    def failed_save(**kwargs):
+        assert kwargs == {"silent": True, "sync_editors": True}
+        raise OSError("review save refused")
+    app.save_pdic = failed_save
+    run_existing_pdic_batch(app, dependencies=deps)
+    assert app.batch is None
+    assert "已取消" in app.status_var.value
+    assert ("sync-editor",) not in app.events
+
+
+def test_batch_ocr_rechecks_navigation_after_confirmation(tmp_path):
+    app = FakeApp(tmp_path)
+    deps, _, live = make_deps(app)
+    def consent(*args, **kwargs):
+        app.current_index = 1
+        return True
+    live["messagebox"].askyesno = consent
+    run_existing_pdic_batch(app, dependencies=deps)
+    assert app.batch is None
+    assert app.events == [("geometry", "批量 OCR")]
+
+
+def test_batch_ocr_rechecks_saved_marker_eligibility(tmp_path):
+    app = FakeApp(tmp_path)
+    deps, _, live = make_deps(app)
+    def saved(**kwargs):
+        live["read_pdic"] = lambda path: []
+    app.save_pdic = saved
+    run_existing_pdic_batch(app, dependencies=deps)
+    assert app.batch is None
+    assert app.status_var.value == "没有含 PDIC 词条的页面可执行批量 OCR"

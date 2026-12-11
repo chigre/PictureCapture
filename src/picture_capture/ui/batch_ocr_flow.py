@@ -25,6 +25,7 @@ def run_existing_pdic_batch(
     if not app._guard_transformed_geometry("批量 OCR"):
         return
     project = app.project
+    page_index = getattr(app, "current_index", -1)
     current = dependencies()
     indices = [
         i
@@ -46,10 +47,36 @@ def run_existing_pdic_batch(
     if app.project is not project:
         return
 
-    # Preserve the newest visible text before a worker claims this page.
+    if (app._batch_active or getattr(app, "_batch_finishing", False)
+            or getattr(app, "_project_switch_committing", False)
+            or getattr(app, "_batch_reload_required_page", None) is not None
+            or getattr(app, "current_index", -1) != page_index
+            or getattr(app, "_pending_page_index", None) is not None):
+        app.status_var.set("批量 OCR 确认期间页面或后台任务状态已变化，请重新启动。")
+        return
+
+    # The modeless review editor may own newer text than the main canvas.
+    # Use the normal save owner, never synchronize stale canvas widgets first.
     if callable(getattr(app, "save_pdic", None)):
-        app._sync_entry_editor_texts()
-        app.save_pdic(silent=True, sync_editors=False)
+        try:
+            flush = getattr(app, "_flush_deferred_page_save", None)
+            if callable(flush):
+                flush()
+            app.save_pdic(silent=True, sync_editors=True)
+        except (OSError, RuntimeError, ValueError) as exc:
+            app.status_var.set(f"批量 OCR 启动前保存失败，已取消：{exc}")
+            return
+    if (app.project is not project or getattr(app, "current_index", -1) != page_index
+            or app._batch_active or getattr(app, "_pending_page_index", None) is not None):
+        app.status_var.set("批量 OCR 保存期间页面已切换，请重新启动。")
+        return
+    # The save can remove the final marker from an eligible page. Never run
+    # an empty or stale pre-confirmation work item; do not add unconfirmed pages.
+    indices = [i for i in indices
+               if current["read_pdic"](current["pdic_path"](project.images[i]))]
+    if not indices:
+        app.status_var.set("没有含 PDIC 词条的页面可执行批量 OCR")
+        return
     settings = replace(app.settings)
     rules = current["load_replace_rules"](
         current["replace_rules_path"](project.root)

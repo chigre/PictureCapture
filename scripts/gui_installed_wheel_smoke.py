@@ -595,6 +595,95 @@ def _exercise_thousand_page_index(app, pump, directory: Path) -> dict:
     }
 
 
+def _exercise_batch_native_ocr(app, pump, directory: Path, module) -> dict:
+    """Real native OCR over existing PDIC markers on multiple distinct pages."""
+    import hashlib
+    from unittest.mock import patch
+    from PIL import Image, ImageDraw
+    from picture_capture import __version__, processing_core
+    from picture_capture.io.formats import pdic_path, read_pdic, write_pdic
+    from picture_capture.models import AppSettings, Entry
+    from picture_capture.ocr.text_io import import_ocred
+    from picture_capture.persistence.project_storage import ensure_project_storage, qt_root, settings_path
+
+    root = directory.resolve()
+    root.mkdir()
+    ensure_project_storage(root, __version__)
+    count = 16
+    size = (1600, 2200)
+    markers = [(80, 300), (80, 1000)]
+    expected = ["Picture Capture 123", "Dictionary Entry 456"]
+    settings = AppSettings(
+        columns=1, layout_columns_policy="fixed", column_width=1440,
+        start_y=100, bottom_y=2100, manual_x=80, character_height=160,
+        row_padding=10, ordinary_auto_layout=False, layout_scale_enabled=False,
+        ocr_engine="tesseract", ocr_language="eng", tesseract_language="eng",
+        ocr_replace=False,
+    )
+    settings.to_json(settings_path(root))
+    pages = [root / f"ocr-{i:03d}.png" for i in range(count)]
+    font = _fixture_font(60)
+    hashes = []
+    for i, page in enumerate(pages):
+        entries = [Entry(f"before-{i}-{n}", *xy) for n, xy in enumerate(markers)]
+        with Image.new("RGB", size, "white") as image:
+            source, effective, analysis, geometry = processing_core._page_geometry_context(
+                image, settings, i,
+            )
+            boxes = [processing_core.line_box(entry, geometry, source, effective)
+                     for entry in entries]
+            draw = ImageDraw.Draw(image)
+            for box, word in zip(boxes, expected):
+                assert box[2] - box[0] >= 1000 and box[3] - box[1] >= 140, box
+                draw.text((box[0] + 40, box[1] + 25), word, font=font, fill="black")
+            image.putpixel((0, 0), (i, 73, 141))
+            image.save(page, dpi=(300, 300))
+            for temporary in (source, analysis):
+                if temporary is not image:
+                    temporary.close()
+        assert write_pdic(pdic_path(page), entries, size[0], (page.stem, "@", "@"))
+        hashes.append(hashlib.sha256(page.read_bytes()).hexdigest())
+
+    app._load_project(root)
+    pump(lambda: app.current_page == pages[0] and app.image is not None,
+         "native batch OCR project open")
+    assert app.settings.ocr_engine == "tesseract"
+    start = time.perf_counter()
+    with patch.object(module.messagebox, "askyesno", return_value=True):
+        app.batch_ocr()
+    assert app._batch_active and app._batch_foreground_pages, app.status_var.get()
+    deadline = time.monotonic() + 180
+    while app._batch_active:
+        previous = app.batch_progress_var.get()
+        pump(lambda: not app._batch_active or app.batch_progress_var.get() > previous,
+             "native batch OCR progress")
+        assert time.monotonic() < deadline, "native batch OCR exceeded liveness bound"
+    elapsed = time.perf_counter() - start
+    assert not app._batch_finishing
+    assert app._batch_reload_required_page is None
+    assert "批量 OCR 完成：32 个词条" == app.status_var.get(), app.status_var.get()
+    assert [e.word for e in app.entries] == expected
+    for index, page in enumerate(pages):
+        assert [(e.word, e.x, e.y) for e in read_pdic(pdic_path(page))] == [
+            (word, *xy) for word, xy in zip(expected, markers)
+        ]
+        assert import_ocred(qt_root(root) / f"{page.stem}.OCRed") == expected
+        assert hashlib.sha256(page.read_bytes()).hexdigest() == hashes[index]
+    assert app._request_page_load(count - 1)
+    pump(lambda: app.current_page == pages[-1] and app._pending_page_index is None,
+         "reopen final OCR batch page")
+    assert [e.word for e in app.entries] == expected
+    current, peak = _process_memory_bytes()
+    print("[installed-wheel-stress] 16-page native batch OCR, 32 exact texts and durable source coordinates: PASS", flush=True)
+    return {
+        "pages": count, "exact_texts": count * len(expected),
+        "seconds": round(elapsed, 4),
+        "entries_per_second": round(count * len(expected) / elapsed, 2),
+        "rss_bytes": current, "peak_rss_bytes": peak,
+        "all_sources_unchanged": True,
+    }
+
+
 def _exercise_high_resolution(app, pump, directory: Path) -> dict:
     """Native OCR -> durable PDIC/OCRed -> GUI crop export on large scans."""
     import hashlib
@@ -844,6 +933,7 @@ def _run_installed(target: Path, *, gui_only: bool = False) -> None:
     high_resolution = None
     large_project = None
     thousand_page_index = None
+    batch_native_ocr = None
     try:
         app.report_callback_exception = callback_failed
         app.withdraw()
@@ -875,6 +965,7 @@ def _run_installed(target: Path, *, gui_only: bool = False) -> None:
                 high_resolution = _exercise_high_resolution(app, pump, Path.cwd() / "large-project")
                 large_project = _exercise_large_project(app, pump, Path.cwd() / "stress-project")
                 thousand_page_index = _exercise_thousand_page_index(app, pump, Path.cwd() / "index-project")
+                batch_native_ocr = _exercise_batch_native_ocr(app, pump, Path.cwd() / "batch-ocr-project", module)
                 app._load_project(root)
                 pump(lambda: app.current_page == pages[0] and app.image is not None,
                      "return from high-resolution project")
@@ -912,6 +1003,7 @@ def _run_installed(target: Path, *, gui_only: bool = False) -> None:
         "high_resolution": high_resolution,
         "large_project": large_project,
         "thousand_page_index": thousand_page_index,
+        "batch_native_ocr": batch_native_ocr,
     }, sort_keys=True), flush=True)
 
 
