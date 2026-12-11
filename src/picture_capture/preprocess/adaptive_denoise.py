@@ -15,6 +15,8 @@ from typing import Any
 
 import numpy as np
 
+from .page_pixels import _box_sum as _box_sum
+
 
 DENOISE_ENV = "PICTURE_CAPTURE_DENOISE_STRENGTH"
 VALID_STRENGTHS = {"off", "weak", "auto", "strong"}
@@ -68,28 +70,6 @@ def resolve_denoise_strength(settings: Any | None = None) -> str:
         if configured not in (None, ""):
             return normalize_denoise_strength(configured)
     return normalize_denoise_strength(os.environ.get(DENOISE_ENV, "auto"))
-
-
-def _box_sum(mask: np.ndarray, radius_y: int, radius_x: int) -> np.ndarray:
-    ry = max(0, int(radius_y))
-    rx = max(0, int(radius_x))
-    src = np.pad(
-        np.asarray(mask, dtype=np.uint8),
-        ((ry, ry), (rx, rx)),
-        mode="constant",
-    )
-    integral = np.pad(
-        src.cumsum(axis=0, dtype=np.int32).cumsum(axis=1, dtype=np.int32),
-        ((1, 0), (1, 0)),
-    )
-    h = 2 * ry + 1
-    w = 2 * rx + 1
-    return (
-        integral[h:, w:]
-        - integral[:-h, w:]
-        - integral[h:, :-w]
-        + integral[:-h, :-w]
-    )
 
 
 def _box_sums(
