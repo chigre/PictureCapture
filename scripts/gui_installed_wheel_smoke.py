@@ -16,6 +16,95 @@ import tempfile
 import time
 
 
+def _batch_write_fixture(directory: str, index: int) -> int:
+    """Spawn-safe test worker; page 0 fails while page 1 owns a pending write."""
+    root = Path(directory)
+    (root / f"started-{index}").touch()
+    if index == 0:
+        deadline = time.monotonic() + 15
+        while not (root / "started-1").exists():
+            if time.monotonic() >= deadline:
+                raise RuntimeError("second process never started")
+            time.sleep(0.01)
+        raise RuntimeError("synthetic batch page failure")
+    deadline = time.monotonic() + 15
+    while not (root / "release").exists():
+        if time.monotonic() >= deadline:
+            raise RuntimeError("fixture release timed out")
+        time.sleep(0.01)
+    (root / f"result-{index}").write_text(str(index), encoding="utf-8")
+    return index
+
+
+def _exercise_batch_controls(app, pump, directory: Path) -> None:
+    """Use live Tk controls and real worker threads/processes on test files."""
+    from threading import Event
+    from unittest.mock import patch
+
+    directory.mkdir()
+    starts = [Event() for _ in range(3)]
+    releases = [Event() for _ in range(3)]
+    done = []
+
+    def worker(index, position, total):
+        starts[index].set()
+        if not releases[index].wait(15):
+            raise RuntimeError("fixture thread release timed out")
+        (directory / f"serial-{index}").write_text(str(index), encoding="utf-8")
+        return index
+
+    assert app._start_batch_task("synthetic serial", [0, 1, 2], worker,
+                                 on_done=lambda *args: done.append(args),
+                                 refresh_page_quality=False)
+    try:
+        pump(starts[0].is_set, "serial first page")
+        app._toggle_batch_pause()
+        releases[0].set()
+        pump(lambda: app.batch_progress_var.get() >= 100 / 3 - 0.01, "serial paused after page")
+        assert not starts[1].is_set() and not app._batch_pause_event.is_set()
+        assert (directory / "serial-0").read_text(encoding="utf-8") == "0"
+        app._toggle_batch_pause()
+        pump(starts[1].is_set, "serial resume")
+        app._request_batch_stop()
+        releases[1].set()
+        pump(lambda: bool(done) and not app._batch_active, "serial safe stop")
+        assert done[0] == (2, 3, True, [0, 1], None)
+        assert not starts[2].is_set() and not (directory / "serial-2").exists()
+        assert (directory / "serial-1").read_text(encoding="utf-8") == "1"
+    finally:
+        for release in releases:
+            release.set()
+    print("[installed-wheel] real Tk batch pause/resume/stop and completed writes: PASS", flush=True)
+
+    # Spawn two real processes. The first fails only once the second has
+    # started; the second is held in its file-writing operation. The UI
+    # must remain active until the second finishes and the pool is drained.
+    parallel = directory / "parallel"
+    parallel.mkdir()
+    done.clear()
+    errors = []
+    with patch.object(app, "show_error", side_effect=lambda title, exc: errors.append((title, str(exc)))):
+        assert app._start_parallel_batch_task(
+            "synthetic parallel", [0, 1, 2], _batch_write_fixture,
+            lambda index, *_: (str(parallel), index), max_workers=2,
+            respect_cpu_workers=True, isolate_worker=True,
+            on_done=lambda *args: done.append(args),
+        )
+        try:
+            pump(lambda: (parallel / "started-1").exists() and app._batch_stop_event.is_set(),
+                 "parallel worker failure")
+            assert app._batch_active and not done
+            assert not (parallel / "result-1").exists()
+            assert not (parallel / "started-2").exists()
+        finally:
+            (parallel / "release").touch()
+        pump(lambda: bool(done) and not app._batch_active, "parallel pool drain")
+    assert errors and done[0][4] is not None
+    assert (parallel / "result-1").read_text(encoding="utf-8") == "1"
+    assert not (parallel / "started-2").exists()
+    print("[installed-wheel] real process failure drains other writer before unlock: PASS", flush=True)
+
+
 def _run_installed(target: Path) -> None:
     import hashlib
     import resource
@@ -119,6 +208,9 @@ def _run_installed(target: Path) -> None:
             assert [hashlib.sha256(p.read_bytes()).hexdigest() for p in pages] == hashes
             assert not callback_errors
             print("[installed-wheel] real Tk navigation and PDIC persistence: PASS", flush=True)
+            _exercise_batch_controls(app, pump, Path.cwd() / "batch-fixtures")
+            assert not callback_errors
+            assert [hashlib.sha256(p.read_bytes()).hexdigest() for p in pages] == hashes
     finally:
         app.destroy()
 
@@ -133,6 +225,8 @@ def _run_installed(target: Path) -> None:
         "native_ocr_p50_seconds": round(statistics.median(ocr_times), 4),
         "peak_rss_kib_linux": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
         "source_images_unchanged": True,
+        "real_batch_pause_resume_stop": True,
+        "real_parallel_failure_drain": True,
     }, sort_keys=True), flush=True)
 
 
