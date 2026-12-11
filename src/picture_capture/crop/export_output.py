@@ -50,16 +50,41 @@ def prepare_crop_background(crop: Image.Image, *, transparent: bool) -> Image.Im
     return rgba
 
 
+def _verified_natural_width(source: Image.Image, declared: int | None) -> int:
+    """Trust a narrower width only when every discarded pixel is padding."""
+    if type(declared) is not int or not 0 < declared < source.width:
+        return source.width
+    tail = source.crop((declared, 0, source.width, source.height))
+    try:
+        rgba = tail.convert("RGBA")
+        try:
+            rgb = rgba.convert("RGB")
+            alpha = rgba.getchannel("A")
+            try:
+                invisible = alpha.point(lambda value: 255 if value == 0 else 0)
+                try:
+                    rgb.paste("white", mask=invisible)
+                    if all(low == high == 255 for low, high in rgb.getextrema()):
+                        return declared
+                finally:
+                    invisible.close()
+            finally:
+                alpha.close()
+                rgb.close()
+        finally:
+            rgba.close()
+    finally:
+        tail.close()
+    return source.width
+
+
 def _pad_png(
     path: Path, target_width: int, *, transparent: bool,
     original_width: int | None = None,
 ) -> bool:
     """Normalize width/alpha without mistaking previously added padding for ink."""
     with Image.open(path) as source:
-        original_width = (
-            min(source.width, max(1, int(original_width)))
-            if original_width is not None else source.width
-        )
+        original_width = _verified_natural_width(source, original_width)
         desired_width = max(original_width, int(target_width))
         expected_mode = "RGBA" if transparent else "RGB"
         if source.width == desired_width and source.mode == expected_mode:
@@ -90,13 +115,25 @@ def _pad_png(
 def _natural_entry_widths(root: Path) -> dict[str, int]:
     """Read the original-width manifests committed with each whole-entry export."""
     saved: dict[str, int] = {}
-    for manifest in (root / "PWW").glob("*.PWWWidths.json"):
+
+    def unique_keys(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("Duplicate natural-width key")
+            result[key] = value
+        return result
+
+    for manifest in sorted((root / "PWW").glob("*.PWWWidths.json")):
+        if manifest.is_symlink():
+            continue
+        owner = manifest.name.removesuffix(".PWWWidths.json")
         try:
-            payload = json.loads(manifest.read_text(encoding="utf-8"))
+            payload = json.loads(manifest.read_text(encoding="utf-8"), object_pairs_hook=unique_keys)
             if isinstance(payload, dict):
-                for name, raw_width in payload.items():
-                    width = int(raw_width)
-                    if name.endswith(".png") and width > 0:
+                for name, width in payload.items():
+                    if (name.endswith(".png") and name.rpartition("_WW_")[0] == owner
+                            and Path(name).name == name and type(width) is int and width > 0):
                         saved[name] = width
         except (OSError, ValueError, TypeError, OverflowError):
             # Older projects have no manifests; fall back to PNG widths.
@@ -132,11 +169,12 @@ def normalize_project_crop_widths(
     else:
         widths = []
         for path in entries:
-            if path.name in original_widths:
-                widths.append(original_widths[path.name])
-            else:
-                with Image.open(path) as item:
-                    widths.append(item.width)
+            if cancelled is not None and cancelled():
+                raise InterruptedError("切图宽度标准化已取消")
+            if path.is_symlink():
+                raise ValueError(f"切图输出路径为符号链接：{path}")
+            with Image.open(path) as item:
+                widths.append(_verified_natural_width(item, original_widths.get(path.name)))
         target = max(widths, default=0)
         if not target:
             return stats
@@ -172,11 +210,8 @@ def normalize_project_crop_widths(
     def normalize(job):
         group, path, transparency, source_width = job
         padded = _pad_png(path, target, transparent=transparency, original_width=source_width)
-        if source_width is not None:
-            oversize = source_width > target
-        else:
-            with Image.open(path) as image:
-                oversize = image.width > target
+        with Image.open(path) as image:
+            oversize = image.width > target
         return group, padded, oversize
 
     def consume(result):
