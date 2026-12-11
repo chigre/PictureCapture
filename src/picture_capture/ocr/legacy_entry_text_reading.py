@@ -56,7 +56,8 @@ def ocr_entries_impl(
             from ..paddle_headwords import get_paddle_engine
             paddle_engine = get_paddle_engine(effective)
         for entry in sort_entries_reading_order(entries, geometry, page_sections):
-            with source.crop(line_box(entry, geometry, source, effective)) as crop:
+            crop = source.crop(line_box(entry, geometry, source, effective))
+            try:
                 if effective.ocr_engine == "paddleocr":
                     from ..paddle_headwords import recognize_paddle_text
                     raw = recognize_paddle_text(crop, effective, engine=paddle_engine)
@@ -65,6 +66,10 @@ def ocr_entries_impl(
                     raw = run_tesseract(
                         crop, resolved_tesseract_language(effective), effective.ocr_executable, psm=psm
                     )
+            finally:
+                # Pillow's Image context manager closes the file handle, not
+                # necessarily the decoded pixel allocation.
+                crop.close()
             text = process_ocr_text(
                 raw, replace_rules, effective.lowercase_ocr,
             ) if effective.ocr_replace else str(raw or "").strip()
