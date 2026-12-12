@@ -178,3 +178,21 @@ and window disposal drops its crop and row-picture lists without closing
 borrowed images. Explicit prefetch ownership and release rules remain intact.
 This is a compatibility correction, not a demonstrated resolution of the
 sustained growth.
+
+At `a4578ba`, [three-platform CI](https://github.com/chigre/PictureCapture/actions/runs/48980177321)
+passed including installed-wheel native OCR. The
+[mixed diagnostic](https://github.com/chigre/PictureCapture/actions/runs/48980177301/job/150650934361)
+still rose from 96.14 to 294.62 MiB in estimated native nonfree allocation.
+These samples used the labelled mallinfo2 fallback, not aggregate malloc_info.
+The large-fixture group averaged +13.48 MiB. A local glibc/Pillow 12.3.0
+experiment (three 1600x2200 RGB images) reproduced 13.444–13.445 MiB
+retained after Image.close while ImageDraw remained alive, released when
+the drawing object was dropped. This explains the size of a transient
+fixture buffer, not the sustained settled growth. Both text fixture
+loops now release their drawing contexts before encoding; the alpha-line
+renderer similarly closes its private supersampled and Tk-copy buffers.
+No shared review crops are closed by these changes.
+A separate earlier 120-minute run at `22e3acf`
+([run 48965699035](https://github.com/chigre/PictureCapture/actions/runs/48965699035/job/150604869645))
+completed 78 cycles and failed the unchanged RSS gate
+(1,376,645,120 bytes growth versus 134,217,728 bytes budget).

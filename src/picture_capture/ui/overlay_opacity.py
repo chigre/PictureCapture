@@ -91,16 +91,23 @@ def render_alpha_line_overlay(
     rgb = ImageColor.getrgb(str(color or "#000000"))[:3]
     alpha = round(normalize_opacity(opacity) * 255.0 / 100.0)
     aa = 2
-    overlay = Image.new("RGBA", (image_width * aa, image_height * aa), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(overlay)
-    shifted = [((x - min_x) * aa, (y - min_y) * aa) for x, y in points]
-    draw.line(
-        shifted,
-        fill=(rgb[0], rgb[1], rgb[2], alpha),
-        width=max(1, line_width * aa),
-        joint="curve",
-    )
-    overlay = overlay.resize((image_width, image_height), Image.Resampling.LANCZOS)
+    supersampled = Image.new("RGBA", (image_width * aa, image_height * aa), (0, 0, 0, 0))
+    try:
+        draw = ImageDraw.Draw(supersampled)
+        try:
+            shifted = [((x - min_x) * aa, (y - min_y) * aa) for x, y in points]
+            draw.line(
+                shifted,
+                fill=(rgb[0], rgb[1], rgb[2], alpha),
+                width=max(1, line_width * aa),
+                joint="curve",
+            )
+        finally:
+            # The drawing context itself borrows the native pixel core.
+            del draw
+        overlay = supersampled.resize((image_width, image_height), Image.Resampling.LANCZOS)
+    finally:
+        supersampled.close()
     return overlay, int(min_x), int(min_y)
 
 
@@ -152,7 +159,11 @@ def create_alpha_canvas_line(
         opacity=normalized,
         smooth=bool(smooth),
     )
-    photo = ImageTk.PhotoImage(overlay)
+    try:
+        photo = ImageTk.PhotoImage(overlay)
+    finally:
+        # Tk copied the pixels; this buffer is private to the renderer.
+        overlay.close()
     image_options: dict[str, Any] = {"anchor": "nw", "image": photo}
     if tags is not None:
         image_options["tags"] = tags

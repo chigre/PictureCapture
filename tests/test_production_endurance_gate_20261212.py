@@ -274,3 +274,27 @@ def test_large_project_diagnostic_separates_traversal_and_review_lifetime():
     assert positions == sorted(positions)
     probe = inspect.getsource(smoke["_endurance_phase_sample"])
     assert all('"' + phase + '"' in probe for phase in phases)
+
+
+def test_fixture_drawing_context_released_before_save_even_on_failure():
+    import ast
+    import inspect
+
+    smoke = runpy.run_path(str(ROOT / "scripts/gui_installed_wheel_smoke.py"))
+    for name in ("_exercise_large_project", "_exercise_batch_native_ocr"):
+        tree = ast.parse(inspect.getsource(smoke[name]))
+        handlers = [node for node in ast.walk(tree) if isinstance(node, ast.Try)
+                    and any(isinstance(stmt, ast.Delete)
+                            and any(isinstance(target, ast.Name) and target.id == "draw"
+                                    for target in stmt.targets)
+                            for stmt in node.finalbody)]
+        assert len(handlers) == 1
+        assert any(isinstance(node, ast.Call)
+                   and isinstance(node.func, ast.Attribute)
+                   and isinstance(node.func.value, ast.Name)
+                   and node.func.value.id == "draw"
+                   for node in ast.walk(handlers[0]))
+        saves = [node.lineno for node in ast.walk(tree) if isinstance(node, ast.Call)
+                 and isinstance(node.func, ast.Attribute) and node.func.attr == "save"
+                 and isinstance(node.func.value, ast.Name) and node.func.value.id == "image"]
+        assert saves and handlers[0].end_lineno < min(saves)

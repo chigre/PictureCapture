@@ -307,10 +307,16 @@ def _exercise_large_project(app, pump, directory: Path, *, cycle_id=None) -> dic
     for i, page in enumerate(pages):
         with closing(Image.new("RGB", size, "white")) as image:
             draw = ImageDraw.Draw(image)
-            for word, x, y in expected_rows(i):
-                draw.text((x + 35, y + 15), word, font=font, fill="black")
-                for offset in (70, 100):
-                    draw.line((x + 35, y + offset, 1200, y + offset), fill=(90, 90, 90), width=2)
+            try:
+                for word, x, y in expected_rows(i):
+                    draw.text((x + 35, y + 15), word, font=font, fill="black")
+                    for offset in (70, 100):
+                        draw.line((x + 35, y + offset, 1200, y + offset), fill=(90, 90, 90), width=2)
+            finally:
+                # ImageDraw holds a native reference to the pixel core even
+                # after Image.close(). Do not carry the last fixture into
+                # navigation or allocator checkpoints.
+                del draw
             image.putpixel((0, 0), (i, 83, 157))
             image.save(page, dpi=(300, 300))
         hashes.append(hashlib.sha256(page.read_bytes()).hexdigest())
@@ -709,10 +715,12 @@ def _exercise_batch_native_ocr(app, pump, directory: Path, module, *, parallel=F
                                   if item is not image}.values():
                     temporary.close()
             draw = ImageDraw.Draw(image)
-            for box, word in zip(boxes, expected(i)):
-                assert box[2] - box[0] >= 1000 and box[3] - box[1] >= 140, box
-                draw.text((box[0] + 40, box[1] + 25), word, font=font, fill="black")
-            del draw
+            try:
+                for box, word in zip(boxes, expected(i)):
+                    assert box[2] - box[0] >= 1000 and box[3] - box[1] >= 140, box
+                    draw.text((box[0] + 40, box[1] + 25), word, font=font, fill="black")
+            finally:
+                del draw
             image.putpixel((0, 0), (i, 73, 141))
             image.save(page, dpi=(300, 300))
         assert write_pdic(pdic_path(page), entries, size[0], (page.stem, "@", "@"))
