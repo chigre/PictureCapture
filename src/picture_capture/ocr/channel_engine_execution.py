@@ -8,6 +8,8 @@ Paddle import occurs here; source-pixel boxes and engine failures are unchanged.
 from __future__ import annotations
 from typing import Any, TYPE_CHECKING
 
+from .tesseract_subprocess import encode_tesseract_png
+
 if TYPE_CHECKING:
     from PIL import Image
     from ..ocr_channel import OcrChannelCandidate, OcrChannelRecord, OcrChannelResult
@@ -112,8 +114,9 @@ def run_tesseract_records(
         )
         if not resolved:
             raise RuntimeError("未找到 Tesseract OCR")
-        payload = BytesIO()
-        normalize_page_rgb(image).save(payload, format="PNG")
+        encoded = encode_tesseract_png(
+            image, normalize_rgb=normalize_page_rgb, buffer_factory=BytesIO,
+        )
         effective_psm = max(1, int(psm))
         command = [
             str(resolved),
@@ -127,7 +130,7 @@ def run_tesseract_records(
         ]
         proc = subprocess.run(
             command,
-            input=payload.getvalue(),
+            input=encoded,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             check=False,

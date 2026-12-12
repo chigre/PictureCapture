@@ -144,3 +144,16 @@ same revision to isolate which operation groups add persistent allocation.
 These are attribution experiments, not substitutes for the 120-minute
 acceptance gate. They do not replace or cancel that gate. No allocator
 trimming or forced GC is introduced.
+
+At `f6f839b`, the matched-revision short jobs completed:
+[high-resolution](https://github.com/chigre/PictureCapture/actions/runs/48975311087/job/150635316339)
+(246,112,256 to 259,977,216 bytes settled RSS) and
+[mixed](https://github.com/chigre/PictureCapture/actions/runs/48975311087/job/150635316504)
+(434,348,032 to 653,729,792 bytes). Native nonfree estimates grew about
+17 and 185 MiB respectively. Different runners and different workloads
+preclude a controlled causal comparison. The mixed batch OCR phase's mean
+native estimate increase was about 18.1 MiB; this included fixture creation,
+project opening, OCR and final page reopening. Those operations now have
+separate allocator checkpoints. Fixture-owned pixel buffers are explicitly
+closed and source/analysis aliases deduplicated; no change to workload size,
+OCR expectations, or endurance thresholds.

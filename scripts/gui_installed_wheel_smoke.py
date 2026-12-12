@@ -650,9 +650,10 @@ def _native_ocr_comparison(serial: dict, parallel: dict) -> dict:
     }
 
 
-def _exercise_batch_native_ocr(app, pump, directory: Path, module, *, parallel=False) -> dict:
+def _exercise_batch_native_ocr(app, pump, directory: Path, module, *, parallel=False, cycle_id=None) -> dict:
     """Real native OCR over existing PDIC markers on multiple distinct pages."""
     import hashlib
+    from contextlib import closing
     from unittest.mock import patch
     from PIL import Image, ImageDraw
     from picture_capture import __version__, processing_core
@@ -684,27 +685,34 @@ def _exercise_batch_native_ocr(app, pump, directory: Path, module, *, parallel=F
     hashes = []
     for i, page in enumerate(pages):
         entries = [Entry(f"before-{i}-{n}", *xy) for n, xy in enumerate(markers)]
-        with Image.new("RGB", size, "white") as image:
+        with closing(Image.new("RGB", size, "white")) as image:
             source, effective, analysis, geometry = processing_core._page_geometry_context(
                 image, settings, i,
             )
-            boxes = [processing_core.line_box(entry, geometry, source, effective)
-                     for entry in entries]
+            try:
+                boxes = [processing_core.line_box(entry, geometry, source, effective)
+                         for entry in entries]
+            finally:
+                for temporary in {id(item): item for item in (source, analysis)
+                                  if item is not image}.values():
+                    temporary.close()
             draw = ImageDraw.Draw(image)
             for box, word in zip(boxes, expected(i)):
                 assert box[2] - box[0] >= 1000 and box[3] - box[1] >= 140, box
                 draw.text((box[0] + 40, box[1] + 25), word, font=font, fill="black")
+            del draw
             image.putpixel((0, 0), (i, 73, 141))
             image.save(page, dpi=(300, 300))
-            for temporary in (source, analysis):
-                if temporary is not image:
-                    temporary.close()
         assert write_pdic(pdic_path(page), entries, size[0], (page.stem, "@", "@"))
         hashes.append(hashlib.sha256(page.read_bytes()).hexdigest())
 
+    if cycle_id is not None:
+        _endurance_phase_sample(app, cycle_id, "batch-ocr-fixtures")
     app._load_project(root)
     pump(lambda: app.current_page == pages[0] and app.image is not None,
          "native batch OCR project open")
+    if cycle_id is not None:
+        _endurance_phase_sample(app, cycle_id, "batch-ocr-open")
     assert app.settings.ocr_engine == "tesseract"
     from picture_capture.ocr.batch_cpu_pool import cpu_batch_ocr_page_job
     from contextlib import ExitStack
@@ -753,6 +761,8 @@ def _exercise_batch_native_ocr(app, pump, directory: Path, module, *, parallel=F
     assert app._batch_reload_required_page is None
     assert "批量 OCR 完成：32 个词条" == app.status_var.get(), app.status_var.get()
     assert [e.word for e in app.entries] == expected(0)
+    if cycle_id is not None:
+        _endurance_phase_sample(app, cycle_id, "batch-ocr-completed")
     for index, page in enumerate(pages):
         assert [(e.word, e.x, e.y) for e in read_pdic(pdic_path(page))] == [
             (word, *xy) for word, xy in zip(expected(index), markers)
@@ -763,6 +773,8 @@ def _exercise_batch_native_ocr(app, pump, directory: Path, module, *, parallel=F
     pump(lambda: app.current_page == pages[-1] and app._pending_page_index is None,
          "reopen final OCR batch page")
     assert [e.word for e in app.entries] == expected(count - 1)
+    if cycle_id is not None:
+        _endurance_phase_sample(app, cycle_id, "batch-ocr-reopened")
     current, peak = _process_memory_bytes()
     sidecar_hashes = [
         (hashlib.sha256(pdic_path(page).read_bytes()).hexdigest(),
@@ -1218,7 +1230,8 @@ def _endurance_phase_sample(app, cycle_id: int, phase: str) -> None:
                  "high-resolution-sequential", "high-resolution-navigation",
                  "high-resolution-current-ocr", "high-resolution-review",
                  "high-resolution", "large-project-crop", "thousand-page-index",
-                 "batch-native-ocr"}:
+                 "batch-native-ocr", "batch-ocr-fixtures", "batch-ocr-open",
+                 "batch-ocr-completed", "batch-ocr-reopened"}:
         sample.update(_native_malloc_snapshot())
     for key, command in (("tk_images", ("image", "names")),
                          ("tcl_commands", ("info", "commands")),
@@ -1301,7 +1314,7 @@ def _exercise_production_endurance(app, pump, module, root, pages, hashes, minut
         index = _exercise_thousand_page_index(app, pump, directory / "index")
         _endurance_phase_sample(app, cycle_id, "thousand-page-index")
         print(f"[production-endurance] cycle={cycle_id} phase=batch-native-ocr", flush=True)
-        ocr = _exercise_batch_native_ocr(app, pump, directory / "ocr", module)
+        ocr = _exercise_batch_native_ocr(app, pump, directory / "ocr", module, cycle_id=cycle_id)
         _endurance_phase_sample(app, cycle_id, "batch-native-ocr")
         print(f"[production-endurance] cycle={cycle_id} phase=settle-and-verify", flush=True)
         _settle_control_project(app, pump, root, pages, hashes, label="endurance")

@@ -191,3 +191,38 @@ def test_band_preparation_threshold_failure_releases_private_buffers():
             with pytest.raises(ValueError):
                 item.getpixel((0, 0))
         assert band.getpixel((0, 0)) == (0, 0, 0)
+
+
+@pytest.mark.parametrize("alias", [False, True])
+@pytest.mark.parametrize("fail_save", [False, True])
+def test_shared_tesseract_encoder_releases_buffer_and_only_private_pixels(alias, fail_save, monkeypatch):
+    from io import BytesIO
+    from picture_capture.ocr.tesseract_subprocess import encode_tesseract_png
+
+    caller = Image.new("RGB", (20, 30), (17, 23, 41))
+    normalized = caller if alias else caller.copy()
+    expected_buffer = BytesIO()
+    caller.save(expected_buffer, format="PNG")
+    expected = expected_buffer.getvalue()
+    expected_buffer.close()
+    buffer = BytesIO()
+    try:
+        if fail_save:
+            def broken(*args, **kwargs):
+                raise OSError("encoder failure")
+            monkeypatch.setattr(normalized, "save", broken)
+            with pytest.raises(OSError, match="encoder failure"):
+                encode_tesseract_png(caller, normalize_rgb=lambda _: normalized,
+                                     buffer_factory=lambda: buffer)
+        else:
+            assert encode_tesseract_png(caller, normalize_rgb=lambda _: normalized,
+                                        buffer_factory=lambda: buffer) == expected
+        assert buffer.closed
+        assert caller.getpixel((0, 0)) == (17, 23, 41)
+        if not alias:
+            with pytest.raises(ValueError):
+                normalized.getpixel((0, 0))
+    finally:
+        caller.close()
+        if not alias:
+            normalized.close()

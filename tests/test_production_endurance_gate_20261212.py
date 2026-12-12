@@ -235,12 +235,28 @@ def test_shared_control_settle_preserves_disk_and_live_checks(tmp_path, monkeypa
 
 
 def test_short_diagnostics_compare_both_workloads_without_changing_endurance():
-    import yaml
-    workflow = yaml.safe_load((ROOT / ".github/workflows/navigation-memory-diagnostic.yml").read_text())
-    job = workflow["jobs"]["linux-memory-diagnostic"]
-    variants = job["strategy"]["matrix"]["include"]
-    assert {v["argument"] for v in variants} == {"--high-resolution-cycles", "--mixed-diagnostic-cycles"}
-    assert job["strategy"]["fail-fast"] is False
-    assert "--endurance-minutes" not in str(job)
+    import re
+    # CI's core test environment intentionally does not install PyYAML.
+    # Assert the checked-in workflow contract without an optional dependency.
+    workflow = (ROOT / ".github/workflows/navigation-memory-diagnostic.yml").read_text()
+    assert set(re.findall(r"^\s+argument: (--[a-z-]+)$", workflow, re.MULTILINE)) == {
+        "--high-resolution-cycles", "--mixed-diagnostic-cycles",
+    }
+    assert re.search(r"^\s+fail-fast: false$", workflow, re.MULTILINE)
+    assert '"$DIAGNOSTIC_ARGUMENT" 8' in workflow
+    assert "--endurance-minutes" not in workflow
     gate = (ROOT / ".github/workflows/production-endurance.yml").read_text()
     assert "--endurance-minutes 120" in gate
+
+
+def test_native_batch_diagnostic_distinguishes_fixtures_open_inference_and_reopen():
+    import inspect
+    smoke = runpy.run_path(str(ROOT / "scripts/gui_installed_wheel_smoke.py"))
+    source = inspect.getsource(smoke["_exercise_batch_native_ocr"])
+    phases = ["batch-ocr-fixtures", "batch-ocr-open",
+              "batch-ocr-completed", "batch-ocr-reopened"]
+    positions = [source.index('"' + phase + '"') for phase in phases]
+    assert positions == sorted(positions)
+    probe = inspect.getsource(smoke["_endurance_phase_sample"])
+    assert all('"' + phase + '"' in probe for phase in phases)
+    assert 'cycle_id=cycle_id' in inspect.getsource(smoke["_exercise_production_endurance"])
