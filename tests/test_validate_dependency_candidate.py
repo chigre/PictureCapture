@@ -17,7 +17,7 @@ def artifact(tmp_path):
     candidate.mkdir()
     (candidate / "source-head.txt").write_text(HEAD + "\n")
     (candidate / "pyproject.toml").write_text('[project]\nrequires-python = ">=3.13,<3.14"\n')
-    (candidate / "uv.lock").write_text('requires-python = ">=3.13, <3.14"\n[[package]]\nname = "sample"\nversion = "1.0"\nsource = { registry = "https://pypi.org/simple" }\n')
+    (candidate / "uv.lock").write_text('requires-python = "==3.13.*"\n[[package]]\nname = "sample"\nversion = "1.0"\nsource = { registry = "https://pypi.org/simple" }\n')
     (candidate / "dependency-audit.json").write_text(json.dumps({
         "status": "pass", "findings": [], "package_versions_checked": 1,
     }))

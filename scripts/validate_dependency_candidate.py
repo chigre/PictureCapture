@@ -26,7 +26,7 @@ def candidate_identity(candidate: Path, head: str) -> dict:
     project = tomllib.loads(contents["pyproject.toml"].decode())
     lock = tomllib.loads(contents["uv.lock"].decode())
     if (project["project"]["requires-python"].replace(" ", "") != FLOOR
-            or lock["requires-python"].replace(" ", "") != FLOOR):
+            or lock["requires-python"].replace(" ", "") not in {FLOOR, "==3.13.*"}):
         raise ValueError("Not the authorized Python 3.13-only candidate")
     audit = json.loads(contents["dependency-audit.json"])
     count = len(locked_registry_pairs(lock))
