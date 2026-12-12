@@ -746,7 +746,7 @@ def _exercise_batch_native_ocr(app, pump, directory: Path, module, *, parallel=F
     }
 
 
-def _exercise_high_resolution(app, pump, directory: Path) -> dict:
+def _exercise_high_resolution(app, pump, directory: Path, *, cycle_id=None) -> dict:
     """Native OCR -> durable PDIC/OCRed -> GUI crop export on large scans."""
     import hashlib
     from PIL import Image, ImageChops, ImageDraw
@@ -814,6 +814,8 @@ def _exercise_high_resolution(app, pump, directory: Path) -> dict:
     pump(lambda: app.current_page == pages[0] and app._pending_page_index is None,
          "return after rapid navigation")
     print("[installed-wheel] high-resolution rapid navigation final ownership: PASS", flush=True)
+    if cycle_id is not None:
+        _endurance_phase_sample(app, cycle_id, "high-resolution-navigation")
 
     # Complete the fixture only after resolving the actual application's
     # effective source-pixel crop. The production OCR and crop functions
@@ -843,6 +845,8 @@ def _exercise_high_resolution(app, pump, directory: Path) -> dict:
     ], app.status_var.get()
     assert [e.word for e in app.entries] == [expected]
     assert import_ocred(qt_root(root) / f"{pages[0].stem}.OCRed") == [expected]
+    if cycle_id is not None:
+        _endurance_phase_sample(app, cycle_id, "high-resolution-current-ocr")
 
     # Real modeless proofreading editor, followed by the actual text-export
     # action. It must commit visible edits first, not serialize stale OCR.
@@ -873,6 +877,8 @@ def _exercise_high_resolution(app, pump, directory: Path) -> dict:
          "reopen corrected page")
     assert [e.word for e in app.entries] == [corrected]
     print("[installed-wheel] real OCR -> proofreading -> PDIC/simplified/OCRed -> reopen: PASS", flush=True)
+    if cycle_id is not None:
+        _endurance_phase_sample(app, cycle_id, "high-resolution-review")
 
     start = time.perf_counter()
     app.split_lines_current()
@@ -923,11 +929,42 @@ def _endurance_memory_report(samples: list[int]) -> dict:
 
 def _endurance_phase_sample(app, cycle_id: int, phase: str) -> None:
     """Attribute growth without forcing GC or altering the production workload."""
+    import gc
     import threading
+    from PIL import Image
 
     rss, peak = _process_memory_bytes()
     sample = {"cycle": cycle_id, "phase": phase, "rss_bytes": rss,
               "peak_rss_bytes": peak, "threads": threading.active_count()}
+    # Track live decoded Pillow objects without invoking collection, trimming
+    # arenas or altering any production cache. These are logical pixel sizes,
+    # not actual native allocation/RSS accounting.
+    decoded = pixel_bytes = large = 0
+    for obj in gc.get_objects():
+        if not isinstance(obj, Image.Image):
+            continue
+        try:
+            if obj.im is None:
+                continue
+            size = obj.width * obj.height * len(obj.getbands())
+        except (ValueError, AttributeError):
+            continue
+        decoded += 1
+        pixel_bytes += size
+        large += int(size >= 1024**2)
+    sample.update(pillow_decoded_objects=decoded,
+                  pillow_logical_pixel_bytes=pixel_bytes,
+                  pillow_large_objects=large)
+    # Linux smaps distinguishes anonymous/private growth from shared pages.
+    # Leave these diagnostics absent on platforms without procfs.
+    try:
+        rollup = Path("/proc/self/smaps_rollup").read_text(encoding="ascii")
+        for line in rollup.splitlines():
+            key, sep, value = line.partition(":")
+            if sep and key in {"Pss", "Private_Dirty", "Anonymous"}:
+                sample["smaps_" + key.lower() + "_bytes"] = int(value.split()[0]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
     for key, command in (("tk_images", ("image", "names")),
                          ("tcl_commands", ("info", "commands")),
                          ("tk_pending_after", ("after", "info"))):
@@ -952,7 +989,7 @@ def _exercise_production_endurance(app, pump, module, root, pages, hashes, minut
         # These helpers exercise the same actual OCR, crop publication,
         # proofreading, navigation and disk-integrity checks as normal CI.
         print(f"[production-endurance] cycle={cycle_id} phase=high-resolution", flush=True)
-        high = _exercise_high_resolution(app, pump, directory / "high")
+        high = _exercise_high_resolution(app, pump, directory / "high", cycle_id=cycle_id)
         _endurance_phase_sample(app, cycle_id, "high-resolution")
         print(f"[production-endurance] cycle={cycle_id} phase=large-project-crop", flush=True)
         large = _exercise_large_project(app, pump, directory / "large")
