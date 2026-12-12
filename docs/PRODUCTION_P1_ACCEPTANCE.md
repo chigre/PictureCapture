@@ -334,3 +334,16 @@ temporary native measurement font or computes an unused editor width;
 the original and simplified editor font tuples are each constructed once
 per nonempty page instead of once per row. Grid width, crop widths,
 appearance callbacks and explicit font-setting application are unchanged.
+
+
+The second complete CPU endurance pass at `c380b21`
+([49013564758](https://github.com/chigre/PictureCapture/actions/runs/49013564758/job/150758294692))
+completed 81 cycles in 7,234.411 seconds, with 16,929 navigations,
+82,944 verified crop images and 2,592 exact OCR texts. Sustained RSS
+growth was 126,771,200 bytes against the unchanged 134,217,728-byte
+budget. The remaining margin was only about 7.1 MiB; independent runners
+and different completed cycle counts prevent a causal comparison of
+throughput or memory improvement. The newer session, font and bookmark
+changes passed all three platform CI jobs at `d34eb1d`
+([49024948519](https://github.com/chigre/PictureCapture/actions/runs/49024948519));
+their own full endurance result remains pending.

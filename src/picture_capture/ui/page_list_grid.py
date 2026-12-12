@@ -120,7 +120,7 @@ class PageListGrid:
     def __init__(self, tree: Any):
         self.tree = tree
         self._lines: list[tk.Frame] = []
-        self._active = 0
+        self._segments: list[tuple[int, int, int, int]] = []
 
     def clear(self) -> None:
         for frame in self._lines:
@@ -128,7 +128,7 @@ class PageListGrid:
                 frame.place_forget()
             except tk.TclError:
                 pass
-        self._active = 0
+        self._segments.clear()
 
     def _relay(self, event: tk.Event, sequence: str) -> None:
         try:
@@ -170,16 +170,17 @@ class PageListGrid:
                 line = self._lines[index]
                 if str(line.cget("background")) != color:
                     line.configure(background=color)
-                line.place(x=x, y=y, width=width, height=height)
-            for line in self._lines[len(segments):]:
+                if index >= len(self._segments) or self._segments[index] != (x, y, width, height):
+                    line.place(x=x, y=y, width=width, height=height)
+            for line in self._lines[len(segments):len(self._segments)]:
                 line.place_forget()
-            self._active = len(segments)
+            self._segments = segments
         except tk.TclError:
             self.clear()
 
     @property
     def visible_segment_count(self) -> int:
-        return self._active
+        return len(self._segments)
 
 
 __all__ = ["PageListGrid", "page_grid_segments", "LIGHT_GRID", "DARK_GRID"]
