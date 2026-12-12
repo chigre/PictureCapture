@@ -1231,7 +1231,13 @@ def _parse_native_malloc_info(xml: bytes) -> dict:
             raise ValueError(f"missing allocator total: {tag}/{kind}")
         return int(node.attrib["size"])
     current = size("system", "current")
-    free = size("total", "fast") + size("total", "rest")
+    # glibc 2.43 removed fastbins and both heap-level and aggregate fast
+    # totals from malloc_info. Do not confuse that schema with an incomplete
+    # older report that still contains per-heap fast totals.
+    fast = root.find("./total[@type='fast']")
+    if fast is None and root.find("./heap/total[@type='fast']") is not None:
+        raise ValueError("missing allocator total: total/fast")
+    free = (0 if fast is None else int(fast.attrib["size"])) + size("total", "rest")
     mapped = size("total", "mmap")
     return {
         "native_malloc_arena_count": len(root.findall("./heap")),

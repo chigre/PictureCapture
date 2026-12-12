@@ -304,7 +304,46 @@ def test_fixture_drawing_context_released_before_save_even_on_failure():
 def test_allocator_schema_failure_identifies_missing_total():
     smoke = runpy.run_path(str(ROOT / "scripts/gui_installed_wheel_smoke.py"))
     xml = b'<malloc><system type="current" size="1000"/></malloc>'
+    with pytest.raises(ValueError, match="missing allocator total: total/rest"):
+        smoke["_parse_native_malloc_info"](xml)
+
+
+def test_native_allocator_parser_accepts_fastbin_free_glibc_schema():
+    smoke = runpy.run_path(str(ROOT / "scripts/gui_installed_wheel_smoke.py"))
+    xml = b"""<malloc version="1">
+      <heap nr="0"><total type="rest" size="100"/></heap>
+      <heap nr="1"><total type="rest" size="200"/></heap>
+      <total type="rest" size="300"/>
+      <total type="mmap" size="4000"/><system type="current" size="3000"/>
+    </malloc>"""
+    assert smoke["_parse_native_malloc_info"](xml) == {
+        "native_malloc_arena_count": 2,
+        "native_malloc_arena_bytes": 3000,
+        "native_malloc_free_bytes": 300,
+        "native_malloc_mmap_bytes": 4000,
+        "native_malloc_nonfree_estimate_bytes": 6700,
+    }
+
+
+def test_native_allocator_parser_rejects_missing_legacy_fast_aggregate():
+    smoke = runpy.run_path(str(ROOT / "scripts/gui_installed_wheel_smoke.py"))
+    xml = b"""<malloc>
+      <heap nr="0"><total type="fast" size="50"/></heap>
+      <system type="current" size="1000"/>
+      <total type="rest" size="100"/><total type="mmap" size="0"/>
+    </malloc>"""
     with pytest.raises(ValueError, match="missing allocator total: total/fast"):
+        smoke["_parse_native_malloc_info"](xml)
+
+
+@pytest.mark.parametrize("xml, missing", [
+    (b'<malloc/>', "system/current"),
+    (b'<malloc><system type="current" size="1000"/>'
+     b'<total type="rest" size="100"/></malloc>', "total/mmap"),
+])
+def test_native_allocator_parser_still_requires_other_aggregates(xml, missing):
+    smoke = runpy.run_path(str(ROOT / "scripts/gui_installed_wheel_smoke.py"))
+    with pytest.raises(ValueError, match=f"missing allocator total: {missing}"):
         smoke["_parse_native_malloc_info"](xml)
 
 
