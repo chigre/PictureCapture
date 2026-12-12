@@ -306,3 +306,47 @@ def test_allocator_schema_failure_identifies_missing_total():
     xml = b'<malloc><system type="current" size="1000"/></malloc>'
     with pytest.raises(ValueError, match="missing allocator total: total/fast"):
         smoke["_parse_native_malloc_info"](xml)
+
+
+def test_navigation_method_probe_preserves_results_and_restores_methods():
+    from types import SimpleNamespace
+    smoke = runpy.run_path(str(ROOT / "scripts/gui_installed_wheel_smoke.py"))
+    diagnose = smoke["_navigation_method_diagnostic"]
+    total = [0]
+    def sync():
+        total[0] += 3
+        return "sync"
+    app = SimpleNamespace(sync_quick_settings=sync)
+    def load(index):
+        assert app.sync_quick_settings() == "sync"
+        total[0] += index
+        return index
+    app.load_page = load
+    seen = []
+    report = diagnose(app, lambda index: seen.append(app.load_page(index)),
+                      range(1, 4), probe=lambda: total[0])
+    assert seen == [1, 2, 3] and report["navigation_count"] == 3
+    assert report["total_delta_bytes"] == 15
+    assert report["methods"]["load_page"]["inclusive_delta_bytes"] == 15
+    assert report["methods"]["sync_quick_settings"]["inclusive_delta_bytes"] == 9
+    assert "overlapping" in report["method_deltas"]
+    assert app.load_page is load and app.sync_quick_settings is sync
+    with pytest.raises(RuntimeError, match="injected navigation failure"):
+        def broken(index):
+            app.load_page(index)
+            raise RuntimeError("injected navigation failure")
+        diagnose(app, broken, range(1, 4), probe=lambda: total[0])
+    assert app.load_page is load and app.sync_quick_settings is sync
+    unavailable = diagnose(app, app.load_page, range(1, 4), probe=lambda: None)
+    assert unavailable["total_delta_bytes"] is None
+    assert unavailable["methods"]["sync_quick_settings"]["measured_calls"] == 0
+
+
+def test_method_diagnostic_never_changes_formal_endurance_workload():
+    import inspect
+    smoke = runpy.run_path(str(ROOT / "scripts/gui_installed_wheel_smoke.py"))
+    source = inspect.getsource(smoke["_exercise_production_endurance"])
+    assert "navigation_diagnostic=bool(diagnostic_cycles and cycle_id == 2)" in source
+    large = inspect.getsource(smoke["_exercise_large_project"])
+    assert "range(1, 17)" in large and "first = 17" in large
+    assert "navigation_diagnostic=False" in large

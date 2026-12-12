@@ -216,3 +216,16 @@ and 0.000 MiB (threaded decode plus Tk PhotoImage). This does not reproduce
 full application navigation and cannot exclude a production-path leak.
 Line and polygon alpha rendering now share owned antialias and Tk-copy
 cleanup, with no change to geometry or compositing.
+
+At `d74fcc5`, [all three platform CI jobs passed](https://github.com/chigre/PictureCapture/actions/runs/48983564716).
+The [mixed diagnostic](https://github.com/chigre/PictureCapture/actions/runs/48983564699/job/150661764413)
+reported 203.10 to 210.58 MiB estimated nonfree allocation between
+traversal pages 16 and 127 in cycle 8 (about 69 KiB per page). The
+allocator XML schema is missing the aggregate total/fast row on that
+runner; the reported measurements remain explicitly labelled mallinfo2.
+The short mixed diagnostic now observes the original first 16 navigation
+calls in cycle 2 through scoped test-only method wrappers. Method deltas
+are process-wide, inclusive and overlapping, not additive or proof of a
+leak. The formal endurance path does not install these wrappers. REF
+overlay rendering uses the same private-buffer Tk-copy owner as line/PPP
+rendering; thumbnail publication explicitly closes only its resize copy.

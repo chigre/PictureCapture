@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from collections.abc import Iterator
+from contextlib import closing
 import os
 from pathlib import Path
 import tempfile
@@ -528,9 +529,11 @@ class PageThumbnailController:
             if iid not in self._visible_order or not self.tree.exists(iid):
                 continue
             try:
-                image = result.image.copy()
-                image.thumbnail(preview_bounds(self.width), Image.Resampling.LANCZOS)
-                photo = ImageTk.PhotoImage(image, master=self.tree)
+                # The worker result can be borrowed elsewhere. Only the
+                # private resize copy belongs to this Tk publication path.
+                with closing(result.image.copy()) as image:
+                    image.thumbnail(preview_bounds(self.width), Image.Resampling.LANCZOS)
+                    photo = ImageTk.PhotoImage(image, master=self.tree)
                 self._photos[key] = photo
                 self._photos.move_to_end(key)
                 self.tree.item(iid, image=photo, text="")

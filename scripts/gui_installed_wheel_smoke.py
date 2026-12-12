@@ -275,7 +275,82 @@ def _close_smoke_review(app, pump, review, description: str) -> None:
     assert app.page_range_spec_var is shared, "review replaced shared page range"
 
 
-def _exercise_large_project(app, pump, directory: Path, *, cycle_id=None) -> dict:
+def _navigation_method_diagnostic(app, navigate, indices, *, probe):
+    """Bounded test-only attribution, with nested methods reported separately.
+
+    Allocator deltas are inclusive and can overlap; never sum them as leak
+    estimates. The wrapper retains no image data, arguments or results.
+    """
+    from contextlib import ExitStack
+    from functools import wraps
+    from unittest.mock import patch
+
+    names = (
+        "load_page", "redraw", "_get_cached_display_geometry",
+        "sync_quick_settings", "_set_page_list_selection",
+        "_restore_workspace_layout", "_save_session_state",
+        "_save_current_page_by_mode", "_sort_entries_reading_order",
+        "_current_page_quality_text",
+    )
+    rows = {}
+    def wrap(name, original):
+        stats = rows[name] = {"calls": 0, "measured_calls": 0, "inclusive_delta_bytes": 0}
+        @wraps(original)
+        def measured(*args, **kwargs):
+            before = probe()
+            try:
+                return original(*args, **kwargs)
+            finally:
+                after = probe()
+                stats["calls"] += 1
+                if before is not None and after is not None:
+                    stats["measured_calls"] += 1
+                    stats["inclusive_delta_bytes"] += after - before
+        return measured
+
+    with ExitStack() as stack:
+        for name in names:
+            original = getattr(app, name, None)
+            if callable(original):
+                stack.enter_context(patch.object(app, name, wrap(name, original)))
+        before = probe()
+        for index in indices:
+            navigate(index)
+        after = probe()
+    return {
+        "navigation_count": len(indices),
+        "total_delta_bytes": after - before if before is not None and after is not None else None,
+        "methods": rows,
+        "method_deltas": "inclusive, overlapping; process-wide allocator estimates",
+    }
+
+
+def _navigation_native_probe():
+    """Bind the low-overhead glibc probe once for a short diagnostic only."""
+    if not sys.platform.startswith("linux"):
+        return lambda: None
+    import ctypes
+    class MallInfo2(ctypes.Structure):
+        _fields_ = [(name, ctypes.c_size_t) for name in (
+            "arena", "ordblks", "smblks", "hblks", "hblkhd", "usmblks",
+            "fsmblks", "uordblks", "fordblks", "keepcost",
+        )]
+    try:
+        libc = ctypes.CDLL("libc.so.6")
+        query = libc.mallinfo2
+        query.argtypes = []
+        query.restype = MallInfo2
+    except (OSError, AttributeError):
+        return lambda: None
+
+    def read():
+        info = query()
+        return int(info.uordblks + info.hblkhd)
+    return read
+
+
+def _exercise_large_project(app, pump, directory: Path, *, cycle_id=None,
+                            navigation_diagnostic=False) -> dict:
     """128 distinct scans, 1,024 markers, full traversal and repeated browsing."""
     import hashlib
     from contextlib import closing
@@ -366,7 +441,18 @@ def _exercise_large_project(app, pump, directory: Path, *, cycle_id=None) -> dic
         timings.append(time.perf_counter() - start)
         verify(index)
 
-    for index in range(1, count):
+    first = 1
+    if navigation_diagnostic:
+        # Use the original first 16 pages, not extra navigation. All
+        # integrity checks still execute. Never instrument formal endurance.
+        report = _navigation_method_diagnostic(
+            app, navigate, range(1, 17), probe=_navigation_native_probe(),
+        )
+        report["cycle"] = cycle_id
+        print("[navigation-method-diagnostic] " + json.dumps(report, sort_keys=True), flush=True)
+        samples.append(sample("traversal-16"))
+        first = 17
+    for index in range(first, count):
         navigate(index)
         if index % 16 == 0 or index == count - 1:
             samples.append(sample(f"traversal-{index}"))
@@ -1341,7 +1427,10 @@ def _exercise_production_endurance(app, pump, module, root, pages, hashes, minut
         high = _exercise_high_resolution(app, pump, directory / "high", cycle_id=cycle_id)
         _endurance_phase_sample(app, cycle_id, "high-resolution")
         print(f"[production-endurance] cycle={cycle_id} phase=large-project-crop", flush=True)
-        large = _exercise_large_project(app, pump, directory / "large", cycle_id=cycle_id)
+        large = _exercise_large_project(
+            app, pump, directory / "large", cycle_id=cycle_id,
+            navigation_diagnostic=bool(diagnostic_cycles and cycle_id == 2),
+        )
         _endurance_phase_sample(app, cycle_id, "large-project-crop")
         print(f"[production-endurance] cycle={cycle_id} phase=thousand-page-index", flush=True)
         index = _exercise_thousand_page_index(app, pump, directory / "index")
