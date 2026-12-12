@@ -9,6 +9,7 @@ without guessing which of several output files is authoritative.
 
 import json
 import os
+import stat
 from pathlib import Path
 import uuid
 
@@ -129,6 +130,36 @@ def recover_journal(journal: Path, *, allowed_root: Path | None = None) -> None:
     journal.unlink(missing_ok=True)
 
 
+def _preflight_publication(pairs, stale_paths):
+    """Validate live file roles before the first journal or rename."""
+    stages = [temp for temp, _ in pairs]
+    targets = [target for _, target in pairs]
+    if len({path.resolve() for path in targets}) != len(targets):
+        raise ValueError("Duplicate publication target")
+
+    # A stale glob normally also contains the replacement target. Exact
+    # duplicate target names are legitimate; aliases are not.
+    originals = list(dict.fromkeys([*targets, *(Path(p) for p in stale_paths)]))
+    roles = [*stages, *originals]
+    if len({path.resolve() for path in roles}) != len(roles):
+        raise ValueError("Overlapping publication file roles")
+
+    existing = {}
+    for path in roles:
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            existing[path] = False
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"Publication path is not a regular file: {path.name}")
+        existing[path] = True
+    for stage in stages:
+        if not existing[stage]:
+            raise FileNotFoundError(f"Missing publication stage: {stage.name}")
+    return [(target, existing[target]) for target in originals]
+
+
 def publish_file_transaction(
     replacements: list[tuple[Path, Path]],
     *,
@@ -143,17 +174,9 @@ def publish_file_transaction(
     if not pairs:
         return
     token = uuid.uuid4().hex
-    old_candidates: list[Path] = []
-    seen: set[str] = set()
-    for path in [*(target for _temp, target in pairs), *(stale_paths or [])]:
-        key = os.fspath(path)
-        if key not in seen:
-            seen.add(key)
-            old_candidates.append(path)
-
     originals = [
-        (target, target.with_name(f".{target.name}.{token}.bak"), target.exists())
-        for target in old_candidates
+        (target, target.with_name(f".{target.name}.{token}.bak"), existed)
+        for target, existed in _preflight_publication(pairs, stale_paths or [])
     ]
     directory = journal_directory if journal_directory is not None else pairs[0][1].parent
     journal = journal_path(directory, token, namespace=namespace)
