@@ -376,3 +376,35 @@ def test_metadata_same_size_same_mtime_settings_replacement(tmp_path, monkeypatc
     assert settings.stat().st_size == old.st_size
     assert settings.stat().st_mtime_ns == old.st_mtime_ns
     assert cache.cached_details(root) is None
+
+
+def test_recent_registry_ignores_untrusted_transient_card_and_bad_paths(tmp_path, monkeypatch):
+    monkeypatch.setattr(cache, "user_config_root", lambda: tmp_path / "home")
+    root = tmp_path / "dictionary"
+    root.mkdir()
+    registry = tmp_path / "recent.json"
+    registry.write_text(json.dumps([
+        {"path": 123},
+        {"path": "bad\u0000path"},
+        {"path": []},
+        {"path": str(root), "name": "Dictionary",
+         "card_cache": {"version": 1, "image_count": "not-a-number"}},
+    ]), encoding="utf-8")
+    rows = load_recent_projects(registry)
+    assert len(rows) == 1
+    assert "card_cache" not in rows[0]
+    assert recent_project_stub_details(rows[0])["image_count"] == 0
+    assert recent_project_details(rows[0])["exists"]
+
+
+def test_recent_resume_index_is_consistent_for_corrupt_values(tmp_path, monkeypatch):
+    monkeypatch.setattr(cache, "user_config_root", lambda: tmp_path / "home")
+    root = tmp_path / "dictionary"
+    root.mkdir()
+    for invalid in (float("inf"), float("-inf"), float("nan"), "invalid", True, -20, []):
+        row = {"path": str(root), "last_page_index": invalid}
+        assert recent_project_stub_details(row)["last_page_index"] == -1
+        assert recent_project_details(row)["last_page_index"] == -1
+    row = {"path": str(root), "last_page_index": "2"}
+    assert recent_project_stub_details(row)["last_page_index"] == 2
+    assert recent_project_details(row)["last_page_index"] == 2
