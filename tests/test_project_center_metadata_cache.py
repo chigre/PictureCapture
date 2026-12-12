@@ -264,3 +264,115 @@ def test_metadata_store_and_clear_use_same_durable_writer(tmp_path, monkeypatch)
     assert len(syncs) == 2
     assert cache.cached_details(root) is None
     assert not list(cache._path().parent.glob(".project-center-*.tmp"))
+
+
+def test_metadata_publish_reads_index_inside_shared_lock(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    monkeypatch.setattr(cache, "user_config_root", lambda: tmp_path / "home")
+    roots = [tmp_path / "first", tmp_path / "second"]
+    for root in roots:
+        root.mkdir()
+    details = [recent_project_details({"path": str(root)}) for root in roots]
+    cache.store_details(details[:1])
+    real_lock = cache._index_lock
+    entered = []
+
+    @contextmanager
+    def competing_writer(path):
+        # Model a writer committing immediately before this one acquires
+        # the lock; reading before acquisition would lose that update.
+        with real_lock(path):
+            projects = cache.read_index()
+            projects[str(roots[1])] = {
+                "identity": cache.identity(roots[1]),
+                "detail": {k: details[1][k] for k in cache.FIELDS},
+            }
+            cache._write_index(path, projects)
+            entered.append(True)
+            yield
+
+    monkeypatch.setattr(cache, "_index_lock", competing_writer)
+    cache.store_details([dict(details[0], image_count=3)])
+    assert entered
+    assert cache.cached_details(roots[0])["image_count"] == 3
+    assert cache.cached_details(roots[1]) is not None
+    cache.clear_cached_details(roots[0])
+    assert cache.cached_details(roots[0]) is None
+    assert cache.cached_details(roots[1]) is not None
+
+
+def test_metadata_lock_contention_is_nonfatal(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    monkeypatch.setattr(cache, "user_config_root", lambda: tmp_path / "home")
+    root = tmp_path / "dictionary"
+    root.mkdir()
+    detail = recent_project_details({"path": str(root)})
+    cache.store_details([detail])
+    before = cache._path().read_bytes()
+
+    @contextmanager
+    def busy(path):
+        raise TimeoutError("synthetic contention")
+        yield
+
+    monkeypatch.setattr(cache, "_index_lock", busy)
+    cache.store_details([dict(detail, image_count=3)])
+    cache.clear_cached_details(root)
+    assert cache._path().read_bytes() == before
+
+
+def test_metadata_changed_during_scan_not_published(tmp_path, monkeypatch):
+    from picture_capture.project import recent_projects
+
+    monkeypatch.setattr(cache, "user_config_root", lambda: tmp_path / "home")
+    root = tmp_path / "dictionary"
+    root.mkdir()
+    (root / "0001.png").touch()
+    original = recent_projects.recent_project_details
+
+    def scan_then_change(row, **kwargs):
+        detail = original(row, **kwargs)
+        (root / "0002.png").touch()
+        return detail
+
+    monkeypatch.setattr(recent_projects, "recent_project_details", scan_then_change)
+    assert cache.details_with_cache([{"path": str(root)}])[0]["image_count"] == 1
+    assert cache.cached_details(root) is None
+    monkeypatch.setattr(recent_projects, "recent_project_details", original)
+    assert cache.details_with_cache([{"path": str(root)}])[0]["image_count"] == 2
+    assert cache.cached_details(root)["image_count"] == 2
+
+
+def test_metadata_changed_before_publication_not_published(tmp_path, monkeypatch):
+    monkeypatch.setattr(cache, "user_config_root", lambda: tmp_path / "home")
+    root = tmp_path / "dictionary"
+    root.mkdir()
+    (root / "0001.png").touch()
+    detail = recent_project_details({"path": str(root)})
+    observed = {str(root): cache.identity(root)}
+    (root / "0002.png").touch()
+    cache.store_details([detail], observed=observed)
+    assert cache.cached_details(root) is None
+
+
+def test_metadata_same_size_same_mtime_settings_replacement(tmp_path, monkeypatch):
+    import os
+
+    monkeypatch.setattr(cache, "user_config_root", lambda: tmp_path / "home")
+    root = tmp_path / "dictionary"
+    root.mkdir()
+    settings = root / "picture_capture_settings.json"
+    settings.write_text('{"dictionary_full_name":"Old"}', encoding="utf-8")
+    cache.store_details([recent_project_details({"path": str(root)})])
+    old = settings.stat()
+    replacement = root / "replacement"
+    replacement.write_text('{"dictionary_full_name":"New"}', encoding="utf-8")
+    os.utime(replacement, ns=(old.st_atime_ns, old.st_mtime_ns))
+    os.replace(replacement, settings)
+    # Restore directory time too; the settings identity is independently
+    # required even on filesystems whose directory mtime was preserved.
+    assert settings.stat().st_size == old.st_size
+    assert settings.stat().st_mtime_ns == old.st_mtime_ns
+    assert cache.cached_details(root) is None
