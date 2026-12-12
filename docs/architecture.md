@@ -104,3 +104,11 @@ Their existing runtime safeguards and regression tests remain in place.
 
 The historical owner-by-owner migration checkpoints remain available in the
 [pre-cleanup Git tree](https://github.com/chigre/PictureCapture/tree/9b549ba47e5c8a97db7e4303e8d1c7f883d1f05e/docs/architecture).
+
+
+## Historical report index
+
+Dated implementation reports that no longer belong in the live tree are
+listed with immutable source links in
+[Historical architecture reports](architecture/HISTORICAL_REPORTS.md).
+Preserve the corresponding code and regression safeguards.

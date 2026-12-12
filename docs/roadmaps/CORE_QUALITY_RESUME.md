@@ -37,3 +37,6 @@ append recurring progress logs here.
 - Before deleting code or documents, check actual references, entrypoints,
   persisted contracts and tests. Do not treat a historical filename or a large
   module as proof of redundancy.
+
+The [historical architecture report index](../architecture/HISTORICAL_REPORTS.md)
+provides exact links for individually archived reports.
