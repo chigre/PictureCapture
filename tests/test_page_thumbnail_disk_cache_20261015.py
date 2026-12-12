@@ -472,3 +472,41 @@ def test_long_multibyte_thumbnail_stem_has_byte_budget(tmp_path):
 def test_windows_device_stem_with_extra_extension_is_sanitized(tmp_path):
     path = tmp_path / "CON.preview.jpg"
     assert disk._safe_stem(path) == "_CON.preview"
+
+
+def test_fingerprint_rejects_different_open_handle_even_with_unchanged_path(tmp_path, monkeypatch):
+    import pytest
+
+    source = make_scan(tmp_path / "scan.png", (10, 20, 30))
+    other = make_scan(tmp_path / "other.png", (30, 20, 10))
+    original_open = Path.open
+
+    def wrong_handle(path, *args, **kwargs):
+        if path == source.resolve() and args == ("rb",):
+            return original_open(other, *args, **kwargs)
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", wrong_handle)
+    with pytest.raises(OSError, match="changed before thumbnail fingerprint read"):
+        disk.source_fingerprint(source)
+
+
+def test_fingerprint_rejects_changed_open_file_during_sampling(tmp_path, monkeypatch):
+    import pytest
+
+    source = make_scan(tmp_path / "scan.png", (10, 20, 30))
+    original_fstat = disk.os.fstat
+    calls = []
+
+    def changed_fstat(fd):
+        info = original_fstat(fd)
+        calls.append(fd)
+        if len(calls) == 2:
+            return SimpleNamespace(st_dev=info.st_dev, st_ino=info.st_ino,
+                                   st_size=info.st_size + 1,
+                                   st_mtime_ns=info.st_mtime_ns, st_ctime_ns=info.st_ctime_ns)
+        return info
+
+    monkeypatch.setattr(disk.os, "fstat", changed_fstat)
+    with pytest.raises(OSError, match="changed during thumbnail fingerprint read"):
+        disk.source_fingerprint(source)

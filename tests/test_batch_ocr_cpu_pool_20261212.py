@@ -73,3 +73,26 @@ def test_spawn_job_delegates_to_original_publisher_and_fences_route_change(tmp_p
     with pytest.raises(RuntimeError, match="输出路径已变化"):
         pool.cpu_batch_ocr_page_job((page, pdic, ocred), 0, root, settings, [], ("0", "@", "1"))
     assert len(writes) == 2
+
+
+@pytest.mark.parametrize("indices", [(-1, 1), (0, 3), (True, 2), (0, 1.5), (0, "1")])
+def test_cpu_batch_invalid_indices_never_claim_other_pages(tmp_path, monkeypatch, indices):
+    pages, providers, settings = _fixture(tmp_path, monkeypatch)
+    assert pool.plan_cpu_batch(pages, indices, tmp_path, settings, providers,
+                               flag="1", cpus=4) is None
+
+
+@pytest.mark.parametrize("kind", ["scan", "pdic", "ocred"])
+def test_cpu_batch_nonregular_routes_use_serial_fallback(tmp_path, monkeypatch, kind):
+    pages, providers, settings = _fixture(tmp_path, monkeypatch)
+    if kind == "scan":
+        path = pages[0]
+    elif kind == "pdic":
+        path = pages[0].with_suffix(".pdic")
+    else:
+        path = tmp_path / "QT" / "0.OCRed"
+        path.parent.mkdir()
+    path.unlink(missing_ok=True)
+    path.mkdir()
+    assert pool.plan_cpu_batch(pages, (0, 1), tmp_path, settings, providers,
+                               flag="1", cpus=4) is None

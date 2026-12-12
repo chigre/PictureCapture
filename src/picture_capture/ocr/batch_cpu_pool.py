@@ -7,6 +7,7 @@ each worker owns one distinct page's established transactional publisher.
 from __future__ import annotations
 
 import os
+import stat
 from pathlib import Path
 
 
@@ -42,7 +43,8 @@ def plan_cpu_batch(images, indices, root, settings, providers, *, flag=None, cpu
         return None
     if len(indices) < 2 or (cpus if cpus is not None else os.process_cpu_count() or 1) < 2:
         return None
-    if len(set(indices)) != len(indices):
+    if (any(type(index) is not int or not 0 <= index < len(images) for index in indices)
+            or len(set(indices)) != len(indices)):
         return None
     canonical = _canonical_providers()
     if any(providers.get(name) is not fn for name, fn in canonical.items()):
@@ -63,6 +65,13 @@ def plan_cpu_batch(images, indices, root, settings, providers, *, flag=None, cpu
             # Do not parallelize through source or sidecar symlinks.
             if any(p.is_symlink() for p in (page, pdic, ocred)):
                 return None
+            if any(not stat.S_ISREG(p.stat().st_mode) for p in (page, pdic)):
+                return None
+            try:
+                if not stat.S_ISREG(ocred.lstat().st_mode):
+                    return None
+            except FileNotFoundError:
+                pass
             resolved = (page.resolve(strict=True), pdic.resolve(strict=True),
                         ocred.resolve(strict=False))
             if resolved[0].parent != root or any(not p.is_relative_to(root) for p in resolved):

@@ -246,3 +246,49 @@ def test_opaque_rgb_canvas_bypasses_background_copy(tmp_path, monkeypatch, decla
             assert actual.info == expected.info
     finally:
         expected.close()
+
+
+@pytest.mark.parametrize("target", [12, 16])
+def test_rgb_transparency_key_is_composited_even_when_width_matches(tmp_path, target):
+    path = page(tmp_path)
+    with Image.new("RGB", (12, 4), (255, 0, 0)) as source:
+        source.putpixel((0, 0), (0, 0, 0))
+        source.save(path, transparency=(255, 0, 0))
+    stats = output.normalize_project_crop_widths(tmp_path, {
+        "entry_width_mode": "fixed", "entry_fixed_width": target,
+        "entry_transparent_background": False,
+    })
+    assert stats["entries_padded"] == 1
+    with Image.open(path) as result:
+        assert result.mode == "RGB" and result.width == target
+        assert "transparency" not in result.info
+        assert result.getpixel((0, 0)) == (0, 0, 0)
+        assert result.getpixel((1, 0)) == (255, 255, 255)
+
+
+def test_pre_cancelled_width_normalization_does_not_read_manifests(tmp_path, monkeypatch):
+    def forbidden(*args, **kwargs):
+        pytest.fail("pre-cancelled task must not scan output manifests")
+
+    monkeypatch.setattr(output, "_natural_entry_widths", forbidden)
+    with pytest.raises(InterruptedError):
+        output.normalize_project_crop_widths(tmp_path, {
+            "entry_width_mode": "auto",
+        }, cancelled=lambda: True)
+
+
+def test_width_normalization_checks_cancel_after_manifest_scan(tmp_path, monkeypatch):
+    cancelled = []
+    def manifest_scan(*args):
+        cancelled.append(True)
+        return {}
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("cancelled task must not dispatch PNG operations")
+
+    monkeypatch.setattr(output, "_natural_entry_widths", manifest_scan)
+    monkeypatch.setattr(output, "_run_png_jobs", forbidden)
+    with pytest.raises(InterruptedError):
+        output.normalize_project_crop_widths(tmp_path, {
+            "entry_width_mode": "auto",
+        }, cancelled=lambda: bool(cancelled))

@@ -107,11 +107,13 @@ def _pad_png(
         # Natural width can never exceed source.width. If the requested
         # width and mode already match, no pixel decode or padding proof is
         # needed because this branch cannot discard or rewrite any pixels.
-        if source.width == target_width and source.mode == expected_mode:
+        mode_matches = (source.mode == expected_mode
+                        and not (expected_mode == "RGB" and "transparency" in source.info))
+        if source.width == target_width and mode_matches:
             return False, source.width
         original_width = _verified_natural_width(source, original_width)
         desired_width = max(original_width, target_width)
-        if source.width == desired_width and source.mode == expected_mode:
+        if source.width == desired_width and mode_matches:
             return False, source.width
         # A recorded natural width allows a previously padded file to shrink
         # safely when the desired width decreases. Never crop genuine pixels.
@@ -227,12 +229,16 @@ def normalize_project_crop_widths(
     stats = {"target_width": 0, "entries_padded": 0, "illustrations_padded": 0, "oversize": 0}
     if mode == "off":
         return stats
-    root = qt_root(Path(project_root))
-    entries = sorted((root / "PWW").glob("*_WW_*.png"))
-    original_widths = _natural_entry_widths(root)
     def check_cancel():
         if cancelled is not None and cancelled():
             raise InterruptedError("切图宽度标准化已取消")
+
+    check_cancel()
+    root = qt_root(Path(project_root))
+    entries = sorted((root / "PWW").glob("*_WW_*.png"))
+    check_cancel()
+    original_widths = _natural_entry_widths(root)
+    check_cancel()
 
     if mode == "fixed":
         target = int(config.get(ENTRY_FIXED_WIDTH_KEY, 0))
@@ -269,6 +275,7 @@ def normalize_project_crop_widths(
         ("illustrations_padded", pictures, bool(config.get(ILLUSTRATION_TRANSPARENT_KEY, False))),
     ):
         for path in paths:
+            check_cancel()
             destination = path.resolve()
             if path.is_symlink() or destination in destinations:
                 raise ValueError(f"切图输出路径重复或为符号链接：{path}")

@@ -108,6 +108,11 @@ def _metadata_identity(source_path: Path) -> dict[str, str]:
     }
 
 
+def _file_version(info) -> tuple[int, ...]:
+    return (info.st_dev, info.st_ino, info.st_size,
+            info.st_mtime_ns, info.st_ctime_ns)
+
+
 def source_fingerprint(source_path: Path) -> str:
     """Metadata + sampled actual source bytes, not just a filename/stat.
 
@@ -129,16 +134,18 @@ def source_fingerprint(source_path: Path) -> str:
                      max(0, size * 3 // 4 - _SAMPLE_BYTES // 2),
                      max(0, size - _SAMPLE_BYTES)})
     with path.open("rb") as stream:
+        if _file_version(os.fstat(stream.fileno())) != _file_version(before):
+            raise OSError("Source image changed before thumbnail fingerprint read")
         for offset in starts:
             stream.seek(offset)
             block = stream.read(_SAMPLE_BYTES)
             h.update(offset.to_bytes(8, "little"))
             h.update(len(block).to_bytes(8, "little"))
             h.update(block)
+        if _file_version(os.fstat(stream.fileno())) != _file_version(before):
+            raise OSError("Source image changed during thumbnail fingerprint read")
     after = path.stat()
-    if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
-        after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns,
-    ):
+    if _file_version(before) != _file_version(after):
         raise OSError("Source image changed while computing its thumbnail fingerprint")
     return h.hexdigest()
 
