@@ -10,11 +10,9 @@ from typing import Any, Iterable
 from PIL import Image, ImageColor, ImageDraw, ImageTk
 
 from ..ui.overlay_opacity import (
-    flatten_coordinates, normalize_opacity,
+    DEFAULT_DISPLAY_OPACITY, flatten_coordinates, normalize_opacity,
     photo_from_owned_overlay, render_supersampled_rgba,
 )
-
-DEFAULT_DISPLAY_OPACITY = 40.0
 
 
 def render_alpha_polygon_overlay(
@@ -79,7 +77,17 @@ def create_alpha_canvas_polygon(
             left, top, anchor="nw", image=photo, tags=fill_tags,
         ))
 
-    polygon_item = int(owner.canvas.create_polygon(*coordinates, **outline_options))
+    try:
+        polygon_item = int(owner.canvas.create_polygon(*coordinates, **outline_options))
+    except Exception:
+        # Do not leave an orphan fill canvas item when its editable owner
+        # could not be created. A destroyed canvas may reject cleanup too.
+        if fill_item is not None:
+            try:
+                owner.canvas.delete(fill_item)
+            except tk.TclError:
+                pass
+        raise
     if fill_item is not None:
         try:
             owner.canvas.tag_lower(fill_item, polygon_item)
@@ -127,10 +135,14 @@ def refresh_alpha_polygon_fill(owner: Any, region_index: int) -> None:
     try:
         owner.canvas.coords(image_item, left, top)
         owner.canvas.itemconfigure(image_item, image=photo)
-        owner.canvas.tag_lower(image_item, polygon_item)
     except tk.TclError:
         return
+    # Tk has accepted the new photo; keep it alive even if reordering fails.
     record["photo"] = photo
+    try:
+        owner.canvas.tag_lower(image_item, polygon_item)
+    except tk.TclError:
+        pass
 
 
 def add_quick_illustration_fill_opacity_control(app: Any, row: tk.Misc) -> None:

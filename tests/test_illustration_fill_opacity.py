@@ -203,3 +203,50 @@ def test_polygon_tk_copy_closes_private_pixels_on_create_and_refresh(monkeypatch
             assert owner._pc_alpha_polygon_records[8]["photo"] is (old_photo if failure else photo)
             with pytest.raises(ValueError):
                 image.getpixel((0, 0))
+
+
+def test_failed_editable_polygon_creation_removes_private_fill_item(monkeypatch):
+    import pytest
+
+    deleted = []
+    def fail_polygon(*args, **kwargs):
+        raise fill.tk.TclError("synthetic polygon failure")
+    monkeypatch.setattr(fill.ImageTk, "PhotoImage", lambda image: object())
+    owner = SimpleNamespace(canvas=SimpleNamespace(
+        create_image=lambda *a, **k: 9,
+        create_polygon=fail_polygon,
+        delete=deleted.append,
+    ))
+    with pytest.raises(fill.tk.TclError, match="synthetic polygon failure"):
+        fill.create_alpha_canvas_polygon(
+            owner, (1, 2, 3, 2, 3, 4), outline="#000", fill="#ff0",
+            width=2, opacity=40,
+        )
+    assert deleted == [9]
+    assert not getattr(owner, "_pc_alpha_polygon_records", {})
+
+
+def test_refresh_retains_photo_according_to_tk_image_assignment(monkeypatch):
+    for failed_step in ("coords", "itemconfigure", "tag_lower"):
+        old_photo, new_photo = object(), object()
+        record = {"image_item": 9, "photo": old_photo}
+
+        def fail(*args, **kwargs):
+            raise fill.tk.TclError("synthetic canvas failure")
+
+        def ok(*args, **kwargs):
+            pass
+
+        canvas = SimpleNamespace(**{
+            name: fail if name == failed_step else ok
+            for name in ("coords", "itemconfigure", "tag_lower")
+        })
+        monkeypatch.setattr(fill.ImageTk, "PhotoImage", lambda image: new_photo)
+        owner = SimpleNamespace(
+            canvas=canvas, view_scale=1.0, settings=AppSettings(),
+            polygons=[PolygonRegion("", [(1, 2), (3, 2), (3, 4)])],
+            _polygon_canvas_items={0: {"polygon": 8}},
+            _pc_alpha_polygon_records={8: record},
+        )
+        fill.refresh_alpha_polygon_fill(owner, 0)
+        assert record["photo"] is (new_photo if failed_step == "tag_lower" else old_photo)
