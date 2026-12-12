@@ -18,6 +18,7 @@ from PIL import Image
 
 from ..appearance import themed_display_image
 from ..page_load_freshness import page_load_source_stamp
+from ..page_load_payload import PageLoadPayload
 from ...io.formats import pdic_path, read_pdic, read_ppp
 from ...preprocess.analysis_image import normalize_page_rgb
 from ...preprocess.image_metadata_status import image_dpi
@@ -182,7 +183,7 @@ class PageController:
             except BaseException:
                 display_image.close()
                 raise
-            return {
+            return PageLoadPayload({
                 "page_load_source_stamp": before if before == after else None,
                 "project_root": str(project_root),
                 "index": index,
@@ -196,10 +197,12 @@ class PageController:
                 "display_image": display_image,
                 "view_scale": view_scale,
                 "appearance_mode": appearance_mode,
-            }
+            })
 
         def done(payload) -> None:
             if not owns_request():
+                if isinstance(payload, PageLoadPayload):
+                    payload.release_unadopted(getattr(app, "image", None))
                 return
             app._pending_page_index = None
             if payload is None:

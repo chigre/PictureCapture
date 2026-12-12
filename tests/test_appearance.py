@@ -189,7 +189,9 @@ def test_dark_mode_is_integrated_without_changing_project_image_semantics() -> N
     cache_owner = (ROOT / "src/picture_capture/ui/main_display_cache.py").read_text(encoding="utf-8")
     assert "_main_display_cache._get_cached_display_photo(" in app_source
     assert 'key = (id(self.image), int(size[0]), int(size[1]), binary, self.appearance_mode)' in cache_owner
-    assert 'display = themed_display_image(display, self.appearance_mode)' in cache_owner
+    assert 'themed = themed_display_image(resized, self.appearance_mode)' in cache_owner
+    assert 'self.photo = ImageTk.PhotoImage(themed)' in cache_owner
+    assert cache_owner.index('themed = themed_display_image(resized, self.appearance_mode)') < cache_owner.index('self.photo = ImageTk.PhotoImage(themed)')
     assert 'normalize_appearance_mode(preloaded.get("appearance_mode")) == self.appearance_mode' in project_session
     assert 'appearance_mode = self.appearance_mode' in project_session
     assert 'self._recent_projects_rebuild = rebuild' in project_session

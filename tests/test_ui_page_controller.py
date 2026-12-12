@@ -434,3 +434,68 @@ def test_rapid_navigation_serializes_decode_and_discards_superseded_pixels(tmp_p
     assert results["second"]["index"] == 2
     results["second"]["image"].close()
     results["second"]["display_image"].close()
+
+
+
+@pytest.mark.parametrize("delivery", ["stale", "adopted", "refused", "callback_error", "close_requested"])
+def test_page_queue_releases_unadopted_pixels_even_when_payload_is_retained(delivery):
+    import queue
+    import traceback
+    import tkinter as tk
+    from PIL import Image
+    from picture_capture.ui import background_job_runtime as runtime
+    from picture_capture.ui.page_load_payload import PageLoadPayload
+
+    source = Image.new("RGB", (32, 48), "white")
+    display = source.resize((16, 24))
+    existing = Image.new("RGB", (32, 48), "black")
+    payload = PageLoadPayload(image=source, display_image=display)
+    token = ("page-load", 1)
+    events = queue.Queue()
+    events.put(("done", *token, payload, None, None))
+    calls = []
+    app = SimpleNamespace(
+        image=existing, _ui_worker_queue=events, _ui_worker_poll_job=None,
+        _ui_worker_shutdown=False, _ui_close_requested=delivery == "close_requested",
+        _ui_worker_active={token}, _ui_worker_close_wait=set(),
+        _ui_worker_generations={"page-load": 2 if delivery == "stale" else 1},
+        after_idle=lambda *_: None, on_close=lambda: None,
+        show_error=lambda *args: calls.append("error"),
+    )
+
+    def done(result):
+        calls.append("done")
+        if delivery in {"adopted", "callback_error"}:
+            app.image = result["image"]
+        if delivery == "callback_error":
+            raise RuntimeError("synthetic callback failure")
+
+    app._ui_worker_handlers = {token: (done, None)}
+    runtime.poll_ui_worker_queue(app, deps={"tk": tk, "queue": queue, "traceback": traceback})
+    assert not app._ui_worker_active and not app._ui_worker_handlers
+    assert ("done" in calls) == (delivery not in {"stale", "close_requested"})
+    with pytest.raises(ValueError):
+        display.getpixel((0, 0))
+    if delivery in {"adopted", "callback_error"}:
+        assert app.image is source and source.getpixel((0, 0)) == (255, 255, 255)
+    else:
+        assert app.image is existing
+        with pytest.raises(ValueError):
+            source.getpixel((0, 0))
+    assert existing.getpixel((0, 0)) == (0, 0, 0)
+    source.close()
+    existing.close()
+
+
+def test_page_payload_alias_is_closed_once_unless_adopted(monkeypatch):
+    from PIL import Image
+    from picture_capture.ui.page_load_payload import PageLoadPayload
+    image = Image.new("RGB", (16, 16))
+    closed = []
+    original = image.close
+    monkeypatch.setattr(image, "close", lambda: (closed.append(True), original()))
+    payload = PageLoadPayload(image=image, display_image=image)
+    payload.release_unadopted(image)
+    assert not closed
+    payload.release_unadopted()
+    assert closed == [True]
