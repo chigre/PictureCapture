@@ -614,66 +614,71 @@ def _visible_page_list_iids(self, deps: PageIndexDeps) -> list[str]:
 
 
 def _refresh_lined_cell_overlays(self, deps: PageIndexDeps) -> None:
-    """Paint status-cell labels for visible rows; grid paints afterwards."""
+    """Reconcile status-cell labels for visible rows; grid paints afterwards."""
     tk = deps.tk
     _fill_status_cell_style = deps._fill_status_cell_style
     if not hasattr(self, "page_list"):
         return
-    self._clear_lined_cell_overlays()
     visible_iids = self._visible_page_list_iids()
     if not visible_iids:
+        self._clear_lined_cell_overlays()
         return
+    tree = self.page_list
 
-    # Legacy quick warning: only mismatched line-count cells are pale red.
+    def sync(mapping_name, wanted):
+        # Only retain labels whose tree, page index and semantic colors/text
+        # still match. A changed style gets a fresh light-theme baseline.
+        mapping = self.__dict__.setdefault(mapping_name, {})
+        for index, label in tuple(mapping.items()):
+            target = wanted.get(index)
+            if (target is None or label.master is not tree
+                    or not label.winfo_exists()
+                    or getattr(label, "_pc_page_status_spec", None) != target[0]):
+                try:
+                    label.destroy()
+                except tk.TclError:
+                    pass
+                mapping.pop(index, None)
+        for index, (spec, bbox) in wanted.items():
+            label = mapping.get(index)
+            if label is None:
+                text, bg, fg = spec
+                label = tk.Label(tree, text=text, bg=bg, fg=fg,
+                                 bd=0, highlightthickness=0, anchor="w", padx=4, pady=0)
+                label.bind("<Button-1>", lambda _e, i=index: self._select_page_from_lined_overlay(i))
+                label.bind("<MouseWheel>", self._list_mousewheel)
+                label._pc_page_status_spec = spec
+                mapping[index] = label
+            if getattr(label, "_pc_page_status_bbox", None) != bbox:
+                x, y, width, height = bbox
+                label.place(x=x, y=y, width=width, height=height)
+                label._pc_page_status_bbox = bbox
+            # New labels previously stacked above existing siblings. Retain
+            # that order for reused labels without rebuilding their bindings.
+            label.lift()
+
+    lined, fill = {}, {}
     for iid in visible_iids:
         try:
             index = int(iid)
         except (TypeError, ValueError):
             continue
-        if index not in self._word_fill_mismatch_pages:
-            continue
-        bbox = self.page_list.bbox(iid, "lined")
-        if not bbox:
-            continue
-        x, y, width, height = bbox
-        text = str(self.page_list.set(iid, "lined"))
-        label = tk.Label(
-            self.page_list, text=text, bg="#f8d7da", fg="#6b1f25",
-            bd=0, highlightthickness=0, anchor="w", padx=4, pady=0,
-        )
-        label.place(x=x, y=y, width=width, height=height)
-        label.bind("<Button-1>", lambda _e, i=index: self._select_page_from_lined_overlay(i))
-        label.bind("<MouseWheel>", self._list_mousewheel)
-        self._page_lined_overlays[index] = label
-
-    # The fill-status cell itself carries the semantic status color.
-    if "_page_fill_status_overlays" not in self.__dict__:
-        self._page_fill_status_overlays = {}
-    if not self.project:
-        return
-    for iid in visible_iids:
-        try:
-            index = int(iid)
-        except (TypeError, ValueError):
-            continue
-        status_text = str(self.page_list.set(iid, "fill_status") or "")
-        style = _fill_status_cell_style(status_text)
-        if style is None:
-            continue
-        bbox = self.page_list.bbox(iid, "fill_status")
-        if not bbox:
-            continue
-        x, y, width, height = bbox
-        bg, fg = style
-        label = tk.Label(
-            self.page_list, text=status_text, bg=bg, fg=fg,
-            bd=0, highlightthickness=0, anchor="w", padx=4, pady=0,
-        )
-        label.place(x=x, y=y, width=width, height=height)
-        label.bind("<Button-1>", lambda _e, i=index: self._select_page_from_lined_overlay(i))
-        label.bind("<MouseWheel>", self._list_mousewheel)
-        self._page_fill_status_overlays[index] = label
-    self._apply_current_appearance(self.page_list)
+        if index in self._word_fill_mismatch_pages:
+            bbox = tree.bbox(iid, "lined")
+            if bbox:
+                lined[index] = ((str(tree.set(iid, "lined")), "#f8d7da", "#6b1f25"), tuple(bbox))
+        if self.project:
+            text = str(tree.set(iid, "fill_status") or "")
+            style = _fill_status_cell_style(text)
+            if style is not None:
+                bbox = tree.bbox(iid, "fill_status")
+                if bbox:
+                    bg, fg = style
+                    fill[index] = ((text, bg, fg), tuple(bbox))
+    sync("_page_lined_overlays", lined)
+    sync("_page_fill_status_overlays", fill)
+    if self.project:
+        self._apply_current_appearance(tree)
 
 
 def _page_metadata(self, deps: PageIndexDeps, index: int) -> str:

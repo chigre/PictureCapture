@@ -436,3 +436,78 @@ def test_sort_mirrors_complete_mini_order_without_background_scroll():
     mini_order[:] = ["0", "stale"]
     page_index._apply_page_list_sort(view, deps)
     assert calls == [] and mini_order == ["0", "stale"]
+
+
+def test_visible_status_overlay_reuses_only_current_semantic_labels():
+    created, destroyed, selected, themed = [], [], [], []
+    values = {str(i): {"lined": "8", "fill_status": "多 2"} for i in range(3)}
+    bounds = {"0": (0, 20, 100, 20), "1": (0, 40, 100, 20)}
+    visible = ["0", "1"]
+    tree = SimpleNamespace(bbox=lambda iid, column: bounds.get(iid, ()),
+                           set=lambda iid, column: values[iid][column])
+
+    class Label:
+        def __init__(self, master, **options):
+            self.master, self.options = master, options
+            self.bindings, self.placements, self.alive = {}, [], True
+            created.append(self)
+        def bind(self, sequence, callback):
+            self.bindings[sequence] = callback
+        def place(self, **kw):
+            self.placements.append(kw)
+        def lift(self):
+            pass
+        def winfo_exists(self):
+            return self.alive
+        def destroy(self):
+            self.alive = False
+            destroyed.append(self)
+
+    app = SimpleNamespace(
+        page_list=tree, project=object(), _word_fill_mismatch_pages={0, 1, 2},
+        _visible_page_list_iids=lambda: list(visible),
+        _select_page_from_lined_overlay=selected.append,
+        _list_mousewheel=lambda event: None,
+        _apply_current_appearance=themed.append,
+    )
+    deps = SimpleNamespace(tk=SimpleNamespace(Label=Label, TclError=RuntimeError),
+                           _fill_status_cell_style=lambda text: ("red", "white") if text else None)
+    app._clear_lined_cell_overlays = lambda: page_index._clear_lined_cell_overlays(app, deps)
+    def refresh():
+        page_index._refresh_lined_cell_overlays(app, deps)
+    refresh()
+    assert len(created) == 4
+    first = app._page_fill_status_overlays[0]
+    overlap = app._page_fill_status_overlays[1]
+    for _ in range(200):
+        refresh()
+    assert len(created) == 4 and not destroyed
+    assert len(overlap.placements) == 1
+    assert len(overlap.bindings) == 2
+    visible[:] = ["1", "2"]
+    bounds["1"] = (0, 20, 100, 20)
+    bounds["2"] = (0, 40, 100, 20)
+    refresh()
+    assert len(created) == 6 and len(destroyed) == 2
+    assert not first.alive and app._page_fill_status_overlays[1] is overlap
+    assert len(overlap.placements) == 2
+    overlap.bindings["<Button-1>"](None)
+    assert selected == [1]
+    values["1"]["fill_status"] = "一致"
+    refresh()
+    assert not overlap.alive and len(created) == 7
+    assert app._page_fill_status_overlays[1].options["text"] == "一致"
+    # A hidden status column or externally destroyed widget must not leave
+    # stale labels or route a click to another page.
+    stale = app._page_fill_status_overlays[2]
+    stale.destroy()
+    refresh()
+    assert app._page_fill_status_overlays[2] is not stale
+    values["2"]["fill_status"] = ""
+    refresh()
+    assert set(app._page_fill_status_overlays) == {1}
+    visible.clear()
+    refresh()
+    assert not app._page_lined_overlays and not app._page_fill_status_overlays
+    assert all(not label.alive for label in created)
+    assert themed and all(widget is tree for widget in themed)
