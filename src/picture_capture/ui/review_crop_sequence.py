@@ -57,7 +57,9 @@ def create_review_crop_with_index(
     picture = ttk.Label(host, image=photo, style="PCR.Crop.TLabel")
     picture.grid(row=0, column=1, sticky="w")
 
-    for widget in (host, sequence):
+    # This builder owns scrolling for all three crop-side widgets.
+    # Do not replace these bindings again when constructing the editors.
+    for widget in (host, sequence, picture):
         widget.bind("<MouseWheel>", review.scroll_rows)
         widget.bind("<Button-4>", lambda _event: review.scroll_rows_linux(-1))
         widget.bind("<Button-5>", lambda _event: review.scroll_rows_linux(1))

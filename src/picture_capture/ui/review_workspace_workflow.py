@@ -1120,7 +1120,7 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
         # IME/text-service and native menu edits may not emit KeyRelease.
         simplified_editor.bind("<FocusOut>", lambda e, i=index: self.on_simplified_key(e, i))
         simplified_editor.bind("<Return>", lambda _e, i=index: self.focus_index(i + 1))
-        for widget in (picture, sequence_label, crop_row, delete_button, editor_frame, editor, simplified_editor, simplified_search_button):
+        for widget in (delete_button, editor_frame, editor, simplified_editor, simplified_search_button):
             widget.bind("<MouseWheel>", self.scroll_rows)
             widget.bind("<Button-4>", lambda e: self.scroll_rows_linux(-1))
             widget.bind("<Button-5>", lambda e: self.scroll_rows_linux(1))

@@ -20,6 +20,7 @@ class Widget:
         self.options = kwargs
         self.grid_args = None
         self.bindings = {}
+        self.bind_calls = []
         self.children = []
         self.alive = True
         if hasattr(parent, "children"):
@@ -29,6 +30,7 @@ class Widget:
         self.grid_args = kwargs
 
     def bind(self, event, handler):
+        self.bind_calls.append(event)
         self.bindings[event] = handler
 
     def destroy(self):
@@ -103,7 +105,10 @@ def test_review_crop_sequence_reuses_main_format_and_style_bottom_aligned(fake_t
     assert container.grid_args["column"] == 0
     assert picture.parent is container
     assert badge.parent is container
-    assert all(e in badge.bindings for e in ("<MouseWheel>", "<Button-4>", "<Button-5>"))
+    for widget in (picture, badge, container):
+        assert widget.bind_calls == ["<MouseWheel>", "<Button-4>", "<Button-5>"]
+        assert set(widget.bindings) == set(widget.bind_calls)
+        assert widget.bindings["<MouseWheel>"] is review.scroll_rows
 
 
 @pytest.mark.parametrize("total,index,expected", [
@@ -166,6 +171,8 @@ def test_render_and_delete_bindings_stay_in_existing_review_window():
     assert "create_review_crop_with_index(" in render
     assert "picture, sequence_label, crop_row =" in render
     assert "self._review_row_pictures.append(picture)" in render
+    assert "for widget in (delete_button, editor_frame, editor, simplified_editor, simplified_search_button):" in render
+    assert "for widget in (picture, sequence_label, crop_row," not in render
     assert "for child in self.rows.winfo_children():" in render
     assert "child.destroy()" in render
     assert "direct_save_review(self, delete_entry=entry)" in remove

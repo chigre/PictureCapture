@@ -11,7 +11,13 @@ report P1 hardware acceptance on a simulated device or after a short run.
   [48848792425](https://github.com/chigre/PictureCapture/actions/runs/48848792425)
   for installed-wheel job logs. The final compatibility gate is tracked
   independently of these individual production results.
-- Two-hour CPU/Tesseract production endurance: active P1 acceptance item.
+- Two-hour CPU/Tesseract production endurance: first passed at `4a9f94f`
+  ([run 49005500545](https://github.com/chigre/PictureCapture/actions/runs/49005500545/job/150731999908)).
+  The installed-wheel Linux process completed 111 cycles in 7,249.14
+  seconds: 23,199 navigations, 113,664 verified crop images and 3,552
+  exact OCR texts. Sustained RSS growth was 73,224,192 bytes versus the
+  unchanged 134,217,728-byte budget. This is revision-specific CPU
+  acceptance; newer revisions must pass their own gate.
   The first complete run at `02c7575` failed the settled-RSS gate, despite
   completing 96 cycles in 7,216.546 seconds. See
   [run 48958266786](https://github.com/chigre/PictureCapture/actions/runs/48958266786/job/150581248948).
@@ -299,3 +305,17 @@ diagnostic now instruments those same six review navigation steps in
 cycle 2 using the existing scoped probe, separating parent and review
 methods. No extra navigation, altered edit/PDIC assertions, allocator
 trimming, or instrumentation of the formal endurance workload.
+
+
+The [bounded review navigation diagnostic at `4a37244`](https://github.com/chigre/PictureCapture/actions/runs/49016666289/job/150768296392)
+reported a process-wide net allocator delta of -10,329,424 bytes for the
+six review navigations in cycle 2. Inclusive review render and appearance
+deltas overlap concurrent prefetch and are not evidence of a leak in any
+specific method. Source review independently found duplicate wheel bindings:
+the crop builder bound its host and sequence label, then the row renderer
+bound both again. Each replacement registers another Tcl callback until
+widget destruction. The crop builder now owns all three crop-side widgets'
+wheel bindings, while the row renderer owns only the five editor-side
+widgets. Six redundant registrations per row are removed without changing
+the original wheel callbacks or event sequences. Remaining growth is not
+attributed to these registrations without measurement.
