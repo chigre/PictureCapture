@@ -12,6 +12,7 @@ from pathlib import Path
 import tempfile
 from typing import Any
 
+from ..persistence.file_lock import exclusive_file_lock
 from ..persistence.project_storage import project_activity_path, settings_path
 from ..runtime.environment import user_config_root
 
@@ -27,7 +28,7 @@ def _path() -> Path:
 def _stat_signature(path: Path) -> list[int] | None:
     try:
         stat = path.stat()
-        return [stat.st_mtime_ns, stat.st_size]
+        return [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
     except OSError:
         return None
 
@@ -76,23 +77,44 @@ def cached_details(root: Path, index: dict[str, Any] | None = None) -> dict[str,
     return {k: detail[k] for k in FIELDS if k in detail}
 
 
-def store_details(details: list[dict[str, Any]]) -> None:
-    """Atomic best-effort write from the background metadata worker."""
+def _index_lock(path: Path):
+    # The index is disposable. Never block a project-center action on a
+    # competing writer for the registry's much longer default timeout.
+    return exclusive_file_lock(path.with_name(path.name + ".lock"),
+                               busy_message="Project metadata cache busy",
+                               timeout=0.1)
+
+
+def store_details(
+    details: list[dict[str, Any]], *,
+    observed: dict[str, dict[str, object]] | None = None,
+) -> None:
+    """Merge and publish best-effort metadata under a cross-process lock."""
     path = _path()
-    projects = read_index()
-    previous = projects.copy()
-    for detail in details:
-        root = Path(str(detail.get("path") or "")).expanduser()
-        if not detail.get("exists") or not root.is_dir():
-            projects.pop(str(root), None)
-            continue
-        projects[str(root)] = {
-            "identity": identity(root),
-            "detail": {k: detail[k] for k in FIELDS if k in detail},
-        }
-    if projects == previous:
-        return
-    _write_index(path, projects)
+    try:
+        with _index_lock(path):
+            projects = read_index()
+            previous = projects.copy()
+            for detail in details:
+                root = Path(str(detail.get("path") or "")).expanduser()
+                key = str(root)
+                signature = identity(root)
+                if observed is not None and observed.get(key) != signature:
+                    # A scan that crossed a filesystem change cannot certify
+                    # its result with the newer identity.
+                    continue
+                if not detail.get("exists") or not root.is_dir():
+                    projects.pop(key, None)
+                    continue
+                projects[key] = {
+                    "identity": signature,
+                    "detail": {k: detail[k] for k in FIELDS if k in detail},
+                }
+            if projects != previous:
+                _write_index(path, projects)
+    except OSError:
+        # A busy/unwritable cache is a cache miss, not a project error.
+        pass
 
 
 def _write_index(path: Path, projects: dict[str, Any]) -> None:
@@ -124,12 +146,16 @@ def _write_index(path: Path, projects: dict[str, Any]) -> None:
 
 def clear_cached_details(root: Path) -> None:
     """Drop one cache key on explicit rescan, without touching project files."""
-    projects = read_index()
-    key = str(root.expanduser())
-    if key not in projects:
-        return
-    del projects[key]
-    _write_index(_path(), projects)
+    path = _path()
+    try:
+        with _index_lock(path):
+            projects = read_index()
+            key = str(root.expanduser())
+            if key in projects:
+                del projects[key]
+                _write_index(path, projects)
+    except OSError:
+        pass
 
 
 def _index_identity(path: Path) -> tuple[int, ...] | None:
@@ -160,10 +186,17 @@ def details_with_cache(rows: list[dict[str, object]]) -> list[dict[str, Any]]:
     """Load fast details, scan only misses, then update the persistent index."""
     from .recent_projects import recent_project_details
 
-    details = [
-        recent_project_details(row, cache_index=index)
-        for row, index in _batch_indices(rows)
-    ]
-    # Publication must still read the current index, not the batch snapshot.
-    store_details(details)
+    details = []
+    observed = {}
+    publishable = []
+    for row, index in _batch_indices(rows):
+        root = Path(str(row.get("path") or "")).expanduser()
+        before = identity(root)
+        detail = recent_project_details(row, cache_index=index)
+        details.append(detail)
+        if identity(root) == before:
+            observed[str(root)] = before
+            publishable.append(detail)
+    # Recheck the observed identity again under the publication lock.
+    store_details(publishable, observed=observed)
     return details
