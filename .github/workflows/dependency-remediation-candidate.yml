@@ -83,7 +83,7 @@ jobs:
           from urllib.parse import urlsplit
           data = Path("candidate/uv.lock").read_bytes()
           lock = tomllib.loads(data.decode())
-          public_hosts = {"pypi.org", "www.paddlepaddle.org.cn", "files.pythonhosted.org"}
+          public_hosts = {"pypi.org", "www.paddlepaddle.org.cn", "files.pythonhosted.org", "paddle-whl.cdn.bcebos.com"}
           for package in lock["package"]:
               urls = [package["source"].get("registry", "")]
               urls.extend(wheel["url"] for wheel in package.get("wheels", []))
