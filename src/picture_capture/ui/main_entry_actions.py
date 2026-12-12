@@ -1,5 +1,7 @@
 """Physical owner of main-canvas entry editing, OCR menus and aligned deletion."""
 from __future__ import annotations
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
@@ -173,6 +175,19 @@ def _style_entry_editor(self, deps: MainEntryActionsDeps, widget: tk.Entry | Ver
         except tk.TclError:
             pass
 
+_wordlist_render_state = ContextVar("wordlist_render_state", default=None)
+
+
+@contextmanager
+def wordlist_render_scope():
+    """One synchronous entry render only; never retain a filesystem cache."""
+    token = _wordlist_render_state.set({})
+    try:
+        yield
+    finally:
+        _wordlist_render_state.reset(token)
+
+
 def _entry_overlay_style(self, deps: MainEntryActionsDeps, entry: WordEntry, displayed_word: str | None = None,
 ) -> tuple[str, str, int]:
     """Return the shared editor background and membership border."""
@@ -187,12 +202,21 @@ def _entry_overlay_style(self, deps: MainEntryActionsDeps, entry: WordEntry, dis
     project = getattr(self, "project", None)
     wordslist_exists = bool(getattr(self, "_project_words", set())) if project is None else False
     if project is not None:
-        try:
-            wordslist_exists = resolve_wordslist_path(
-                project.root, self.settings.wordslist_path
-            ).is_file()
-        except OSError:
-            wordslist_exists = False
+        state = _wordlist_render_state.get()
+        key = (id(self), project.root, self.settings.wordslist_path)
+        if state is not None and key in state:
+            wordslist_exists = state[key]
+        else:
+            try:
+                wordslist_exists = resolve_wordslist_path(
+                    project.root, self.settings.wordslist_path
+                ).is_file()
+            except OSError:
+                # Do not cache transient failures within the render.
+                wordslist_exists = False
+            else:
+                if state is not None:
+                    state[key] = wordslist_exists
     if not wordslist_exists:
         border = "#c7c7c7"
         thickness = 1
@@ -211,7 +235,8 @@ def _candidate_for_entry(self, deps: MainEntryActionsDeps, entry: WordEntry) -> 
             if str(candidate.get("candidate_id", "")) == entry.candidate_id:
                 return candidate
     tolerance = max(6, round(self._quick_geometry_value("character_height") * 0.55))
-    nearby: list[tuple[float, dict]] = []
+    best = None
+    best_score = float("inf")
     for candidate in self.ocr_review_candidates:
         try:
             dx = abs(int(candidate.get("source_x", entry.x)) - entry.x)
@@ -219,8 +244,10 @@ def _candidate_for_entry(self, deps: MainEntryActionsDeps, entry: WordEntry) -> 
         except (TypeError, ValueError):
             continue
         if dx <= 20 and dy <= tolerance:
-            nearby.append((dy + dx * 0.1, candidate))
-    return min(nearby, key=lambda item: item[0])[1] if nearby else None
+            score = dy + dx * 0.1
+            if best is None or score < best_score:
+                best, best_score = candidate, score
+    return best
 
 def _short_ocr_menu_word(deps: MainEntryActionsDeps, word: str, limit: int = 12) -> str:
     word = str(word).strip()

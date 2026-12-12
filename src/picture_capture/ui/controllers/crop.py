@@ -65,6 +65,7 @@ def complete_crop_widths(app: Any, root: Path, config: dict, prefix: str) -> Non
     def worker():
         return normalize_project_crop_widths(
             root, config, progress=progress_callback, cancelled=cancel.is_set,
+            max_workers=min(2, configured_single_line_workers(root)),
         )
 
     def finish(result) -> None:
@@ -175,9 +176,16 @@ def _snapshot_scope(app: Any) -> tuple[Path, tuple[Path, ...], tuple[int, ...], 
     if not _apply_quick_settings_for_ordinary(app):
         return None
 
-    save_current = getattr(app, "save_current_page", None)
-    if callable(save_current):
-        save_current()
+    # The public save_current_page UI callback catches write errors for its
+    # dialog. A worker launch needs an explicit successful commit instead.
+    project_before_save = getattr(app, "project", None)
+    page_before_save = getattr(app, "current_page", None)
+    if not _commit_current_entry_inputs(app):
+        return None
+    if (getattr(app, "project", None) is not project_before_save
+            or getattr(app, "current_page", None) != page_before_save):
+        _status(app, "切图前页面已切换，请重新选择范围。")
+        return None
 
     project = getattr(app, "project", None)
     if project is None:
@@ -365,6 +373,8 @@ class CropController:
         if not app.guard():
             return
         if not app._guard_transformed_geometry("单行切图"):
+            return
+        if not _commit_current_entry_inputs(app):
             return
 
         project = app.project

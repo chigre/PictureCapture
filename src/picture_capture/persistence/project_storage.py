@@ -19,6 +19,7 @@ from functools import lru_cache
 import json
 import os
 import shutil
+import stat as stat_module
 import tempfile
 import threading
 
@@ -58,7 +59,7 @@ def _parse_managed_manifest_cached(path_string: str, identity: tuple[int, ...]) 
             return False
         version = int(payload.get("format_version", 0) or 0)
         return version >= PROJECT_FORMAT_VERSION
-    except (OSError, TypeError, ValueError, OverflowError):
+    except (TypeError, ValueError, OverflowError):
         return False
 
 
@@ -69,14 +70,18 @@ def is_managed_project(project_root: Path) -> bool:
             stat = path.stat()
         except OSError:
             return False
-        if not path.is_file():
+        if not stat_module.S_ISREG(stat.st_mode):
             return False
         # File IDs detect atomic replace. ctime catches edits where mtime was reset.
         identity = (
             int(stat.st_dev), int(stat.st_ino), int(stat.st_size),
             int(stat.st_mtime_ns), int(stat.st_ctime_ns),
         )
-        return _parse_managed_manifest_cached(str(path), identity)
+        try:
+            return _parse_managed_manifest_cached(str(path), identity)
+        except OSError:
+            # A transient read failure is not a property of this file version.
+            return False
 
 
 def clear_managed_manifest_cache() -> None:
@@ -130,13 +135,14 @@ def output_root(project_root: Path) -> Path:
 
 
 def exports_root(project_root: Path) -> Path:
-    path = output_root(project_root) / "exports" if is_managed_project(project_root) else Path(project_root)
+    root = Path(project_root)
+    path = storage_root(root) / "output" / "exports" if is_managed_project(root) else root
     path.mkdir(parents=True, exist_ok=True)
     return path
 
 
 def training_exports_root(project_root: Path) -> Path:
-    path = output_root(project_root) / "TrainingExports" if is_managed_project(project_root) else Path(project_root) / "TrainingExports"
+    path = output_root(project_root) / "TrainingExports"
     path.mkdir(parents=True, exist_ok=True)
     return path
 
@@ -182,13 +188,25 @@ def simplified_review_path_for_image(image_path: Path) -> Path:
     return root / "QT" / "Simplified" / f"{image_path.stem}.json"
 
 
+def _canonical_section_path(image_path: Path, managed: bool) -> Path:
+    root = image_path.parent
+    if managed:
+        return storage_root(root) / "data" / "PageSections" / f"{image_path.stem}.json"
+    return root / "QT" / "PageSections" / f"{image_path.stem}.json"
+
+
 def page_sections_path_for_image(image_path: Path) -> Path:
     """Canonical SECTION write path, independent of migrated legacy sidecars."""
     image_path = Path(image_path)
-    root = image_path.parent
-    if is_managed_project(root):
-        return storage_root(root) / "data" / "PageSections" / f"{image_path.stem}.json"
-    return root / "QT" / "PageSections" / f"{image_path.stem}.json"
+    return _canonical_section_path(image_path, is_managed_project(image_path.parent))
+
+
+def _managed_migrated_section_path(image_path: Path) -> Path | None:
+    legacy_dir = case_insensitive_child(storage_root(image_path.parent) / "QT", "PageSections")
+    if legacy_dir is None:
+        return None
+    legacy = legacy_dir / f"{image_path.stem}.json"
+    return legacy if legacy.is_file() else None
 
 
 def migrated_page_sections_path_for_image(image_path: Path) -> Path | None:
@@ -196,11 +214,7 @@ def migrated_page_sections_path_for_image(image_path: Path) -> Path | None:
     image_path = Path(image_path)
     if not is_managed_project(image_path.parent):
         return None
-    legacy_dir = case_insensitive_child(qt_root(image_path.parent), "PageSections")
-    if legacy_dir is None:
-        return None
-    legacy = legacy_dir / f"{image_path.stem}.json"
-    return legacy if legacy.is_file() else None
+    return _managed_migrated_section_path(image_path)
 
 
 def page_sections_read_path_for_image(image_path: Path) -> Path:
@@ -209,10 +223,12 @@ def page_sections_read_path_for_image(image_path: Path) -> Path:
     Migration preserves the old QT tree; writes must never silently destroy it.
     """
     image_path = Path(image_path)
-    canonical = page_sections_path_for_image(image_path)
-    if canonical.exists():
+    managed = is_managed_project(image_path.parent)
+    canonical = _canonical_section_path(image_path, managed)
+    if not managed or canonical.exists():
         return canonical
-    return migrated_page_sections_path_for_image(image_path) or canonical
+    return _managed_migrated_section_path(image_path) or canonical
+
 
 def ppp_write_path_for_image(image_path: Path) -> Path:
     image_path = Path(image_path)
@@ -226,7 +242,7 @@ def ppp_read_path_for_image(image_path: Path) -> Path:
     image_path = Path(image_path)
     root = image_path.parent
     if is_managed_project(root):
-        return ppp_write_path_for_image(image_path)
+        return storage_root(root) / "data" / "PPP" / f"{image_path.stem}.ppp"
     lower = image_path.with_suffix(".ppp")
     match = case_insensitive_child(image_path.parent, lower.name)
     return match if match is not None and match.is_file() else lower
@@ -320,11 +336,14 @@ def ensure_project_storage(project_root: Path, software_version: str) -> Path:
     # Otherwise another same-process opener may hold a Windows read handle while
     # os.replace runs, or prepare its payload from an outdated manifest.
     with _MANIFEST_WRITE_LOCK:
+        previous = None
         if manifest.exists():
             try:
                 payload = json.loads(manifest.read_text(encoding="utf-8"))
                 if not isinstance(payload, dict):
                     payload = _manifest_payload(root, software_version)
+                else:
+                    previous = json.dumps(payload, ensure_ascii=False, indent=2)
             except Exception:
                 payload = _manifest_payload(root, software_version)
             payload.update({
@@ -337,8 +356,9 @@ def ensure_project_storage(project_root: Path, software_version: str) -> Path:
             })
         else:
             payload = _manifest_payload(root, software_version)
-        _write_json_atomic(manifest, payload)
-        clear_managed_manifest_cache()
+        if previous != json.dumps(payload, ensure_ascii=False, indent=2):
+            _write_json_atomic(manifest, payload)
+            clear_managed_manifest_cache()
     return target
 
 
@@ -346,7 +366,7 @@ def _legacy_page_artifacts(project_root: Path) -> list[Path]:
     root = Path(project_root)
     found: list[Path] = []
     for path in root.iterdir() if root.is_dir() else ():
-        if path.is_file() and path.suffix.lower() in {".pdic", ".ppp"}:
+        if path.suffix.lower() in {".pdic", ".ppp"} and path.is_file():
             found.append(path)
     return sorted(found, key=lambda p: p.name.casefold())
 
@@ -360,13 +380,19 @@ def has_legacy_project_data(project_root: Path) -> bool:
         LEGACY_SETTINGS_FILENAME, LEGACY_INI_FILENAME, PROFILE_FILENAME,
         "_Replace.txt", "headword_filter_rules.txt", "QT", "TrainingExports",
     )
-    if any(case_insensitive_child(root, name) is not None for name in fixed):
+    # Preserve exact-name priority on case-insensitive filesystems as well.
+    if any((root / name).exists() for name in fixed):
         return True
-    if _legacy_page_artifacts(root):
-        return True
-    if any(root.glob("PicDic_index_*.txt")) or any(root.glob("all_pdic_backup_*.txt")):
-        return True
-    return False
+    counts = dict.fromkeys((name.casefold() for name in fixed), 0)
+    for path in root.iterdir() if root.is_dir() else ():
+        folded = path.name.casefold()
+        if folded in counts:
+            counts[folded] += 1
+        if path.suffix.lower() in {".pdic", ".ppp"} and path.is_file():
+            return True
+        if path.match("PicDic_index_*.txt") or path.match("all_pdic_backup_*.txt"):
+            return True
+    return 1 in counts.values()
 
 
 @dataclass(slots=True)

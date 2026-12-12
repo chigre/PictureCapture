@@ -2,6 +2,7 @@
 from __future__ import annotations
 import inspect
 from types import SimpleNamespace
+import pytest
 from PIL import Image
 from picture_capture import app
 from picture_capture.ui import review_crop_geometry, main_app_lifecycle, ocr_current_workflow
@@ -57,32 +58,51 @@ def test_review_crop_context_uses_current_page_profile(monkeypatch):
     assert seen==[("effective",(40,60),4),("analysis",4),("geometry","analysis")]
 
 
-def test_current_page_ocr_uses_live_writers_and_ui_done(monkeypatch,tmp_path):
+@pytest.mark.parametrize("stopped", [False, True])
+def test_current_page_ocr_uses_live_writers_and_ui_done(monkeypatch,tmp_path,stopped):
     page=tmp_path/"page.png"
     Image.new("RGB",(20,30),"white").save(page)
     project=SimpleNamespace(root=tmp_path)
-    entry=SimpleNamespace(word="old",x=3,y=4)
+    from copy import copy
+    from picture_capture.models import Entry
+    entry=Entry("old",3,4)
     events=[]
-    monkeypatch.setattr(app,"replace",lambda obj:SimpleNamespace(**vars(obj)))
+    monkeypatch.setattr(app,"replace",copy)
     monkeypatch.setattr(app,"replace_rules_path",lambda r:tmp_path/"rules.txt")
     monkeypatch.setattr(app,"qt_root",lambda r:tmp_path)
     monkeypatch.setattr(app,"load_replace_rules",lambda p:events.append(("rules",p.name)) or [])
     monkeypatch.setattr(app,"ocr_entries",lambda image,entries,s,rules,**kw:
         events.append(("ocr",image.size,kw["profile_page_index"])) or ["new"])
-    monkeypatch.setattr(app,"export_ocred",lambda p,texts:events.append(("ocred",p.name,list(texts))))
-    monkeypatch.setattr(app,"write_pdic",lambda p,entries,width,pages:
-        events.append(("pdic",p.name,width,entries[0].word)))
+    from picture_capture.ocr.text_io import export_ocred
+    from picture_capture.io.formats import write_pdic
+    def export(p,texts):
+        events.append(("ocred",p.name,list(texts)))
+        export_ocred(p,texts)
+    def write(p,entries,width,pages):
+        events.append(("pdic",p.name,width,entries[0].word))
+        return write_pdic(p,entries,width,pages)
+    monkeypatch.setattr(app,"export_ocred",export)
+    monkeypatch.setattr(app,"write_pdic",write)
     monkeypatch.setattr(app,"pdic_path",lambda p:tmp_path/(p.stem+".pdic"))
     def start(label,indices,worker,done,**kwargs):
         assert label=="当前页 OCR" and indices==[2]
         result=worker(indices[0],0,1)
         assert entry.word=="old"
-        done(1,1,False,[result],None)
+        done(1,1,stopped,[result],None)
+    def reload(index, *, skip_current_save):
+        assert index == 2 and skip_current_save
+        assert instance._batch_reload_required_page == page
+        events.append(("reload",))
+        entry.word = "new"
+        instance._batch_reload_required_page = None
     instance=SimpleNamespace(_batch_active=False,guard=lambda:True,
         _guard_transformed_geometry=lambda label:True,project=project,current_page=page,
         current_index=2,settings=SimpleNamespace(ocr_engine="tesseract"),
-        entries=[entry],page_sections=[],pages_tuple=lambda i:(i,),
+        entries=[entry],page_sections=[],pages_tuple=lambda i:("page","@","@"),
+        _flush_deferred_page_save=lambda:None,save_pdic=lambda **kw:None,
+        _invalidate_ui_worker=lambda key:None,
         _ordered_entries_reading_order=lambda:[entry],_start_batch_task=start,
+        load_page=reload,
         redraw=lambda:events.append(("redraw",)),
         status_var=SimpleNamespace(set=lambda s:events.append(("status",s))))
     app.PictureCaptureApp.ocr_current(instance)
@@ -90,7 +110,98 @@ def test_current_page_ocr_uses_live_writers_and_ui_done(monkeypatch,tmp_path):
     assert ("ocr",(20,30),2) in events
     assert ("pdic","page.pdic",20,"new") in events
     assert ("ocred","page.OCRed",["new"]) in events
-    assert ("redraw",) in events
+    assert (tmp_path/"page.OCRed").read_text(encoding="utf-8") == "000|`new\n"
+    assert ("reload",) in events
+    if stopped:
+        assert any("停止前已保存" in e[1] for e in events if e[0] == "status")
+
+
+@pytest.mark.parametrize("failure", ["count", "coordinate", "pdic", "ocred", "image", "writer"])
+def test_current_page_ocr_refuses_stale_or_partial_publication(tmp_path, failure):
+    from copy import copy
+    from picture_capture.io.formats import read_pdic, write_pdic
+    from picture_capture.models import AppSettings, Entry
+    from picture_capture.ocr.text_io import export_ocred, import_ocred
+
+    page = tmp_path / "page.png"
+    pdic = tmp_path / "page.pdic"
+    ocred = tmp_path / "page.OCRed"
+    pages = ("page", "@", "@")
+    Image.new("RGB", (100, 80), "white").save(page)
+    entry = Entry("original", 12, 30)
+    write_pdic(pdic, [entry], 100, pages)
+    export_ocred(ocred, ["original"])
+    before_pdic, before_ocred = pdic.read_bytes(), ocred.read_bytes()
+    errors, status, reloads = [], [], []
+    project = SimpleNamespace(root=tmp_path)
+
+    def recognize(image, entries, settings, rules, **kwargs):
+        if failure == "count":
+            return []
+        if failure == "coordinate":
+            entries[0].x += 1
+        if failure == "pdic":
+            write_pdic(pdic, [Entry("external", 12, 30)], 100, pages)
+        if failure == "ocred":
+            export_ocred(ocred, ["external"])
+        if failure == "image":
+            Image.new("RGB", (100, 80), "gray").save(page)
+        return ["recognized"]
+
+    def publish(path, entries, width, page_info):
+        if failure == "writer":
+            raise OSError("synthetic PDIC write refusal")
+        return write_pdic(path, entries, width, page_info)
+
+    def launch(title, indices, worker, done, **kwargs):
+        assert not kwargs["allow_page_navigation"]
+        assert not kwargs["flush_deferred_save"]
+        try:
+            worker(0, 1, 1)
+        except (OSError, RuntimeError, ValueError) as exc:
+            errors.append(exc)
+            done(0, 1, True, [], (exc, "synthetic failure"))
+        else:
+            pytest.fail("stale or incomplete OCR publication was accepted")
+        return True
+
+    instance = SimpleNamespace(
+        _batch_active=False, guard=lambda: True,
+        _guard_transformed_geometry=lambda _: True,
+        project=project, current_page=page, current_index=0,
+        settings=AppSettings(), entries=[entry], page_sections=[],
+        pages_tuple=lambda _: pages, _ordered_entries_reading_order=lambda: [entry],
+        _flush_deferred_page_save=lambda: None, save_pdic=lambda **kw: None,
+        _invalidate_ui_worker=lambda _: None, _start_batch_task=launch,
+        status_var=SimpleNamespace(set=status.append),
+    )
+
+    def reload(index, *, skip_current_save):
+        assert skip_current_save and index == 0
+        assert instance._batch_reload_required_page == page
+        instance.entries = read_pdic(pdic)
+        instance._batch_reload_required_page = None
+        reloads.append(index)
+
+    instance.load_page = reload
+    ocr_current_workflow.ocr_current(instance, deps={
+        "replace": copy, "replace_rules_path": lambda _: tmp_path / "rules.txt",
+        "qt_root": lambda _: tmp_path, "OCR_ENGINE_LABELS": {},
+        "load_replace_rules": lambda _: [], "Image": Image,
+        "normalize_page_rgb": lambda image: image.convert("RGB"),
+        "ocr_entries": recognize, "export_ocred": export_ocred,
+        "write_pdic": publish, "pdic_path": lambda _: pdic,
+    })
+    assert len(errors) == 1 and reloads == [0]
+    assert entry.word == "original" and entry.x == 12
+    if failure == "pdic":
+        assert [e.word for e in read_pdic(pdic)] == ["external"]
+    else:
+        assert pdic.read_bytes() == before_pdic
+    if failure == "ocred":
+        assert import_ocred(ocred) == ["external"]
+    else:
+        assert ocred.read_bytes() == before_ocred
 
 
 def test_on_close_waits_for_batch_and_durable_file_worker(monkeypatch):

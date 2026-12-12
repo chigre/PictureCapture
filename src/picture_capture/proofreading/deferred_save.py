@@ -65,6 +65,20 @@ def flush_deferred_page_save(app, *, write_pdic, pdic_path) -> None:
         if app.project and 0 <= page_index < len(app.project.images) and app.project.images[page_index] == page:
             app._refresh_word_fill_check_from_line_count(page_index, len(entries), persist=True)
             app._update_page_row(page_index)
-    app._flush_proofreading_candidate_evidence()
-    app._flush_proofreading_add_evidence()
+    # Evidence is optional and runs only after authoritative writes. One
+    # failed log must neither prevent navigation nor suppress the other log.
+    evidence_failed = False
+    try:
+        app._flush_proofreading_candidate_evidence()
+    except Exception:
+        evidence_failed = True
+    try:
+        app._flush_proofreading_add_evidence()
+    except Exception:
+        evidence_failed = True
+    if evidence_failed:
+        try:
+            app.status_var.set("本地校对日志未完整记录；不影响已保存词条。")
+        except (AttributeError, RuntimeError, tk.TclError):
+            pass
 

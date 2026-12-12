@@ -1,4 +1,5 @@
 """Regression guards for minimalist icon navigation and the page index."""
+from functools import lru_cache
 from pathlib import Path
 from picture_capture.ui import workspace_tools
 
@@ -10,7 +11,9 @@ REVIEW_CROP_SOURCE = (ROOT / "ui/review_crop_actions.py").read_text(encoding="ut
 REVIEW_ENTRY_SOURCE = (ROOT / "ui/review_entry_actions.py").read_text(encoding="utf-8")
 
 
+@lru_cache(maxsize=1)
 def sources():
+    """Read the immutable source snapshot once for this test module."""
     app = (ROOT / "app.py").read_text(encoding="utf-8")
     owner = (ROOT / "ui/main_workspace_build.py").read_text(encoding="utf-8")
     assert "_main_workspace_build.build_ui(" in app
@@ -26,7 +29,8 @@ def test_index_page_controls_and_extension_free_display():
     assert '("至指定", "to_specified")' in app
     assert '("至末页", "to_end")' in app
     assert 'text="指定:"' not in app
-    assert 'page.stem, self._page_section_count_text(index)' in project_session
+    assert 'page.stem, "", "", self._word_fill_status_text(index)' in project_session
+    assert 'section = self._page_section_count_text(index)' in PAGE_INDEX_SOURCE
     assert 'new_values = (bookmark, page_stem, section, lined, fill_status, illustrations)' in PAGE_INDEX_SOURCE
     assert 'if mode == "to_specified":' in PAGE_SCOPE_SOURCE
     assert 'len(indices) != 1' in PAGE_SCOPE_SOURCE
@@ -98,7 +102,8 @@ def test_index_width_and_treeview_columns_fit_available_space():
     horizontal_handler = PAGE_INDEX_SOURCE.split("def _page_list_hscroll(", 1)[1].split("\ndef _page_list_yscroll(", 1)[0]
     assert 'self.page_list.xview(*args)' in horizontal_handler
     assert 'self._schedule_page_cell_overlay_refresh()' in horizontal_handler
-    assert 'body_font.measure(name) for name in page_names' in PAGE_INDEX_SOURCE
+    # Actual page-name measurements, cache hits and invalidation are checked
+    # in test_page_name_width_reuses_measurements_until_names_font_or_scaling_change.
     assert '"page": max(52, page_width)' in PAGE_INDEX_SOURCE
     assert 'self.page_list.column(column, width=width, anchor="center", stretch=False)' in PAGE_INDEX_SOURCE
     assert '("上页", lambda: self.change_page(-1)' in app
@@ -598,3 +603,84 @@ def test_saved_legacy_simple_mode_migrates_to_new_name():
     assert "_main_app_initialization.initialize_main_app(" in app
     assert '"紧凑" if stored_mode in {"最简", "简单"} else stored_mode' in startup
     assert 'stored_mode in {"极简", "紧凑", "正常", "最大"}' in startup
+
+
+def test_compact_page_index_reconciles_rows_without_rebuilding(monkeypatch):
+    from types import SimpleNamespace
+
+    class Tree:
+        def __init__(self, rows=(), selected=()):
+            self.rows = dict(rows)
+            self.selected = selected
+            self.calls = []
+
+        def get_children(self):
+            return tuple(self.rows)
+
+        def item(self, iid, key=None, **kw):
+            if kw:
+                self.calls.append(("update", iid))
+                self.rows[iid] = kw["values"]
+            else:
+                assert key == "values"
+                return self.rows[iid]
+
+        def insert(self, parent, index, *, iid, values):
+            assert parent == "" and index == "end" and iid not in self.rows
+            self.calls.append(("insert", iid))
+            self.rows[iid] = values
+
+        def delete(self, *iids):
+            for iid in iids:
+                self.calls.append(("delete", iid))
+                del self.rows[iid]
+            self.selected = tuple(iid for iid in self.selected if iid in self.rows)
+
+        def set_children(self, parent, *iids):
+            assert parent == "" and set(iids) == set(self.rows)
+            self.calls.append(("reorder", iids))
+            self.rows = {iid: self.rows[iid] for iid in iids}
+
+        def selection(self):
+            return self.selected
+
+        def exists(self, iid):
+            return iid in self.rows
+
+        def selection_set(self, iid):
+            self.calls.append(("select", iid))
+            self.selected = (iid,)
+
+        def selection_remove(self, *iids):
+            self.calls.append(("clear", iids))
+            self.selected = tuple(iid for iid in self.selected if iid not in iids)
+
+        def see(self, iid):
+            self.calls.append(("see", iid))
+
+    source = Tree([("0", ("", "p0", 1)), ("1", ("", "p1", 2))], ("1",))
+    mini = Tree([("0", ("", "p0", "1")), ("1", ("", "p1", "2"))], ("1",))
+    sized, refreshed = [], []
+    panel = SimpleNamespace(winfo_manager=lambda: "pack",
+                            refresh_from_settings=lambda: refreshed.append(True))
+    app = SimpleNamespace(page_list=source, workspace_mini_page_list=mini,
+                          workspace_tools_active="x", workspace_tools_sections={"x": panel})
+    monkeypatch.setattr(workspace_tools, "size_compact_page_columns", lambda _app: sized.append(True))
+    workspace_tools.refresh_compact_page_index(app)
+    assert mini.calls == []  # Same displayed values and selected row: no mutation or scroll.
+    source.rows["0"] = ("", "renamed", 3)
+    workspace_tools.refresh_compact_page_index(app)
+    assert mini.calls == [("update", "0")]
+    mini.calls.clear()
+    source.rows = {"2": ("", "new"), "0": source.rows["0"], "invalid": ("x",)}
+    source.selected = ("2",)
+    workspace_tools.refresh_compact_page_index(app)
+    assert mini.get_children() == ("2", "0")
+    assert mini.rows == {"2": source.rows["2"], "0": source.rows["0"]}
+    assert mini.calls == [("insert", "2"), ("delete", "1"), ("reorder", ("2", "0")),
+                          ("select", "2"), ("see", "2")]
+    mini.calls.clear()
+    source.selected = ()
+    workspace_tools.refresh_compact_page_index(app)
+    assert mini.selection() == () and mini.calls == [("clear", ("2",))]
+    assert len(sized) == len(refreshed) == 4

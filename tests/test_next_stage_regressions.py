@@ -4024,13 +4024,13 @@ def test_round1_blocking_ui_paths_use_background_workers():
         if isinstance(node, ast.FunctionDef) and node.name == "details_with_cache"
     )
     assert any(
-        isinstance(node, ast.ListComp)
-        and isinstance(node.elt, ast.Call)
-        and isinstance(node.elt.func, ast.Name)
-        and node.elt.func.id == "recent_project_details"
-        and node.elt.args
-        and isinstance(node.elt.args[0], ast.Name)
-        and node.elt.args[0].id == "row"
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "recent_project_details"
+        and node.args
+        and isinstance(node.args[0], ast.Name)
+        and node.args[0].id == "row"
+        and any(kw.arg == "cache_index" for kw in node.keywords)
         for node in ast.walk(metadata_worker)
     )
     assert "load_project_center_preview(root, Path(preview_text))" in preview_source

@@ -202,3 +202,66 @@ def test_app_and_bootstrap_have_direct_static_line_opacity_ownership():
     assert '"overlay_opacity_runtime.py"' not in guard
     assert "render_alpha_polygon_overlay" in illustration
     assert "overlay_opacity_runtime" not in illustration
+
+
+def test_alpha_line_owned_supersample_released_on_success_and_resize_failure(monkeypatch):
+    import pytest
+
+    originals = []
+    original_new = Image.new
+    def tracked_new(*args, **kwargs):
+        image = original_new(*args, **kwargs)
+        originals.append(image)
+        return image
+
+    with monkeypatch.context() as patch:
+        patch.setattr(opacity.Image, "new", tracked_new)
+        overlay, _, _ = render_alpha_line_overlay(
+            [10, 10, 90, 10], color="#ff0000", width=4, opacity=50,
+        )
+    try:
+        assert overlay.getchannel("A").getbbox() is not None
+        with pytest.raises(ValueError):
+            originals[0].getpixel((0, 0))
+    finally:
+        overlay.close()
+    originals.clear()
+    with monkeypatch.context() as patch:
+        patch.setattr(opacity.Image, "new", tracked_new)
+        def fail(*args, **kwargs):
+            raise RuntimeError("synthetic resize failure")
+        patch.setattr(Image.Image, "resize", fail)
+        with pytest.raises(RuntimeError, match="synthetic resize failure"):
+            render_alpha_line_overlay(
+                [10, 10, 90, 10], color="#ff0000", width=4, opacity=50,
+            )
+    assert len(originals) == 1
+    with pytest.raises(ValueError):
+        originals[0].getpixel((0, 0))
+
+
+def test_alpha_line_closes_private_pillow_buffer_even_if_tk_copy_fails(monkeypatch):
+    import pytest
+
+    for failure in (False, True):
+        rendered = Image.new("RGBA", (5, 7), (17, 23, 41, 102))
+        photo = object()
+        owner = SimpleNamespace(canvas=SimpleNamespace(create_image=lambda *a, **k: 19))
+        def copy_to_tk(image):
+            assert image is rendered and image.getpixel((0, 0)) == (17, 23, 41, 102)
+            if failure:
+                raise RuntimeError("synthetic Tk copy failure")
+            return photo
+        monkeypatch.setattr(opacity, "render_alpha_line_overlay", lambda *a, **k: (rendered, 3, 4))
+        monkeypatch.setattr(opacity.ImageTk, "PhotoImage", copy_to_tk)
+        if failure:
+            with pytest.raises(RuntimeError, match="synthetic Tk copy failure"):
+                create_alpha_canvas_line(owner, (0, 0, 5, 5), fill="#000", width=2, opacity=50)
+            assert "_pc_alpha_line_photos" not in vars(owner)
+        else:
+            assert create_alpha_canvas_line(
+                owner, (0, 0, 5, 5), fill="#000", width=2, opacity=50,
+            ) == 19
+            assert owner._pc_alpha_line_photos == {19: photo}
+        with pytest.raises(ValueError):
+            rendered.getpixel((0, 0))

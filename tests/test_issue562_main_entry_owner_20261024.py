@@ -11,10 +11,8 @@ from picture_capture.ui import main_entry_actions as owned
 ROOT = Path(__file__).resolve().parents[1] / "src/picture_capture"
 NAMES = ["_remove_entry_overlay","_entry_sequence_text","_refresh_entry_index_labels","_update_entry_overlays_local","_confidence_bg","_style_entry_editor","_entry_overlay_style","_candidate_for_entry","_short_ocr_menu_word","_fill_main_entry_from_ocr","_create_main_ocr_menu","update_entry","focus_next","focus_previous","_delete_aligned_simplified_entry","delete_entry"]
 
-def test_physical_ownership_abi_live_dependencies_and_static_descriptors(monkeypatch):
-    root=ast.parse((ROOT/"app.py").read_text(encoding="utf-8"))
-    klass=next(n for n in root.body if isinstance(n,ast.ClassDef) and n.name=="PictureCaptureApp")
-    wrappers={n.name:n for n in klass.body if isinstance(n,ast.FunctionDef)}
+def test_physical_ownership_abi_live_dependencies_and_static_descriptors(monkeypatch, main_app_adapter_ast):
+    wrappers=main_app_adapter_ast
     leaf=ast.parse((ROOT/"ui/main_entry_actions.py").read_text(encoding="utf-8"))
     functions={n.name for n in leaf.body if isinstance(n,ast.FunctionDef)}
     assert set(NAMES)<=functions

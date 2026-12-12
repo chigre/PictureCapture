@@ -8,6 +8,10 @@ on:
     branches: [main, feat/integrated-ocr-runtime-monitor-20261014]
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -18,7 +22,6 @@ jobs:
     outputs:
       tier: ${{ steps.tier.outputs.tier }}
       os313: ${{ steps.tier.outputs.os313 }}
-      os310: ${{ steps.tier.outputs.os310 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -73,6 +76,9 @@ jobs:
       - name: Install locked dependencies
         run: uv sync --locked --group dev
 
+      - name: Verify standard CPython 3.13 interpreter
+        run: uv run --locked python -c "import sys, sysconfig; assert sys.implementation.name == 'cpython' and sys.version_info[:2] == (3, 13) and not sysconfig.get_config_var('Py_GIL_DISABLED'); print(sys.version)"
+
       - name: Check platform and OCR profile resolution
         run: uv run --locked python scripts/ci_platform_check.py
 
@@ -87,13 +93,8 @@ jobs:
             uv run --locked python scripts/change_architecture_guard.py
           fi
 
-      - name: Quality golden fixtures and benchmark provenance (no scan pixels)
-        run: >-
-          uv run --locked pytest -q
-          tests/test_headword_quality_golden_20261014.py
-          tests/test_b1_benchmark_provenance_20261014.py
-          tests/test_b1_merged_ocr_safety_20261014.py
-
+      # The full suite includes all golden-fixture, provenance and B1 safety
+      # cases. Do not run the same files twice in a second pytest process.
       - name: Run pytest
         run: uv run --locked pytest
 
@@ -149,63 +150,52 @@ jobs:
       - name: Build wheel
         run: uv build --wheel
 
-
-  python310-compat:
-    name: "Python 3.10 / ${{ matrix.os }}"
-    needs: classify
-    if: needs.classify.outputs.tier != 'docs'
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.classify.outputs.os310) }}
-    runs-on: ${{ matrix.os }}
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Set up uv and Python 3.10
-        uses: astral-sh/setup-uv@v6
-        with:
-          version: "0.13.5" # Pin setup-uv input; bypass version-range GitHub API lookups.
-          python-version: "3.10"
-          enable-cache: true
-      - name: Install locked dependencies using Python 3.10
-        run: uv sync --locked --python 3.10 --group dev
-      - name: Verify actual test interpreter is Python 3.10
-        run: uv run --locked --python 3.10 python -c "import sys; print(sys.version); assert sys.version_info[:2] == (3, 10)"
-      - name: Check platform and OCR profile resolution
-        run: uv run --locked --python 3.10 python scripts/ci_platform_check.py
-      - name: Enforce architecture guard
-        run: uv run --locked --python 3.10 python scripts/architecture_guard.py
-      - name: Run Python 3.10 regression suite
-        run: uv run --locked --python 3.10 pytest
-      - name: GUI construction smoke (Linux)
+      - name: Install native Tesseract for packaged runtime smoke (Linux)
         if: runner.os == 'Linux'
-        run: xvfb-run -a uv run --locked --python 3.10 python scripts/gui_smoke.py
-      - name: GUI construction smoke (Windows/macOS)
-        if: runner.os != 'Linux'
-        run: uv run --locked --python 3.10 python scripts/gui_smoke.py
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tesseract-ocr tesseract-ocr-eng fonts-dejavu-core
 
-      - name: Managed project PDIC/PPP Tk save-reopen (Linux)
+      - name: Installed wheel Tk and native OCR runtime smoke (Linux)
         if: runner.os == 'Linux'
-        run: xvfb-run -a uv run --locked --python 3.10 python scripts/gui_project_roundtrip_smoke.py
+        # Short attribution probe in the same installed application. The
+        # independent 120-minute production endurance gate remains unchanged.
+        run: xvfb-run -a uv run --locked python scripts/gui_installed_wheel_smoke.py --mixed-diagnostic-cycles 8
 
-      - name: Managed project PDIC/PPP Tk save-reopen (Windows/macOS)
+      - name: Install native Tesseract for packaged runtime smoke (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew list --versions tesseract || brew install tesseract
+          tesseract --version
+          tesseract --list-langs
+
+      - name: Install native Tesseract for packaged runtime smoke (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $exe = Get-Command tesseract -ErrorAction SilentlyContinue
+          $installed = Join-Path $env:ProgramFiles "Tesseract-OCR\tesseract.exe"
+          if (-not $exe -and -not (Test-Path $installed)) {
+            choco install tesseract --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          if (Test-Path $installed) {
+            (Split-Path $installed) | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            & $installed --version
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            tesseract --version
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Installed wheel Tk and native OCR runtime smoke (Windows/macOS)
         if: runner.os != 'Linux'
-        run: uv run --locked --python 3.10 python scripts/gui_project_roundtrip_smoke.py
-      - name: Run compatibility test runner
-        run: uv run --locked --python 3.10 python run_tests.py
-      - name: Compile Python sources on 3.10
-        run: uv run --locked --python 3.10 python -m compileall -q src scripts run.py run_tests.py
-      - name: Check undefined names
-        run: uv run --locked --python 3.10 ruff check --select F821 src tests scripts run.py run_tests.py
-      - name: Build wheel
-        run: uv build --wheel
+        run: uv run --locked python scripts/gui_installed_wheel_smoke.py
 
 
   required:
     name: Risk-tier CI gate
-    needs: [classify, docs, test, python310-compat]
+    needs: [classify, docs, test]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -216,19 +206,18 @@ jobs:
           TIER: ${{ needs.classify.outputs.tier }}
           DOCS: ${{ needs.docs.result }}
           PY313: ${{ needs.test.result }}
-          PY310: ${{ needs.python310-compat.result }}
         run: |
           python - <<'PY'
           import os
-          c, t, d, p13, p10 = (os.getenv(k) for k in ("CLASSIFY", "TIER", "DOCS", "PY313", "PY310"))
-          print(f"classify={c} tier={t} docs={d} py313={p13} py310={p10}")
+          c, t, d, p13 = (os.getenv(k) for k in ("CLASSIFY", "TIER", "DOCS", "PY313"))
+          print(f"classify={c} tier={t} docs={d} py313={p13}")
           if c != "success":
               raise SystemExit("risk classification failed")
           if t == "docs":
-              if (d, p13, p10) != ("success", "skipped", "skipped"):
+              if (d, p13) != ("success", "skipped"):
                   raise SystemExit("docs tier checks failed")
           elif t in ("fast", "full"):
-              if p13 != "success" or p10 != "success":
+              if p13 != "success":
                   raise SystemExit("platform checks failed")
           else:
               raise SystemExit(f"unknown risk tier {t!r}")

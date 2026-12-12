@@ -1,0 +1,231 @@
+# P1 production endurance and GPU hardware acceptance
+
+These are separate from the existing three-platform regression gate; do not
+report P1 hardware acceptance on a simulated device or after a short run.
+
+## Acceptance scope and current status
+
+- Three-platform synthetic production acceptance (128 high-resolution pages,
+  1,024 exported images, 1,000 indexed pages, 3,000 index markers, and 32
+  distinct native OCR results): passed at `d2795c7`. See CI run
+  [48848792425](https://github.com/chigre/PictureCapture/actions/runs/48848792425)
+  for installed-wheel job logs. The final compatibility gate is tracked
+  independently of these individual production results.
+- Two-hour CPU/Tesseract production endurance: active P1 acceptance item.
+  The first complete run at `02c7575` failed the settled-RSS gate, despite
+  completing 96 cycles in 7,216.546 seconds. See
+  [run 48958266786](https://github.com/chigre/PictureCapture/actions/runs/48958266786/job/150581248948).
+  Observed sustained growth: 1,820,487,680 bytes versus a 134,217,728-byte
+  budget. This is historical revision-specific evidence, not the result
+  of the current branch. Ordinary smoke is not a substitute for a new
+  complete passing run.
+- NVIDIA GPU hardware acceptance: explicitly deferred at the owner's request.
+  Preserve the test script and evidence criteria for later local Windows
+  execution. It is not a blocker for current CPU-focused development or
+  acceptance. Do not report GPU validation or speedup before obtaining the
+  actual hardware evidence.
+
+## Two-hour production endurance
+
+The Production endurance Actions workflow runs the installed wheel in one
+persistent Tk process for at least 120 minutes and eight complete cycles.
+Each cycle opens a 12-page high-resolution project, a 128-page / 1,024-marker
+project (including parallel PNG publication and pixel checks), a 1,000-page
+index, and a 16-page native OCR project. It returns to the control project
+and checks source hashes, persisted text, settled GUI ownership and no
+orphan crop workers. Synthetic cycle directories are removed after switch.
+The test verifies settled RSS against an explicit tolerance (larger of
+128 MiB and 25% of the median after warm-up). This is a practical leak
+screen, not proof of zero leaks. RSS is the main process only; crop child
+peaks are not included. Missing, zero or invalid RSS samples fail the
+acceptance rather than being silently treated as low memory use. The job
+prints the active cycle and phase before each major operation, and flushes
+each completed cycle's metrics to the log. Preserve the complete log and
+final JSON, including failed or interrupted attempts.
+
+### First completed failure: diagnostic interpretation
+
+The 96-cycle run's settled RSS rose from 414 MiB (cycle 1) to 2,239 MiB
+(cycle 96). The glibc mallinfo2-based nonfree estimate rose from 96 MiB
+to 1,681 MiB; settled Tk image count (24), Tcl command count (3,614) and
+thread count (1) were unchanged. Logical live Pillow pixels stayed below
+4 MiB at the sampled settled checkpoints. These counters do not capture
+every native allocation or prove a particular leak. Phase differences
+after cycle 5 show the high-resolution navigation group as the largest
+mean positive RSS change; that group included fixture generation, initial
+project open, sequential and burst navigation. Do not attribute the entire
+increase to the page controller without further isolation.
+
+The existing high-resolution diagnostic and endurance workload now emit
+separate native allocator/RSS checkpoints after fixture generation, project
+open, sequential navigation and burst navigation. They do not force GC or
+trim the allocator. Keep the original gate unchanged; compare the same
+revision and workload before claiming resolution.
+
+Local Linux run (with Xvfb, English Tesseract and a fixture font installed):
+
+```sh
+uv sync --locked --group dev
+uv build --wheel
+xvfb-run -a uv run --locked python scripts/gui_installed_wheel_smoke.py --endurance-minutes 120
+```
+
+Windows/macOS use the same command without xvfb-run, with a usable Tk display
+and native Tesseract. The automated two-hour job is Linux only; the other
+platforms require their own endurance results for a three-platform claim.
+
+## Experimental existing-marker CPU OCR pool
+
+`PICTURE_CAPTURE_BATCH_OCR_CPU_POOL=1` opts into the existing-marker batch
+OCR path with at most two spawned page workers, only for the Tesseract
+engine and distinct, validated page/output routes. The default remains
+serial. PaddleOCR/GPU jobs and custom callbacks retain their existing
+paths. The worker sets `OMP_THREAD_LIMIT=1` locally; it does not change
+the GUI process environment. Pause/stop and manual edit ownership use
+the existing parallel coordinator.
+
+Before considering a default change, run serial/2-worker comparisons on
+identical copied projects with the same OCR engine/language/thread policy.
+Record actual distinct worker PIDs, elapsed wall time, child-inclusive
+memory, exact PDIC/OCRed bytes, and pause/stop/manual-edit behavior. Include
+Windows spawn and real scan acceptance. The experimental switch and a
+standalone native OCR benchmark are not end-to-end acceptance evidence.
+
+## NVIDIA GPU actual inference
+
+On a real NVIDIA GPU machine, choose the existing locked CUDA profile
+compatible with the installed NVIDIA driver and runtime. Example for CUDA
+12.6 (not a universal driver recommendation):
+
+```sh
+uv sync --locked --no-dev --extra ocr-gpu-cu126
+uv run --no-sync python scripts/verify_ocr_environment.py --expect gpu --profile ocr-gpu-cu126
+uv run --no-sync python scripts/paddle_gpu_runtime_acceptance.py --device gpu --rounds 32 --output acceptance-gpu
+uv run --no-sync python scripts/paddle_gpu_runtime_acceptance.py --device cpu --rounds 32 --output acceptance-cpu
+```
+
+Use new output directories for every attempt. Both modes run the same
+production OCR channel and synthetic texts in separate processes, using
+the same installed runtime, model, font and CPU thread policy. GPU mode
+requires a CUDA-capable Paddle build, a visible CUDA device, exact text
+recognition, valid boxes/confidence, predictor reuse and positive-duration
+kernel events in a profiler trace of warmed OCR itself. Merely detecting a
+GPU, allocating VRAM, launching a CUDA API or passing a generic convolution
+does not satisfy the gate. A profiler which cannot capture kernel events
+fails acceptance; do not replace it with a configuration-only assertion.
+The GPU trace is separate from unprofiled timings.
+
+Compare CPU/GPU result.json only when model, text fixtures, font and machine
+match. Report warm median, P95 and throughput; don't claim speedup if the
+GPU measurement is slower. A small English synthetic workload does not
+establish CJK or arbitrary high-resolution dictionary accuracy.
+Keep the GPU trace and both JSONs. No real user scan is needed.
+
+No GPU job is launched automatically on self-hosted runners from pull
+requests. A trusted maintainer must provide a compatible GPU machine.
+
+## Short navigation memory diagnostic
+
+The separate [Navigation memory diagnostic](../.github/workflows/navigation-memory-diagnostic.yml)
+workflow runs the same installed-wheel harness in two independent Linux
+jobs: eight high-resolution cycles and eight complete mixed cycles. The
+first high-resolution-only diagnostic at `6efb390`
+([run 48971443767](https://github.com/chigre/PictureCapture/actions/runs/48971443767/job/150622984747))
+completed, but settled RSS rose from 298,917,888 to 386,736,128 bytes and
+native nonfree estimate from approximately 67 to 84 MiB. Completion is
+not evidence of memory stability. Its workload differs from the original
+two-hour mixed run; do not compare their growth rates as a repair percentage.
+
+Both short jobs preserve source/PDIC checks and use the same control-project
+settling routine as the formal gate. Record native allocator checkpoints
+after current OCR, review, large crop, index and batch OCR as well as
+fixture/open/sequential/burst navigation. Compare the workloads at the
+same revision to isolate which operation groups add persistent allocation.
+These are attribution experiments, not substitutes for the 120-minute
+acceptance gate. They do not replace or cancel that gate. No allocator
+trimming or forced GC is introduced.
+
+At `f6f839b`, the matched-revision short jobs completed:
+[high-resolution](https://github.com/chigre/PictureCapture/actions/runs/48975311087/job/150635316339)
+(246,112,256 to 259,977,216 bytes settled RSS) and
+[mixed](https://github.com/chigre/PictureCapture/actions/runs/48975311087/job/150635316504)
+(434,348,032 to 653,729,792 bytes). Native nonfree estimates grew about
+17 and 185 MiB respectively. Different runners and different workloads
+preclude a controlled causal comparison. The mixed batch OCR phase's mean
+native estimate increase was about 18.1 MiB; this included fixture creation,
+project opening, OCR and final page reopening. Those operations now have
+separate allocator checkpoints. Fixture-owned pixel buffers are explicitly
+closed and source/analysis aliases deduplicated; no change to workload size,
+OCR expectations, or endurance thresholds.
+
+At `5596273`, the [mixed diagnostic](https://github.com/chigre/PictureCapture/actions/runs/48976780034/job/150639964590)
+showed mean native nonfree changes of +0.20 MiB for batch OCR fixtures,
++17.93 MiB for opening its project, +0.01 MiB during actual batch
+recognition, approximately zero for reopening the last page, and
+-16.37 MiB on returning to the control project. These are phase differences,
+not proven leaks. The recognition phase is not the dominant observed
+increase. Settled mixed native nonfree estimates still rose from 96.13
+to 281.61 MiB across eight cycles. The
+[high-resolution-only job](https://github.com/chigre/PictureCapture/actions/runs/48976780034/job/150639964342)
+rose from 67.89 to 84.29 MiB on that estimate.
+
+Investigate the large-project group separately: fixture generation, open,
+full traversal, repeated navigation, review open/navigation/close and
+pre-crop checkpoints now report the same allocator statistics. The first attempt at explicit visible-row crop closure (`5460e9b`) failed
+the existing borrowed-image contract on all three platforms. Revert that
+unproven ownership assumption: row replacement drops references as before,
+and window disposal drops its crop and row-picture lists without closing
+borrowed images. Explicit prefetch ownership and release rules remain intact.
+This is a compatibility correction, not a demonstrated resolution of the
+sustained growth.
+
+At `a4578ba`, [three-platform CI](https://github.com/chigre/PictureCapture/actions/runs/48980177321)
+passed including installed-wheel native OCR. The
+[mixed diagnostic](https://github.com/chigre/PictureCapture/actions/runs/48980177301/job/150650934361)
+still rose from 96.14 to 294.62 MiB in estimated native nonfree allocation.
+These samples used the labelled mallinfo2 fallback, not aggregate malloc_info.
+The large-fixture group averaged +13.48 MiB. A local glibc/Pillow 12.3.0
+experiment (three 1600x2200 RGB images) reproduced 13.444–13.445 MiB
+retained after Image.close while ImageDraw remained alive, released when
+the drawing object was dropped. This explains the size of a transient
+fixture buffer, not the sustained settled growth. Both text fixture
+loops now release their drawing contexts before encoding; the alpha-line
+renderer similarly closes its private supersampled and Tk-copy buffers.
+No shared review crops are closed by these changes.
+A separate earlier 120-minute run at `22e3acf`
+([run 48965699035](https://github.com/chigre/PictureCapture/actions/runs/48965699035/job/150604869645))
+completed 78 cycles and failed the unchanged RSS gate
+(1,376,645,120 bytes growth versus 134,217,728 bytes budget).
+
+An additional historical endurance run at `94df820`
+([run 48966972483](https://github.com/chigre/PictureCapture/actions/runs/48966972483/job/150608866855))
+completed 108 cycles but failed with 1,943,724,032 bytes sustained RSS
+growth against the unchanged 134,217,728-byte budget. The current
+investigation does not treat an individual earlier or shorter run as
+acceptance. The latest matched diagnostics using mallinfo2 show increasing
+arena nonfree allocation, rather than growth in the separately reported
+mmap total. The bounded traversal checkpoints now also capture allocator
+data and include the cycle number. The XML fallback reports its actual
+schema error, not merely its exception class.
+
+An isolated local Python 3.13.5/Pillow 12.3.0/Tk 8.6/Xvfb comparison
+decoded the same synthetic 1600x2200 PNG and resized to 800x1100 for
+81 iterations per mode. First-to-last mallinfo2 uordblks deltas were
++0.002 MiB (synchronous), -0.001 MiB (one worker thread per decode),
+and 0.000 MiB (threaded decode plus Tk PhotoImage). This does not reproduce
+full application navigation and cannot exclude a production-path leak.
+Line and polygon alpha rendering now share owned antialias and Tk-copy
+cleanup, with no change to geometry or compositing.
+
+At `d74fcc5`, [all three platform CI jobs passed](https://github.com/chigre/PictureCapture/actions/runs/48983564716).
+The [mixed diagnostic](https://github.com/chigre/PictureCapture/actions/runs/48983564699/job/150661764413)
+reported 203.10 to 210.58 MiB estimated nonfree allocation between
+traversal pages 16 and 127 in cycle 8 (about 69 KiB per page). The
+allocator XML schema is missing the aggregate total/fast row on that
+runner; the reported measurements remain explicitly labelled mallinfo2.
+The short mixed diagnostic now observes the original first 16 navigation
+calls in cycle 2 through scoped test-only method wrappers. Method deltas
+are process-wide, inclusive and overlapping, not additive or proof of a
+leak. The formal endurance path does not install these wrappers. REF
+overlay rendering uses the same private-buffer Tk-copy owner as line/PPP
+rendering; thumbnail publication explicitly closes only its resize copy.

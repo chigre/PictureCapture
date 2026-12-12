@@ -19,6 +19,7 @@ from ..ref.box_geometry import (
     hit_test, transform_box, action_cursor, ref_action_buttons,
 )
 from .overlay_layout_helpers import effective_main_overlay_font_size
+from .overlay_opacity import photo_from_owned_overlay
 from ..ref.text_label_layout import ref_text_label_rect
 from ..proofreading.text_helpers import _entry_font_spec
 from ..ref.ocr import ocr_ref_boxes_job, local_ref_ocr_plan
@@ -679,7 +680,7 @@ class RefBoxController:
                     rgb = (200, 230, 201) if box.text.strip() else (255, 224, 178)
                 if opacity > 0:
                     rgba = Image.new("RGBA", (ww, hh), (*rgb, round(opacity*255/100)))
-                    photo = ImageTk.PhotoImage(rgba)
+                    photo = photo_from_owned_overlay(rgba, photo_factory=ImageTk.PhotoImage)
                     self._overlay_images.append(photo)
                     app.canvas.create_image(
                         xx, yy, image=photo, anchor="nw", tags=("ref-box",),
@@ -732,7 +733,7 @@ class RefBoxController:
                         "RGBA", (lw, lh),
                         (*ImageColor.getrgb(color), round(255 * opacity / 100)),
                     )
-                    photo = ImageTk.PhotoImage(rgba)
+                    photo = photo_from_owned_overlay(rgba, photo_factory=ImageTk.PhotoImage)
                     self._overlay_images.append(photo)
                     bg_id = app.canvas.create_image(
                         lx, ly, image=photo, anchor="nw",

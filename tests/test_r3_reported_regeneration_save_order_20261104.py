@@ -74,12 +74,12 @@ def test_regenerate_displays_live_words_without_preemptive_disk_write():
     assert events == []
     assert row.word == "old"
     assert cache["10,20"] == {
-        "x": 10, "y": 20, "source_word": "old",
+        "x": 10, "y": 20, "source_word": "new",
         "text": "simplified:new", "manual": False,
     }
     assert review.simplified_vars[0].get() == "simplified:new"
     assert "synthetic" in review._simplified_dirty_pages
-    assert "尚未保存" in review.parent.status_var.get()
+    assert "请保存" in review.parent.status_var.get()
 
 
 def test_regenerate_preview_does_not_depend_on_failing_original_save():
@@ -88,9 +88,9 @@ def test_regenerate_preview_does_not_depend_on_failing_original_save():
     simplified.regenerate_simplified_current_page(review, deps)
     assert events == []
     assert row.word == "old"
-    assert cache["10,20"]["source_word"] == "old"
+    assert cache["10,20"]["source_word"] == "new"
     assert review.simplified_vars[0].get() == "simplified:new"
-    assert "尚未保存" in review.parent.status_var.get()
+    assert "请保存" in review.parent.status_var.get()
 
 
 def test_pending_edit_permission_refusal_keeps_review_unconfirmed(monkeypatch):
@@ -145,9 +145,11 @@ def test_click_regenerate_displays_current_text_even_when_old_sidecar_detached()
     assert review.simplified_vars[0].get() == "simplified:司衡"
     assert review.simplified_actual_values[0] == "simplified:司衡"
     assert row.word == "司衡＃"
-    assert cache["10,20"] == old_manual
+    assert cache["10,20"]["source_word"] == "司衡"
+    assert cache["10,20"]["text"] == "simplified:司衡"
+    assert cache["10,20"]["manual"] is False
     assert events == []
-    assert "未保存" in review.parent.status_var.get()
+    assert "请保存" in review.parent.status_var.get()
 
 
 def test_regenerate_without_original_disk_commit_stages_preview_to_paired_save():
@@ -156,8 +158,8 @@ def test_regenerate_without_original_disk_commit_stages_preview_to_paired_save()
     simplified.regenerate_simplified_current_page(review, deps)
     assert review.simplified_vars[0].get() == "simplified:new"
     assert row.word == "old"
-    assert cache["10,20"]["source_word"] == "old"
+    assert cache["10,20"]["source_word"] == "new"
     assert cache["10,20"]["text"] == "simplified:new"
     assert "synthetic" in review._simplified_dirty_pages
     assert events == []
-    assert "未保存" in review.parent.status_var.get()
+    assert "请保存" in review.parent.status_var.get()

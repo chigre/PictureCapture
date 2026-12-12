@@ -1440,6 +1440,8 @@ def _render_filter_batch(
     themed_display_image = deps.themed_display_image
     for child in self.rows.winfo_children():
         child.destroy()
+    from .review_trace_lifecycle import release_review_row_traces
+    release_review_row_traces(self)
     self.filter_vars = []
     self.filter_editors = []
     self.filter_thumbnails = []
@@ -1766,6 +1768,10 @@ def _flush_focused_changes(self, deps: FocusedFilterDeps) -> None:
         )
         return
     if self._filter_save_running or not self._filter_pending_changes:
+        return
+    from .review_page_lifecycle import _refuse_batch_review_write
+    if _refuse_batch_review_write(self):
+        # Retain the pending changes for an explicit retry after the batch.
         return
     project = self.parent.project
     if project is None:

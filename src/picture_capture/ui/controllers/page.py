@@ -10,13 +10,18 @@ logic independently without turning ``PictureCaptureApp`` into a mixin stack.
 """
 
 import json
+from threading import Lock
+from tkinter import TclError
 from typing import Any
 
 from PIL import Image
 
 from ..appearance import themed_display_image
+from ..page_load_freshness import page_load_source_stamp
+from ..page_load_payload import PageLoadPayload, prepare_page_display, read_optional_page_ocr
 from ...io.formats import pdic_path, read_pdic, read_ppp
 from ...preprocess.analysis_image import normalize_page_rgb
+from ...preprocess.page_pixels import normalize_owned_decoder_rgb
 from ...preprocess.image_metadata_status import image_dpi
 from ...persistence.page_sections import read_page_sections
 from ...persistence.project_storage import ocr_cache_root, ppp_read_path_for_image
@@ -27,9 +32,14 @@ class PageController:
 
     def __init__(self, app: Any) -> None:
         self.app = app
+        # At most one high-resolution decode/resize per live controller.
+        # Superseded workers waiting for this slot exit without opening files.
+        self._decode_lock = Lock()
 
     def on_page_select(self, _event: Any) -> None:
         app = self.app
+        if getattr(app, "_project_switch_committing", False) or getattr(app, "_batch_finishing", False):
+            return
         if (
             getattr(app, "_batch_active", False)
             and not app._batch_foreground_pages
@@ -50,7 +60,7 @@ class PageController:
             index = int(chosen)
         except (TypeError, ValueError):
             return
-        if index != app.current_index:
+        if index != app.current_index or getattr(app, "_batch_reload_required_page", None) is not None:
             self.request_page_load(index)
         else:
             app._pending_page_index = None
@@ -66,8 +76,23 @@ class PageController:
     ) -> bool:
         """Decode/read a target page off-thread, then commit it on the Tk thread."""
         app = self.app
+        if getattr(app, "_project_switch_committing", False):
+            return False
+        if getattr(app, "_batch_finishing", False) and not (current_already_saved and force):
+            return False
         if not app.project or not (0 <= index < len(app.project.images)):
             return False
+        if (app.__dict__.get("_batch_active", False)
+                and not app.__dict__.get("_batch_foreground_pages", False)
+                and not app.__dict__.get("_batch_allow_page_navigation", True)):
+            app.status_var.set("当前批量任务运行中，暂不允许切换页面；可先暂停/停止。")
+            return False
+        if getattr(app, "_batch_reload_required_page", None) is not None:
+            # Re-establish the uncertain page first; do not silently clear
+            # the recovery fence by navigating to a different page.
+            index = app.current_index
+            current_already_saved = True
+            force = True
         if index == app.current_index and app.image is not None and not force:
             app._pending_page_index = None
             app._invalidate_ui_worker("page-load")
@@ -80,34 +105,83 @@ class PageController:
         project_root = project.root
         view_scale = float(app.view_scale)
         appearance_mode = app.appearance_mode
+        token = object()
+        self._page_request_token = token
         app._pending_page_index = index
         app.status_var.set(f"正在后台加载 {page.name}…")
 
+        def owns_request():
+            return (
+                self._page_request_token is token
+                and app.project is project
+                and app._pending_page_index == index
+                and 0 <= index < len(project.images)
+                and project.images[index] == page
+            )
+
+        def observe_sources():
+            return page_load_source_stamp(
+                page, project_root, pdic_path=pdic_path,
+                ppp_read_path=ppp_read_path_for_image, ocr_root=ocr_cache_root,
+            )
+
         def worker():
+            with self._decode_lock:
+                if not owns_request():
+                    return None
+                return decode_current_request()
+
+        def decode_current_request():
+            before = observe_sources()
             with Image.open(page) as opened:
                 source_dpi = image_dpi(opened.info)
-                image = normalize_page_rgb(opened)
+                image = normalize_owned_decoder_rgb(opened, normalize_page_rgb)
+            if not owns_request():
+                image.close()
+                return None
+            try:
+                return prepare_payload(image, source_dpi, before)
+            except BaseException:
+                image.close()
+                raise
+
+        def prepare_payload(image, source_dpi, before):
             entries = read_pdic(pdic_path(page))
+            if not owns_request():
+                image.close()
+                return None
             polygons = read_ppp(ppp_read_path_for_image(page))
+            if not owns_request():
+                image.close()
+                return None
             page_sections = read_page_sections(page)
+            if not owns_request():
+                image.close()
+                return None
             cache_path = ocr_cache_root(project_root) / f"{page.stem}.json"
-            ocr_payload: dict = {}
-            if cache_path.exists():
-                try:
-                    loaded = json.loads(cache_path.read_text(encoding="utf-8"))
-                    if isinstance(loaded, dict):
-                        ocr_payload = loaded
-                except Exception:
-                    ocr_payload = {}
+            ocr_payload = read_optional_page_ocr(cache_path, json_module=json)
             display_size = (
                 max(1, round(image.width * view_scale)),
                 max(1, round(image.height * view_scale)),
             )
-            display_image = themed_display_image(
-                image.resize(display_size, Image.Resampling.LANCZOS),
-                appearance_mode,
+            if not owns_request():
+                image.close()
+                return None
+            display_image = prepare_page_display(
+                image, display_size, appearance_mode, theme=themed_display_image,
+                resampling=Image.Resampling.LANCZOS,
             )
-            return {
+            try:
+                after = observe_sources()
+                if not owns_request():
+                    image.close()
+                    display_image.close()
+                    return None
+            except BaseException:
+                display_image.close()
+                raise
+            return PageLoadPayload({
+                "page_load_source_stamp": before if before == after else None,
                 "project_root": str(project_root),
                 "index": index,
                 "image": image,
@@ -119,12 +193,19 @@ class PageController:
                 "display_size": display_size,
                 "display_image": display_image,
                 "view_scale": view_scale,
-            }
+                "appearance_mode": appearance_mode,
+            })
 
         def done(payload) -> None:
-            if app.project is not project:
+            if not owns_request():
+                if isinstance(payload, PageLoadPayload):
+                    payload.release_unadopted(getattr(app, "image", None))
                 return
             app._pending_page_index = None
+            if payload is None:
+                # A cancelled decode cannot be installed as a blank page.
+                app._set_page_list_selection(app.current_index, ensure_visible=True)
+                return
             app.load_page(
                 index,
                 reset_zoom=reset_zoom,
@@ -133,13 +214,35 @@ class PageController:
             )
 
         def failed(exc, detail) -> None:
+            if not owns_request():
+                return
             if detail:
                 print(detail)
-            if app.project is project:
-                app._pending_page_index = None
-                app.show_error(f"加载页面失败：{page.name}", exc)
+            app._pending_page_index = None
+            if app.current_index >= 0:
+                app._set_page_list_selection(app.current_index, ensure_visible=True)
+            app.show_error(f"加载页面失败：{page.name}", exc)
 
-        app._start_ui_worker("page-load", worker, done, failed)
+        def reject_launch() -> bool:
+            if owns_request():
+                app._pending_page_index = None
+                try:
+                    if app.current_index >= 0:
+                        app._set_page_list_selection(app.current_index, ensure_visible=True)
+                    app.status_var.set("后台页面加载未能启动，已保留当前页；请重试。")
+                except TclError:
+                    # Tk may already be tearing down; pending state is cleared.
+                    pass
+            return False
+
+        try:
+            generation = app._start_ui_worker("page-load", worker, done, failed)
+        except (OSError, RuntimeError, TclError):
+            return reject_launch()
+        # The runtime returns -1 during close/shutdown without launching.
+        # Older adapters returning None still represent an accepted request.
+        if isinstance(generation, int) and generation < 0:
+            return reject_launch()
         return True
 
     def change_page(
@@ -151,6 +254,8 @@ class PageController:
         async_allowed: bool = True,
     ) -> bool:
         app = self.app
+        if getattr(app, "_batch_finishing", False) or getattr(app, "_project_switch_committing", False):
+            return False
         if (
             getattr(app, "_batch_active", False)
             and not app._batch_foreground_pages
@@ -158,6 +263,8 @@ class PageController:
         ):
             app.status_var.set("当前批量任务运行中，暂不允许切换页面；可先暂停/停止。")
             return False
+        if getattr(app, "_batch_reload_required_page", None) is not None:
+            return self.request_page_load(app.current_index, current_already_saved=True, force=True)
         if not app.project:
             return False
         base_index = (

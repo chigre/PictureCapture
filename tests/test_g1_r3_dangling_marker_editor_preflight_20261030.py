@@ -88,7 +88,7 @@ def test_review_editor_commit_rejects_dangling_marker_before_entry_change(tmp_pa
         _rendered_page_stem="001",
         _capture_simplified_edits=lambda _stem: sidecar_calls.append("called"),
     )
-    with pytest.raises(RuntimeError, match="(R3|marker|事务|恢复)"):
+    with pytest.raises(RuntimeError, match="Unresolved file transaction"):
         main_editor_sync.commit_proofread_entries(review)
     assert entry.word == "甲"
     assert sidecar_calls == []
@@ -106,7 +106,7 @@ def test_normal_marker_still_rejects_before_review_entry_change(tmp_path):
         vars=[SimpleNamespace(get=lambda: "乙")],
         _bound_row_entries=lambda: [entry],
     )
-    with pytest.raises(RuntimeError, match="R3"):
+    with pytest.raises(RuntimeError, match="Unresolved file transaction"):
         main_editor_sync.commit_proofread_entries(review)
     assert entry.word == "甲"
 

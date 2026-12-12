@@ -6,6 +6,7 @@ shown page; never persist a second percentage with ambiguous page context.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import math
 import tkinter as tk
 from typing import Any
@@ -104,6 +105,7 @@ class CropWidthEquivalence:
             master=app.quick_vars["crop_width_percent"]._root, value="—",
         )
         self._updating = False
+        self._refresh_depth = 0
         # The main column field already has a debounced autosave trace.
         # These additional traces only synchronize the computed second field.
         app.quick_vars["crop_width_percent"].trace_add("write", self.refresh)
@@ -116,8 +118,24 @@ class CropWidthEquivalence:
     def reference(self) -> tuple[int, int] | None:
         return _reference_column_pixels(self.app)
 
+    @contextmanager
+    def defer_refresh(self):
+        """Batch the derived display refresh during one settings sync.
+
+        Refresh even when all primary values remain equal: a new page can
+        have a different cached column width. Manual edits outside this
+        scope remain synchronous; an aborted sync must not strand it.
+        """
+        self._refresh_depth += 1
+        try:
+            yield
+        finally:
+            self._refresh_depth -= 1
+        if self._refresh_depth == 0:
+            self.refresh()
+
     def refresh(self, *_args: object) -> None:
-        if self._updating:
+        if self._updating or self._refresh_depth:
             return
         size = self.reference()
         value = _number(self.app.quick_vars["crop_width_percent"].get())

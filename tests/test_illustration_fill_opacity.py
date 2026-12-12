@@ -122,3 +122,84 @@ def test_app_source_uses_direct_static_polygon_opacity_path():
     display = (root / "src/picture_capture/ui/compact_display_menu.py").read_text(encoding="utf-8")
     assert '"illustration_fill_opacity": int' in state
     assert 'value(row, "透%:", "illustration_fill_opacity", 3)' in display
+
+
+def test_shared_polygon_antialias_matches_legacy_pixels_and_bounds():
+    import math
+    import random
+    from PIL import ImageColor, ImageDraw
+
+    rng = random.Random(2)
+    for _ in range(100):
+        coordinates = [rng.uniform(-20, 100) for _ in range(2 * rng.randint(3, 10))]
+        opacity = rng.uniform(0, 100)
+        color = "#%06x" % rng.randrange(0x1000000)
+        points = list(zip(coordinates[::2], coordinates[1::2]))
+        left = math.floor(min(x for x, y in points)) - 2
+        top = math.floor(min(y for x, y in points)) - 2
+        size = (math.ceil(max(x for x, y in points)) + 3 - left,
+                math.ceil(max(y for x, y in points)) + 3 - top)
+        legacy = Image.new("RGBA", (size[0] * 2, size[1] * 2), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(legacy)
+        try:
+            draw.polygon([((x - left) * 2, (y - top) * 2) for x, y in points],
+                         fill=(*ImageColor.getrgb(color)[:3], round(opacity * 255 / 100)))
+        finally:
+            del draw
+        try:
+            expected = legacy.resize(size, Image.Resampling.LANCZOS)
+        finally:
+            legacy.close()
+        actual, x, y = fill.render_alpha_polygon_overlay(
+            coordinates, color=color, opacity=opacity,
+        )
+        try:
+            assert (x, y, actual.size, actual.mode, actual.tobytes()) == (
+                left, top, expected.size, expected.mode, expected.tobytes(),
+            )
+        finally:
+            expected.close()
+            actual.close()
+
+
+def test_polygon_tk_copy_closes_private_pixels_on_create_and_refresh(monkeypatch):
+    import pytest
+
+    for failure in (False, True):
+        for refresh in (False, True):
+            image = Image.new("RGBA", (3, 4), (20, 30, 40, 102))
+            photo = object()
+            old_photo = object()
+            monkeypatch.setattr(fill, "render_alpha_polygon_overlay", lambda *a, **k: (image, 3, 4))
+            def copy(source):
+                assert source is image and source.getpixel((0, 0)) == (20, 30, 40, 102)
+                if failure:
+                    raise RuntimeError("synthetic Tk copy failure")
+                return photo
+            monkeypatch.setattr(fill.ImageTk, "PhotoImage", copy)
+            owner = SimpleNamespace(
+                canvas=SimpleNamespace(
+                    create_image=lambda *a, **k: 9, create_polygon=lambda *a, **k: 8,
+                    coords=lambda *a: None, itemconfigure=lambda *a, **k: None,
+                    tag_lower=lambda *a: None,
+                ),
+                view_scale=1.0, settings=AppSettings(illustration_fill_opacity=40),
+                polygons=[PolygonRegion("", [(1, 2), (3, 2), (3, 4), (1, 4)])],
+                _polygon_canvas_items={0: {"polygon": 8}},
+            )
+            owner._pc_alpha_polygon_records = {8: {"image_item": 9, "photo": old_photo}}
+            def invoke():
+                if refresh:
+                    return fill.refresh_alpha_polygon_fill(owner, 0)
+                return fill.create_alpha_canvas_polygon(
+                    owner, (1, 2, 3, 2, 3, 4, 1, 4),
+                    outline="#000", fill="#ff0", width=2, opacity=40,
+                )
+            if failure:
+                with pytest.raises(RuntimeError, match="synthetic Tk copy failure"):
+                    invoke()
+            else:
+                invoke()
+            assert owner._pc_alpha_polygon_records[8]["photo"] is (old_photo if failure else photo)
+            with pytest.raises(ValueError):
+                image.getpixel((0, 0))

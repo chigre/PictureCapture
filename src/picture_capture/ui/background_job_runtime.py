@@ -140,29 +140,34 @@ def poll_ui_worker_queue(self, *, deps: dict[str, Any]) -> None:
         self._ui_worker_active.discard(token)
         self._ui_worker_close_wait.discard(token)
         handler = self._ui_worker_handlers.pop(token, None)
-        if (
-            not self._ui_close_requested
-            and generation == self._ui_worker_generations.get(key)
-            and handler is not None
-        ):
-            on_done, on_error = handler
-            try:
-                if kind == "done":
-                    on_done(result)
-                elif on_error is not None:
-                    on_error(exc, detail)
-                else:
-                    if detail:
-                        print(detail)
-                    self.show_error(f"{key}失败", exc)
-            except tk.TclError:
-                pass
-            except Exception as callback_exc:
-                traceback.print_exc()
+        try:
+            if (
+                not self._ui_close_requested
+                and generation == self._ui_worker_generations.get(key)
+                and handler is not None
+            ):
+                on_done, on_error = handler
                 try:
-                    self.show_error(f"{key}完成处理失败", callback_exc)
+                    if kind == "done":
+                        on_done(result)
+                    elif on_error is not None:
+                        on_error(exc, detail)
+                    else:
+                        if detail:
+                            print(detail)
+                        self.show_error(f"{key}失败", exc)
                 except tk.TclError:
                     pass
+                except Exception as callback_exc:
+                    traceback.print_exc()
+                    try:
+                        self.show_error(f"{key}完成处理失败", callback_exc)
+                    except tk.TclError:
+                        pass
+        finally:
+            if kind == "done" and key in {"page-load", "project-load"}:
+                from .page_load_payload import release_page_worker_result
+                release_page_worker_result(key, result, getattr(self, "image", None))
 
     if self._ui_close_requested and not self._ui_worker_close_wait:
         try:

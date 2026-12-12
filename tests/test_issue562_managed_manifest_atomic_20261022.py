@@ -127,3 +127,67 @@ def test_abandoned_fixed_manifest_tmp_does_not_pollute_new_publication(tmp_path:
     # Never delete a pre-existing temporary file that this writer does not own.
     assert old_staging.read_text(encoding="utf-8") == "{stale, incomplete"
     assert _staged(manifest) == []
+
+
+def test_unchanged_manifest_does_not_republish_but_repairs_missing_directories(tmp_path, monkeypatch):
+    root = tmp_path / "project"
+    storage.ensure_project_storage(root, "1.0")
+    manifest = storage.manifest_path(root)
+    payload = json.loads(manifest.read_text(encoding="utf-8"))
+    payload["external_metadata"] = "保留"
+    manifest.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    before = manifest.read_bytes()
+    missing = storage.storage_root(root) / "data" / "PageSections"
+    missing.rmdir()
+    calls = []
+    real_publish = storage._write_json_atomic
+
+    def publish(path, data):
+        calls.append(path)
+        return real_publish(path, data)
+
+    monkeypatch.setattr(storage, "_write_json_atomic", publish)
+    storage.ensure_project_storage(root, "1.0")
+    assert calls == []
+    assert manifest.read_bytes() == before
+    assert missing.is_dir()
+    assert storage.is_managed_project(root)
+    storage.ensure_project_storage(root, "1.1")
+    assert calls == [manifest]
+    updated = json.loads(manifest.read_text(encoding="utf-8"))
+    assert updated["created_with"] == "1.0"
+    assert updated["last_opened_with"] == "1.1"
+    assert updated["external_metadata"] == "保留"
+    manifest.write_text("{invalid", encoding="utf-8")
+    storage.ensure_project_storage(root, "1.1")
+    assert calls == [manifest, manifest]
+    assert storage.is_managed_project(root)
+    assert _staged(manifest) == []
+
+
+def test_managed_route_uses_one_stat_and_revalidates_replacement(tmp_path, monkeypatch):
+    root = tmp_path / "project"
+    storage.ensure_project_storage(root, "1.0")
+    manifest = storage.manifest_path(root)
+    assert storage.is_managed_project(root)
+    original_stat = Path.stat
+    calls = []
+
+    def observed_stat(path, *args, **kwargs):
+        if path == manifest:
+            calls.append(path)
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", observed_stat)
+    for _ in range(10):
+        assert storage.is_managed_project(root)
+    assert len(calls) == 10
+    replacement = manifest.with_name("replacement.json")
+    replacement.write_text("{}", encoding="utf-8")
+    storage.os.replace(replacement, manifest)
+    assert not storage.is_managed_project(root)
+    manifest.unlink()
+    manifest.mkdir()
+    assert not storage.is_managed_project(root)
+    manifest.rmdir()
+    assert not storage.is_managed_project(root)

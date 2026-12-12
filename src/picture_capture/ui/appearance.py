@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import colorsys
+from contextlib import ExitStack, closing
 import ctypes
 import os
 from pathlib import Path
@@ -204,6 +205,15 @@ def appearance_palette(mode: object) -> dict[str, str]:
     return dict(source)
 
 
+# Fixed display-only HSV lookup tables; reuse them across crop renders.
+_DARK_REVERSED_VALUE = tuple(
+    max(0, min(255, 232 - round(204 * level / 255))) for level in range(256)
+)
+_DARK_REVERSAL_STRENGTH = tuple(
+    max(64, 255 - round(191 * level / 255)) for level in range(256)
+)
+
+
 def themed_display_image(image: Image.Image, mode: object) -> Image.Image:
     """Return a display-only night-friendly rendering of an image.
 
@@ -215,24 +225,34 @@ def themed_display_image(image: Image.Image, mode: object) -> Image.Image:
     if normalize_appearance_mode(mode) != "dark":
         return image
 
-    alpha = image.getchannel("A") if "A" in image.getbands() else None
-    rgb = image.convert("RGB")
-    hue, saturation, value = rgb.convert("HSV").split()
+    # Only private conversions and bands are owned here. Close full-size
+    # intermediates at the phase boundary, including on conversion failure.
+    with ExitStack() as bands:
+        alpha = (bands.enter_context(closing(image.getchannel("A")))
+                 if "A" in image.getbands() else None)
+        with ExitStack() as conversions:
+            rgb = image if image.mode == "RGB" else conversions.enter_context(
+                closing(image.convert("RGB")))
+            hsv = conversions.enter_context(closing(rgb.convert("HSV")))
+            hue, saturation, value = hsv.split()
+            for band in (hue, saturation, value):
+                bands.enter_context(closing(band))
 
-    # White paper: 255 -> 28. Black print: 0 -> 232.
-    reversed_value = value.point(
-        [max(0, min(255, 232 - round(204 * level / 255))) for level in range(256)]
-    )
-    # Greyscale text/paper uses the full reversal. Highly saturated pixels keep
-    # 75% of their original brightness, avoiding cyan/magenta-style negative art.
-    reversal_strength = saturation.point(
-        [max(64, 255 - round(191 * level / 255)) for level in range(256)]
-    )
-    night_value = Image.composite(reversed_value, value, reversal_strength)
-    rendered = Image.merge("HSV", (hue, saturation, night_value)).convert("RGB")
-    if alpha is not None:
-        rendered.putalpha(alpha)
-    return rendered
+        # White paper: 255 -> 28. Black print: 0 -> 232.
+        # Highly saturated pixels keep progressively more original brightness.
+        with closing(value.point(_DARK_REVERSED_VALUE)) as reversed_value:
+            with closing(saturation.point(_DARK_REVERSAL_STRENGTH)) as strength:
+                night_value = bands.enter_context(
+                    closing(Image.composite(reversed_value, value, strength)))
+        with closing(Image.merge("HSV", (hue, saturation, night_value))) as merged:
+            rendered = merged.convert("RGB")
+        try:
+            if alpha is not None:
+                rendered.putalpha(alpha)
+        except BaseException:
+            rendered.close()
+            raise
+        return rendered
 
 
 def _relative_luminance(rgb: tuple[int, int, int]) -> float:

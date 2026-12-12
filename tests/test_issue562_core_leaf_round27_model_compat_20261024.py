@@ -115,6 +115,20 @@ def test_delegated_dependency_arguments_are_real_dicts_not_nested_sets():
             if keyword.arg == "deps"
         ]
         assert len(keys) == 1, node.name
-        assert isinstance(keys[0].value, ast.Dict), node.name
+        value = keys[0].value
+        if node.name == "ocr_entries":
+            # The legacy and prepared readers share one live dependency map.
+            assert isinstance(value, ast.Call)
+            assert ast.unparse(value.func) == "_entry_text_reading_deps"
+            assert not value.args and not value.keywords
+            helper = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
+                          and n.name == "_entry_text_reading_deps")
+            assert len(helper.body) == 1 and isinstance(helper.body[0], ast.Return)
+            value = helper.body[0].value
+            first, second = core._entry_text_reading_deps(), core._entry_text_reading_deps()
+            assert isinstance(first, dict) and first is not second
+            assert first["_page_geometry_context"] is core._page_geometry_context
+            assert first["sort_entries_reading_order"] is core.sort_entries_reading_order
+        assert isinstance(value, ast.Dict), node.name
         inspected.add(node.name)
     assert inspected == expected

@@ -152,22 +152,34 @@ def source_runtime_refs(field_reads):
 def classified_candidates(literals, fields):
     """Classify heuristic *review candidates*; do not assert a hardcode is a bug."""
     keys = set(fields)
+    word_keys = {name for name in keys if re.fullmatch(r"\w+", name)}
+    other_patterns = [(name, re.compile(r"\b" + re.escape(name) + r"\b"))
+                      for name in keys - word_keys]
     decision_terms = ("threshold", "ratio", "fraction", "tolerance", "confidence",
                       "score", "min_", "max_", "support", "distance", "margin",
                       "ink", "gap", "radius", "width", "height")
     for item in literals:
         expr = item.get("expression", "")
         meaningful = any(token in expr.lower() for token in decision_terms)
-        existing = sorted(
-            name for name in keys
-            if re.search(r"\b" + re.escape(name) + r"\b", expr)
-        )
+        existing = word_keys.intersection(re.findall(r"\w+", expr))
+        existing.update(name for name, pattern in other_patterns if pattern.search(expr))
+        existing = sorted(existing)
         yield {**item,
                "existing_settings_mentioned": existing,
                "triage": ("review_candidate_no_direct_settings"
                           if meaningful and not existing
                           else "review_candidate_existing_settings_or_guard"),
                "reviewed": False}
+
+
+def _comparison_source_segment(lines, node):
+    """Read AST UTF-8 byte offsets from source lines split once per file."""
+    first = node.lineno - 1
+    last = node.end_lineno - 1
+    if first == last:
+        return lines[first][node.col_offset:node.end_col_offset].decode("utf-8")
+    return b"\n".join((lines[first][node.col_offset:], *lines[first + 1:last],
+                       lines[last][:node.end_col_offset])).decode("utf-8")
 
 
 def scan_reads_writes(fields):
@@ -181,6 +193,7 @@ def scan_reads_writes(fields):
         except (SyntaxError, UnicodeError) as exc:
             literals.append({"file": relative, "line": 0, "kind": "parse_error", "expression": str(exc)})
             continue
+        source_lines = None
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 positional = list(node.args.defaults)
@@ -221,7 +234,11 @@ def scan_reads_writes(fields):
                         and type(x.value) in (int, float) and x.value not in (0, 1)]
                 if not nums:
                     continue
-                parent = ast.get_source_segment(source_text, node) or ""
+                if source_lines is None:
+                    # Path.read_text normalizes CRLF/CR to LF. Split only LF,
+                    # not form feeds or Unicode line separators inside strings.
+                    source_lines = source_text.encode("utf-8").split(b"\n")
+                parent = _comparison_source_segment(source_lines, node)
                 if len(parent) > 230:
                     parent = parent[:227] + "..."
                 literals.append({

@@ -116,7 +116,7 @@ def main() -> int:
     complete = threading.Event()
 
     def watchdog() -> None:
-        if complete.wait(95):
+        if complete.wait(150):
             return
         print("[managed-project-smoke] hard timeout", flush=True)
         faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
@@ -155,6 +155,119 @@ def main() -> int:
                     "initial GUI PDIC markers do not match saved source XY",
                 )
                 _assert(len(app.polygons) == 1, "initial GUI PPP polygon missing")
+
+                # Exercise two real projects, the original asynchronous Tk
+                # callbacks, and an injected failure at the actual PPP writer.
+                from picture_capture.ui.controllers import illustration as illustration_owner
+                other_root = (Path(temp) / "other-dictionary").resolve()
+                other_first, _other_second = _sample_project(other_root)
+                original_project = app.project
+                original_image = app.image
+                original_polygons = list(app.polygons)
+                original_ppp_hash = _source_hash(ppp_read_path_for_image(first))
+                unsaved = PolygonRegion("", [(20, 20), (45, 20), (45, 45), (20, 45)])
+                app.polygons.append(unsaved)
+                with patch.object(illustration_owner, "write_ppp", side_effect=OSError("synthetic write failure")):
+                    app._load_project(other_root)
+                    app.update()
+                _assert(app.project is original_project and app.current_page == first
+                        and app.image is original_image and app.current_index == 0,
+                        "failed PPP save discarded the current Tk project/page")
+                _assert(any(region is unsaved for region in app.polygons),
+                        "failed PPP save discarded unsaved polygon edits")
+                _assert(_source_hash(ppp_read_path_for_image(first)) == original_ppp_hash,
+                        "failed PPP save mutated the original file")
+                _assert("保存未确认" in app.status_var.get(),
+                        "failed PPP save did not report project-switch refusal")
+                _assert(not app._ui_worker_key_active("project-load"),
+                        "failed PPP save launched a target project worker")
+                app.polygons = original_polygons
+                print("[managed-project-smoke] strict PPP failure: old session and edit retained", flush=True)
+
+                # Change the target scan after actual decoding, immediately
+                # before the real Tk completion callback. No fake loader.
+                start_worker = app._start_ui_worker
+                delivered = []
+                def intercept_start(key, worker, on_done, on_error=None, **kwargs):
+                    if key != "project-load":
+                        return start_worker(key, worker, on_done, on_error, **kwargs)
+                    def deliver(result):
+                        with Image.new("RGB", (640, 460), "gray") as replacement:
+                            replacement.save(other_first)
+                        on_done(result)
+                        delivered.append(True)
+                    return start_worker(key, worker, deliver, on_error, **kwargs)
+                with patch.object(app, "_start_ui_worker", side_effect=intercept_start):
+                    app._load_project(other_root)
+                    _pump_until(app, lambda: bool(delivered), seconds=15,
+                                description="changed target project completion")
+                _assert(app.project is original_project and app.current_page == first
+                        and app.image is original_image,
+                        "stale project payload replaced the active session")
+                _assert("无法核验" in app.status_var.get(),
+                        "stale project payload was not reported as refused")
+                print("[managed-project-smoke] stale target refused before session commit", flush=True)
+
+                # Inject a late refusal at the final target page gate, after
+                # ownership has already transferred. The real old-project
+                # installer must rebuild the previous saved page and index.
+                real_load_page = app.load_page
+                late_refusal = []
+                def refuse_target(index, **kwargs):
+                    if app.project.root == other_root:
+                        late_refusal.append(True)
+                        return False
+                    return real_load_page(index, **kwargs)
+                with patch.object(app, "load_page", side_effect=refuse_target):
+                    app._load_project(other_root)
+                    _pump_until(app, lambda: bool(late_refusal)
+                                and not app._ui_worker_key_active("project-load"),
+                                seconds=15, description="late project commit refusal")
+                _assert(app.project is original_project and app.current_page == first
+                        and app.current_index == 0 and app.image is not None
+                        and len(app.entries) == 2 and len(app.polygons) == 1,
+                        "late project commit refusal did not restore original page")
+                _assert("已重新打开原项目" in app.status_var.get(),
+                        "late project failure did not report actual restoration")
+                original_image = app.image
+                print("[managed-project-smoke] late project refusal restored old saved page", flush=True)
+
+                # Reopen the now-current target, then switch back with an
+                # actual worker and verify page identity and saved geometry.
+                app._load_project(other_root)
+                _pump_until(app, lambda: app.project.root == other_root
+                            and app.current_page == other_first and app.image is not None,
+                            seconds=15, description="successful target project retry")
+                app._load_project(root)
+                _pump_until(app, lambda: app.project.root == root
+                            and app.current_page == first and app.image is not None,
+                            seconds=15, description="return to original project")
+                _assert(len(app.entries) == 2 and len(app.polygons) == 1,
+                        "project retry/return lost original PDIC or PPP")
+                for index, target in ((1, second), (0, first)):
+                    _assert(app._request_page_load(index), "real async page request refused")
+                    _pump_until(app, lambda: app.current_page == target
+                                and app._pending_page_index is None,
+                                seconds=15, description="real async page navigation")
+                _assert(len(app.entries) == 2 and len(app.polygons) == 1,
+                        "async page roundtrip lost original PDIC or PPP")
+                print("[managed-project-smoke] real project retry, return and async page roundtrip: OK", flush=True)
+
+                # A corrupt scan must not transfer page ownership or replace
+                # the canvas with a mismatched image on the synchronous path.
+                valid_second = second.read_bytes()
+                old_image = app.image
+                old_entries = app.entries
+                try:
+                    second.write_bytes(b"invalid image")
+                    _assert(app.load_page(1, skip_current_save=True) is False,
+                            "corrupt synchronous page was accepted")
+                    _assert(app.current_page == first and app.current_index == 0
+                            and app.image is old_image and app.entries is old_entries,
+                            "corrupt page changed live page ownership")
+                finally:
+                    second.write_bytes(valid_second)
+                print("[managed-project-smoke] corrupt target page retained old canvas and data", flush=True)
 
                 # Round 64: exercise the ORIGINAL user-facing detection
                 # actions and OCR-engine preflight on the live Tk workspace.
@@ -689,6 +802,66 @@ def main() -> int:
                     "backup preparation did not commit the paired simplified correction",
                 )
 
+                # Keep the same real ReviewWindow and temporary project.
+                # Exercise the actual ordinary Save -> Next -> Previous
+                # callbacks, not a mocked writer or the backup path alone.
+                xy = (entry.x, entry.y)
+
+                def current_review_row():
+                    return next(
+                        i for i, row in enumerate(review.row_entries)
+                        if (row.x, row.y) == xy
+                    )
+
+                def assert_review_disk(word, text):
+                    words = {(row.x, row.y): row.word
+                             for row in read_pdic(pdic_path(first))}
+                    _assert(words.get(xy) == word and len(words) == 2,
+                            "ordinary review lost the saved word or marker")
+                    saved = read_records(simplified_review_path_for_image(first))
+                    record = saved[entry_key(*xy)]
+                    _assert(record["source_word"] == word
+                            and record["text"] == text and record["manual"] is True,
+                            "ordinary review lost the current manual simplified word")
+
+                _pump_until(
+                    app, lambda: review._rendered_page_stem == first.stem
+                    and len(review.vars) == len(review.simplified_vars) == len(app.entries) == 2,
+                    seconds=10, description="review rows after backup",
+                )
+                i = current_review_row()
+                explicit_word, explicit_text = "synthetic-proofread-save", "显式保存"
+                review.vars[i].set(explicit_word)
+                review.simplified_vars[i].set(explicit_text)
+                _assert(review.save() is True, "ordinary explicit review Save refused")
+                assert_review_disk(explicit_word, explicit_text)
+
+                i = current_review_row()
+                next_word, next_text = "synthetic-proofread-next", "翻页保存"
+                review.vars[i].set(next_word)
+                review.simplified_vars[i].set(next_text)
+                review.change_page(1)
+                _pump_until(
+                    app, lambda: app.current_page == second
+                    and review._rendered_page_stem == second.stem
+                    and not review.vars and not review.simplified_vars,
+                    seconds=10, description="ordinary review Next",
+                )
+                assert_review_disk(next_word, next_text)
+                _assert(not app.entries, "ordinary Next leaked first-page markers")
+                review.change_page(-1)
+                _pump_until(
+                    app, lambda: app.current_page == first
+                    and review._rendered_page_stem == first.stem
+                    and len(review.vars) == len(review.simplified_vars) == len(app.entries) == 2,
+                    seconds=10, description="ordinary review reopen",
+                )
+                i = current_review_row()
+                _assert(review.vars[i].get() == next_word
+                        and review.simplified_vars[i].get() == next_text,
+                        "ordinary review reopen did not display saved current text")
+                assert_review_disk(next_word, next_text)
+
                 for path in (first, second):
                     _assert(
                         _source_hash(path) == original_hashes[path.name],
@@ -700,7 +873,7 @@ def main() -> int:
                     "two-page navigation; v3 Profile; production crop PNG pixel parity, " 
                     "PWWords/widths/plan; GUI CropController async parity; "
                     "SECTION edit/save/reopen/evidence; OCR guard and ordinary dispatch; "
-                    "proofreading close refusal and PDIC backup; "
+                    "proofreading close refusal, PDIC backup, ordinary Save/Next/reopen; "
                     "source image immutable",
                     flush=True,
                 )

@@ -8,6 +8,7 @@ from typing import Any, TYPE_CHECKING
 from pathlib import Path
 
 from .review_page_sync import focused_review_save_pending
+from ..proofreading.save_notices import manual_selection_pending, review_save_warning_suffix
 
 if TYPE_CHECKING:
     from ..models import Entry as WordEntry
@@ -45,31 +46,16 @@ def save_pdic(self, silent: bool = False, sync_editors: bool = True, *, deps: di
     pdic_path = deps["pdic_path"]
     write_pdic = deps["write_pdic"]
     if not self.project or not self.current_page or self.image is None: return
+    if self.__dict__.get("_batch_reload_required_page") == self.current_page:
+        raise RuntimeError("批量结果未确认，拒绝用旧页面覆盖 PDIC；请重新加载")
     if self.__dict__.get("_batch_active", False) and not self._can_save_current_during_batch_navigation():
         return
     from ..proofreading.transactions import _recovery_path, _marker_present
     if _marker_present(_recovery_path(self.current_page)):
         raise RuntimeError("Unresolved R3 transaction; refusing PDIC save")
-    if self.__dict__.get("_deferred_save_uncertain", False):
-        raise RuntimeError("R3 PDIC write outcome uncertain; reload/recover before saving")
-    # A queued checkbox's manual source and original PDIC must be intact
-    # before any regular save can consume the same in-memory edits.
-    from .review_selection_workflow import verify_pending_manual_source
-    from ..proofreading.transactions import _bytes_or_absent
-    verify_pending_manual_source(self, self.current_page.stem)
-    pending = self.__dict__.get("_deferred_save_snapshot")
-    pin = self.__dict__.get("_deferred_save_pdic_origin")
-    if pending is not None and pin is not None:
-        if (
-            not isinstance(pin, tuple) or len(pin) != 2
-            or pin[0] != self.current_page
-            or _bytes_or_absent(pdic_path(self.current_page)) != pin[1]
-        ):
-            raise RuntimeError("R3 当前 PDIC 已被其他人修改，拒绝覆盖延迟校对")
-    # With an ordinary ReviewWindow open, the main and review text editors
-    # must share ONE guarded PDIC+simplified transaction. A direct main-only
-    # write would leave review's pinned companion source stale and the next
-    # review save could overwrite it or fail forever.
+    # Ordinary ReviewWindow is the current text owner. Dispatch before
+    # legacy deferred/candidate source checks; the direct writer handles
+    # its own current files and any actual incomplete write marker.
     if sync_editors:
         review = getattr(self, "review_window", None)
         if review is not None and review.winfo_exists():
@@ -86,6 +72,22 @@ def save_pdic(self, silent: bool = False, sync_editors: bool = True, *, deps: di
                 if review.save(redraw_main=False) is False:
                     raise RuntimeError("校对窗口拒绝保存，主界面文字仍保留；请核对后重试")
                 return
+    if self.__dict__.get("_deferred_save_uncertain", False):
+        raise RuntimeError("R3 PDIC write outcome uncertain; reload/recover before saving")
+    # A queued checkbox's manual source and original PDIC must be intact
+    # before any regular save can consume the same in-memory edits.
+    from .review_selection_workflow import verify_pending_manual_source
+    from ..proofreading.transactions import _bytes_or_absent
+    verify_pending_manual_source(self, self.current_page.stem)
+    pending = self.__dict__.get("_deferred_save_snapshot")
+    pin = self.__dict__.get("_deferred_save_pdic_origin")
+    if pending is not None and pin is not None:
+        if (
+            not isinstance(pin, tuple) or len(pin) != 2
+            or pin[0] != self.current_page
+            or _bytes_or_absent(pdic_path(self.current_page)) != pin[1]
+        ):
+            raise RuntimeError("R3 当前 PDIC 已被其他人修改，拒绝覆盖延迟校对")
     # Commit live state; cancel any older queued checkbox snapshot.
     deferred_job = self.__dict__.get("_deferred_save_job")
     if deferred_job is not None:
@@ -180,12 +182,17 @@ def autosave_tick(self, *, deps: dict[str, Any]) -> None:
                 ):
                     # A successful PPP polygon save does not prove that
                     # a stale ordinary ReviewWindow text row was committed.
-                    self.status_var.set(
-                        "其他页面内容已自动保存，但校对文字未保存或未确认；"
-                        "输入仍保留，请核对校对页面后重试。"
-                    )
+                    if manual_selection_pending(self):
+                        self.status_var.set("人工选择记录未确认；请核对后重试，不要切页。")
+                    else:
+                        self.status_var.set(
+                            "其他页面内容已自动保存，但校对文字未保存或未确认；"
+                            "输入仍保留，请核对校对页面后重试。"
+                        )
+                elif getattr(self, "_review_opencc_pending_page", None) == self.current_page:
+                    self.status_var.set("原词已保存；OpenCC不可用的词条暂用原词，之后可重新简体化。" + review_save_warning_suffix(self))
                 else:
-                    self.status_var.set("已自动保存")
+                    self.status_var.set("已自动保存" + review_save_warning_suffix(self))
     except (OSError, RuntimeError, ValueError, tk.TclError):
         # In particular, never fall back to stale main-canvas buffers when
         # ReviewWindow's PDIC transaction failed.
@@ -227,7 +234,7 @@ def _save_current_page_by_mode(self, *, sync_editors: bool = True, deps: dict[st
         return None
     if self.polygon_draw_var.get() and not getattr(self, "_batch_allow_pdic_edits", False):
         target = self._ppp_write_path(self.current_page)
-        self._save_normalized_ppp()
+        self._save_normalized_ppp(strict=True)
         self._update_page_row(self.current_index)
         return target
     self.save_pdic(silent=True, sync_editors=sync_editors)
@@ -240,7 +247,11 @@ def save_current_page(self, *, deps: dict[str, Any]) -> None:
         saved = self._save_current_page_by_mode()
         if saved is not None:
             mode = "插图" if self.polygon_draw_var.get() else "画线"
-            self.status_var.set(f"已保存当前页（{mode}）：{saved.name}")
+            notice = f"已保存当前页（{mode}）：{saved.name}"
+            pending = getattr(self, "_review_opencc_pending_page", None)
+            if pending is not None and pending == self.current_page:
+                notice += "；部分简体因OpenCC不可用暂未更新。"
+            self.status_var.set(notice + review_save_warning_suffix(self))
     except Exception as exc:
         self.show_error("保存当前页失败", exc)
 

@@ -305,3 +305,32 @@ def test_async_failed_image_reports_error_without_repeated_decode(tmp_path, monk
     calls = list(ctrl._tasks.calls)
     ctrl._render_visible()
     assert ctrl._tasks.calls == calls
+
+
+def test_thumbnail_publication_closes_copy_but_not_worker_result(tmp_path, monkeypatch):
+    import pytest
+    from picture_capture.ui import page_thumbnails as ui
+
+    for failure in (False, True):
+        app = _App(_images(tmp_path))
+        ctrl = _controller(app, monkeypatch)
+        ctrl._render_visible()
+        borrowed = [result.image for result in ctrl._tasks.waiting]
+        captured = []
+        def publish(image, master=None):
+            captured.append(image)
+            assert image.size[0] <= 120 and image.size[1] <= 120
+            if failure:
+                raise ValueError("Tk copy refused")
+            return "photo"
+        monkeypatch.setattr(ui.ImageTk, "PhotoImage", publish)
+        ctrl._collect_results()
+        assert captured and borrowed
+        for image in captured:
+            with pytest.raises(ValueError):
+                image.getpixel((0, 0))
+        for image in borrowed:
+            assert image.getpixel((0, 0))[1:] == (30, 40)
+            image.close()
+        if failure:
+            assert not ctrl._attached

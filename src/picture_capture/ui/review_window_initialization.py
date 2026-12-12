@@ -338,3 +338,17 @@ def initialize_review_window(self: Any, parent: Any, *, deps: dict[str, Any]) ->
     )
     for _var in self.digit_map_vars:
         _var.trace_add("write", lambda *_args: self._save_digit_map())
+    # These variables are private to this window. In particular, do not
+    # include focused_page_range_var: it is shared with the parent.
+    self._review_owned_trace_vars = (
+        self.review_font_family_var, self.review_font_size_var,
+        self.review_font_bold_var, self.review_font_italic_var,
+        self.review_simplified_font_family_var, self.review_simplified_font_size_var,
+        self.review_simplified_font_bold_var, self.review_simplified_font_italic_var,
+        self.review_left_padding_var, self.review_vertical_padding_var,
+        self.review_line_height_var, self.review_line_height_px_var,
+        self.review_row_padding_var, self.review_row_padding_px_var,
+        self.review_regular_crop_height_var, self.review_regular_crop_height_px_var,
+        self.review_single_cjk_line_height_var, self.review_single_cjk_line_height_px_var,
+        self.review_extended_crop_multiplier_var, *self.digit_map_vars,
+    )

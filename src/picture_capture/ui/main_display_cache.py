@@ -26,12 +26,21 @@ def _get_cached_display_photo(self, size: tuple[int, int], *, deps: dict[str, An
     binary = bool(self.binary_preview_var.get())
     key = (id(self.image), int(size[0]), int(size[1]), binary, self.appearance_mode)
     if self.photo is None or self._display_photo_cache_key != key:
-        display = (
-            binary_preview_image(self.image).resize(size, Image.Resampling.LANCZOS)
-            if binary else self.image.resize(size, Image.Resampling.LANCZOS)
-        )
-        display = themed_display_image(display, self.appearance_mode)
-        self.photo = ImageTk.PhotoImage(display)
+        source = self.image
+        display = binary_preview_image(source) if binary else source
+        resized = themed = display
+        try:
+            if display.size != size:
+                resized = display.resize(size, Image.Resampling.LANCZOS)
+            themed = themed_display_image(resized, self.appearance_mode)
+            self.photo = ImageTk.PhotoImage(themed)
+        finally:
+            # PhotoImage has copied the pixels into Tk. No temporary Pillow
+            # buffer belongs to the display cache, including on Tcl failure.
+            owned = {id(img): img for img in (display, resized, themed)
+                     if img is not source and isinstance(img, Image.Image)}
+            for img in owned.values():
+                img.close()
         self._display_photo_cache_key = key
     return self.photo
 
@@ -85,6 +94,12 @@ def _get_cached_display_geometry(self, *, deps: dict[str, Any]):
         analysis_image = page_template_analysis_image(
             self.image, effective, max(0, int(self.current_index)),
         )
-        self._display_geometry_cache = derive_geometry(analysis_image, effective)
-        self._display_geometry_cache_key = key
+        try:
+            self._display_geometry_cache = derive_geometry(analysis_image, effective)
+            self._display_geometry_cache_key = key
+        finally:
+            if analysis_image is not self.image:
+                close = getattr(analysis_image, "close", None)
+                if callable(close):
+                    close()
     return self._display_geometry_cache

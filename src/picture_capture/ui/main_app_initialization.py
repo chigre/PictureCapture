@@ -276,6 +276,8 @@ def initialize_main_app(self, *, deps) -> None:
     self._batch_skipped_count = 0
     self._batch_poll_job: str | None = None
     self._batch_close_after_stop = False
+    self._batch_finishing = False
+    self._batch_reload_required_page = None
     self._batch_on_done = None
     self._batch_title = ""
     # One-shot background jobs use a separate queue from multi-page batch

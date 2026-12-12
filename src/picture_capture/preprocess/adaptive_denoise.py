@@ -8,12 +8,14 @@ We therefore profile the *whole page* first and only remove ink with unusually
 weak local support relative to the page's observed sparse-ink distribution.
 """
 
-from collections.abc import Iterator
 from dataclasses import dataclass
 import os
 from typing import Any
 
 import numpy as np
+
+from .page_pixels import _box_sum as _box_sum
+from .page_pixels import _iter_box_sums as _iter_box_sums
 
 
 DENOISE_ENV = "PICTURE_CAPTURE_DENOISE_STRENGTH"
@@ -70,28 +72,6 @@ def resolve_denoise_strength(settings: Any | None = None) -> str:
     return normalize_denoise_strength(os.environ.get(DENOISE_ENV, "auto"))
 
 
-def _box_sum(mask: np.ndarray, radius_y: int, radius_x: int) -> np.ndarray:
-    ry = max(0, int(radius_y))
-    rx = max(0, int(radius_x))
-    src = np.pad(
-        np.asarray(mask, dtype=np.uint8),
-        ((ry, ry), (rx, rx)),
-        mode="constant",
-    )
-    integral = np.pad(
-        src.cumsum(axis=0, dtype=np.int32).cumsum(axis=1, dtype=np.int32),
-        ((1, 0), (1, 0)),
-    )
-    h = 2 * ry + 1
-    w = 2 * rx + 1
-    return (
-        integral[h:, w:]
-        - integral[:-h, w:]
-        - integral[h:, :-w]
-        + integral[:-h, :-w]
-    )
-
-
 def _box_sums(
     mask: np.ndarray,
     radii: tuple[tuple[int, int], ...],
@@ -100,56 +80,11 @@ def _box_sums(
     return tuple(_iter_box_sums(mask, radii))
 
 
-def _iter_box_sums(
-    mask: np.ndarray,
-    radii: tuple[tuple[int, int], ...],
-) -> Iterator[np.ndarray]:
-    """Yield independent int32 sums so callers can release consumed windows."""
-    if not radii:
-        return
-
-    normalized = tuple(
-        (max(0, int(radius_y)), max(0, int(radius_x)))
-        for radius_y, radius_x in radii
-    )
-    max_ry = max(radius_y for radius_y, _radius_x in normalized)
-    max_rx = max(radius_x for _radius_y, radius_x in normalized)
-    source = np.asarray(mask, dtype=np.uint8)
-    height, width = source.shape
-
-    # Build the padded integral image in one int32 allocation. The historical
-    # version allocated one full-page array per cumulative-sum pass and copied
-    # again to add the leading zero border. In-place accumulation preserves the
-    # exact integer integral while reducing full-page memory churn.
-    integral = np.zeros(
-        (height + 2 * max_ry + 1, width + 2 * max_rx + 1),
-        dtype=np.int32,
-    )
-    integral[
-        1 + max_ry:1 + max_ry + height,
-        1 + max_rx:1 + max_rx + width,
-    ] = source
-    np.cumsum(integral, axis=0, dtype=np.int32, out=integral)
-    np.cumsum(integral, axis=1, dtype=np.int32, out=integral)
-
-    del source
-    for radius_y, radius_x in normalized:
-        top = max_ry - radius_y
-        bottom = max_ry + radius_y + 1
-        left = max_rx - radius_x
-        right = max_rx + radius_x + 1
-        total = (
-            integral[bottom:bottom + height, right:right + width]
-            - integral[top:top + height, right:right + width]
-        )
-        total -= integral[bottom:bottom + height, left:left + width]
-        total += integral[top:top + height, left:left + width]
-        yield total
-        del total
-
-
-def _auto_scale(ink: np.ndarray, local5: np.ndarray, local11: np.ndarray) -> tuple[float, float]:
-    total = int(np.count_nonzero(ink))
+def _auto_scale(
+    ink: np.ndarray, local5: np.ndarray, local11: np.ndarray, *, total: int | None = None,
+) -> tuple[float, float]:
+    if total is None:
+        total = int(np.count_nonzero(ink))
     if total <= 0:
         return 1.0, 0.0
 
@@ -180,11 +115,13 @@ def adaptive_speck_remove_mask(
     """Return a mask of pixels to whiten plus whole-page noise diagnostics."""
     ink = np.asarray(ink_mask, dtype=bool)
     requested = normalize_denoise_strength(strength)
-    if ink.size == 0 or not bool(np.any(ink)) or requested == "off":
+    # Count the original ink once for all early exits and diagnostics.
+    ink_pixels = int(np.count_nonzero(ink))
+    if ink_pixels == 0 or requested == "off":
         profile = DenoiseProfile(
             requested=requested,
             effective_scale=0.0 if requested == "off" else 1.0,
-            ink_pixels=int(np.count_nonzero(ink)),
+            ink_pixels=ink_pixels,
             sparse_ratio=0.0,
             local5_limit=0,
             local11_limit=0,
@@ -200,7 +137,7 @@ def adaptive_speck_remove_mask(
         ((2, 2), (5, 5), (6, 0), (0, 6), (8, 8)),
     )
     local5, local11 = next(counts), next(counts)
-    auto_scale, sparse_ratio = _auto_scale(ink, local5, local11)
+    auto_scale, sparse_ratio = _auto_scale(ink, local5, local11, total=ink_pixels)
 
     if requested == "weak":
         scale = max(0.65, auto_scale * 0.70)
@@ -223,8 +160,11 @@ def adaptive_speck_remove_mask(
     del local5
     candidate &= local11 <= local11_limit
     del local11
-    candidate &= next(counts) <= directional_limit
-    candidate &= next(counts) <= directional_limit
+    # No later window can restore an excluded candidate. Avoid allocating
+    # directional windows entirely for pages with no locally sparse ink.
+    if np.any(candidate):
+        candidate &= next(counts) <= directional_limit
+        candidate &= next(counts) <= directional_limit
     candidate_pixels = int(np.count_nonzero(candidate))
 
     # Detached punctuation/diacritics close to a real word can look sparse in a
@@ -234,20 +174,21 @@ def adaptive_speck_remove_mask(
     # scan dirt while retaining those legitimate glyph components. Strong mode
     # deliberately keeps a higher bar for users who explicitly request cleanup.
     near_text_limit = 10 if requested == "weak" else 12 if requested == "auto" else 18
-    candidate &= next(counts) < near_text_limit
+    if candidate_pixels:
+        candidate &= next(counts) < near_text_limit
     counts.close()
     remove = candidate
 
     profile = DenoiseProfile(
         requested=requested,
         effective_scale=float(scale),
-        ink_pixels=int(np.count_nonzero(ink)),
+        ink_pixels=ink_pixels,
         sparse_ratio=float(sparse_ratio),
         local5_limit=int(local5_limit),
         local11_limit=int(local11_limit),
         directional_limit=int(directional_limit),
         near_text_limit=int(near_text_limit),
         candidate_pixels=candidate_pixels,
-        removed_pixels=int(np.count_nonzero(remove)),
+        removed_pixels=int(np.count_nonzero(remove)) if candidate_pixels else 0,
     )
     return remove, profile

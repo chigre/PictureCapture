@@ -37,7 +37,7 @@ def test_live_tk_ocr_actions_guard_before_any_backend_invocation():
         assert required in source, required
 
 
-def test_no_ocr_inference_claim_and_six_matrix_invocations_unchanged():
+def test_no_ocr_inference_claim_and_three_os_matrix_invocations():
     source = (ROOT / "scripts/gui_project_roundtrip_smoke.py").read_text(encoding="utf-8")
     doc = (ROOT / "docs/architecture/REAL_SCAN_ACCEPTANCE_GATE_20261025.md").read_text(
         encoding="utf-8",
@@ -54,5 +54,12 @@ def test_no_ocr_inference_claim_and_six_matrix_invocations_unchanged():
     assert "batch_progress={progress!r}" in source
     assert "crop_width_worker_active={width_active!r}" in source
     workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-    assert workflow.count("scripts/gui_project_roundtrip_smoke.py") == 4
-    assert workflow.count("Managed project PDIC/PPP Tk save-reopen") == 4
+    # Standard CPython 3.13 is the sole supported runtime. Both OS routes
+    # must still execute the real smoke in the classified full matrix.
+    assert workflow.count("scripts/gui_project_roundtrip_smoke.py") == 2
+    assert workflow.count("Managed project PDIC/PPP Tk save-reopen") == 2
+    assert "matrix: ${{ fromJSON(needs.classify.outputs.os313) }}" in workflow
+    assert "runs-on: ${{ matrix.os }}" in workflow
+    assert "if: runner.os == 'Linux'\n        run: xvfb-run -a uv run --locked python scripts/gui_project_roundtrip_smoke.py" in workflow
+    assert "if: runner.os != 'Linux'\n        run: uv run --locked python scripts/gui_project_roundtrip_smoke.py" in workflow
+    assert "python310-compat" not in workflow

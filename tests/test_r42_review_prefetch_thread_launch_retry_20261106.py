@@ -1,13 +1,13 @@
 """Synthetic R4.2 prefetch thread-launch failure/retry ownership regression.
 
-No real scans, OCR, project files or background threads are created.
+No real scans, OCR or user project files are used.
 A start() exception is a possible runtime resource failure; optional
 prefetch must not disrupt the ReviewWindow or pin an index as in-flight.
 """
 from __future__ import annotations
 
 from pathlib import Path
-from threading import Lock
+from threading import Lock, Thread, get_ident
 from types import SimpleNamespace
 
 from picture_capture.ui import review_page_lifecycle as lifecycle
@@ -107,11 +107,91 @@ def test_failed_first_neighbor_does_not_block_independent_next_neighbor():
     assert view._prefetched_pages == {}
 
 
-def test_successful_prefetch_launch_keeps_single_flight_guard():
+def test_successful_prefetch_launch_keeps_single_flight_guard(monkeypatch):
     view = _review()
-    launches = []
-    deps = _deps(_thread_factory(launches))
+    launches, callbacks, reads = [], [], []
+    caller = get_ident()
+    page = view.parent.project.images[1]
+    signature = ("synthetic-signature", page.name)
+    stamp = ("synthetic-source-version",)
+    monkeypatch.setattr(lifecycle, "page_load_source_stamp", lambda *a, **kw: stamp)
+    cached = dict(project_root=str(view.parent.project.root), signature=signature,
+                  page_load_source_stamp=stamp, review_key=view._review_prefetch_key())
+    view._prefetched_pages[1] = cached
+
+    def defer(*, target, name, daemon):
+        launches.append(name)
+        callbacks.append(target)
+        return SimpleNamespace(start=lambda: None)
+
+    def signature_for(root, image):
+        reads.append((get_ident(), root, image))
+        return signature
+
+    # Scheduling must not hash either an uncached or already-inflight page.
+    view._page_prefetch_signature = lambda image: reads.append((caller, image))
+    view._page_prefetch_signature_for = signature_for
+    deps = _deps(defer)
+    deps.ppp_read_path_for_image = lambda image: reads.append(("unexpected PPP", image))
     lifecycle._schedule_adjacent_preload(view, deps)
     lifecycle._schedule_adjacent_preload(view, deps)
     assert launches == ["ReviewPrefetch-page-01"]
     assert view._prefetch_inflight == {1}
+    assert reads == []
+
+    worker = Thread(target=callbacks[0])
+    worker.start()
+    worker.join(timeout=5)
+    assert not worker.is_alive()
+    assert len(reads) == 1 and reads[0][0] != caller
+    assert reads[0][1:] == (view.parent.project.root, page)
+    assert view._prefetch_inflight == set()
+    assert view._prefetched_pages[1] is cached
+
+
+def test_rapid_navigation_bounds_prefetch_jobs_and_releases_closed_window():
+    view = _review(current_index=1, page_count=24)
+    callbacks, reads = [], []
+
+    def defer(*, target, name, daemon):
+        callbacks.append(target)
+        return SimpleNamespace(start=lambda: None)
+
+    def failed_read(root, image):
+        reads.append((root, image))
+        raise OSError("synthetic unavailable optional source")
+
+    view._page_prefetch_signature_for = failed_read
+    deps = _deps(defer)
+    for index in range(1, 23):
+        view.parent.current_index = index
+        lifecycle._schedule_adjacent_preload(view, deps)
+        assert len(view._prefetch_inflight) <= 2
+    assert len(callbacks) == 2
+    # Real completion frees capacity; the next render can warm new neighbors.
+    callbacks.pop(0)()
+    assert len(reads) == 1
+    lifecycle._schedule_adjacent_preload(view, deps)
+    assert len(view._prefetch_inflight) == 2
+    assert len(callbacks) == 2
+    view._prefetch_closed = True
+    for callback in callbacks:
+        callback()
+    assert len(reads) == 1  # closed tasks never hash their sources
+    assert not view._prefetch_inflight
+    assert not view._prefetched_pages
+
+
+def test_prefetch_anchor_is_published_on_tk_thread_before_worker_launch():
+    view = _review(current_index=1, page_count=5)
+    observed = []
+    def launch(*, target, name, daemon):
+        observed.append(view._prefetch_anchor)
+        return SimpleNamespace(start=lambda: None)
+    deps = _deps(launch)
+    lifecycle._schedule_adjacent_preload(view, deps)
+    assert observed == [(view.parent.project, 1)] * 2
+    view.parent.current_index = 3
+    lifecycle._schedule_adjacent_preload(view, deps)
+    assert view._prefetch_anchor == (view.parent.project, 3)
+    assert len(observed) == 2  # saturated workers, but anchor still updated

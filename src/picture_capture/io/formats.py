@@ -107,8 +107,8 @@ def parse_pdic_bytes(path: Path, data: bytes) -> list[Entry]:
     return _parse_pdic_text(path, decode_text_bytes(data)[0])
 
 
-def _parse_pdic_text(path: Path, text: str) -> list[Entry]:
-    entries: list[Entry] = []
+def _iter_pdic_fields(path: Path, text: str):
+    """Validate every row using the same coordinates as the full reader."""
     for number, raw in enumerate(text.splitlines(), 1):
         if not raw.strip():
             continue
@@ -119,6 +119,23 @@ def _parse_pdic_text(path: Path, text: str) -> list[Entry]:
             x, y = int(float(fields[1])), int(float(fields[2]))
         except ValueError as exc:
             raise ValueError(f"{path.name} 第 {number} 行坐标无效") from exc
+        yield fields, x, y
+
+
+def count_pdic_entries(path: Path) -> int:
+    """Count validated markers without allocating Entry objects.
+
+    Do not stop at the first valid row: malformed later records must fail
+    exactly as they do in read_pdic. Encoding detection is unchanged.
+    """
+    if not path.exists():
+        return 0
+    return sum(1 for _ in _iter_pdic_fields(path, read_text_detected(path)[0]))
+
+
+def _parse_pdic_text(path: Path, text: str) -> list[Entry]:
+    entries: list[Entry] = []
+    for fields, x, y in _iter_pdic_fields(path, text):
         entries.append(
             Entry(
                 word=fields[0],

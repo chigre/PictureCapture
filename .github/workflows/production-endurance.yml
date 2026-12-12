@@ -1,0 +1,48 @@
+name: Production endurance
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "scripts/gui_installed_wheel_smoke.py"
+      - ".github/workflows/production-endurance.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # A new security/quality revision must not discard an older two-hour run.
+  # Each revision has independent acceptance evidence and retains its logs.
+  group: production-endurance-revision-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  linux-production-120-minutes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 165
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.5"
+          python-version: "3.13"
+          enable-cache: true
+      - run: uv sync --locked --group dev
+      - run: uv build --wheel
+      - name: Install native OCR and Tk display fixtures
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tesseract-ocr tesseract-ocr-eng fonts-dejavu-core xvfb
+      - name: Continuous installed-wheel production workload (120 minutes)
+        shell: bash
+        run: |
+          set -o pipefail
+          xvfb-run -a uv run --locked python -u scripts/gui_installed_wheel_smoke.py --endurance-minutes 120 2>&1 | tee production-endurance.log
+      - name: Preserve cycle metrics and failures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: production-endurance-linux
+          path: production-endurance.log
+          if-no-files-found: warn

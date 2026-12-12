@@ -115,3 +115,146 @@ def test_controller_delegates_to_physical_ocr_page_owner():
     assert "publish_existing_pdic_ocr(" in leaf
     assert 'write_pdic=deps["write_pdic"]' in leaf
     assert "write_pdic(pdic_path, entries, image_width, pages_info)" in publication
+
+
+def test_canonical_batch_reuses_geometry_and_preserves_published_bytes(tmp_path, monkeypatch):
+    import hashlib
+    from picture_capture import processing_core as core
+    from picture_capture.models import AppSettings
+
+    geometry_calls = []
+    real_geometry = core._geometry_construction.derive_geometry
+
+    def derive(*args, **kwargs):
+        geometry_calls.append(1)
+        return real_geometry(*args, **kwargs)
+
+    monkeypatch.setattr(core._geometry_construction, "derive_geometry", derive)
+    monkeypatch.setattr(core, "run_tesseract", lambda crop, *args, **kwargs:
+                        hashlib.sha256(crop.tobytes()).hexdigest()[:16])
+    settings = AppSettings(ocr_engine="tesseract", ocr_replace=False,
+                           columns=1, manual_x=0, column_width=100,
+                           start_y=0, follow_column_deformation=False)
+    results = []
+    for reuse in (False, True):
+        root = tmp_path / ("prepared" if reuse else "legacy")
+        root.mkdir()
+        page = root / "001.png"
+        image = Image.new("RGB", (100, 140), "white")
+        from PIL import ImageDraw
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((10, 20, 50, 33), fill="black")
+        draw.rectangle((15, 80, 65, 90), fill="black")
+        image.save(page)
+        image.close()
+        real_write_pdic(page.with_suffix(".PDIC"), [
+            Entry("before-b", 15, 78), Entry("before-a", 10, 18),
+        ], 100, ("001", "@", "002"))
+        deps = _test_deps(root, [])
+        for name in ("normalize_page_rgb", "effective_page_settings",
+                     "page_template_analysis_image", "derive_geometry",
+                     "sort_entries_reading_order", "ocr_entries"):
+            deps[name] = getattr(core, name)
+        deps["read_pdic"] = real_read_pdic
+        deps["read_page_sections"] = lambda _: []
+        if not reuse:
+            deps["ocr_entries"] = lambda *args, **kwargs: core.ocr_entries(*args, **kwargs)
+        assert (core._batch_prepared_ocr_reader(deps) is not None) == reuse
+        geometry_calls.clear()
+        assert process_existing_pdic_page(
+            page, 1, root, settings, [], ("001", "@", "002"), deps=deps,
+        ) == 2
+        assert len(geometry_calls) == (1 if reuse else 2)
+        results.append((page.with_suffix(".PDIC").read_bytes(),
+                        (root / "qt" / "001.OCRed").read_bytes()))
+    assert results[0] == results[1]
+
+
+@pytest.mark.parametrize("failure", [False, True])
+def test_batch_decoded_buffers_released_before_publication_or_on_failure(tmp_path, failure):
+    page = tmp_path / "001.png"
+    Image.new("RGB", (80, 120), "white").save(page)
+    deps = _test_deps(tmp_path, [], fail_ocr=failure)
+    owned = []
+
+    def normalized(image):
+        result = image.convert("RGB")
+        owned.append(result)
+        return result
+
+    def template(image, *_args):
+        result = image.copy()
+        owned.append(result)
+        return result
+
+    def assert_closed():
+        assert len(owned) == 2
+        for image in owned:
+            with pytest.raises(ValueError):
+                image.getpixel((0, 0))
+
+    original_export = deps["export_ocred"]
+    def export(*args, **kwargs):
+        assert_closed()
+        return original_export(*args, **kwargs)
+
+    deps.update(normalize_page_rgb=normalized, page_template_analysis_image=template,
+                export_ocred=export)
+    if failure:
+        with pytest.raises(RuntimeError, match="injected OCR failure"):
+            process_existing_pdic_page(
+                page, 1, tmp_path, object(), [], ("001", "@", "002"), deps=deps)
+        assert not (tmp_path / "qt" / "001.OCRed").exists()
+    else:
+        assert process_existing_pdic_page(
+            page, 1, tmp_path, object(), [], ("001", "@", "002"), deps=deps) == 2
+    assert_closed()
+
+
+@pytest.mark.parametrize("alias", [False, True])
+def test_batch_decoder_released_before_inference_unless_transferred(tmp_path, alias):
+    page = tmp_path / "001.png"
+    with Image.new("RGB", (80, 120), "white") as fixture:
+        fixture.save(page)
+    deps = _test_deps(tmp_path, [])
+    decoders = []
+    original_ocr = deps["ocr_entries"]
+
+    def normalize(opened):
+        opened.load()
+        decoders.append(opened)
+        return opened if alias else opened.copy()
+
+    def recognize(image, *args, **kwargs):
+        assert image.getpixel((0, 0)) == (255, 255, 255)
+        if not alias:
+            with pytest.raises(ValueError):
+                decoders[0].getpixel((0, 0))
+        else:
+            assert image is decoders[0]
+        return original_ocr(image, *args, **kwargs)
+
+    deps.update(normalize_page_rgb=normalize, ocr_entries=recognize)
+    assert process_existing_pdic_page(
+        page, 1, tmp_path, object(), [], ("001", "@", "002"), deps=deps) == 2
+    with pytest.raises(ValueError):
+        decoders[0].getpixel((0, 0))
+
+
+def test_batch_normalizer_failure_releases_retained_decoder(tmp_path):
+    page = tmp_path / "001.png"
+    with Image.new("RGB", (80, 120), "white") as fixture:
+        fixture.save(page)
+    deps = _test_deps(tmp_path, [])
+    decoders = []
+    def normalize(opened):
+        opened.load()
+        decoders.append(opened)
+        raise RuntimeError("normalization failed")
+    deps["normalize_page_rgb"] = normalize
+    with pytest.raises(RuntimeError, match="normalization failed"):
+        process_existing_pdic_page(
+            page, 1, tmp_path, object(), [], ("001", "@", "002"), deps=deps)
+    assert len(decoders) == 1
+    with pytest.raises(ValueError):
+        decoders[0].getpixel((0, 0))

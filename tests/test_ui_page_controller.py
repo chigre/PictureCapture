@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import ast
+import pytest
+from tkinter import TclError
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -173,3 +175,465 @@ def test_page_controller_wiring_keeps_picture_capture_app_compatibility_methods(
     # Background decoding/preload ownership has moved to the controller.
     assert "with Image.open(page) as opened:" in controller
     assert 'app._start_ui_worker("page-load"' in controller
+
+def test_async_page_payload_keeps_worker_theme_after_live_appearance_change(tmp_path, monkeypatch):
+    from PIL import Image
+    from picture_capture.ui.controllers import page as owner
+
+    first, target = tmp_path / "001.png", tmp_path / "002.png"
+    Image.new("RGB", (24, 32), "white").save(target)
+    before = target.read_bytes()
+    for name in ("read_pdic", "read_ppp", "read_page_sections"):
+        monkeypatch.setattr(owner, name, lambda _path: [])
+    monkeypatch.setattr(owner, "ocr_cache_root", lambda root: root)
+    monkeypatch.setattr(owner, "ppp_read_path_for_image", lambda path: path.with_suffix(".ppp"))
+    for produced, live in (("dark", "dark"), ("dark", "light"), ("light", "dark")):
+        jobs, loaded = [], []
+        app = SimpleNamespace(
+            project=SimpleNamespace(root=tmp_path, images=[first, target]),
+            current_index=0, image=None, _pending_page_index=None,
+            view_scale=1.0, appearance_mode=produced, status_var=_Status(),
+            _start_ui_worker=lambda *args: jobs.append(args),
+            load_page=lambda _index, **kw: loaded.append(kw["preloaded"]),
+        )
+        assert PageController(app).request_page_load(1)
+        _, worker, done, _failed = jobs[0]
+        app.appearance_mode = live
+        payload = worker()
+        done(payload)
+        assert loaded == [payload]
+        assert payload["appearance_mode"] == produced
+        assert payload["display_image"].getpixel((0, 0)) == (
+            (28, 28, 28) if produced == "dark" else (255, 255, 255)
+        )
+        assert payload["image"].getpixel((0, 0)) == (255, 255, 255)
+        assert target.read_bytes() == before
+        payload["image"].close()
+        payload["display_image"].close()
+
+
+def _async_navigation_scene(tmp_path):
+    jobs, loaded, errors, selections = [], [], [], []
+    pages = [tmp_path / f"{index:03}.png" for index in range(3)]
+    app = SimpleNamespace(
+        project=SimpleNamespace(root=tmp_path, images=pages),
+        current_index=0, image=object(), _pending_page_index=None,
+        view_scale=1.0, appearance_mode="light", status_var=_Status(),
+        _start_ui_worker=lambda *args: jobs.append(args),
+        _invalidate_ui_worker=lambda *_: None,
+        _set_page_list_selection=lambda index, **kw: selections.append(index),
+        load_page=lambda index, **kw: loaded.append((index, kw)),
+        show_error=lambda *args: errors.append(args),
+    )
+    return PageController(app), app, jobs, loaded, errors, selections
+
+
+@pytest.mark.parametrize("kind", ["different", "same_force", "cancel", "project", "target_replaced"])
+@pytest.mark.parametrize("callback", ["done", "failed"])
+def test_stale_async_navigation_callback_cannot_change_new_request(tmp_path, kind, callback, capsys):
+    controller, app, jobs, loaded, errors, selections = _async_navigation_scene(tmp_path)
+    assert controller.request_page_load(1)
+    _, _, done, failed = jobs[0]
+    if kind == "different":
+        controller.request_page_load(2)
+    elif kind == "same_force":
+        controller.request_page_load(1, force=True)
+    elif kind == "cancel":
+        controller.request_page_load(0)
+    elif kind == "project":
+        app.project = SimpleNamespace(root=tmp_path, images=list(app.project.images))
+    else:
+        app.project.images[1] = app.project.images[2]
+    before = app._pending_page_index, app.status_var.value, list(selections)
+    if callback == "done":
+        done({"old": True})
+    else:
+        failed(OSError("old"), "OLD DETAIL")
+    assert not loaded and not errors
+    assert (app._pending_page_index, app.status_var.value, selections) == before
+    assert "OLD DETAIL" not in capsys.readouterr().out
+
+
+def test_current_async_decode_failure_restores_committed_selection(tmp_path):
+    controller, app, jobs, loaded, errors, selections = _async_navigation_scene(tmp_path)
+    assert controller.request_page_load(1)
+    _, _, _, failed = jobs[0]
+    failure = OSError("synthetic decode failure")
+    failed(failure, "")
+    assert not loaded
+    assert errors == [("加载页面失败：001.png", failure)]
+    assert app._pending_page_index is None and selections == [0]
+
+
+def test_duplicate_async_completion_cannot_load_twice(tmp_path):
+    controller, app, jobs, loaded, errors, selections = _async_navigation_scene(tmp_path)
+    assert controller.request_page_load(1, reset_zoom=True, current_already_saved=True)
+    _, _, done, failed = jobs[0]
+    payload = {"current": True}
+    done(payload)
+    done(payload)
+    failed(OSError("duplicate"), "")
+    assert loaded == [(1, {"reset_zoom": True, "preloaded": payload, "skip_current_save": True})]
+    assert not errors and not selections and app._pending_page_index is None
+
+
+@pytest.mark.parametrize("fault", [-1, OSError, RuntimeError, TclError])
+def test_rejected_page_launch_clears_pending_and_permits_retry(tmp_path, fault):
+    controller, app, jobs, loaded, errors, selections = _async_navigation_scene(tmp_path)
+
+    def reject(*args):
+        jobs.append(args)
+        if isinstance(fault, int):
+            return fault
+        raise fault("private path")
+
+    app._start_ui_worker = reject
+    assert controller.request_page_load(1) is False
+    assert app._pending_page_index is None and selections == [0]
+    assert "请重试" in app.status_var.value and "private path" not in app.status_var.value
+    _, _, done, failed = jobs[-1]
+    done({})
+    failed(OSError("late"), "")
+    assert not loaded and not errors
+    app._start_ui_worker = lambda *args: jobs.append(args) or 3
+    assert controller.request_page_load(1) is True
+    assert len(jobs) == 2 and app._pending_page_index == 1
+    jobs[-1][2]({"retry": True})
+    assert len(loaded) == 1 and app._pending_page_index is None
+
+
+@pytest.mark.parametrize("prior_target", [1, 2])
+def test_rejected_replacement_does_not_revive_previous_request(tmp_path, prior_target):
+    controller, app, jobs, loaded, errors, selections = _async_navigation_scene(tmp_path)
+    assert controller.request_page_load(prior_target)
+    _, _, old_done, old_failed = jobs[0]
+    app._start_ui_worker = lambda *args: -1
+    assert controller.request_page_load(1, force=True) is False
+    old_done({})
+    old_failed(RuntimeError("late"), "")
+    assert not loaded and not errors and app._pending_page_index is None
+    assert selections == [0]
+
+
+@pytest.mark.parametrize("generation", [None, 1, 5])
+def test_accepted_page_launch_still_completes(tmp_path, generation):
+    controller, app, jobs, loaded, errors, selections = _async_navigation_scene(tmp_path)
+
+    def start(*args):
+        jobs.append(args)
+        return generation
+
+    app._start_ui_worker = start
+    assert controller.request_page_load(1)
+    assert app._pending_page_index == 1
+    jobs[-1][2]({"ok": True})
+    assert len(loaded) == 1 and app._pending_page_index is None
+    assert not errors and not selections
+
+
+def test_rejected_page_launch_clears_pending_during_tk_teardown(tmp_path):
+    controller, app, jobs, loaded, errors, selections = _async_navigation_scene(tmp_path)
+    app._start_ui_worker = lambda *args: -1
+
+    def destroyed(*args, **kwargs):
+        raise TclError("destroyed")
+
+    app._set_page_list_selection = destroyed
+    assert controller.request_page_load(1) is False
+    assert app._pending_page_index is None
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_async_worker_stamps_sources_before_and_after_decode(tmp_path, monkeypatch, changed):
+    from PIL import Image
+    from picture_capture.ui.controllers import page as owner
+
+    controller, app, jobs, loaded, errors, selections = _async_navigation_scene(tmp_path)
+    page = app.project.images[1]
+    Image.new("RGB", (12, 16), "white").save(page)
+    pdic = page.with_suffix(".pdic")
+    pdic.write_bytes(b"old")
+    monkeypatch.setattr(owner, "pdic_path", lambda _: pdic)
+
+    def read(path):
+        if changed:
+            path.write_bytes(b"new longer record")
+        return []
+
+    monkeypatch.setattr(owner, "read_pdic", read)
+    assert controller.request_page_load(1)
+    payload = jobs[0][1]()
+    try:
+        assert (payload["page_load_source_stamp"] is None) is changed
+    finally:
+        payload["image"].close()
+        payload["display_image"].close()
+
+
+def test_superseded_navigation_workers_skip_decode(tmp_path, monkeypatch):
+    from PIL import Image
+    from picture_capture.ui.controllers import page as owner
+    controller, app, jobs, loaded, errors, selections = _async_navigation_scene(tmp_path)
+    for page in app.project.images:
+        Image.new("RGB", (24, 32), "white").save(page)
+    real_open = owner.Image.open
+    opened = []
+    def observe(path, *args, **kwargs):
+        opened.append(path)
+        return real_open(path, *args, **kwargs)
+    monkeypatch.setattr(owner.Image, "open", observe)
+    assert controller.request_page_load(1)
+    assert controller.request_page_load(2)
+    assert jobs[0][1]() is None
+    assert opened == []
+    payload = jobs[1][1]()
+    assert opened == [app.project.images[2]]
+    jobs[1][2](payload)
+    assert loaded[0][0] == 2
+    payload["image"].close()
+    payload["display_image"].close()
+
+
+def test_rapid_navigation_serializes_decode_and_discards_superseded_pixels(tmp_path, monkeypatch):
+    from threading import Event, Thread
+    from PIL import Image
+    from picture_capture.ui.controllers import page as owner
+    controller, app, jobs, loaded, errors, selections = _async_navigation_scene(tmp_path)
+    for page in app.project.images:
+        Image.new("RGB", (24, 32), "white").save(page)
+    entered, release, second_entered = Event(), Event(), Event()
+    original = owner.normalize_page_rgb
+    images, results = [], {}
+    def slow_decode(opened):
+        image = original(opened)
+        images.append(image)
+        if len(images) == 1:
+            entered.set()
+            assert release.wait(5)
+        else:
+            second_entered.set()
+        return image
+    monkeypatch.setattr(owner, "normalize_page_rgb", slow_decode)
+    assert controller.request_page_load(1)
+    first = Thread(target=lambda: results.update(first=jobs[0][1]()))
+    first.start()
+    try:
+        assert entered.wait(5)
+        assert controller.request_page_load(2)
+        second = Thread(target=lambda: results.update(second=jobs[1][1]()))
+        second.start()
+        assert not second_entered.wait(0.05)
+    finally:
+        release.set()
+        first.join(5)
+    second.join(5)
+    assert not first.is_alive() and not second.is_alive()
+    assert results["first"] is None
+    with pytest.raises(ValueError):
+        images[0].getpixel((0, 0))
+    assert results["second"]["index"] == 2
+    results["second"]["image"].close()
+    results["second"]["display_image"].close()
+
+
+
+@pytest.mark.parametrize("key", ["page-load", "project-load"])
+@pytest.mark.parametrize("delivery", ["stale", "adopted", "refused", "callback_error", "close_requested"])
+def test_page_queue_releases_unadopted_pixels_even_when_payload_is_retained(delivery, key):
+    import queue
+    import traceback
+    import tkinter as tk
+    from PIL import Image
+    from picture_capture.ui import background_job_runtime as runtime
+    from picture_capture.ui.page_load_payload import PageLoadPayload
+
+    source = Image.new("RGB", (32, 48), "white")
+    display = source.resize((16, 24))
+    existing = Image.new("RGB", (32, 48), "black")
+    payload = PageLoadPayload(image=source, display_image=display)
+    token = (key, 1)
+    events = queue.Queue()
+    result = payload if key == "page-load" else (object(), 0, payload, 1.0, "")
+    events.put(("done", *token, result, None, None))
+    calls = []
+    app = SimpleNamespace(
+        image=existing, _ui_worker_queue=events, _ui_worker_poll_job=None,
+        _ui_worker_shutdown=False, _ui_close_requested=delivery == "close_requested",
+        _ui_worker_active={token}, _ui_worker_close_wait=set(),
+        _ui_worker_generations={key: 2 if delivery == "stale" else 1},
+        after_idle=lambda *_: None, on_close=lambda: None,
+        show_error=lambda *args: calls.append("error"),
+    )
+
+    def done(result):
+        calls.append("done")
+        if delivery in {"adopted", "callback_error"}:
+            app.image = (result if key == "page-load" else result[2])["image"]
+        if delivery == "callback_error":
+            raise RuntimeError("synthetic callback failure")
+
+    app._ui_worker_handlers = {token: (done, None)}
+    runtime.poll_ui_worker_queue(app, deps={"tk": tk, "queue": queue, "traceback": traceback})
+    assert not app._ui_worker_active and not app._ui_worker_handlers
+    assert ("done" in calls) == (delivery not in {"stale", "close_requested"})
+    with pytest.raises(ValueError):
+        display.getpixel((0, 0))
+    if delivery in {"adopted", "callback_error"}:
+        assert app.image is source and source.getpixel((0, 0)) == (255, 255, 255)
+    else:
+        assert app.image is existing
+        with pytest.raises(ValueError):
+            source.getpixel((0, 0))
+    assert existing.getpixel((0, 0)) == (0, 0, 0)
+    source.close()
+    existing.close()
+
+
+def test_page_payload_alias_is_closed_once_unless_adopted(monkeypatch):
+    from PIL import Image
+    from picture_capture.ui.page_load_payload import PageLoadPayload
+    image = Image.new("RGB", (16, 16))
+    closed = []
+    original = image.close
+    monkeypatch.setattr(image, "close", lambda: (closed.append(True), original()))
+    payload = PageLoadPayload(image=image, display_image=image)
+    payload.release_unadopted(image)
+    payload.release_unadopted()
+    assert not closed
+    discarded = PageLoadPayload(image=image, display_image=image)
+    discarded.release_unadopted()
+    discarded.release_unadopted()
+    assert closed == [True]
+
+
+@pytest.mark.parametrize("supersede_at", ["pdic", "ppp", "sections"])
+def test_superseded_page_worker_skips_remaining_sidecar_reads(tmp_path, monkeypatch, supersede_at):
+    from PIL import Image
+    from picture_capture.ui.controllers import page as owner
+
+    controller, app, jobs, loaded, errors, selections = _async_navigation_scene(tmp_path)
+    for path in app.project.images:
+        with Image.new("RGB", (24, 32), "white") as fixture:
+            fixture.save(path)
+    reads, images = [], []
+    original = owner.normalize_page_rgb
+
+    def normalize(opened):
+        result = original(opened)
+        images.append(result)
+        return result
+
+    def read(name):
+        def action(*args):
+            reads.append(name)
+            if name == supersede_at:
+                assert controller.request_page_load(2)
+            return []
+        return action
+
+    def forbidden(*args):
+        pytest.fail("obsolete page must not prepare a themed display")
+
+    monkeypatch.setattr(owner, "normalize_page_rgb", normalize)
+    monkeypatch.setattr(owner, "read_pdic", read("pdic"))
+    monkeypatch.setattr(owner, "read_ppp", read("ppp"))
+    monkeypatch.setattr(owner, "read_page_sections", read("sections"))
+    monkeypatch.setattr(owner, "themed_display_image", forbidden)
+    assert controller.request_page_load(1)
+    assert jobs[0][1]() is None
+    expected = ["pdic", "ppp", "sections"]
+    assert reads == expected[:expected.index(supersede_at) + 1]
+    assert len(images) == 1
+    with pytest.raises(ValueError):
+        images[0].getpixel((0, 0))
+    assert app._pending_page_index == 2
+    assert not loaded and not errors
+
+
+@pytest.mark.parametrize("content,expected", [
+    (None, {}), ("{bad", {}), ("[]", {}), ('{"columns":[]}', {"columns": []}),
+])
+def test_async_page_optional_ocr_cache_uses_direct_read(tmp_path, monkeypatch, content, expected):
+    from PIL import Image
+    from picture_capture.ui.controllers import page as owner
+
+    controller, app, jobs, loaded, errors, selections = _async_navigation_scene(tmp_path)
+    page = app.project.images[1]
+    with Image.new("RGB", (24, 32), "white") as fixture:
+        fixture.save(page)
+    folder = tmp_path / "ocr-cache"
+    folder.mkdir()
+    cache = folder / f"{page.stem}.json"
+    if content is not None:
+        cache.write_text(content, encoding="utf-8")
+    monkeypatch.setattr(owner, "ocr_cache_root", lambda _: folder)
+    original = Path.exists
+    def exists(path, *args, **kwargs):
+        if path == cache:
+            pytest.fail("optional OCR cache must use direct read")
+        return original(path, *args, **kwargs)
+    monkeypatch.setattr(Path, "exists", exists)
+    assert controller.request_page_load(1)
+    payload = jobs[0][1]()
+    try:
+        assert payload["ocr_payload"] == expected
+    finally:
+        payload["image"].close()
+        payload["display_image"].close()
+
+
+@pytest.mark.parametrize("mode", ["light", "dark", "error"])
+def test_shared_page_display_closes_intermediate_and_preserves_source(mode):
+    from PIL import Image
+    from picture_capture.ui.page_load_payload import prepare_page_display
+    from picture_capture.ui.appearance import themed_display_image
+
+    captured = []
+    with Image.new("RGB", (80, 120), (245, 220, 190)) as source:
+        original = source.tobytes()
+        def theme(resized, appearance):
+            captured.append(resized)
+            if mode == "error":
+                raise RuntimeError("theme failure")
+            return themed_display_image(resized, appearance)
+
+        def prepare():
+            return prepare_page_display(source, (40, 60), mode, theme=theme,
+                                        resampling=Image.Resampling.LANCZOS)
+        if mode == "error":
+            with pytest.raises(RuntimeError, match="theme failure"):
+                prepare()
+        else:
+            display = prepare()
+            try:
+                with source.resize((40, 60), Image.Resampling.LANCZOS) as scaled:
+                    expected = themed_display_image(scaled, mode)
+                    try:
+                        assert display.tobytes() == expected.tobytes()
+                    finally:
+                        if expected is not scaled:
+                            expected.close()
+                if mode == "light":
+                    assert display is captured[0]
+                    assert display.getpixel((0, 0)) == (245, 220, 190)
+                else:
+                    with pytest.raises(ValueError):
+                        captured[0].getpixel((0, 0))
+            finally:
+                display.close()
+        with pytest.raises(ValueError):
+            captured[0].getpixel((0, 0))
+        assert source.tobytes() == original
+
+
+def test_shared_optional_ocr_reader_keeps_injected_json_loader(tmp_path):
+    from picture_capture.ui.page_load_payload import read_optional_page_ocr
+    cache = tmp_path / "ocr.json"
+    cache.write_text("custom", encoding="utf-8")
+    calls = []
+    loader = SimpleNamespace(loads=lambda value: calls.append(value) or {"entries": []})
+    assert read_optional_page_ocr(cache, json_module=loader) == {"entries": []}
+    assert calls == ["custom"]
+    cache.unlink()
+    assert read_optional_page_ocr(cache, json_module=loader) == {}
+    assert calls == ["custom"]

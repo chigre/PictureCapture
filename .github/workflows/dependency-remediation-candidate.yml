@@ -1,0 +1,138 @@
+name: Dependency remediation candidate
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/dependency-remediation-candidate.yml"
+      - "scripts/validate_dependency_candidate.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    name: Resolve authorized Python 3.13-only lock
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.5"
+          python-version: "3.13"
+          enable-cache: true
+      - name: Prepare candidate only (never commit or publish)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p candidate
+          git rev-parse HEAD > candidate/source-head.txt
+          python - <<'PY'
+          from pathlib import Path
+          path = Path("pyproject.toml")
+          text = path.read_text(encoding="utf-8")
+          old = 'requires-python = ">=3.10,<3.14"'
+          new = 'requires-python = ">=3.13,<3.14"'
+          if old in text:
+              assert text.count(old) == 1
+              text = text.replace(old, new)
+          else:
+              assert text.count(new) == 1
+          text = text.replace('target-version = "py310"', 'target-version = "py313"')
+          # Enforce verified minimum versions in this *experimental* copy.
+          old = '[tool.uv]\n'
+          assert text.count(old) == 1
+          constraints = 'constraint-dependencies = ["aiohttp>=3.14.4", "certifi>=2026.10.18", "filelock>=4.3.0", "multidict>=6.9.1", "Pillow>=13.0.0", "setuptools>=84.1.0"]\n'
+          if constraints not in text:
+              assert 'constraint-dependencies =' not in text
+              text = text.replace(old, old + constraints)
+          text = text.replace('requires = ["setuptools>=77"]', 'requires = ["setuptools>=84.1.0"]')
+          path.write_text(text, encoding="utf-8")
+          PY
+          cp pyproject.toml candidate/pyproject.toml
+      - name: Resolve targeted upgrades with real registry metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv lock --upgrade-package aiohttp --upgrade-package certifi \
+            --upgrade-package filelock --upgrade-package multidict \
+            --upgrade-package pillow --upgrade-package setuptools 2>&1 | tee candidate/resolution.log
+          uv lock --check
+          cp uv.lock candidate/uv.lock
+          git diff -- pyproject.toml uv.lock > candidate/dependency.patch
+      - name: Scan resolved candidate before considering adoption
+        run: python scripts/audit_locked_dependencies.py --lock candidate/uv.lock --output candidate/dependency-audit.json
+      - name: Seal passing Python 3.13 candidate for isolated runtime jobs
+        run: python scripts/validate_dependency_candidate.py seal candidate
+      - name: Keep candidate lock and diagnostics even on failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dependency-remediation-python313
+          path: candidate/
+          if-no-files-found: error
+
+  candidate-runtime:
+    name: Python 3.13 candidate CPU runtime (${{ matrix.os }})
+    needs: resolve
+    # A failed audit or lock generation must block runtime adoption.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      PICTURE_CAPTURE_PADDLE_DEVICE: cpu
+      PICTURE_CAPTURE_PADDLE_MKLDNN: "off"
+      PICTURE_CAPTURE_PADDLE_CPU_THREADS: "2"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.5"
+          python-version: "3.13"
+          enable-cache: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: dependency-remediation-python313
+          path: candidate
+      - name: Verify source, audit and exact candidate bytes
+        run: python scripts/validate_dependency_candidate.py apply candidate
+      - name: Install candidate CPU profile without re-resolution
+        run: uv sync --locked --group dev --extra ocr-cpu
+      - name: Verify installed dependency consistency
+        run: uv pip check
+      - name: Verify actual Python version
+        env:
+          EXPECTED_PYTHON: "3.13"
+        run: uv run --no-sync python -c "import os, sys; assert sys.version_info[:2] == tuple(map(int, os.environ['EXPECTED_PYTHON'].split('.'))); print(sys.version)"
+      - name: Verify actual Paddle CPU kernel
+        run: uv run --no-sync python scripts/verify_ocr_environment.py --expect cpu --profile ocr-cpu
+      - name: Run candidate application roundtrip (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a uv run --no-sync python scripts/gui_project_roundtrip_smoke.py
+      - name: Run candidate application roundtrip (Windows and macOS)
+        if: runner.os != 'Linux'
+        run: uv run --no-sync python scripts/gui_project_roundtrip_smoke.py
+      - name: Install synthetic OCR font
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y fonts-dejavu-core
+      - name: Run real PaddleOCR inference on Python 3.13
+        if: runner.os == 'Linux'
+        run: uv run --no-sync python scripts/paddle_model_runtime_smoke.py
+      - name: Verify all retained GPU profiles can resolve on Windows/Linux
+        if: runner.os != 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for profile in ocr-gpu-cu118 ocr-gpu-cu126 ocr-gpu-cu129; do
+            uv sync --locked --dry-run --no-dev --extra "$profile"
+          done
+          # Dry-run verifies locked selection, not installation or CUDA hardware.

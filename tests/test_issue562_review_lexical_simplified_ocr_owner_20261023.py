@@ -68,12 +68,10 @@ DISPATCH = {
 
 
 @pytest.mark.parametrize("name", list(GROUPS))
-def test_canonical_implementation_and_original_tk_adapter(name):
+def test_canonical_implementation_and_original_tk_adapter(name, review_window_adapter_ast):
     physical = ast.parse((ROOT / "ui" / name).read_text("utf-8"))
-    shell = ast.parse((ROOT / "app.py").read_text("utf-8"))
     owner = {node.name: node for node in physical.body if isinstance(node, ast.FunctionDef)}
-    klass = next(node for node in shell.body if isinstance(node, ast.ClassDef) and node.name == "ReviewWindow")
-    wrappers = {node.name: node for node in klass.body if isinstance(node, ast.FunctionDef)}
+    wrappers = review_window_adapter_ast
     alias, fac = DISPATCH[name]
     for method in GROUPS[name]:
         assert method in owner and method in wrappers
@@ -134,7 +132,7 @@ def test_simplified_manual_edit_keeps_rendered_coordinate_identity():
                                entries=[source]),
         row_entries=[source], _rendered_page_stem="page",
         vars=[SimpleNamespace(get=lambda: "甲")],
-        simplified_vars=[SimpleNamespace(get=lambda: "乙")],
+        simplified_vars=[SimpleNamespace(get=lambda: "乙", set=lambda value: None)],
         simplified_manual_flags=[False],
         simplified_actual_values=["甲"],
         _simplified_dirty_pages=set(),
@@ -162,7 +160,6 @@ def test_simplified_persist_uses_original_page_path_and_clears_dirty_only_after_
     view = SimpleNamespace(
         parent=SimpleNamespace(project=SimpleNamespace(images=[page]), current_page=page),
         _rendered_page_stem="page", _simplified_page_cache={"page": records},
-        _r3_simplified_source_bytes={"page": (path.resolve(), None)},
         _simplified_dirty_pages={"page"},
     )
     view._simplified_page_records = lambda stem: view._simplified_page_cache[stem]
@@ -171,7 +168,41 @@ def test_simplified_persist_uses_original_page_path_and_clears_dirty_only_after_
     simplified._persist_simplified_page(view, deps, "page")
     assert read_records(path) == records
     assert view._simplified_dirty_pages == set()
-    assert view._r3_simplified_source_bytes["page"][1] == path.read_bytes()
+    assert "_r3_simplified_source_bytes" not in view.__dict__
+
+
+def test_leaving_page_releases_only_saved_simplified_records(tmp_path):
+    from picture_capture.proofreading.simplified_review import read_records, write_records
+
+    first, second = tmp_path / "first.png", tmp_path / "second.png"
+    paths = lambda page: page.with_suffix(".json")
+    saved = {"42,91": {"x": 42, "y": 91, "source_word": "甲",
+                        "text": "旧简体", "manual": True}}
+    write_records(paths(first), first.stem, saved)
+    dirty = {"42,91": dict(saved["42,91"], text="未保存人工")}
+    view = SimpleNamespace(
+        parent=SimpleNamespace(project=SimpleNamespace(images=[first, second]),
+                               current_page=first),
+        _simplified_page_cache={second.stem: dirty},
+        _simplified_dirty_pages={second.stem},
+    )
+    deps = SimpleNamespace(read_simplified_records=read_records,
+                           simplified_review_path_for_image=paths)
+    assert simplified._simplified_page_records(view, deps) == saved
+    simplified.discard_clean_simplified_pages(view)
+    assert view._simplified_page_cache == {second.stem: dirty}
+    assert view._simplified_page_cache[second.stem] is dirty
+    assert view._simplified_dirty_pages == {second.stem}
+    # A later visit reads actual disk text, not a saved historical cache.
+    newer = {"42,91": dict(saved["42,91"], text="磁盘新人工")}
+    write_records(paths(first), first.stem, newer)
+    assert simplified._simplified_page_records(view, deps) == newer
+    # Once the pending page is durably saved it can be released too.
+    write_records(paths(second), second.stem, dirty)
+    view._simplified_dirty_pages.clear()
+    simplified.discard_clean_simplified_pages(view)
+    assert view._simplified_page_cache == {}
+    assert read_records(paths(second)) == dirty
 
 
 def test_ocr_comparison_uses_selected_engine_while_preserving_empty_neutral():

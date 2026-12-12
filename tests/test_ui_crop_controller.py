@@ -147,6 +147,18 @@ def test_single_line_action_snapshots_current_page_and_starts_original_batch(mon
     assert app.batch["item_label"](object()) == "page001.png"
 
 
+def test_single_line_action_refuses_uncommitted_editor_input() -> None:
+    app = _App()
+    failures = []
+    def save(silent=False):
+        raise OSError("write refused")
+    app.save_pdic = save
+    app.show_error = lambda title, exc: failures.append((title, exc))
+    CropController(app).split_lines_current()
+    assert app.batch is None
+    assert len(failures) == 1 and isinstance(failures[0][1], OSError)
+
+
 def test_worker_uses_snapshots_logs_records_and_returns_record_count(monkeypatch) -> None:
     app = _App()
     captured: dict[str, object] = {}
@@ -576,3 +588,18 @@ def test_phase4k_leaves_other_crop_and_runtime_paths_untouched() -> None:
     assert "_crop_settings_defaults" not in method_names
     assert "detect_illustrations_selected_scope" not in method_names
     assert "split_single_lines_selected_scope" in method_names
+
+
+def test_selected_scope_crop_rejects_failed_input_commit(monkeypatch):
+    app = _App()
+    failures = []
+    app.show_error = lambda title, exc: failures.append((title, exc))
+    def fail(silent=False):
+        raise OSError("PDIC publication refused")
+    app.save_pdic = fail
+    monkeypatch.setattr(crop_module, "_apply_quick_settings_for_ordinary", lambda app: True)
+    for action in ("split_single_lines_selected_scope", "export_unlined_rows_selected_scope"):
+        getattr(CropController(app), action)()
+    assert len(failures) == 2
+    assert all(isinstance(error, OSError) for _, error in failures)
+    assert app.batch is None

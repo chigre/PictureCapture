@@ -1845,8 +1845,10 @@ def test_v274_main_redraw_wires_compact_ocr_selector_next_to_entry():
     source = Path(__file__).resolve().parents[1] / "src/picture_capture/ui/entry_overlay_builder.py"
     text = source.read_text(encoding="utf-8")
     block = text[text.index("def draw_entry_overlay("):]
-    assert "candidate = self._candidate_for_entry(entry)" in block
-    assert "self._create_main_ocr_menu(entry, editor, candidate)" in block
+    # Candidate lookup/forwarding is exercised for enabled and disabled
+    # choices in test_ocr_distinct_choice_candidate_isolation_20261015.py.
+    # Keep this layout guard independent of the local variable spelling.
+    assert "self._create_main_ocr_menu(" in block
     assert "editor.winfo_reqwidth()" in block
     assert "window=ocr_menu" in block
 
@@ -1896,7 +1898,7 @@ def test_v2810_save_current_page_is_mode_specific():
     assert 'if self.polygon_draw_var.get() and not getattr(self, "_batch_allow_pdic_edits", False):' in block
     # PPP still has its own mode-specific save path, but now passes through
     # the disk-first canonical-label writer rather than serializing raw labels.
-    assert "self._save_normalized_ppp()" in block
+    assert "self._save_normalized_ppp(strict=True)" in block
     assert 'return target' in block
     assert 'self._illustration_controller_for_call().persist_current()' in text
     assert "self.save_pdic(silent=True, sync_editors=sync_editors)" in block
@@ -3632,7 +3634,7 @@ def test_v292_display_zoom_remains_display_only_and_main_image_is_rgb():
     load_start = project_session.index("def load_page(")
     load_end = len(project_session)
     load_block = project_session[load_start:load_end]
-    assert 'normalize_page_rgb(opened)' in load_block
+    assert 'normalize_owned_decoder_rgb(opened, normalize_page_rgb)' in load_block
     assert 'convert("RGBA")' not in load_block
 
     assert "_main_display_cache._get_cached_display_photo(" in text
@@ -3640,7 +3642,8 @@ def test_v292_display_zoom_remains_display_only_and_main_image_is_rgb():
     cache_start = cache_source.index("def _get_cached_display_photo(")
     cache_end = cache_source.index("\ndef _current_effective_profile_settings(", cache_start)
     cache_block = cache_source[cache_start:cache_end]
-    assert 'self.image.resize(size, Image.Resampling.LANCZOS)' in cache_block
+    # Actual LANCZOS output and source immutability are exercised by
+    # test_display_photo_cache_reuses_same_photo_and_invalidates_on_mode.
     assert 'self.image.convert("RGB")' not in cache_block
 
     render_source = (source.parent / "ui/main_canvas_render_workflow.py").read_text(encoding="utf-8")
@@ -3735,8 +3738,12 @@ def test_v293_all_primary_page_loaders_use_alpha_safe_normalization():
     layout_text = (package / "layout/detection.py").read_text(encoding="utf-8")
     paddle_text = (package / "paddle_headwords/__init__.py").read_text(encoding="utf-8")
 
-    assert "self.image = normalize_page_rgb(opened)" in project_session
-    assert "image = normalize_page_rgb(opened)" in (app_text + project_session)
+    sync_decode = "next_image = normalize_owned_decoder_rgb(opened, normalize_page_rgb)"
+    assert sync_decode in project_session
+    assert project_session.index(sync_decode) < project_session.index("self.image = next_image")
+    assert "image = normalize_owned_decoder_rgb(opened, normalize_page_rgb)" in project_session
+    from picture_capture.preprocess import page_pixels
+    assert page_pixels.normalize_owned_decoder_rgb.__defaults__[0] is page_pixels.normalize_page_rgb
     assert "_page_v2.export_training_page(" in training_text
     assert "image = normalize_page_rgb(opened)" in training_owner_text
     assert "source = normalize_page_rgb(image)" in layout_text
@@ -4051,8 +4058,6 @@ def test_v298_existing_word_source_selection_is_separate_and_refill_reuses_cache
     assert "请先点击[选择词条文件]" in fill_block
 
 def test_v298_action_row_exposes_select_then_fill_buttons():
-    source = Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "app.py"
-    text = source.read_text(encoding="utf-8")
     task = (Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "ui" / "compact_task_menus.py").read_text(encoding="utf-8")
     assert '("备份PDIC", "backup_pdic")' in task
     assert '("恢复PDIC", "restore_from_pdic_backup")' in task
@@ -4164,7 +4169,13 @@ def test_v299_load_project_restores_word_fill_status_before_page_list_refresh():
     end = text.index("def on_page_select(", start)
     block = text[start:end]
     assert "self._load_word_fill_status()" in block
-    assert block.index("self._load_word_fill_status()") < block.index("self.page_list.insert(")
+    assert block.index("self._load_word_fill_status()") < block.index("_populate_project_page_rows(self, project)")
+    helper = text[text.index("def _populate_project_page_rows("):start]
+    assert "self.page_list.insert(" in helper
+    assert "self._word_fill_status_text(index)" in helper
+    assert "mini.insert(" in helper
+    assert "_page_section_count_text(index)" not in helper
+    assert block.index("self.load_page(selected_index, preloaded=payload, skip_current_save=True)") < block.index("self._page_meta_job = self.after_idle(")
 
 
 def test_v2910_page_list_has_persistent_fill_status_column():
@@ -4286,12 +4297,13 @@ def test_v2912_fill_status_cell_semantic_colors():
 
 
 def test_v2912_fill_status_overlay_targets_third_cell_and_keeps_legacy_warning():
-    source = Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "app.py"
-    text = source.read_text(encoding="utf-8")
     block = PAGE_INDEX_SOURCE.split("def _refresh_lined_cell_overlays(", 1)[1].split("\ndef _page_metadata(", 1)[0]
     assert 'bbox(iid, "fill_status")' in block
-    assert 'self.page_list.set(iid, "fill_status")' in block
-    assert '_fill_status_cell_style(status_text)' in block
+    # The reconciler aliases the same Treeview to tree; keep the column
+    # and semantic-style contract without requiring the old loop spelling.
+    assert 'tree = self.page_list' in block
+    assert 'tree.set(iid, "fill_status")' in block
+    assert '_fill_status_cell_style(text)' in block
     assert 'bbox(iid, "lined")' in block  # legacy mismatch warning retained, column may be hidden
 
 
@@ -4320,8 +4332,6 @@ def test_v2913_page_overlay_refresh_is_coalesced():
 
 
 def test_v2913_overlay_repaint_only_walks_visible_rows():
-    source = Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "app.py"
-    text = source.read_text(encoding="utf-8")
     block = PAGE_INDEX_SOURCE.split("def _refresh_lined_cell_overlays(", 1)[1].split("\ndef _page_metadata(", 1)[0]
     assert "visible_iids = self._visible_page_list_iids()" in block
     assert "for iid in visible_iids:" in block
@@ -4346,9 +4356,10 @@ def test_v2914_background_resort_does_not_snap_viewport_to_selection():
             if option == "values":
                 return self.rows[iid]
             return {"values": self.rows[iid]}
-        def move(self, iid, _parent, position):
-            self.order.remove(iid)
-            self.order.insert(position, iid)
+        def set_children(self, parent, *iids):
+            assert parent == ""
+            assert len(iids) == len(self.rows) and set(iids) == set(self.rows)
+            self.order[:] = iids
         def exists(self, iid):
             return iid in self.rows
         def see(self, iid):
@@ -4364,8 +4375,10 @@ def test_v2914_background_resort_does_not_snap_viewport_to_selection():
 
     PictureCaptureApp._apply_page_list_sort(app, ensure_current_visible=False)
     assert app.page_list.seen == []
+    assert app.page_list.order == ["1", "0"]
     PictureCaptureApp._apply_page_list_sort(app, ensure_current_visible=True)
     assert app.page_list.seen == ["0"]
+    assert app.page_list.order == ["1", "0"]
 
 
 def test_v2914_programmatic_page_selection_replaces_stale_selection():
@@ -4852,8 +4865,6 @@ def test_page_list_compact_labels_navigation_order_and_consistency_minimum():
     assert '至少需要选择 2 页' in layout_actions
 
 def test_action_and_postproduction_rows_use_equal_width_grid_columns():
-    source = Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "app.py"
-    text = source.read_text(encoding="utf-8")
     from picture_capture.ui.compact_task_menus import ACTION_GROUPS, POSTPRODUCTION_ACTIONS
     tasks = (Path(__file__).resolve().parents[1] / "src/picture_capture/ui/compact_task_menus.py").read_text(encoding="utf-8")
     assert ACTION_GROUPS and POSTPRODUCTION_ACTIONS
@@ -5655,8 +5666,8 @@ def test_review_zoom_defaults_to_auto_99_percent_left_pane_fit():
     initializer = (Path(__file__).parents[1] / "src/picture_capture/ui/review_window_initialization.py").read_text(encoding="utf-8")
     assert "_review_window_initialization.initialize_review_window(" in app_text
     assert "self.review_zoom_auto = stored_review_zoom <= 0" in initializer
-    assert "widest_crop = max(crop.width for crop in raw_crops)" in REVIEW_WORKSPACE_SOURCE
-    assert "widest_crop, auto_image_area_width, 0.99" in REVIEW_WORKSPACE_SOURCE
+    # Actual widest-crop / 99% scaling is covered by the worker regression
+    # in test_r42_review_crop_source_content_owner_20261109.py.
     events = (Path(__file__).resolve().parents[1] / "src/picture_capture/ui/review_layout_events.py").read_text(encoding="utf-8")
     assert "_review_layout_events._stored_review_zoom_percent(" in app_text
     assert "return 0.0 if self.review_zoom_auto else round(self.review_zoom * 100.0, 2)" in events
@@ -6540,8 +6551,8 @@ def test_v21122_hotfix5_review_rows_expose_x_delete_and_grave_shortcut():
     assert 'command=lambda i=index: self.delete_review_entry(i)' in REVIEW_WORKSPACE_SOURCE
     assert 'editor.bind("<KeyPress-grave>", lambda _e, i=index: self.delete_review_entry(i))' in REVIEW_WORKSPACE_SOURCE
     assert "def delete_review_entry(self, index: int) -> str:" in review
-    assert "commit_review_bundle(self, transaction_before)" in REVIEW_ENTRY_SOURCE
-    assert "protect_review_pdic_commit(self)" in REVIEW_ENTRY_SOURCE
+    assert "direct_save_review(self, delete_entry=entry)" in REVIEW_ENTRY_SOURCE
+    assert "delete_owned_review_candidate(self, int(index), row_entries)" in REVIEW_ENTRY_SOURCE
     assert "self.parent.save_pdic(silent=True, sync_editors=False)" not in REVIEW_ENTRY_SOURCE
     assert "self.parent.redraw()" in REVIEW_ENTRY_SOURCE
 
@@ -6896,8 +6907,8 @@ def test_v2124_review_simplified_is_editable_saved_and_has_network_button():
     assert 'text="网查"' in REVIEW_WORKSPACE_SOURCE
     assert 'command=lambda i=index: self.lookup_simplified_online(i)' in REVIEW_WORKSPACE_SOURCE
     assert 'def _persist_simplified_page' in review
-    assert 'guarded_write_records(' in REVIEW_SIMPLIFIED_SOURCE
-    assert 'writer=deps.write_simplified_records' in REVIEW_SIMPLIFIED_SOURCE
+    assert '_marker_present(_recovery_path(page))' in REVIEW_SIMPLIFIED_SOURCE
+    assert 'deps.write_simplified_records(path, stem, records)' in REVIEW_SIMPLIFIED_SOURCE
     assert 'def on_simplified_key' in review
 
 
@@ -6938,15 +6949,9 @@ def test_v2125_main_delete_path_removes_aligned_simplified_record():
 
 
 def test_v2125_automatic_simplified_value_is_materialized_for_persistence():
-    from pathlib import Path
-    import inspect
-    import picture_capture.app as app_module
-
-    text = Path(inspect.getsourcefile(app_module)).read_text(encoding="utf-8")
     body = REVIEW_WORKSPACE_SOURCE.split("def render_rows(", 1)[1]
-    assert "materialized_record = {" in body
-    assert '"text": "" if simplified_actual is None else str(simplified_actual)' in body
-    assert "if saved_simplified is None:" in body
+    assert "saved_simplified = automatic_record(self, entry, original)" in body
+    assert "simplified_records[simplified_key] = saved_simplified" in body
     assert "self._simplified_dirty_pages.add(current_stem)" in body
 
 
@@ -7334,20 +7339,14 @@ def test_v21210_cc_simplified_comparison_detects_match_and_mismatch(monkeypatch)
 
 
 
-def test_v21211_saved_automatic_simplified_record_is_not_regenerated_on_reopen_source_contract():
-    """A persisted manual=False value is still authoritative on page reopen."""
-    from pathlib import Path
-    import inspect
-    import picture_capture.app as app_module
-
+def test_v21211_saved_automatic_simplified_record_is_reused_for_the_same_original():
     text = REVIEW_WORKSPACE_SOURCE
     start = text.index("        saved_simplified = simplified_records.get(simplified_key)")
     end = text.index("        simplified_var = tk.StringVar(", start)
     body = text[start:end]
-    assert "auto_refresh = saved_simplified is None" in body
-    assert "if saved_simplified is not None:" in body
-    assert "simplified_actual = saved_text" in body
-    assert "self._auto_simplified_value(entry.word)" in body
+    assert 'regenerate = saved_simplified is None or saved_simplified.get("source_word") != original' in body
+    assert "if regenerate:" in body
+    assert 'simplified_actual = str(saved_simplified.get("text", ""))' in body
 
 
 def test_v21211_persisted_automatic_simplified_is_frozen_against_original_refresh(monkeypatch):
@@ -7470,12 +7469,12 @@ def test_v2140_regenerate_simplified_current_page_overwrites_saved_and_manual_re
     assert [var.get() for var in review.simplified_vars] == ["旧词", "测试"]
     assert review.simplified_actual_values == ["旧词", "测试"]
     assert review.simplified_manual_flags == [False, False]
-    assert review.simplified_auto_refresh_flags == [False, False]
+    assert review.simplified_auto_refresh_flags == [True, True]
     assert records["10,20"]["text"] == "旧词"
     assert records["10,20"]["manual"] is False
     assert records["30,40"]["text"] == "测试"
     assert persisted == ["0001"]
-    assert statuses and "覆盖 2 条简体结果" in statuses[-1]
+    assert statuses and "已重新简体化当前页：2 条" in statuses[-1]
 
 
 def test_v2140_review_window_defaults_to_sixty_percent_width_and_seventy_percent_height():

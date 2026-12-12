@@ -19,6 +19,8 @@ class FakeEditor:
         self.text = text
     def get(self):
         return self.text
+    def set(self, text):
+        self.text = text
     def delete(self, start, stop):
         self.text = ""
     def insert(self, start, text):
@@ -92,7 +94,7 @@ def test_simplified_sidecar_uses_rendered_identity_after_section_reorder():
             entries=[original_a, original_b],
             _ordered_entries_reading_order=lambda: [original_b, original_a],
         ),
-        _simplified_display_from_value=lambda source, value, manual: source,
+        _simplified_display_from_value=lambda source, value, manual: value or source,
         _simplified_dirty_pages=set(),
     )
     ReviewWindow._capture_simplified_edits(fake, "page")
@@ -157,11 +159,15 @@ def test_preloaded_page_section_snapshot_is_rechecked_before_sorting():
     start = source.index("def load_page(")
     end = len(source)
     block = source[start:end]
-    assert 'self.page_sections = list(preloaded.get("page_sections") or [])' in block
-    assert "latest_sections = read_page_sections(self.current_page)" in block
-    assert "if latest_sections != self.page_sections:" in block
-    assert block.index("latest_sections = read_page_sections") < block.index(
-        "self._sort_entries_reading_order()"
+    assert "next_sections = read_page_sections(target_page)" in block
+    assert "self.page_sections = next_sections" in block
+    assert block.index("next_sections = read_page_sections(target_page)") < block.index(
+        "self.page_sections = next_sections"
+    ) < block.index("self._sort_entries_reading_order()")
+    # Neither the stale preloaded sections nor a failed read may be published.
+    assert 'self.page_sections = list(preloaded.get("page_sections") or [])' not in block
+    assert block.index("next_sections = read_page_sections(target_page)") < block.index(
+        "self.current_page = target_page"
     )
 
 

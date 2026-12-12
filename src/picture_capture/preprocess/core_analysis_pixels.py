@@ -20,10 +20,18 @@ def analysis_image(
     image_cls: Any = Image,
 ) -> tuple[Image.Image, float]:
     source = normalize_rgb_fn(image)
-    if source.width <= max_width:
-        return source.copy(), 1.0
-    scale = max_width / source.width
-    return source.resize((max_width, max(1, round(source.height * scale))), image_cls.Resampling.LANCZOS), scale
+    transferred = False
+    try:
+        if source.width <= max_width:
+            if source is image:
+                return source.copy(), 1.0
+            transferred = True
+            return source, 1.0
+        scale = max_width / source.width
+        return source.resize((max_width, max(1, round(source.height * scale))), image_cls.Resampling.LANCZOS), scale
+    finally:
+        if not transferred and source is not image and isinstance(source, Image.Image):
+            source.close()
 
 
 def adaptive_dark_mask(

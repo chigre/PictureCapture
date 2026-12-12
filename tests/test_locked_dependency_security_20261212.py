@@ -1,0 +1,54 @@
+"""Dependency audit: complete registry versions and fail-closed pagination."""
+import runpy
+from pathlib import Path
+
+import pytest
+
+audit = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/audit_locked_dependencies.py"))
+pairs = audit["locked_registry_pairs"]
+collect = audit["collect_findings"]
+
+
+def test_lock_includes_all_platform_variants_but_not_local_project():
+    lock = {"package": [
+        {"name": "demo_pkg", "version": "1", "source": {"registry": "https://example.test"}},
+        {"name": "demo-pkg", "version": "1", "source": {"registry": "https://other.test"}},
+        {"name": "demo-pkg", "version": "2", "source": {"registry": "https://other.test"}},
+        {"name": "local", "version": "0", "source": {"editable": "."}},
+    ]}
+    assert pairs(lock) == [("demo-pkg", "1"), ("demo-pkg", "2")]
+
+
+def test_unsupported_source_requires_explicit_review():
+    with pytest.raises(ValueError, match="separate audit"):
+        pairs({"package": [{"name": "demo", "version": "1", "source": {"git": "url"}}]})
+
+
+def test_paginated_osv_results_preserve_package_identity():
+    calls = []
+    def query(queries):
+        calls.append(queries)
+        if len(calls) == 1:
+            return {"results": [{"vulns": [{"id": "A"}], "next_page_token": "next"}, {}]}
+        assert queries == [{"package": {"name": "a", "ecosystem": "PyPI"}, "version": "1", "page_token": "next"}]
+        return {"results": [{"vulns": [{"id": "B"}]}]}
+    assert collect([("a", "1"), ("b", "2")], query) == [
+        {"name": "a", "version": "1", "advisory": "A"},
+        {"name": "a", "version": "1", "advisory": "B"},
+    ]
+
+
+def test_incomplete_response_is_not_clean():
+    with pytest.raises(ValueError, match="Incomplete"):
+        collect([("a", "1")], lambda _: {"results": []})
+
+
+def test_repeated_page_token_is_not_clean():
+    with pytest.raises(ValueError, match="pagination"):
+        collect([("a", "1")], lambda _: {"results": [{"next_page_token": "same"}]})
+
+
+@pytest.mark.parametrize("invalid", [{"error": "unavailable"}, {"vulns": None}, {"vulns": "wrong"}])
+def test_osv_malformed_row_is_not_clean(invalid):
+    with pytest.raises(ValueError, match="Malformed"):
+        collect([("a", "1")], lambda _: {"results": [invalid]})

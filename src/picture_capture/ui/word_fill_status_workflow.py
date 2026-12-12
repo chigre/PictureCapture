@@ -6,11 +6,12 @@ Dependencies bind at each call, without importing heavyweight app.py.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
+import tempfile
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     import tkinter as tk
-    from pathlib import Path
 
 @dataclass(frozen=True)
 class WordFillStatusDeps:
@@ -48,7 +49,7 @@ def _load_word_fill_status(self, deps: WordFillStatusDeps) -> None:
             try:
                 line_count = max(0, int(raw.get("line_count", 0)))
                 word_count = max(0, int(raw.get("word_count", 0)))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 continue
             # v1 sidecars had only mismatch. Infer their state so old projects
             # open cleanly, while v2 sidecars retain stale/no-data states.
@@ -82,17 +83,21 @@ def _persist_word_fill_status(self, deps: WordFillStatusDeps) -> None:
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {"version": 2, "pages": self._word_fill_check_status}
-    temp = path.with_name(f".{path.name}.tmp")
+    temp: Path | None = None
     try:
-        with temp.open("w", encoding="utf-8") as handle:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent,
+            prefix=f".{path.name}.", suffix=".tmp", delete=False,
+        ) as handle:
+            temp = Path(handle.name)
             json.dump(payload, handle, ensure_ascii=False, indent=2)
         os.replace(temp, path)
     finally:
-        try:
-            if temp.exists():
-                temp.unlink()
-        except OSError:
-            pass
+        if temp is not None:
+            try:
+                temp.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def _word_fill_status_text(self, deps: WordFillStatusDeps, index: int) -> str:
@@ -206,7 +211,7 @@ def _clear_word_fill_checks_for_indices(self, deps: WordFillStatusDeps, indices,
     if "_word_fill_mismatch_pages" not in self.__dict__:
         self._word_fill_mismatch_pages = set()
     changed = False
-    changed_indices: list[int] = []
+    changed_indices: dict[int, None] = {}
     for index in indices:
         if not (0 <= int(index) < len(self.project.images)):
             continue
@@ -215,12 +220,11 @@ def _clear_word_fill_checks_for_indices(self, deps: WordFillStatusDeps, indices,
         if stem in self._word_fill_check_status:
             self._word_fill_check_status.pop(stem, None)
             changed = True
-            changed_indices.append(i)
+            changed_indices[i] = None
         if i in self._word_fill_mismatch_pages:
             self._word_fill_mismatch_pages.discard(i)
             changed = True
-            if i not in changed_indices:
-                changed_indices.append(i)
+            changed_indices[i] = None
     if changed and persist:
         self._persist_word_fill_status()
     if changed and "page_list" in self.__dict__:

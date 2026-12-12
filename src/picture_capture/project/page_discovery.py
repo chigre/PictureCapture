@@ -6,9 +6,9 @@ import re
 def is_project_cover_image(path: Path, *, cover_stems, cover_extensions) -> bool:
     """Return True for a reserved project-card cover asset."""
     return (
-        path.is_file()
-        and path.stem.casefold() in {stem.casefold() for stem in cover_stems}
+        path.stem.casefold() in {stem.casefold() for stem in cover_stems}
         and path.suffix.casefold() in cover_extensions
+        and path.is_file()
     )
 
 def project_cover_path(root: Path, *, candidates: tuple[Path, ...] | None = None, cover_stems, cover_extensions) -> Path | None:
@@ -16,21 +16,28 @@ def project_cover_path(root: Path, *, candidates: tuple[Path, ...] | None = None
     root = Path(root)
     # _cover.* is the simple current convention. _project_cover.* remains a
     # compatibility fallback for projects that used the earlier name.
-    try:
-        items = candidates if candidates is not None else tuple(root.iterdir())
-    except OSError:
-        return None
+    matches = None
     for stem in cover_stems:
         for suffix in cover_extensions:
             candidate = root / f"{stem}{suffix}"
             if candidate.is_file():
                 return candidate
-            for item in items:
-                if (
-                    item.is_file()
-                    and item.stem.casefold() == stem.casefold()
-                    and item.suffix.casefold() == suffix
-                ):
+            # Build the case-insensitive fallback inventory once, lazily.
+            # Only possible covers need a filesystem type check. Preserve
+            # exact-name preference and the original inventory order.
+            if matches is None:
+                try:
+                    items = candidates if candidates is not None else tuple(root.iterdir())
+                except OSError:
+                    return None
+                matches = {}
+                wanted_stems = {name.casefold() for name in cover_stems}
+                for item in items:
+                    key = (item.stem.casefold(), item.suffix.casefold())
+                    if key[0] in wanted_stems and key[1] in cover_extensions:
+                        matches.setdefault(key, []).append(item)
+            for item in matches.get((stem.casefold(), suffix), ()):
+                if item.is_file():
                     return item
     return None
 
@@ -41,8 +48,8 @@ def project_page_images(root: Path, *, candidates: tuple[Path, ...] | None = Non
         pages = [
             path for path in (candidates if candidates is not None else root.iterdir())
             if (
-                path.is_file()
-                and path.suffix.lower() in image_extensions
+                path.suffix.lower() in image_extensions
+                and path.is_file()
                 and not is_cover_fn(path)
             )
         ]
@@ -53,4 +60,4 @@ def project_page_images(root: Path, *, candidates: tuple[Path, ...] | None = Non
 def natural_text_key(value: object) -> tuple:
     """Return the application's single natural, case-insensitive sort key."""
     parts = re.split(r"(\d+)", str(value or "").casefold())
-    return tuple((0, int(part)) if part.isdigit() else (1, part) for part in parts if part)
+    return tuple((0, int(part)) if part.isdecimal() else (1, part) for part in parts if part)

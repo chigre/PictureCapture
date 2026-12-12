@@ -207,3 +207,24 @@ def test_review_controller_wiring_keeps_picture_capture_app_compatibility_method
         assert f"def {app_method}(" in app
         assert f"self._review_controller_for_call().{controller_method}" in app
         assert f"def {controller_method}(" in controller
+
+
+def test_candidate_matching_computes_geometry_tolerance_once_and_keeps_first_match():
+    app = _App()
+    calls = []
+    app._quick_geometry_value = lambda name: calls.append(name) or 20.0
+    earlier = SimpleNamespace(candidate_id="other", x=100, y=203)
+    later = SimpleNamespace(candidate_id="id", x=900, y=900)
+    app.entries = [SimpleNamespace(candidate_id="", x=100, y=500 + i)
+                   for i in range(100)] + [earlier, later]
+    controller = ReviewController(app)
+    candidate = {"candidate_id": "id", "source_x": 100, "source_y": 200}
+    assert controller.entry_for_candidate(candidate) is earlier
+    assert calls == ["character_height"]
+    calls.clear()
+    assert controller.candidate_is_selected(candidate)
+    assert calls == ["character_height"]
+    calls.clear()
+    app.entries = [later]
+    assert controller.entry_for_candidate(candidate) is later
+    assert calls == []

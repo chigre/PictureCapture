@@ -8,6 +8,20 @@ if TYPE_CHECKING:
     from PIL import Image
 
 
+def encode_tesseract_png(image, *, normalize_rgb, buffer_factory) -> bytes:
+    """Encode one borrowed crop; release private pixels before inference."""
+    normalized = normalize_rgb(image)
+    try:
+        with buffer_factory() as payload:
+            normalized.save(payload, format="PNG")
+            return payload.getvalue()
+    finally:
+        if normalized is not image:
+            close = getattr(normalized, "close", None)
+            if callable(close):
+                close()
+
+
 def run_tesseract_impl(image: Image.Image, language: str, executable: str = "tesseract", psm: int = 7, *, deps: dict[str, Any]) -> str:
     find_tesseract = deps["find_tesseract"]
     BytesIO = deps["BytesIO"]
@@ -18,12 +32,13 @@ def run_tesseract_impl(image: Image.Image, language: str, executable: str = "tes
         raise RuntimeError(
             "未找到 Tesseract OCR。请在环境中心安装/选择 Tesseract 可执行程序，并检查当前项目所需语言包。"
         )
-    payload = BytesIO()
-    normalize_page_rgb(image).save(payload, format="PNG")
+    encoded = encode_tesseract_png(
+        image, normalize_rgb=normalize_page_rgb, buffer_factory=BytesIO,
+    )
     command = [str(resolved), "stdin", "stdout", "-l", language, "--psm", str(psm)]
     try:
         result = subprocess.run(
-            command, input=payload.getvalue(), stdout=subprocess.PIPE,
+            command, input=encoded, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, timeout=120,
         )
     except subprocess.TimeoutExpired as exc:

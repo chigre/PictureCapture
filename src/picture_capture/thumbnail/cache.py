@@ -21,6 +21,7 @@ from PIL import Image, PngImagePlugin
 
 from picture_capture.persistence.project_storage import storage_root
 from picture_capture.preprocess.analysis_image import normalize_page_rgb
+from picture_capture.preprocess.page_pixels import normalize_owned_decoder_rgb
 
 CACHE_VERSION = "page-index-v5"
 CACHE_BOUNDS = (120, 120)
@@ -53,11 +54,14 @@ def _safe_stem(source_path: Path) -> str:
     name = unicodedata.normalize("NFC", name).rstrip(" .")
     if not name:
         name = "page"
-    if name.casefold() in _WINDOWS_RESERVED:
+    # Windows also reserves device names followed by an extension.
+    if name.split(".", 1)[0].rstrip(" ").casefold() in _WINDOWS_RESERVED:
         name = "_" + name
-    # Keep PNG names below Windows' per-component length even for long scans.
-    if len(name.encode("utf-8")) > 180:
-        name = name[:60] + "__" + _path_hash(source_path)[:12]
+    # Bound UTF-8 bytes, not code points: supplementary-plane characters
+    # consume four bytes each on Linux/macOS.
+    encoded = name.encode("utf-8", "surrogatepass")
+    if len(encoded) > 180:
+        name = encoded[:166].decode("utf-8", "ignore") + "__" + _path_hash(source_path)[:12]
     return name
 
 
@@ -70,10 +74,23 @@ def thumbnail_name_map(image_paths: Iterable[Path]) -> dict[str, str]:
     identities = {_canonical(path): Path(path) for path in image_paths}
     stems = {identity: _safe_stem(path) for identity, path in identities.items()}
     counts = Counter(stem.casefold() for stem in stems.values())
-    result = {}
-    for identity, stem in stems.items():
-        suffix = "__" + _path_hash(identities[identity])[:12] if counts[stem.casefold()] > 1 else ""
-        result[identity] = stem + suffix + ".png"
+    # Reserve ordinary unique names first. A generated hash-suffixed name
+    # can itself be an actual source stem (or collide with another suffix).
+    result = {identity: stem + ".png" for identity, stem in stems.items()
+              if counts[stem.casefold()] == 1}
+    used = {name.casefold() for name in result.values()}
+    for identity in sorted(stems):
+        if identity in result:
+            continue
+        stem = stems[identity]
+        digest = hashlib.sha256(identity.encode("utf-8", "surrogatepass")).hexdigest()
+        candidate = stem + "__" + digest[:12] + ".png"
+        sequence = 0
+        while candidate.casefold() in used:
+            sequence += 1
+            candidate = stem + "__" + digest[:12] + f"_{sequence}.png"
+        result[identity] = candidate
+        used.add(candidate.casefold())
     return result
 
 
@@ -90,6 +107,22 @@ def _metadata_identity(source_path: Path) -> dict[str, str]:
         SOURCE_KEY: _path_hash(source_path),
         SOURCE_FILENAME_KEY: Path(source_path).name,
     }
+
+
+def _file_version(info) -> tuple[int, ...]:
+    return (info.st_dev, info.st_ino, info.st_size,
+            info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _path_handle_match(path_info, handle_info, *, windows: bool) -> bool:
+    # Windows' CRT descriptor stat does not expose the same file identifiers
+    # as pathname stat, and can report timestamps at coarser precision.
+    # Compare like with like for the full path and handle versions below.
+    if windows:
+        return (path_info.st_size == handle_info.st_size
+                and path_info.st_mtime_ns // 1_000_000_000
+                == handle_info.st_mtime_ns // 1_000_000_000)
+    return _file_version(path_info) == _file_version(handle_info)
 
 
 def source_fingerprint(source_path: Path) -> str:
@@ -113,16 +146,19 @@ def source_fingerprint(source_path: Path) -> str:
                      max(0, size * 3 // 4 - _SAMPLE_BYTES // 2),
                      max(0, size - _SAMPLE_BYTES)})
     with path.open("rb") as stream:
+        handle_before = os.fstat(stream.fileno())
+        if not _path_handle_match(before, handle_before, windows=os.name == "nt"):
+            raise OSError("Source image changed before thumbnail fingerprint read")
         for offset in starts:
             stream.seek(offset)
             block = stream.read(_SAMPLE_BYTES)
             h.update(offset.to_bytes(8, "little"))
             h.update(len(block).to_bytes(8, "little"))
             h.update(block)
+        if _file_version(os.fstat(stream.fileno())) != _file_version(handle_before):
+            raise OSError("Source image changed during thumbnail fingerprint read")
     after = path.stat()
-    if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
-        after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns,
-    ):
+    if _file_version(before) != _file_version(after):
         raise OSError("Source image changed while computing its thumbnail fingerprint")
     return h.hexdigest()
 
@@ -131,20 +167,24 @@ def _read_valid_thumbnail(
     cache_path: Path, fingerprint: str, source_path: Path | None = None,
 ) -> Image.Image | None:
     try:
-        # PNG CRC integrity check before returning cached pixel data.
-        with Image.open(cache_path) as probe:
-            if probe.format != "PNG" or probe.info.get(FINGERPRINT_KEY) != fingerprint:
-                return None
-            if source_path is not None:
-                for key, value in _metadata_identity(source_path).items():
-                    if probe.info.get(key) != value:
-                        return None
-            if not (0 < probe.width <= CACHE_BOUNDS[0] and 0 < probe.height <= CACHE_BOUNDS[1]):
-                return None
-            probe.verify()
-        with Image.open(cache_path) as saved:
-            saved.load()
-            return saved.convert("RGB")
+        # Verify and decode the same open file. Reopening the pathname
+        # could read a different PNG after a concurrent atomic publication.
+        # Pillow requires a new decoder after verify(), not a new file handle.
+        with cache_path.open("rb") as stream:
+            with Image.open(stream) as probe:
+                if probe.format != "PNG" or probe.info.get(FINGERPRINT_KEY) != fingerprint:
+                    return None
+                if source_path is not None:
+                    for key, value in _metadata_identity(source_path).items():
+                        if probe.info.get(key) != value:
+                            return None
+                if not (0 < probe.width <= CACHE_BOUNDS[0] and 0 < probe.height <= CACHE_BOUNDS[1]):
+                    return None
+                probe.verify()
+            stream.seek(0)
+            with Image.open(stream) as saved:
+                saved.load()
+                return saved.convert("RGB")
     except (OSError, ValueError, SyntaxError):
         return None
 
@@ -158,9 +198,17 @@ def _build_thumbnail(source_path: Path) -> Image.Image:
     bilevel and transparent pages to opaque RGB before resampling.
     """
     with Image.open(source_path) as source:
-        source.draft("RGB", CACHE_BOUNDS)
-        display = normalize_page_rgb(source)
-    display.thumbnail(CACHE_BOUNDS, Image.Resampling.LANCZOS)
+        try:
+            source.draft("RGB", CACHE_BOUNDS)
+        except BaseException:
+            source.close()
+            raise
+        display = normalize_owned_decoder_rgb(source, normalize_page_rgb)
+    try:
+        display.thumbnail(CACHE_BOUNDS, Image.Resampling.LANCZOS)
+    except BaseException:
+        display.close()
+        raise
     return display
 
 
@@ -180,8 +228,11 @@ def _publish_cache(
                 for key, value in _metadata_identity(source_path).items():
                     meta.add_text(key, value)
             image.save(stream, format="PNG", pnginfo=meta)
-            stream.flush()
-            os.fsync(stream.fileno())
+            # This file is a disposable, source-validated preview, not user
+            # data. Closing the stream before atomic replacement is enough
+            # for concurrent readers; a crash-lost/corrupt cache is rebuilt
+            # on next access. Avoid per-thumbnail disk durability barriers
+            # that can stall viewport refresh on Windows/network storage.
         os.replace(temporary, destination)
     finally:
         Path(temporary).unlink(missing_ok=True)
@@ -226,16 +277,20 @@ def get_page_thumbnail(
     # image bytes. Never adopt an old thumbnail as proof of current pixels:
     # rebuild once from the scan, then safely retire the old disposable file.
     image = _build_thumbnail(source_path)
-    # Never associate pixels decoded from an old source with a newer fingerprint.
-    if source_fingerprint(source_path) != signature:
-        raise OSError("Source image changed during thumbnail decode")
     try:
-        _publish_cache(image, destination, signature, source_path)
-    except OSError:
-        # Read-only project cache: display still works from original/old preview.
+        # Never associate pixels decoded from an old source with a newer fingerprint.
+        if source_fingerprint(source_path) != signature:
+            raise OSError("Source image changed during thumbnail decode")
+        try:
+            _publish_cache(image, destination, signature, source_path)
+        except OSError:
+            # Read-only project cache: display still works from original/old preview.
+            return image
+        _retire_legacy_cache(project_root, source_path)
         return image
-    _retire_legacy_cache(project_root, source_path)
-    return image
+    except BaseException:
+        image.close()
+        raise
 
 
 def display_page_thumbnail(
@@ -243,5 +298,9 @@ def display_page_thumbnail(
     names: Mapping[str, str] | None = None,
 ) -> Image.Image:
     image = get_page_thumbnail(project_root, source_path, names)
-    image.thumbnail((int(width), round(int(width) * 1.4)), Image.Resampling.LANCZOS)
+    try:
+        image.thumbnail((int(width), round(int(width) * 1.4)), Image.Resampling.LANCZOS)
+    except BaseException:
+        image.close()
+        raise
     return image

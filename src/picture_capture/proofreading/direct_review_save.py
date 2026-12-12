@@ -1,104 +1,208 @@
-"""Direct ReviewWindow save: visible textboxes are authoritative.
+"""Ordinary ReviewWindow saves use current editor text, not historical authority.
 
-This path intentionally does NOT require R3 snapshots, old simplified
-source_word matches, candidate lineage or explicit history-rejoin consent.
-It still uses ordinary file staging/readback so failed I/O cannot report
-a successful save. The visible "√" is a display shortcut for the original
-word, not literal dictionary text.
+The sidecar's source_word is only an OpenCC refresh hint. Actual file writes
+remain atomic per file. A failed second write can restore the actual bytes
+from this attempt, as in the original direct writer. No historical snapshot,
+new recovery journal or source lease is required for ordinary Save/Next.
 """
 from __future__ import annotations
 
 from dataclasses import replace
-from pathlib import Path
-from tempfile import TemporaryDirectory
+from tkinter import TclError
 from typing import Any
 
-from ..io.formats import pdic_path, write_pdic
+from ..io.formats import native_text_bytes, pdic_path, serialize_pdic_text
 from ..persistence.project_storage import simplified_review_path_for_image
-from .simplified_review import read_records, write_records
-from .transactions import _bytes_or_absent, _publish
+from .simplified_review import parse_records_bytes, serialize_records_text
+from .save_notices import manual_selection_pending, reset_review_save_warnings, review_save_warning_suffix
+from .transactions import _bytes_or_absent, _marker_present, _publish, _recovery_path
 
 
-def direct_save_review(review: Any) -> bool:
-    """Persist ORIGINAL and SIMPLIFIED editor values, ignoring stale R3 history.
+def automatic_record(review, row, original: str) -> dict:
+    """An old manual correction never prevents conversion of a new original."""
+    convert = getattr(review, "_auto_simplified_value", None)
+    try:
+        if not callable(convert):
+            from ..lexicon.chinese_simplify import simplify_text
+            convert = simplify_text
+        converted = convert(original)
+    except (ImportError, OSError, RuntimeError, ValueError):
+        converted = None
+    return {
+        "x": int(row.x), "y": int(row.y),
+        # Empty source is a retry hint, not a permission check. Store the
+        # original rather than a UI error message if OpenCC is unavailable.
+        "source_word": original if converted is not None else "",
+        "text": original if converted is None else str(converted),
+        "manual": False,
+    }
 
-    Only a complete current-page row-to-Entry mapping is required. This
-    prevents saving text into a different row during an asynchronous repaint;
-    it is not a source-word/history validation.
-    """
+
+def has_current_simplified_edit(review, row, original: str, shown: str, actual, manual: bool) -> bool:
+    """Distinguish a current edit from a placeholder rendered for any live word."""
+    model_word = str(row.word).strip()
+    display = review._simplified_display_from_value
+    if shown == str(display(model_word, actual, manual)).strip():
+        return False
+    if original != model_word and shown == str(display(original, actual, manual)).strip():
+        return False
+    base = str(getattr(review, "_review_render_original_words", {}).get(id(row), row.word)).strip()
+    return (base in (model_word, original)
+            or shown != str(display(base, actual, manual)).strip())
+
+
+def current_record(review, index: int, row, original: str, previous, staged) -> dict:
+    """Prefer newly entered simplified text; otherwise refresh changed words."""
+    shown = str(review.simplified_vars[index].get()).strip()
+    flags = getattr(review, "simplified_manual_flags", ())
+    values = getattr(review, "simplified_actual_values", ())
+    manual = bool(flags[index]) if index < len(flags) else False
+    actual = values[index] if index < len(values) else None
+    rendered = getattr(review, "_review_render_original_words", {})
+    # A check-mark rendered before an actual main-model edit is still an
+    # automatic placeholder, not a newly entered manual correction.
+    base = str(rendered.get(id(row), row.word)).strip()
+    text = original if shown == "√" else shown
+    # A paste/IME change can reach Save without any key callback.
+    if has_current_simplified_edit(review, row, original, shown, actual, manual):
+        return {"x": int(row.x), "y": int(row.y), "source_word": original,
+                "text": text, "manual": True}
+    # A conversion/manual edit already staged for this exact live original
+    # needs no second OpenCC call.
+    if (isinstance(staged, dict) and staged.get("source_word") == original
+            and staged.get("text") == text and bool(staged.get("manual")) == manual):
+        return dict(staged)
+    if (original != str(row.word) or original != base or previous is None
+            or previous.get("source_word") != original):
+        return automatic_record(review, row, original)
+    return {"x": int(row.x), "y": int(row.y), "source_word": original,
+            "text": original if actual is None else text, "manual": manual}
+
+
+def apply_record(review, index: int, original: str, record: dict) -> None:
+    """Keep current editor metadata in sync with the value just chosen."""
+    actual = record["text"]
+    manual = record["manual"]
+    values = getattr(review, "simplified_actual_values", ())
+    flags = getattr(review, "simplified_manual_flags", ())
+    if index < len(values):
+        values[index] = actual
+    elif isinstance(values, list) and index == len(values):
+        values.append(actual)
+    if index < len(flags):
+        flags[index] = manual
+    elif isinstance(flags, list) and index == len(flags):
+        flags.append(manual)
+    refresh = getattr(review, "simplified_auto_refresh_flags", ())
+    if index < len(refresh):
+        refresh[index] = True
+    elif isinstance(refresh, list) and index == len(refresh):
+        refresh.append(True)
+    display = review._simplified_display_from_value(original, actual, manual)
+    variable = review.simplified_vars[index]
+    if str(variable.get()) != str(display):
+        variable.set(display)
+
+
+def _finish_review_side_effects(review, chosen, rendered_entries, reconcile) -> bool:
+    """Keep independent post-commit updates running; evidence needs manual publication."""
+    app = review.parent
+    failed = False
+
+    def attempt(callback, *args, **kwargs):
+        nonlocal failed
+        try:
+            callback(*args, **kwargs)
+            return True
+        except Exception:
+            failed = True
+            return False
+
+    for index, original, record in chosen:
+        attempt(apply_record, review, index, original, record)
+    attempt(reconcile, app, rendered_entries)
+
+    def flush(name):
+        callback = getattr(app, name, None)
+        if callable(callback):
+            callback()
+
+    if attempt(flush, "_flush_pending_manual_override") and not manual_selection_pending(app):
+        attempt(flush, "_flush_proofreading_candidate_evidence")
+        attempt(flush, "_flush_proofreading_add_evidence")
+    else:
+        failed = True
+    if app._last_pdic_write_changed:
+        attempt(lambda: app._refresh_word_fill_check_from_line_count(
+            app.current_index, len(app.entries), persist=True,
+        ))
+        attempt(lambda: app._update_page_row(app.current_index))
+    return failed
+
+
+def direct_save_review(review: Any, *, delete_entry=None) -> bool:
+    """Write visible current text, including ordinary single-row deletion."""
     app = review.parent
     page = getattr(app, "current_page", None)
     if page is None or getattr(app, "project", None) is None:
         raise RuntimeError("当前没有可保存的校对页面")
     rows = tuple(review._bound_row_entries())
-    original_vars = tuple(review.vars)
-    simplified_vars = tuple(review.simplified_vars)
-    live_rows = tuple(app.entries)
+    originals = tuple(review.vars)
+    simplified = tuple(review.simplified_vars)
+    live = tuple(app.entries)
     if (getattr(review, "_rendered_page_stem", None) != page.stem
-            or len(rows) != len(original_vars)
-            or len(rows) != len(simplified_vars)
-            or len(rows) != len(live_rows)
+            or len(rows) != len(originals) or len(rows) != len(simplified)
+            or len(rows) != len(live)
+            or {id(row) for row in rows} != {id(row) for row in live}
             or len({id(row) for row in rows}) != len(rows)
-            or {id(row) for row in rows} != {id(row) for row in live_rows}):
+            or (delete_entry is not None and not any(row is delete_entry for row in rows))):
         raise RuntimeError("校对页面正在刷新；请在当前文字框显示完整后再保存")
-
-    # Capture the two visible columns FIRST. Neither the old PDIC word nor
-    # an old simplified sidecar gets to override a current visible textbox.
-    originals = [str(var.get()).strip() for var in original_vars]
-    simplified_display = [str(var.get()).strip() for var in simplified_vars]
-    update_words = {id(row): original for row, original in zip(rows, originals)}
-
-    new_entries = [
-        replace(row, word=update_words[id(row)]) for row in live_rows
-    ]
     path = pdic_path(page)
     sidecar = simplified_review_path_for_image(page)
-    # Pin file bytes BEFORE reading/parsing sidecar records. A foreign human
-    # edit during the read must never become an implicitly accepted baseline.
+    marker = _recovery_path(page)
+    if _marker_present(marker):
+        raise RuntimeError("存在未完成的文件写入恢复标记")
+    # Ordinary edits do not require historical authority. A separately queued
+    # candidate choice, however, still owns its original page and source.
+    if manual_selection_pending(app):
+        from ..ui.review_selection_workflow import verify_pending_manual_source
+        verify_pending_manual_source(app, page.stem)
+    # Only current bytes needed for this write; never require a render-time
+    # pin, matching historical source_word, or an OCR/history fingerprint.
     old_pdic = _bytes_or_absent(path)
     old_sidecar = _bytes_or_absent(sidecar)
-    records = read_records(sidecar)
-    manual_flags = list(getattr(review, "simplified_manual_flags", ()))
-    actuals = list(getattr(review, "simplified_actual_values", ()))
-    for i, (row, original, shown) in enumerate(zip(rows, originals, simplified_display)):
-        # "√" means the original and simplified words are identical. It is
-        # NOT the lexical value "√". Preserve auto/manual metadata for
-        # unchanged displays; any newly typed simplified value becomes manual.
-        text = original if shown == "√" else shown
-        was_manual = bool(manual_flags[i]) if i < len(manual_flags) else False
-        old_actual = actuals[i] if i < len(actuals) else None
-        expected = review._simplified_display_from_value(
-            str(row.word).strip(), old_actual, was_manual
-        )
-        manual = was_manual or shown != str(expected).strip()
+    try:
+        records = parse_records_bytes(old_sidecar)
+    except (TypeError, ValueError, OverflowError):
+        records = {}
+    cached = getattr(review, "_simplified_page_cache", {}).get(page.stem, {})
+    chosen = []
+    words = {}
+    for index, (row, variable) in enumerate(zip(rows, originals)):
+        original = str(variable.get()).strip()
         key = f"{int(row.x)},{int(row.y)}"
-        records[key] = {
-            "x": int(row.x), "y": int(row.y),
-            "source_word": original, "text": text, "manual": manual,
-        }
-
-    path.parent.mkdir(parents=True, exist_ok=True)
-    sidecar.parent.mkdir(parents=True, exist_ok=True)
-    # Serialize both proposals before changing either destination.
-    with TemporaryDirectory(prefix="pc-review-save-") as directory:
-        proposal_pdic = Path(directory) / "proposed.pdic"
-        proposal_sidecar = Path(directory) / "proposed.json"
-        write_pdic(
-            proposal_pdic, new_entries, int(app.image.width), app.pages_tuple(),
-        )
-        write_records(proposal_sidecar, page.stem, records)
-        new_pdic = proposal_pdic.read_bytes()
-        new_sidecar = proposal_sidecar.read_bytes()
-
+        words[id(row)] = original
+        if row is delete_entry:
+            records.pop(key, None)
+            continue
+        record = current_record(review, index, row, original, records.get(key), cached.get(key))
+        records[key] = record
+        chosen.append((index, original, record))
+    # The serializer reads Entry fields only. Copy only changed rows, and
+    # leave all live model words untouched until publication succeeds.
+    new_entries = [
+        row if row.word == words[id(row)] else replace(row, word=words[id(row)])
+        for row in live if row is not delete_entry
+    ]
+    new_pdic = native_text_bytes(serialize_pdic_text(new_entries, int(app.image.width), app.pages_tuple()))
+    new_sidecar = native_text_bytes(serialize_records_text(page.stem, records))
     changes = [
         (dest, old, new) for dest, old, new in (
             (path, old_pdic, new_pdic),
             (sidecar, old_sidecar, new_sidecar),
         ) if old != new
     ]
-    # This is a preflight, not an OS-level CAS: reject known foreign revisions
-    # before this attempt modifies any destination. Recheck each role just
-    # before publishing, including the sidecar after the PDIC publication.
+    # Only conflicts DURING this write matter; there is no render-time pin.
     if (_bytes_or_absent(path) != old_pdic
             or _bytes_or_absent(sidecar) != old_sidecar):
         raise OSError("校对来源在准备写盘期间改变；未保存，请核对后重试")
@@ -114,6 +218,12 @@ def direct_save_review(review: Any) -> bool:
             _publish(dest, new)
             if _bytes_or_absent(dest) != new:
                 raise OSError("校对文件写盘后读取不一致")
+        # A later publication can overlap a foreign revision of the first
+        # file, or of a companion that did not need writing. Confirm the pair
+        # before changing live words or reporting success.
+        if changes and (_bytes_or_absent(path) != new_pdic
+                        or _bytes_or_absent(sidecar) != new_sidecar):
+            raise OSError("校对文件在最终核对期间改变；请核对后重试")
     except Exception:
         # Even a publisher that raises AFTER replacing a file must be
         # rolled back. Only restore exact bytes written by THIS attempt;
@@ -133,53 +243,48 @@ def direct_save_review(review: Any) -> bool:
             except Exception:
                 rollback_ok = False
         if not rollback_ok:
-            raise OSError("校对文件部分写入，自动恢复不完整；请检查 PDIC 与简体记录")
+            raise OSError("校对文件部分写入，请直接重试保存")
         raise
 
-    # Disk commit succeeded. Only now mutate Entry objects and clear edits.
-    for row in live_rows:
-        row.word = update_words[id(row)]
+    # Durable files first; optional UI/evidence state cannot veto success.
+    for row in live:
+        if row is not delete_entry:
+            row.word = words[id(row)]
+    if delete_entry is not None:
+        app.entries[:] = [row for row in live if row is not delete_entry]
+    if hasattr(review, "_review_render_original_words"):
+        if delete_entry is not None:
+            words.pop(id(delete_entry), None)
+        review._review_render_original_words = words
     if hasattr(review, "_simplified_page_cache"):
         review._simplified_page_cache[page.stem] = records
-    if hasattr(review, "_r3_simplified_source_bytes"):
-        review._r3_simplified_source_bytes[page.stem] = (
-            sidecar.resolve(), new_sidecar,
-        )
-    for i, (original, shown) in enumerate(zip(originals, simplified_display)):
-        if i < len(review.simplified_actual_values):
-            review.simplified_actual_values[i] = (
-                original if shown == "√" else shown
-            )
-        if i < len(review.simplified_manual_flags):
-            key = f"{int(rows[i].x)},{int(rows[i].y)}"
-            review.simplified_manual_flags[i] = bool(records[key]["manual"])
-    # Once saved, a new automatic preview becomes a persisted value and
-    # must not be silently regenerated on the next original-word keystroke.
-    for i in range(len(getattr(review, "simplified_auto_refresh_flags", ()))):
-        review.simplified_auto_refresh_flags[i] = False
     review._simplified_dirty_pages.discard(page.stem)
     app._last_pdic_write_changed = old_pdic != new_pdic
-
-    # Prevent an older checkbox debounce from overwriting this later save.
     queued = app.__dict__.get("_deferred_save_job")
     if queued is not None:
         try:
             app.after_cancel(queued)
-        except Exception:
+        except (TclError, RuntimeError, AttributeError):
             pass
-    app.__dict__["_deferred_save_job"] = None
-    app.__dict__["_deferred_save_snapshot"] = None
-    app.__dict__["_deferred_save_page"] = None
-
+    for name in ("_deferred_save_job", "_deferred_save_snapshot", "_deferred_save_page"):
+        app.__dict__[name] = None
+    app.__dict__.pop("_deferred_save_pdic_origin", None)
+    app.__dict__["_deferred_save_uncertain"] = False
     from .main_editor_sync import reconcile_main_editors_after_review
-    reconcile_main_editors_after_review(app, list(rows))
+    notice = "校对保存成功：原词和简体均已按当前内容写入。"
+    app._review_opencc_pending_page = page if any(
+        not record["source_word"] and original for _, original, record in chosen
+    ) else None
+    if app._review_opencc_pending_page is not None:
+        notice = "原词已保存；OpenCC不可用的词条暂用原词，之后可重新简体化。"
+    auxiliary_failed = _finish_review_side_effects(
+        review, chosen, [row for row in rows if row is not delete_entry],
+        reconcile_main_editors_after_review,
+    )
+    reset_review_save_warnings(app, auxiliary_failed=auxiliary_failed)
+    notice += review_save_warning_suffix(app)
     try:
-        if old_pdic != new_pdic:
-            app._refresh_word_fill_check_from_line_count(
-                app.current_index, len(app.entries), persist=True,
-            )
-            app._update_page_row(app.current_index)
-    except (OSError, RuntimeError, ValueError, AttributeError):
+        app.status_var.set(notice)
+    except (TclError, RuntimeError):
         pass
-    app.status_var.set("校对保存成功：原词和简体均已按当前文本框写入。")
     return True

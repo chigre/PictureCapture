@@ -1,0 +1,218 @@
+"""Adjacent-page caches carry the same final-commit freshness witness."""
+from pathlib import Path
+from types import SimpleNamespace
+from threading import Lock
+import json
+import os
+
+import pytest
+from PIL import Image
+from picture_capture.ui import review_page_lifecycle as lifecycle
+from picture_capture.ui import project_session_workflow as session
+
+
+@pytest.fixture
+def scene(tmp_path):
+    first, target = tmp_path / "001.png", tmp_path / "002.png"
+    for page in (first, target):
+        Image.new("RGB", (20, 30), "white").save(page)
+    files = {"pdic": target.with_suffix(".pdic"), "ppp": target.with_suffix(".ppp"),
+             "ocr": target.with_suffix(".json")}
+    for kind, path in files.items():
+        path.write_bytes(b'{"value":1}' if kind == "ocr" else b"old")
+        os.utime(path, (1600000000, 1600000000))
+    jobs, decodes, selections, statuses = [], [], [], []
+
+    def decode(image):
+        decodes.append(image.size)
+        return image.copy().convert("RGB")
+
+    def thread(**kw):
+        return SimpleNamespace(start=lambda: jobs.append(kw["target"]))
+
+    deps = SimpleNamespace(
+        replace=lambda x: x, Image=Image, json=json, threading=SimpleNamespace(Thread=thread), Path=Path,
+        ocr_cache_root=lambda root: root, ppp_read_path_for_image=lambda p: p.with_suffix(".ppp"),
+        pdic_path=lambda p: p.with_suffix(".pdic"), read_pdic=lambda p: [SimpleNamespace(word=p.read_text())],
+        normalize_page_rgb=decode, effective_page_settings=lambda x, *a: x,
+        page_template_analysis_image=lambda image, *a: image, derive_geometry=lambda *a: None,
+        read_page_sections=lambda p: [], sort_entries_reading_order=lambda entries, *a: entries,
+        read_ppp=lambda p: [p.read_text()], _review_crop_context=lambda im, settings, *a: (settings, None),
+        _review_line_box=lambda *a: (0, 0, 10, 10),
+    )
+    app = SimpleNamespace(
+        project=SimpleNamespace(root=tmp_path, images=[first, target]), current_index=0,
+        current_page=first, image=object(), settings=SimpleNamespace(), view_scale=1.0,
+        canvas=SimpleNamespace(winfo_width=lambda: 800), _pending_page_index=1,
+        review_window=None, _batch_active=False, _can_save_current_during_batch_navigation=lambda: True,
+        _invalidate_ui_worker=lambda *_: None, _flush_deferred_page_save=lambda: None,
+        _preprocess_mode_active=lambda: False, _save_current_page_by_mode=lambda **kw: None,
+        status_var=SimpleNamespace(set=statuses.append),
+        _set_page_list_selection=lambda i, **kw: selections.append(i),
+    )
+    review = SimpleNamespace(parent=app, review_zoom=1.0, _prefetch_lock=Lock(), _prefetched_pages={},
+                             _prefetch_inflight=set(), _prefetch_closed=False,
+                             _review_prefetch_key=lambda: ("settings",))
+    review._prefetch_path_signature = lambda p: lifecycle._prefetch_path_signature(deps, p)
+    review._page_prefetch_signature_for = lambda root, p: lifecycle._page_prefetch_signature_for(review, deps, root, p)
+    review._page_prefetch_signature = lambda p: lifecycle._page_prefetch_signature(review, deps, p)
+    return SimpleNamespace(app=app, review=review, deps=deps, target=target, files=files,
+                           jobs=jobs, decodes=decodes, selections=selections, statuses=statuses)
+
+
+def replace_same_stamp(path):
+    before = path.stat()
+    data = path.read_bytes()
+    replacement = path.with_name(path.name + ".tmp")
+    replacement.write_bytes(data.replace(b"1", b"2") if path.suffix == ".json" else b"new")
+    assert replacement.stat().st_size == before.st_size
+    os.utime(replacement, ns=(before.st_atime_ns, before.st_mtime_ns))
+    os.replace(replacement, path)
+    assert path.stat().st_mtime_ns == before.st_mtime_ns
+
+
+def warm(scene):
+    lifecycle._schedule_adjacent_preload(scene.review, scene.deps)
+    assert scene.review._prefetch_inflight == {1}
+    scene.jobs.pop(0)()
+    assert not scene.review._prefetch_inflight
+
+
+@pytest.mark.parametrize("kind", ["pdic", "ppp", "ocr"])
+def test_same_size_replacement_on_take(scene, kind):
+    warm(scene)
+    assert 1 in scene.review._prefetched_pages
+    old = scene.review._page_prefetch_signature(scene.target)
+    replace_same_stamp(scene.files[kind])
+    assert scene.review._page_prefetch_signature(scene.target) == old
+    assert lifecycle._take_prefetched_page(scene.review, scene.deps, 1) is None
+
+
+@pytest.mark.parametrize("kind", ["pdic", "ppp", "ocr"])
+def test_replacement_during_crop_prevents_publication(scene, kind):
+    original = scene.deps._review_line_box
+
+    def mutate(*args):
+        replace_same_stamp(scene.files[kind])
+        return original(*args)
+
+    scene.deps._review_line_box = mutate
+    warm(scene)
+    assert not scene.review._prefetched_pages
+
+
+@pytest.mark.parametrize("kind", ["pdic", "ppp", "ocr"])
+def test_replacement_invalidates_cached_worker_reuse(scene, kind):
+    warm(scene)
+    cached = scene.review._prefetched_pages[1]
+    replace_same_stamp(scene.files[kind])
+    warm(scene)
+    assert scene.review._prefetched_pages[1] is not cached
+    assert len(scene.decodes) == 2
+
+
+@pytest.mark.parametrize("kind", ["pdic", "ppp", "ocr"])
+def test_after_take_before_live_commit(scene, kind, monkeypatch):
+    from picture_capture.proofreading import transactions
+
+    warm(scene)
+    payload = lifecycle._take_prefetched_page(scene.review, scene.deps, 1)
+    assert payload is not None
+    scene.app._flush_deferred_page_save = lambda: replace_same_stamp(scene.files[kind])
+    deps = SimpleNamespace(**{name: None for name in (
+        "Image", "ImageTk", "json", "touch_recent_project", "read_page_sections", "read_pdic",
+        "read_ppp", "normalize_page_rgb", "normalize_appearance_mode",
+    )}, pdic_path=scene.deps.pdic_path, ppp_read_path_for_image=scene.deps.ppp_read_path_for_image,
+        ocr_cache_root=scene.deps.ocr_cache_root)
+    monkeypatch.setattr(transactions, "_marker_present", lambda *_: False)
+    monkeypatch.setattr(transactions, "recover_pending_for_page", lambda *a, **kw: True)
+    assert session.load_page(scene.app, deps, 1, preloaded=payload, skip_current_save=True) is False
+    assert scene.app.current_index == 0 and scene.app.current_page.name == "001.png"
+    assert scene.selections == [0] and "无法核验" in scene.statuses[-1]
+
+
+def test_unchanged_cache_remains_reusable(scene):
+    warm(scene)
+    cached = scene.review._prefetched_pages[1]
+    warm(scene)
+    assert scene.review._prefetched_pages[1] is cached and len(scene.decodes) == 1
+    assert lifecycle._take_prefetched_page(scene.review, scene.deps, 1) is cached
+
+
+def test_unreadable_stamp_does_not_build_cache(scene, monkeypatch):
+    original = Path.stat
+
+    def bad(path, *a, **kw):
+        if path == scene.files["pdic"]:
+            raise PermissionError("private path")
+        return original(path, *a, **kw)
+
+    monkeypatch.setattr(Path, "stat", bad)
+    warm(scene)
+    assert not scene.review._prefetched_pages
+
+
+def test_missing_sidecars_are_valid(scene):
+    scene.files["ppp"].unlink()
+    scene.files["ocr"].unlink()
+    scene.deps.read_ppp = lambda p: []
+    warm(scene)
+    assert lifecycle._take_prefetched_page(scene.review, scene.deps, 1) is not None
+
+
+
+def test_stale_taken_cache_releases_all_owned_images(scene):
+    warm(scene)
+    payload = scene.review._prefetched_pages[1]
+    images = [payload["image"], payload["display_image"], *payload["review_crops"]]
+    replace_same_stamp(scene.files["pdic"])
+    assert lifecycle._take_prefetched_page(scene.review, scene.deps, 1) is None
+    for image in images:
+        with pytest.raises(ValueError):
+            image.getpixel((0, 0))
+
+
+@pytest.mark.parametrize("failure", ["budget", "read_error", "changed", "closed"])
+def test_unpublished_prefetch_closes_decoded_image(scene, failure, monkeypatch):
+    decoded = []
+    original = scene.deps.normalize_page_rgb
+    def decode(image):
+        result = original(image)
+        decoded.append(result)
+        return result
+    scene.deps.normalize_page_rgb = decode
+    if failure == "budget":
+        monkeypatch.setattr(lifecycle, "_REVIEW_PREFETCH_PAGE_BYTES", 3000)
+    elif failure == "read_error":
+        def fail(_):
+            raise OSError("synthetic sidecar read error")
+        scene.deps.read_pdic = fail
+    else:
+        original_box = scene.deps._review_line_box
+        def box(*args):
+            if failure == "changed":
+                replace_same_stamp(scene.files["pdic"])
+            else:
+                scene.review._prefetch_closed = True
+            return original_box(*args)
+        scene.deps._review_line_box = box
+    warm(scene)
+    assert len(decoded) == 1 and not scene.review._prefetched_pages
+    with pytest.raises(ValueError):
+        decoded[0].getpixel((0, 0))
+
+
+def test_prefetched_page_transfer_releases_only_unadopted_pixels(scene):
+    warm(scene)
+    cached = scene.review._prefetched_pages[1]
+    scene.review.save = lambda **kw: True
+    scene.review._take_prefetched_page = lambda i: lifecycle._take_prefetched_page(scene.review, scene.deps, i)
+    def commit(delta, *, preloaded, **kw):
+        scene.app.image = preloaded["image"]
+        scene.review._review_display_crops = list(preloaded["review_crops"])
+    scene.app.change_page = commit
+    lifecycle.change_page(scene.review, scene.deps, 1)
+    assert scene.app.image.getpixel((0, 0)) == (255, 255, 255)
+    assert scene.review._review_display_crops[0].getpixel((0, 0)) == (255, 255, 255)
+    with pytest.raises(ValueError):
+        cached["display_image"].getpixel((0, 0))

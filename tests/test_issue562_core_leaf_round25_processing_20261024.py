@@ -20,7 +20,7 @@ def test_exact_owners_and_historical_module_identity():
     pkg = Path(__file__).resolve().parents[1] / "src" / "picture_capture"
     assert len(list(pkg.glob("*.py"))) == 5
     owners = {
-        "ocr/tesseract_subprocess.py": {"run_tesseract_impl"},
+        "ocr/tesseract_subprocess.py": {"run_tesseract_impl", "encode_tesseract_png"},
         "refinement/existing_entry_workflow.py": {"refine_existing_entries_impl"},
         "illustration/ppp_detection_update.py": {"detect_illustrations_to_ppp_impl"},
         "illustration/crop_box_policy.py": {"illustration_polygon_box_impl"},

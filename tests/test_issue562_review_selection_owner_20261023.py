@@ -35,11 +35,8 @@ NAMES = [
 ]
 
 
-def test_owner_functions_native_signatures_and_calltime_dependencies(monkeypatch):
-    app_tree = ast.parse((ROOT / "app.py").read_text(encoding="utf-8"))
-    klass = next(n for n in app_tree.body if isinstance(n, ast.ClassDef)
-                 and n.name == "PictureCaptureApp")
-    wrappers = {n.name: n for n in klass.body if isinstance(n, ast.FunctionDef)}
+def test_owner_functions_native_signatures_and_calltime_dependencies(monkeypatch, main_app_adapter_ast):
+    wrappers = main_app_adapter_ast
     owner_ast = ast.parse((ROOT / "ui/review_selection_workflow.py").read_text(encoding="utf-8"))
     owned = {n.name for n in owner_ast.body if isinstance(n, ast.FunctionDef)}
     assert set(NAMES) <= owned

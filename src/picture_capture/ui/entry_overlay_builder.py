@@ -257,12 +257,11 @@ def draw_entry_overlay(
         )
         record["canvas_items"].append(item)
 
-    candidate = self._candidate_for_entry(entry)
     # OCR-line candidate acceptance/rejection is a separate workflow owned
     # by the detection review layer.  Do not misrepresent an existing PDIC
     # entry as a selectable (or disabled) detection candidate.
     ocr_menu = (
-        self._create_main_ocr_menu(entry, editor, candidate)
+        self._create_main_ocr_menu(entry, editor, self._candidate_for_entry(entry))
         if self._main_ocr_review_option_enabled("review_main_show_ocr_choices")
         else None
     )

@@ -57,31 +57,22 @@ class ReviewController:
         return None
 
     def candidate_is_selected(self, cand: dict) -> bool:
-        app = self.app
-        cid = str(cand.get("candidate_id", ""))
-        y = int(cand.get("source_y", -99999))
-        x = int(cand.get("source_x", -99999))
-        for entry in app.entries:
-            if cid and entry.candidate_id == cid:
-                return True
-            if abs(entry.x - x) <= 12 and abs(entry.y - y) <= max(
-                5, round(app._quick_geometry_value("character_height") * 0.45)
-            ):
-                return True
-        return False
+        return self.entry_for_candidate(cand) is not None
 
     def entry_for_candidate(self, cand: dict):
         app = self.app
         cid = str(cand.get("candidate_id", ""))
         y = int(cand.get("source_y", -99999))
         x = int(cand.get("source_x", -99999))
+        tolerance = None
         for entry in app.entries:
             if cid and entry.candidate_id == cid:
                 return entry
-            if abs(entry.x - x) <= 12 and abs(entry.y - y) <= max(
-                5, round(app._quick_geometry_value("character_height") * 0.45)
-            ):
-                return entry
+            if abs(entry.x - x) <= 12:
+                if tolerance is None:
+                    tolerance = max(5, round(app._quick_geometry_value("character_height") * 0.45))
+                if abs(entry.y - y) <= tolerance:
+                    return entry
         return None
 
     def clear_review_entry_highlight(self) -> None:

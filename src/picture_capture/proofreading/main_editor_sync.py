@@ -114,6 +114,14 @@ def reconcile_main_editors_after_review(app: Any, rendered_entries: list[Any]) -
 
 
 
+def _main_editors_by_entry(bindings):
+    """Index the captured bindings by identity, preserving duplicates and order."""
+    indexed = {}
+    for editor, owner in bindings:
+        indexed.setdefault(id(owner), []).append(editor)
+    return indexed
+
+
 def capture_focused_main_canvas_snapshot(app: Any):
     """Capture main Entry/widget ownership on Tk before a focused writer starts.
 
@@ -129,12 +137,11 @@ def capture_focused_main_canvas_snapshot(app: Any):
     except (TypeError, ValueError, RuntimeError, OverflowError):
         return None
     bindings = tuple(getattr(app, "entry_editor_bindings", ()))
+    editors_by_entry = _main_editors_by_entry(bindings)
     observed = {}
     for point, entry in unique_canvas_source_entries(getattr(app, "entries", ())).items():
         buffers = []
-        for editor, owner in bindings:
-            if owner is not entry:
-                continue
+        for editor in editors_by_entry.get(id(entry), ()):
             try:
                 buffers.append((editor, str(editor.get())))
             except (tk.TclError, RuntimeError):
@@ -172,6 +179,7 @@ def reconcile_focused_save_to_main(
     if not current_saved:
         return []
     bindings = tuple(getattr(app, "entry_editor_bindings", ()))
+    editors_by_entry = _main_editors_by_entry(bindings)
     confirmed = []
     conflicts = []
     for point, entry in unique_canvas_source_entries(
@@ -188,7 +196,7 @@ def reconcile_focused_save_to_main(
         if earlier_buffers is None:
             conflicts.append(point)
             continue
-        live_editors = tuple(editor for editor, owner in bindings if owner is entry)
+        live_editors = editors_by_entry.get(id(entry), ())
         if len(live_editors) != len(earlier_buffers):
             conflicts.append(point)
             continue
@@ -216,12 +224,13 @@ def reconcile_focused_save_to_main(
 
 
 def bridge_main_canvas_text_into_review(review: Any) -> int:
-    """Bring independently edited main Tk words into the paired R3 save.
+    """Bring current independently edited main Tk words into direct review save.
 
     Two live widgets may own the same Entry object without sharing their text
     buffers. Check ALL live bindings before changing any ReviewWindow var:
     divergent edits to the same word are a conflict, never a preference order.
-    A clean main buffer is not a signal to overwrite a newer review correction.
+    A clean main buffer is not a signal to overwrite the current review text.
+    Historical disk/model differences are not a second editor or save authority.
     """
     app = review.parent
     page = getattr(app, "current_page", None)
@@ -232,7 +241,8 @@ def bridge_main_canvas_text_into_review(review: Any) -> int:
     ):
         return 0
     bindings = tuple(getattr(app, "entry_editor_bindings", ()))
-    if not bindings:
+    rendered = getattr(review, "_review_render_original_words", {})
+    if not bindings and not rendered:
         return 0
     rows = list(review._bound_row_entries())
     vars = tuple(review.vars)
@@ -251,139 +261,57 @@ def bridge_main_canvas_text_into_review(review: Any) -> int:
         except (tk.TclError, RuntimeError) as exc:
             raise RuntimeError("主界面编辑框暂不可读取；修改未保存，请重试") from exc
         old = str(entry.word).strip()
-        if text == old:
+        base = str(rendered.get(id(entry), old)).strip()
+        if text in (old, base):
             continue
         owner = by_id.get(id(entry))
         if owner is None:
             raise RuntimeError("主窗口有新文字，但校对行来源尚未就绪；请核对校对页面后重试")
         review_text = str(owner[1].get()).strip()
-        if review_text not in (old, text):
+        if review_text not in (old, text, base):
             raise RuntimeError("主界面与校对界面同时修改同一词条且内容不同；均已保留，请选择最终文字后保存")
         prior = changes.get(id(entry))
         if prior is not None and prior[1] != text:
             raise RuntimeError("主窗口同一词条有多个不同编辑框内容；请核对后保存")
         changes[id(entry)] = (owner[1], text)
-    # Older UI sessions could already have mutated Entry.word on a main
-    # FocusOut before their shared autosave was dispatched. R3 rightly
-    # refuses snapshot_review if the model no longer matches the PDIC.
-    # Recover this precise case only when the original ReviewWindow text is
-    # independently confirmed by the on-disk, unique original-image XY.
-    # A real review edit (disk matches Entry, not Review var) stays untouched.
-    # Divergent main/review edits fail closed without clearing either field.
-    ahead = []
+    # Reuse the existing repaint baseline only to distinguish unchanged
+    # widgets from edits made to the live model (e.g. a candidate selection).
+    # It is never a disk/source proof or a reason to refuse ordinary Save.
+    model_changed = False
     for entry, var in zip(rows, vars):
-        if id(entry) in changes:
-            continue
-        main_word, review_word = str(entry.word).strip(), str(var.get()).strip()
-        if main_word == review_word:
-            continue
-        attached = [editor for editor, owner in bindings if owner is entry]
-        if len(attached) != 1:
-            continue
-        try:
-            widget_text = str(attached[0].get()).strip()
-        except (tk.TclError, RuntimeError) as exc:
-            raise RuntimeError("主窗口编辑框状态无法核对，文字未保存") from exc
-        if widget_text == main_word:
-            ahead.append((entry, var, attached[0], main_word, review_word))
-    restores = []
-    if ahead:
-        from ..io.formats import pdic_path, read_pdic
-        from .focused_pdic_updates import _exact_page_coordinate
-        path = pdic_path(page)
-        try:
-            old_bytes = path.read_bytes()
-            disk_rows = read_pdic(path)
-            if path.read_bytes() != old_bytes:
-                raise RuntimeError("校对时 PDIC 来源发生变化")
-            disk_owner = {}
-            for disk_entry in disk_rows:
-                xy = (
-                    _exact_page_coordinate(disk_entry.x),
-                    _exact_page_coordinate(disk_entry.y),
-                )
-                if xy in disk_owner:
-                    raise RuntimeError("PDIC 重复原图坐标，无法确认保存来源")
-                disk_owner[xy] = str(disk_entry.word).strip()
-            for entry, var, editor, main_word, review_word in ahead:
-                xy = (
-                    _exact_page_coordinate(entry.x),
-                    _exact_page_coordinate(entry.y),
-                )
-                on_disk = disk_owner.get(xy)
-                if on_disk == review_word and on_disk != main_word:
-                    restores.append((entry, on_disk))
-                    changes[id(entry)] = (var, main_word)
-                elif on_disk == main_word:
-                    # This is an ordinary ReviewWindow-only edit.
-                    continue
-                else:
-                    raise RuntimeError(
-                        "主窗口与校对窗口存在不一致的文字版本；不能确定原图词条来源"
-                    )
-                if (
-                    str(entry.word).strip() != main_word
-                    or str(var.get()).strip() != review_word
-                    or str(editor.get()).strip() != main_word
-                ):
-                    raise RuntimeError("编辑器在来源核对过程中发生变化，请重新核对")
-        except (OSError, ValueError, TypeError, UnicodeError) as exc:
-            raise RuntimeError("原始 PDIC 来源无法验证，输入未保存，请核对后重试") from exc
+        key = id(entry)
+        word = str(entry.word).strip()
+        base = str(rendered.get(key, word)).strip()
+        if word != base:
+            model_changed = True
+            if key not in changes and str(var.get()).strip() == base:
+                changes[key] = (var, word)
     for var, text in changes.values():
         if str(var.get()).strip() != text:
             var.set(text)
-    for entry, old_word in restores:
-        entry.word = old_word
+    if model_changed and hasattr(review, "_simplified_dirty_pages"):
+        review._simplified_dirty_pages.add(page.stem)
     return len(changes)
 
 def commit_proofread_entries(review: Any) -> None:
-    """Persist editor words by rendered Entry identity, then reconcile canvas."""
-    # This entry point runs before app.save_pdic; a marker must block edits
-    # BEFORE any Entry.word or canvas binding is mutated.
+    """Commit current text to the in-memory model for layout changes."""
     from .transactions import _recovery_path, _marker_present
     page = getattr(review.parent, "current_page", None)
     if page is not None and _marker_present(_recovery_path(page)):
-        raise RuntimeError("Unresolved R3 transaction; refusing editor commit")
+        raise RuntimeError("Unresolved file transaction")
     bound = list(review._bound_row_entries())
     if len(bound) != len(review.vars):
-        raise RuntimeError("R3 校对编辑行数已变化，拒绝丢失尚未保存的文字")
+        raise RuntimeError("校对编辑行数已变化")
     live_ids = {id(entry) for entry in review.parent.entries}
     if any(id(entry) not in live_ids for entry in bound):
-        raise RuntimeError("R3 校对词条已被重新加载，请保留输入并重新核对来源")
-
-    # Capture simplified Tk edits while Entry.word STILL denotes the original
-    # pinned PDIC word. Previously changing Entry.word first made
-    # source_word_conflicts() reject this very human rename, preventing the
-    # paired PDIC+simplified transaction from ever saving.
+        raise RuntimeError("校对行正在刷新")
     stem = getattr(review, "_rendered_page_stem", "")
-    plans = [(entry, str(entry.word), var.get().strip())
-             for entry, var in zip(bound, review.vars)]
     review._capture_simplified_edits(stem)
-    records_fn = getattr(review, "_simplified_page_records", None)
-    records = records_fn(stem) if stem and callable(records_fn) else None
-    updates = []
-    for entry, old, new in plans:
-        if old == new or records is None:
-            continue
-        # Only an exact original headword source may follow a legitimate
-        # same-Entry rename. Never adopt a foreign manual record by XY alone.
-        key = f"{int(entry.x)},{int(entry.y)}"
-        record = records.get(key)
-        if record is not None:
-            if not isinstance(record, dict):
-                raise RuntimeError("R3 简体副本来源记录无效，拒绝覆盖人工记录")
-            if record.get("source_word") != old:
-                # Direct callers must still fail closed. Only a real
-                # ReviewWindow save with its frozen transaction snapshot can
-                # defer a detached human record to the paired disk writer.
-                if review.__dict__.get("_r3_detached_original_save_source") is None:
-                    raise RuntimeError(
-                        "R3 简体副本来源词条与校对原词不符，拒绝覆盖人工记录"
-                    )
-                continue
-            updates.append((record, new))
-    for record, new in updates:
-        record["source_word"] = new
-    for entry, _old, new in plans:
-        entry.word = new
+    for entry, variable in zip(bound, review.vars):
+        new = variable.get().strip()
+        if new != entry.word:
+            entry.word = new
+            if stem and hasattr(review, "_simplified_dirty_pages"):
+                review._simplified_dirty_pages.add(stem)
     reconcile_main_editors_after_review(review.parent, bound)
+

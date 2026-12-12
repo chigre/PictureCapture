@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any, TYPE_CHECKING
+from ..runtime.environment import casefold_lookup_scope
+from ..io.formats import count_pdic_entries, read_pdic as _canonical_read_pdic
 
 if TYPE_CHECKING:
     import tkinter as tk
@@ -115,9 +117,16 @@ def _fit_page_list_columns(self, deps: PageIndexDeps) -> None:
     page_names = (
         page.stem for page in getattr(self.project, "images", ())
     ) if self.project else ()
-    page_width = max(
-        (body_font.measure(name) for name in page_names), default=0
-    ) + 10
+    names = tuple(page_names)
+    # Resizing the sidebar does not change the content-sized page column.
+    # Invalidate on actual page names, font attributes or Tk scaling changes.
+    width_key = (names, body_font.actual(), float(self.tk.call("tk", "scaling")))
+    cached = self.__dict__.get("_page_name_width_cache")
+    if cached is not None and cached[0] == width_key:
+        page_width = cached[1]
+    else:
+        page_width = max((body_font.measure(name) for name in names), default=0) + 10
+        self._page_name_width_cache = (width_key, page_width)
     base = {
         "bookmark": 25, "page": max(52, page_width),
         "section": 36, "lined": 36,
@@ -256,8 +265,23 @@ def _apply_page_list_sort(self, deps: PageIndexDeps, *, ensure_current_visible: 
     ordered = _sorted_page_list_rows(
         rows, self._page_list_sort_column, self._page_list_sort_descending
     )
-    for position, (iid, _values) in enumerate(ordered):
-        self.page_list.move(iid, "", position)
+    order = tuple(iid for iid, _values in ordered)
+    if order != tuple(iid for iid, _values in rows):
+        self.page_list.set_children("", *order)
+    # Keep the compact mirror in the authoritative sort order without
+    # rebuilding rows or scrolling during background metadata refresh.
+    mini = self.__dict__.get("workspace_mini_page_list")
+    if mini is not None:
+        try:
+            mini_order = mini.get_children()
+            if mini_order != order and set(mini_order) == set(order):
+                mini.set_children("", *order)
+            if ensure_current_visible and self.current_index >= 0:
+                iid = str(self.current_index)
+                if mini.exists(iid):
+                    mini.see(iid)
+        except deps.tk.TclError:
+            pass
     self._update_page_list_sort_headings()
     self._schedule_page_cell_overlay_refresh()
     # Background metadata refreshes may re-sort the list many times.  Never
@@ -590,66 +614,71 @@ def _visible_page_list_iids(self, deps: PageIndexDeps) -> list[str]:
 
 
 def _refresh_lined_cell_overlays(self, deps: PageIndexDeps) -> None:
-    """Paint status-cell labels for visible rows; grid paints afterwards."""
+    """Reconcile status-cell labels for visible rows; grid paints afterwards."""
     tk = deps.tk
     _fill_status_cell_style = deps._fill_status_cell_style
     if not hasattr(self, "page_list"):
         return
-    self._clear_lined_cell_overlays()
     visible_iids = self._visible_page_list_iids()
     if not visible_iids:
+        self._clear_lined_cell_overlays()
         return
+    tree = self.page_list
 
-    # Legacy quick warning: only mismatched line-count cells are pale red.
+    def sync(mapping_name, wanted):
+        # Only retain labels whose tree, page index and semantic colors/text
+        # still match. A changed style gets a fresh light-theme baseline.
+        mapping = self.__dict__.setdefault(mapping_name, {})
+        for index, label in tuple(mapping.items()):
+            target = wanted.get(index)
+            if (target is None or label.master is not tree
+                    or not label.winfo_exists()
+                    or getattr(label, "_pc_page_status_spec", None) != target[0]):
+                try:
+                    label.destroy()
+                except tk.TclError:
+                    pass
+                mapping.pop(index, None)
+        for index, (spec, bbox) in wanted.items():
+            label = mapping.get(index)
+            if label is None:
+                text, bg, fg = spec
+                label = tk.Label(tree, text=text, bg=bg, fg=fg,
+                                 bd=0, highlightthickness=0, anchor="w", padx=4, pady=0)
+                label.bind("<Button-1>", lambda _e, i=index: self._select_page_from_lined_overlay(i))
+                label.bind("<MouseWheel>", self._list_mousewheel)
+                label._pc_page_status_spec = spec
+                mapping[index] = label
+            if getattr(label, "_pc_page_status_bbox", None) != bbox:
+                x, y, width, height = bbox
+                label.place(x=x, y=y, width=width, height=height)
+                label._pc_page_status_bbox = bbox
+            # New labels previously stacked above existing siblings. Retain
+            # that order for reused labels without rebuilding their bindings.
+            label.lift()
+
+    lined, fill = {}, {}
     for iid in visible_iids:
         try:
             index = int(iid)
         except (TypeError, ValueError):
             continue
-        if index not in self._word_fill_mismatch_pages:
-            continue
-        bbox = self.page_list.bbox(iid, "lined")
-        if not bbox:
-            continue
-        x, y, width, height = bbox
-        text = str(self.page_list.set(iid, "lined"))
-        label = tk.Label(
-            self.page_list, text=text, bg="#f8d7da", fg="#6b1f25",
-            bd=0, highlightthickness=0, anchor="w", padx=4, pady=0,
-        )
-        label.place(x=x, y=y, width=width, height=height)
-        label.bind("<Button-1>", lambda _e, i=index: self._select_page_from_lined_overlay(i))
-        label.bind("<MouseWheel>", self._list_mousewheel)
-        self._page_lined_overlays[index] = label
-
-    # The fill-status cell itself carries the semantic status color.
-    if "_page_fill_status_overlays" not in self.__dict__:
-        self._page_fill_status_overlays = {}
-    if not self.project:
-        return
-    for iid in visible_iids:
-        try:
-            index = int(iid)
-        except (TypeError, ValueError):
-            continue
-        status_text = str(self.page_list.set(iid, "fill_status") or "")
-        style = _fill_status_cell_style(status_text)
-        if style is None:
-            continue
-        bbox = self.page_list.bbox(iid, "fill_status")
-        if not bbox:
-            continue
-        x, y, width, height = bbox
-        bg, fg = style
-        label = tk.Label(
-            self.page_list, text=status_text, bg=bg, fg=fg,
-            bd=0, highlightthickness=0, anchor="w", padx=4, pady=0,
-        )
-        label.place(x=x, y=y, width=width, height=height)
-        label.bind("<Button-1>", lambda _e, i=index: self._select_page_from_lined_overlay(i))
-        label.bind("<MouseWheel>", self._list_mousewheel)
-        self._page_fill_status_overlays[index] = label
-    self._apply_current_appearance(self.page_list)
+        if index in self._word_fill_mismatch_pages:
+            bbox = tree.bbox(iid, "lined")
+            if bbox:
+                lined[index] = ((str(tree.set(iid, "lined")), "#f8d7da", "#6b1f25"), tuple(bbox))
+        if self.project:
+            text = str(tree.set(iid, "fill_status") or "")
+            style = _fill_status_cell_style(text)
+            if style is not None:
+                bbox = tree.bbox(iid, "fill_status")
+                if bbox:
+                    bg, fg = style
+                    fill[index] = ((text, bg, fg), tuple(bbox))
+    sync("_page_lined_overlays", lined)
+    sync("_page_fill_status_overlays", fill)
+    if self.project:
+        self._apply_current_appearance(tree)
 
 
 def _page_metadata(self, deps: PageIndexDeps, index: int) -> str:
@@ -661,7 +690,9 @@ def _page_metadata(self, deps: PageIndexDeps, index: int) -> str:
     if index == self.current_index and self.current_page is not None:
         return str(len(self.entries))
     try:
-        return str(len(read_pdic(pdic_path(page))))
+        path = pdic_path(page)
+        count = count_pdic_entries(path) if read_pdic is _canonical_read_pdic else len(read_pdic(path))
+        return str(count)
     except (OSError, ValueError):
         return "0"
 
@@ -705,11 +736,14 @@ def _update_page_row(self, deps: PageIndexDeps, index: int) -> None:
     page_stem = str(getattr(page, "stem", Path(str(page.name)).stem))
     bookmark = "●" if page_stem in self._bookmark_stems() else ""
     new_values = (bookmark, page_stem, section, lined, fill_status, illustrations)
-    self.page_list.item(iid, values=new_values)
+    changed = tuple(map(str, old_values)) != new_values
+    if changed:
+        self.page_list.item(iid, values=new_values)
     # Avoid Tk's __getattr__ when the shell is not initialized.
     mini = self.__dict__.get("workspace_mini_page_list")
     if mini is not None and mini.exists(iid):
-        mini.item(iid, values=new_values)
+        if changed or tuple(map(str, mini.item(iid, "values"))) != new_values:
+            mini.item(iid, values=new_values)
     active_column = self._page_list_sort_column
     if active_column:
         new_index = {
@@ -738,12 +772,27 @@ def _refresh_page_metadata_step(self, deps: PageIndexDeps, generation: int, star
         return
     batch = 8
     stop = min(len(self.project.images), start + batch)
-    for index in range(start, stop):
-        self._update_page_row(index)
-    if stop < len(self.project.images):
-        self._page_meta_job = self.after(1, lambda g=generation, s=stop: self._refresh_page_metadata_step(g, s))
-    else:
-        self._page_meta_job = None
+    state = self.__dict__.get("_page_meta_directory_index")
+    if start == 0 or state is None or state[0] != generation:
+        state = (generation, {})
+        self._page_meta_directory_index = state
+    try:
+        with casefold_lookup_scope(state[1]):
+            for index in range(start, stop):
+                if generation != self._page_meta_generation:
+                    break
+                self._update_page_row(index)
+        if generation == self._page_meta_generation and stop < len(self.project.images):
+            self._page_meta_job = self.after(1, lambda g=generation, s=stop: self._refresh_page_metadata_step(g, s))
+            return
+        if generation == self._page_meta_generation:
+            self._page_meta_job = None
+    except BaseException:
+        if self.__dict__.get("_page_meta_directory_index") is state:
+            self.__dict__.pop("_page_meta_directory_index", None)
+        raise
+    if self.__dict__.get("_page_meta_directory_index") is state:
+        self.__dict__.pop("_page_meta_directory_index", None)
 
 
 def _refresh_page_quality_colors(self, deps: PageIndexDeps) -> None:
@@ -752,6 +801,7 @@ def _refresh_page_quality_colors(self, deps: PageIndexDeps) -> None:
     if not self.project:
         return
     self._page_meta_generation += 1
+    self.__dict__.pop("_page_meta_directory_index", None)
     generation = self._page_meta_generation
     if self._page_meta_job:
         try: self.after_cancel(self._page_meta_job)

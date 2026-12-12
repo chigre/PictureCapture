@@ -2,6 +2,8 @@ from pathlib import Path
 from types import SimpleNamespace
 import tkinter as tk
 
+import pytest
+
 from PIL import Image
 
 from picture_capture.ui.appearance import (
@@ -58,12 +60,35 @@ def test_cross_platform_system_theme_parsers(monkeypatch) -> None:
     assert detect_system_appearance_mode(platform="linux") == "dark"
 
 
-def test_dark_display_transform_preserves_source_and_reverses_paper_contrast() -> None:
+def test_dark_display_transform_preserves_source_and_reverses_paper_contrast(monkeypatch) -> None:
     source = Image.new("RGB", (3, 1))
     source.putdata([(255, 255, 255), (0, 0, 0), (255, 0, 0)])
     before = [source.getpixel((x, 0)) for x in range(3)]
+    # A same-mode RGB conversion copies the entire source page unnecessarily.
+    original_convert = Image.Image.convert
 
+    def convert(image, mode=None, *args, **kwargs):
+        assert not (image is source and mode == "RGB")
+        return original_convert(image, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Image.Image, "convert", convert)
+    # Both dark-mode lookup tables are fixed and must be reused on each crop.
+    tables = []
+    original_point = Image.Image.point
+
+    def point(image, lut, *args, **kwargs):
+        tables.append(lut)
+        return original_point(image, lut, *args, **kwargs)
+
+    monkeypatch.setattr(Image.Image, "point", point)
     rendered = themed_display_image(source, "dark")
+    with themed_display_image(source, "dark") as again:
+        assert again.tobytes() == rendered.tobytes()
+    assert len(tables) == 4
+    assert tables[0] is tables[2] and tables[1] is tables[3]
+    assert all(isinstance(table, tuple) and len(table) == 256 for table in tables)
+    assert tables[0] == tuple(max(0, min(255, 232 - round(204 * level / 255))) for level in range(256))
+    assert tables[1] == tuple(max(64, 255 - round(191 * level / 255)) for level in range(256))
 
     assert [source.getpixel((x, 0)) for x in range(3)] == before
     assert rendered is not source
@@ -166,7 +191,9 @@ def test_dark_mode_is_integrated_without_changing_project_image_semantics() -> N
     cache_owner = (ROOT / "src/picture_capture/ui/main_display_cache.py").read_text(encoding="utf-8")
     assert "_main_display_cache._get_cached_display_photo(" in app_source
     assert 'key = (id(self.image), int(size[0]), int(size[1]), binary, self.appearance_mode)' in cache_owner
-    assert 'display = themed_display_image(display, self.appearance_mode)' in cache_owner
+    assert 'themed = themed_display_image(resized, self.appearance_mode)' in cache_owner
+    assert 'self.photo = ImageTk.PhotoImage(themed)' in cache_owner
+    assert cache_owner.index('themed = themed_display_image(resized, self.appearance_mode)') < cache_owner.index('self.photo = ImageTk.PhotoImage(themed)')
     assert 'normalize_appearance_mode(preloaded.get("appearance_mode")) == self.appearance_mode' in project_session
     assert 'appearance_mode = self.appearance_mode' in project_session
     assert 'self._recent_projects_rebuild = rebuild' in project_session
@@ -284,3 +311,69 @@ def test_toplevel_destroyed_between_theme_and_child_walk_is_safe(monkeypatch) ->
         SimpleNamespace(appearance_mode="light"), window,
     )
     assert calls == ["classic", "native"]
+
+
+@pytest.mark.parametrize("mode", ["RGB", "RGBA", "L", "LA", "P"])
+@pytest.mark.parametrize("failure", [False, True])
+def test_dark_transform_releases_private_pixel_buffers_with_exact_parity(monkeypatch, mode, failure):
+    from picture_capture.ui import appearance as owner
+    from contextlib import ExitStack, closing
+
+    with ExitStack() as fixtures:
+        rgb = fixtures.enter_context(closing(Image.new("RGB", (9, 7))))
+        rgb.putdata([(i * 13 % 256, i * 29 % 256, i * 47 % 256)
+                     for i in range(63)])
+        source = fixtures.enter_context(closing(rgb.convert(mode)))
+        if mode in ("RGBA", "LA"):
+            alpha = fixtures.enter_context(closing(Image.new("L", source.size)))
+            alpha.putdata([i * 19 % 256 for i in range(63)])
+            source.putalpha(alpha)
+        original = source.tobytes()
+
+        # Independent pre-refactor pixel formula.
+        a = source.getchannel("A") if "A" in source.getbands() else None
+        h, s, v = source.convert("RGB").convert("HSV").split()
+        rev = v.point(owner._DARK_REVERSED_VALUE)
+        strength = s.point(owner._DARK_REVERSAL_STRENGTH)
+        expected = Image.merge("HSV", (h, s, Image.composite(rev, v, strength))).convert("RGB")
+        if a is not None:
+            expected.putalpha(a)
+            a.close()
+        expected_bytes, expected_mode = expected.tobytes(), expected.mode
+        for temp in (h, s, v, rev, strength, expected):
+            temp.close()
+
+        owned = []
+        def track(original_func):
+            def call(*args, **kwargs):
+                result = original_func(*args, **kwargs)
+                for value in result if isinstance(result, tuple) else (result,):
+                    if isinstance(value, Image.Image) and value is not source:
+                        owned.append(value)
+                return result
+            return call
+
+        for name in ("convert", "split", "point", "getchannel"):
+            monkeypatch.setattr(Image.Image, name, track(getattr(Image.Image, name)))
+        monkeypatch.setattr(Image, "composite", track(Image.composite))
+        if failure:
+            def fail(*args, **kwargs):
+                raise RuntimeError("synthetic merge failure")
+            monkeypatch.setattr(Image, "merge", fail)
+            with pytest.raises(RuntimeError, match="synthetic merge failure"):
+                owner.themed_display_image(source, "dark")
+            rendered = None
+        else:
+            monkeypatch.setattr(Image, "merge", track(Image.merge))
+            rendered = owner.themed_display_image(source, "dark")
+            assert rendered.mode == expected_mode and rendered.tobytes() == expected_bytes
+        try:
+            assert owned
+            for temp in owned:
+                if temp is not rendered:
+                    with pytest.raises(ValueError):
+                        temp.getpixel((0, 0))
+            assert source.tobytes() == original
+        finally:
+            if rendered is not None:
+                rendered.close()

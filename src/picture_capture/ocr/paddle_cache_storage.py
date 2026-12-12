@@ -9,6 +9,7 @@ explicitly by those core wrappers at call time.
 
 import json
 import os
+import stat
 from pathlib import Path
 import tempfile
 from typing import Any, Callable
@@ -42,6 +43,10 @@ def atomic_write_text_impl(
         raise
 
 
+def _compact_json(payload: dict[str, Any]) -> str:
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
 def atomic_write_json_impl(
     path: Path,
     payload: dict[str, Any],
@@ -50,7 +55,7 @@ def atomic_write_json_impl(
 ) -> None:
     write_text(
         path,
-        json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+        _compact_json(payload),
         encoding="utf-8",
     )
 
@@ -121,6 +126,23 @@ def regenerable_sidecars_impl(
     ]
 
 
+def _cache_file_stamp(path: Path):
+    """Observe regular files only; missing paths are legitimate."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError(f"Not a regular OCR cache file: {path.name}")
+    return (info.st_dev, info.st_ino, info.st_size,
+            info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _require_unchanged(path: Path, stamp) -> None:
+    if _cache_file_stamp(path) != stamp:
+        raise OSError(f"OCR cache changed during compaction: {path.name}")
+
+
 def compact_ocr_cache_file_impl(
     cache_path: Path,
     *,
@@ -129,37 +151,57 @@ def compact_ocr_cache_file_impl(
     write_json: Callable[[Path, dict[str, Any]], None],
 ) -> tuple[int, int, int]:
     cache_path = Path(cache_path)
-    before_bytes = 0
-    if cache_path.exists():
-        try:
-            before_bytes += int(cache_path.stat().st_size)
-        except OSError:
-            pass
-    sidecars = sidecar_paths(cache_path)
-    for path in sidecars:
-        if path.exists():
-            try:
-                before_bytes += int(path.stat().st_size)
-            except OSError:
-                pass
+    sidecars = list(dict.fromkeys(Path(path) for path in sidecar_paths(cache_path)))
+    roles = [cache_path, *sidecars]
+    if len({path.resolve() for path in roles}) != len(roles):
+        raise ValueError("Overlapping OCR cache and diagnostic paths")
+    # Observe all inputs before any write or deletion. This is an optimistic
+    # freshness guard, not a lock against an uncooperative external writer.
+    stamps = {path: _cache_file_stamp(path) for path in roles}
+    before_bytes = sum(stamp[2] for stamp in stamps.values() if stamp is not None)
+    cache_stamp = stamps[cache_path]
 
-    if cache_path.exists():
-        payload = json.loads(cache_path.read_text(encoding="utf-8"))
+    if cache_stamp is not None:
+        raw_text = cache_path.read_text(encoding="utf-8")
+        payload = json.loads(raw_text)
         if not isinstance(payload, dict):
             raise ValueError(f"OCR cache is not a JSON object: {cache_path.name}")
-        write_json(cache_path, compact_payload(payload))
+        compacted = compact_payload(payload)
+        for path, stamp in stamps.items():
+            _require_unchanged(path, stamp)
+        # Validate compact-v1 contents; skip a write only for canonical bytes.
+        expected = _compact_json(compacted)
+        if payload.get("cache_storage") != "compact-v1" or raw_text != expected:
+            write_json(cache_path, compacted)
+            cache_stamp = _cache_file_stamp(cache_path)
+            if cache_stamp is None:
+                raise OSError("OCR cache publication could not be verified")
+            published = cache_path.read_text(encoding="utf-8")
+            if published != expected:
+                # Custom historical writer hooks may preserve identical JSON
+                # data with different whitespace or object member ordering.
+                # Canonical production writes take the cheaper byte fast path.
+                try:
+                    matches = (json.dumps(json.loads(published), sort_keys=True)
+                               == json.dumps(json.loads(expected), sort_keys=True))
+                except (ValueError, TypeError):
+                    matches = False
+                if not matches:
+                    raise OSError("OCR cache publication could not be verified")
 
+    # Do not remove diagnostics if a source changed while compacting.
+    _require_unchanged(cache_path, cache_stamp)
+    for path in sidecars:
+        _require_unchanged(path, stamps[path])
     removed = 0
     for path in sidecars:
-        if not path.exists():
+        if stamps[path] is None:
             continue
+        _require_unchanged(cache_path, cache_stamp)
+        _require_unchanged(path, stamps[path])
         path.unlink()
         removed += 1
 
-    after_bytes = 0
-    if cache_path.exists():
-        try:
-            after_bytes += int(cache_path.stat().st_size)
-        except OSError:
-            pass
+    _require_unchanged(cache_path, cache_stamp)
+    after_bytes = cache_stamp[2] if cache_stamp is not None else 0
     return before_bytes, after_bytes, removed

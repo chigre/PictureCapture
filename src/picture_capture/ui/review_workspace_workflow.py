@@ -6,13 +6,15 @@ No imports from the heavyweight app module or native OCR engines.
 """
 from __future__ import annotations
 
+from ..preprocess.page_pixels import normalize_owned_decoder_rgb
+
 from dataclasses import dataclass
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from ..proofreading.simplified_review import source_word_conflicts
+from ..proofreading.direct_review_save import automatic_record
 from ..runtime.source_file_stamp import source_file_digest, source_file_stamp
 
 if TYPE_CHECKING:
@@ -680,41 +682,56 @@ def _request_render_rows(
         source_bytes = _read_crop_source_bytes(page)
         source_digest = sha256(source_bytes).digest()
         with BytesIO(source_bytes) as snapshot, Image.open(snapshot) as opened:
-            image = normalize_page_rgb(opened)
+            image = normalize_owned_decoder_rgb(opened, normalize_page_rgb)
         del source_bytes
-        review_settings, geometry = _review_crop_context(
-            image, settings, viewer_width, page_index,
-        )
-        # Every editor row uses the visible text length, not obsolete
-        # regular/oversized classification or OCR-detected glyph height.
-        raw_crops: list[Image.Image] = []
-        for index, entry in enumerate(ordered_snapshot):
-            next_entry = (
-                ordered_snapshot[index + 1]
-                if index + 1 < len(ordered_snapshot) else None
+        crops: list[Image.Image] = []
+        transferred = False
+        try:
+            review_settings, geometry = _review_crop_context(
+                image, settings, viewer_width, page_index,
             )
-            box = _review_line_box(
-                entry, geometry, image, review_settings, next_entry,
-                editor_text=editor_texts[index],
-            )
-            raw_crops.append(image.crop(box).convert("RGB"))
-        effective_zoom = review_zoom
-        if requested_auto_zoom and raw_crops:
-            widest_crop = max(crop.width for crop in raw_crops)
-            effective_zoom = review_auto_fit_zoom(
-                widest_crop, auto_image_area_width, 0.99,
-            )
-        crops = [
-            crop.resize(
-                (
+            # Every editor row uses the visible text length, not obsolete
+            # regular/oversized classification or OCR-detected glyph height.
+            for index, entry in enumerate(ordered_snapshot):
+                next_entry = (
+                    ordered_snapshot[index + 1]
+                    if index + 1 < len(ordered_snapshot) else None
+                )
+                box = _review_line_box(
+                    entry, geometry, image, review_settings, next_entry,
+                    editor_text=editor_texts[index],
+                )
+                crop = image.crop(box)
+                crops.append(crop)
+                if crop.mode != "RGB":
+                    converted = crop.convert("RGB")
+                    crop.close()
+                    crops[-1] = converted
+            effective_zoom = review_zoom
+            if requested_auto_zoom and crops:
+                widest_crop = max(crop.width for crop in crops)
+                effective_zoom = review_auto_fit_zoom(
+                    widest_crop, auto_image_area_width, 0.99,
+                )
+            # Replace independent crops one at a time: avoid holding both complete
+            # unscaled and scaled page crop lists, or copying unchanged pixels.
+            for index, crop in enumerate(crops):
+                size = (
                     max(1, round(crop.width * effective_zoom)),
                     max(1, round(crop.height * effective_zoom)),
-                ),
-                Image.Resampling.LANCZOS,
-            )
-            for crop in raw_crops
-        ]
-        return crops, effective_zoom, source_digest
+                )
+                if crop.size != size:
+                    resized = crop.resize(size, Image.Resampling.LANCZOS)
+                    crop.close()
+                    crops[index] = resized
+            transferred = True
+            return crops, effective_zoom, source_digest
+        finally:
+            image.close()
+            if not transferred:
+                for crop in crops:
+                    crop.close()
+
 
     def owner_is_current() -> bool:
         try:
@@ -925,12 +942,17 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
     ) + 1
     for child in self.rows.winfo_children():
         child.destroy()
+    from .review_trace_lifecycle import release_review_row_traces
+    release_review_row_traces(self)
     self.vars.clear(); self.row_entries.clear(); self.editors.clear(); self.editor_frames.clear(); self.simplified_vars.clear(); self.simplified_editors.clear(); self.simplified_search_buttons.clear(); self.simplified_actual_values.clear(); self.simplified_manual_flags.clear(); self.simplified_auto_refresh_flags.clear(); self.editor_crop_widths.clear(); self.thumbnails.clear()
     if getattr(self, "_active_crop_page_stem", None) != current_stem:
         self._active_crop_fixed_size = None
         self._active_crop_page_stem = current_stem
     from .review_transaction_actions import history_page_changed
     history_page_changed(self, current_stem)
+    if self._rendered_page_stem != current_stem:
+        from .review_simplified_workflow import discard_clean_simplified_pages
+        discard_clean_simplified_pages(self)
     self._rendered_page_stem = current_stem
     self.__dict__.pop("_r3_simplified_capture_blocked", None)
     simplified_records = self._simplified_page_records(current_stem) if current_stem else {}
@@ -938,21 +960,10 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
     self._review_row_pictures.clear()
     words = self.parent._project_words if self.parent.project else set()
     from .review_crop_sequence import create_review_crop_with_index
-    for index, entry in enumerate(ordered):
-        next_entry = ordered[index + 1] if index + 1 < len(ordered) else None
-        # Crop and LANCZOS resize are completed by a worker before this
-        # UI-only materialization step. ImageTk creation stays on Tk.
-        crop = preloaded_crops[index]
-        self.editor_crop_widths.append(crop.width)
-        # Each inline slice already has its text-dependent crop height:
-        # one-character headwords use 大字头切图高, others use ordinary.
-        photo = self._ordinary_review_photo(index)
-        picture, sequence_label, crop_row = create_review_crop_with_index(
-            self, self.rows, photo=photo, index=index, total=len(ordered),
-        )
-        self.thumbnails.append(photo)
-        self._review_row_pictures.append(picture)
-        var = tk.StringVar(value=pending_original_words.get(id(entry), entry.word))
+    from .overlay_delete_button import fixed_overlay_control_font
+    # All rows use the same settings and Tk display during this synchronous
+    # render. Avoid repeated installed-font enumeration and Font creation.
+    if ordered:
         # Review zoom changes only the cropped line image.  Text-entry font
         # size is a user setting and remains fixed while zooming the image.
         editor_font_size = _review_editor_font_size(self.parent.settings)
@@ -979,6 +990,23 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
             family=review_family, size=editor_font_size, weight=review_weight, slant=review_slant
         )
         char_px = max(1, measure_font.measure("0"))
+        delete_control_font = fixed_overlay_control_font(self.rows, self.parent.settings.ocr_language)
+    for index, entry in enumerate(ordered):
+        next_entry = ordered[index + 1] if index + 1 < len(ordered) else None
+        # Crop and LANCZOS resize are completed by a worker before this
+        # UI-only materialization step. ImageTk creation stays on Tk.
+        crop = preloaded_crops[index]
+        self.editor_crop_widths.append(crop.width)
+        # Each inline slice already has its text-dependent crop height:
+        # one-character headwords use 大字头切图高, others use ordinary.
+        photo = self._ordinary_review_photo(index)
+        picture, sequence_label, crop_row = create_review_crop_with_index(
+            self, self.rows, photo=photo, index=index, total=len(ordered),
+            control_font=delete_control_font,
+        )
+        self.thumbnails.append(photo)
+        self._review_row_pictures.append(picture)
+        var = tk.StringVar(value=pending_original_words.get(id(entry), entry.word))
         editor_width_chars = max(8, min(140, round(crop.width / char_px)))
         editor_bg, editor_fg, selection_bg, selection_fg = (
             self._review_membership_colors(entry.word in words)
@@ -995,12 +1023,9 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
         # Membership colors are intentionally pale status colors in both
         # themes. Keep this frame out of the generic dark mapper.
         editor_frame._pc_skip_classic_appearance = True
-        from .overlay_delete_button import fixed_overlay_control_font
         delete_button = tk.Button(
             editor_frame, text="[X]", width=3, takefocus=False,
-            font=fixed_overlay_control_font(
-                editor_frame, self.parent.settings.ocr_language,
-            ),
+            font=delete_control_font,
             relief="flat", bd=0, padx=1, pady=0, cursor="hand2",
             fg="#8b1a1a", bg="#f3eeee", activebackground="#f4d9d9",
             command=lambda i=index: self.delete_review_entry(i),
@@ -1032,25 +1057,18 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
         )
         simplified_key = simplified_entry_key(entry.x, entry.y)
         saved_simplified = simplified_records.get(simplified_key)
-        source_conflict = source_word_conflicts(saved_simplified, entry.word)
-        saved_manual = bool(saved_simplified.get("manual", False)) if saved_simplified else False
-        saved_text = str(saved_simplified.get("text", "")) if saved_simplified is not None else None
-        if source_conflict:
-            # Never display an old human correction as this PDIC word merely
-            # because another Entry reused the original pixel coordinate.
-            saved_manual = True
-            saved_text = "⚠来源词条不一致，请核对原词"
-        # v2.12.11: once a simplified record exists on disk, its text is the
-        # source of truth on reopen, regardless of whether it was originally
-        # generated by OpenCC or manually edited.  OpenCC is only used to
-        # seed rows that have no persisted record yet.
-        auto_refresh = saved_simplified is None
-        if saved_simplified is not None:
-            simplified_actual = saved_text
-        else:
-            simplified_actual = self._auto_simplified_value(entry.word)
+        original = var.get().strip()
+        # A stale source is a request to regenerate, never a disabled row.
+        regenerate = saved_simplified is None or saved_simplified.get("source_word") != original
+        if regenerate:
+            saved_simplified = automatic_record(self, entry, original)
+            simplified_records[simplified_key] = saved_simplified
+            self._simplified_dirty_pages.add(current_stem)
+        saved_manual = bool(saved_simplified.get("manual", False))
+        simplified_actual = str(saved_simplified.get("text", ""))
+        auto_refresh = True
         simplified_var = tk.StringVar(
-            value=self._simplified_display_from_value(entry.word, simplified_actual, saved_manual)
+            value=self._simplified_display_from_value(original, simplified_actual, saved_manual)
         )
         simplified_editor = tk.Entry(
             editor_frame, textvariable=simplified_var, width=1,
@@ -1064,10 +1082,6 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
             row=0, column=2, sticky="nsew", padx=(6, 0),
             ipady=max(0, int(self.parent.settings.review_entry_vertical_padding)),
         )
-        if source_conflict:
-            simplified_editor.configure(
-                state="disabled", disabledforeground="#8b1a1a",
-            )
         simplified_search_button = tk.Button(
             editor_frame, text="网查", width=4, takefocus=False,
             relief="flat", bd=0, padx=2, pady=0, cursor="hand2",
@@ -1114,7 +1128,7 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
         self._review_crop_single_flags.append(_focused_review_is_single_character(var.get()))
         var.trace_add("write", lambda *_args, i=index: self._schedule_review_crop_height_update(i))
         # Preview original-word edits on the main canvas immediately without
-        # touching Entry.word/PDIC before the source-pinned paired save.
+        # touching Entry.word/PDIC before the direct save.
         from ..proofreading.main_editor_sync import bind_review_word_preview
         bind_review_word_preview(self, index)
         self.simplified_vars.append(simplified_var); self.simplified_editors.append(simplified_editor)
@@ -1122,16 +1136,6 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
         self.simplified_actual_values.append(simplified_actual)
         self.simplified_manual_flags.append(saved_manual)
         self.simplified_auto_refresh_flags.append(auto_refresh)
-        materialized_record = {
-            "x": int(entry.x), "y": int(entry.y), "source_word": entry.word,
-            "text": "" if simplified_actual is None else str(simplified_actual), "manual": saved_manual,
-        }
-        # Materialize OpenCC only when this row has never had a saved
-        # simplified record.  Merely reopening a page must not rewrite an
-        # existing automatic or manual value.
-        if saved_simplified is None:
-            simplified_records[simplified_key] = materialized_record
-            self._simplified_dirty_pages.add(current_stem)
     # Base words are from the still-owned Entry objects, NOT unsaved Tk
     # text. This makes later same-page redraws distinguish a human edit
     # from an externally mutated Entry during an in-flight worker.
@@ -1196,6 +1200,8 @@ def _clear_review_workspace(self, deps: ReviewWorkspaceDeps, message: str = "") 
     ttk = deps.ttk
     for child in self.rows.winfo_children():
         child.destroy()
+    from .review_trace_lifecycle import release_review_row_traces
+    release_review_row_traces(self)
     self.vars.clear()
     self.row_entries.clear()
     self.editors.clear()
@@ -1208,6 +1214,10 @@ def _clear_review_workspace(self, deps: ReviewWorkspaceDeps, message: str = "") 
     self.simplified_auto_refresh_flags.clear()
     self.editor_crop_widths.clear()
     self.thumbnails.clear()
+    # The ordinary rows no longer exist; do not retain their PIL crops
+    # or destroyed labels throughout a focused filtering session.
+    self._review_display_crops = []
+    self._review_row_pictures = []
     self.filter_vars = []
     self.filter_editors = []
     self.filter_thumbnails = []

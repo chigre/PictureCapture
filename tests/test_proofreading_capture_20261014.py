@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
 
 REVIEW_SELECTION_SOURCE = (
     Path(__file__).resolve().parents[1]
@@ -112,10 +115,10 @@ def test_review_delete_only_attempts_capture_after_successful_save():
     start = code.index("def delete_review_entry(")
     end = code.index("\ndef _save_digit_map(", start)
     block = code[start:end]
-    assert block.index("commit_review_bundle(self, transaction_before)") < block.index(
+    assert block.index("direct_save_review(self, delete_entry=entry)") < block.index(
         "capture_saved_review_deletion("
     )
-    assert "protect_review_pdic_commit" in block
+    assert "capture_review_before" not in block
     assert "self.parent.save_pdic(silent=True, sync_editors=False)" not in block
     assert "self._persist_simplified_page(self._rendered_page_stem)" not in block
     assert "proofreading_event_capture" in block
@@ -214,36 +217,60 @@ def test_two_proven_word_edits_are_recorded_but_mixed_coordinate_changes_refused
 
 
 def test_review_rename_capture_hooks_follow_both_save_paths():
-    app = (
-        Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "app.py"
-    ).read_text(encoding="utf-8")
-    review = (Path(__file__).resolve().parents[1] / "src/picture_capture/ui/review_page_lifecycle.py").read_text(encoding="utf-8")
-    for name in ("save(self, *, redraw_main: bool = True)", "autosave_commit(self)"):
-        begin = review.index("def " + name.replace("(self", "(self, deps: ReviewPageDeps"))
-        end = review.find("\ndef ", begin + 8)
-        snippet = review[begin:end if end != -1 else None]
-        assert snippet.index("_review_evidence_before_save()") < snippet.index(
-            "self._commit_edits()"
-        )
-        # ReviewWindow now publishes PDIC and simplified in one recoverable
-        # bundle; the old sequential parent.save_pdic call was unsafe.
-        assert snippet.index("commit_review_bundle(self, transaction_before)") < snippet.index(
-            "_finish_committed_review_save(self, transaction_before, evidence_before, bundle_notice)"
-        )
+    root = Path(__file__).resolve().parents[1] / "src/picture_capture"
+    review = (root / "ui/review_page_lifecycle.py").read_text(encoding="utf-8")
+    direct = review.split("def _commit_current_review(", 1)[1].split("\ndef ", 1)[0]
+    assert direct.index("_review_evidence_before_save()") < direct.index("direct_save_review(self)")
+    assert direct.index("direct_save_review(self)") < direct.index("_finish_committed_review_save(self, evidence_before)")
+    for name in ("save", "autosave_commit"):
+        snippet = review.split("def " + name + "(", 1)[1].split("\ndef ", 1)[0]
+        assert "_commit_current_review(self)" in snippet
+        assert "capture_review_before" not in snippet
     finish = review.split("def _finish_committed_review_save(", 1)[1].split("\ndef ", 1)[0]
-    assert finish.index("self._r3_autosave_unconfirmed = False") < finish.index(
-        "_review_evidence_after_save(evidence_before)"
-    )
-    bundle = (
-        Path(__file__).resolve().parents[1] / "src" / "picture_capture"
-        / "proofreading/review_bundle.py"
-    ).read_text(encoding="utf-8")
-    assert "_stage_recovery(page, changes, rollback_required=True)" in bundle
-    assert "_rollback_failed_publish(page)" in bundle
-    assert "if not sources_match(published):" in bundle
-    assert "published[role] = new" in bundle
-    assert "_snapshot_sources_match(source, published=published)" in bundle
+    # The confirmation flag is conditional on the pending manual choice.
+    # Check ordering here and exercise the decision itself below.
+    assert finish.index("pending = manual_selection_pending(self.parent)") < finish.index(
+        "self._r3_autosave_unconfirmed = pending"
+    ) < finish.index("_review_evidence_after_save(evidence_before)")
+    assert not (root / "proofreading/review_bundle.py").exists()
     assert "proofreading_event_capture" in review
+
+
+@pytest.mark.parametrize("pending_key", [None, "_pending_manual_override_path", "_pending_manual_override_payload", "_pending_manual_override_origin"])
+@pytest.mark.parametrize("log_result", [False, True, "raise"])
+def test_review_finish_evidence_requires_confirmed_manual_selection(monkeypatch, pending_key, log_result):
+    from picture_capture.ui import review_page_lifecycle, review_transaction_actions
+    from picture_capture.proofreading.save_notices import EVIDENCE_WARNING, review_save_warning_suffix
+
+    status = SimpleNamespace(value="core saved")
+    status.get = lambda: status.value
+    status.set = lambda value: setattr(status, "value", value)
+    app = SimpleNamespace(project=object(), current_page=Path("page.png"), settings=SimpleNamespace(), status_var=status)
+    if pending_key is not None:
+        setattr(app, pending_key, object())
+    events = []
+    before = object()
+    review = SimpleNamespace(parent=app, _r3_autosave_unconfirmed=True, _stored_review_zoom_percent=lambda: 100)
+
+    def evidence(prior):
+        assert prior is before
+        assert review._r3_autosave_unconfirmed is False
+        events.append("evidence")
+        if log_result == "raise":
+            raise OSError("injected log failure")
+        return log_result
+
+    review._review_evidence_after_save = evidence
+    monkeypatch.setattr(review_transaction_actions, "invalidate_review_history", lambda _: events.append("invalidate"))
+    confirmed = pending_key is None
+    assert review_page_lifecycle._finish_committed_review_save(review, before) is confirmed
+    assert review._r3_autosave_unconfirmed is not confirmed
+    assert events == (["evidence", "invalidate"] if confirmed else ["invalidate"])
+    assert app.settings.review_zoom_percent == 100
+    assert ("人工选择记录未确认" in status.value) is not confirmed
+    warned = confirmed and bool(log_result)
+    assert (EVIDENCE_WARNING in status.value) is warned
+    assert (EVIDENCE_WARNING in review_save_warning_suffix(app)) is warned
 
 
 def test_candidate_toggle_only_records_one_confirmed_pdic_and_manual_override_save(tmp_path):
@@ -353,14 +380,27 @@ def _pdic_save_regions():
     return app, regions
 
 
-def test_ocr_checkbox_flushes_after_both_pdic_and_override_writes():
-    app, regions = _pdic_save_regions()
+def test_checkbox_and_canvas_evidence_follow_authoritative_writes():
+    # Read the shared save regions once; retain both event-order contracts.
+    _app, regions = _pdic_save_regions()
     for snippet, prefix in regions:
         assert snippet.index(prefix + "_flush_pending_manual_override()") < snippet.index(
             prefix + "_flush_proofreading_candidate_evidence()"
         )
+        assert snippet.index("write_pdic(") < snippet.index(
+            prefix + "_flush_proofreading_add_evidence()"
+        )
     assert "self._queue_proofreading_candidate_evidence(cand, selected)" in REVIEW_SELECTION_SOURCE
     assert 'state["_pending_evidence_toggle"] = False' in REVIEW_SELECTION_SOURCE
+    pointer = (
+        Path(__file__).resolve().parents[1] / "src" / "picture_capture"
+        / "ui" / "canvas_pointer_workflow.py"
+    ).read_text(encoding="utf-8")
+    click = pointer[pointer.index("def canvas_left_click("):pointer.index("def canvas_left_drag(")]
+    assert click.index('queue_add(source_x, source_y)') < click.index(
+        'self.entries.append(WordEntry("", source_x, source_y))'
+    )
+    assert 'state["_pending_evidence_add"] = False' in REVIEW_SELECTION_SOURCE
 
 
 def test_proven_single_canvas_addition_creates_unverified_local_event(tmp_path):
@@ -410,26 +450,6 @@ def test_add_evidence_rejects_multiedit_duplicate_and_wrong_clicked_location(tmp
     )
     assert not capture_saved_manual_addition(**opts, expected_xy=(30, 110))
     assert not (tmp_path / "ProofreadingEvidence").exists()
-
-
-def test_actual_canvas_click_is_stage_only_and_flushes_after_saved_pdic():
-    app = (
-        Path(__file__).resolve().parents[1] / "src" / "picture_capture" / "app.py"
-    ).read_text(encoding="utf-8")
-    pointer = (
-        Path(__file__).resolve().parents[1] / "src" / "picture_capture"
-        / "ui" / "canvas_pointer_workflow.py"
-    ).read_text(encoding="utf-8")
-    click = pointer[pointer.index("def canvas_left_click("):pointer.index("def canvas_left_drag(")]
-    assert click.index('queue_add(source_x, source_y)') < click.index(
-        'self.entries.append(WordEntry("", source_x, source_y))'
-    )
-    _, regions = _pdic_save_regions()
-    for part, prefix in regions:
-        assert part.index("write_pdic(") < part.index(
-            prefix + "_flush_proofreading_add_evidence()"
-        )
-    assert 'state["_pending_evidence_add"] = False' in REVIEW_SELECTION_SOURCE
 
 
 def test_named_ocr_same_word_y_position_switch_is_audited_after_both_saves(tmp_path):

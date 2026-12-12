@@ -112,7 +112,7 @@ v2.14.1 是 v2.14.0 之后的维护与工作流增强版本，重点收拢 2026-
 
 Picture Capture 使用 [uv](https://docs.astral.sh/uv/) 管理 Python 与依赖。
 
-- 项目要求 Python `>=3.10,<3.14`。
+- 项目仅支持标准 CPython `>=3.13,<3.14`（不使用自由线程构建）；旧版 Python 3.10–3.12 不再维护。
 - 仓库的 `.python-version` 当前指定 **Python 3.13**。
 - 正常使用时无需手工为本项目单独配置 Python 3.13；uv 会按项目配置准备环境。
 - **需要先让系统能够找到 `uv` 命令。** 如果尚未安装，请按 uv 官方安装说明完成一次系统级安装。
@@ -330,6 +330,7 @@ CI 当前覆盖 Windows、Ubuntu、macOS，并包含真实 Tk GUI construction s
 | [docs/platform-support.md](docs/platform-support.md) | Windows/Linux/macOS 平台支持边界 |
 | [docs/cc-cedict-install.md](docs/cc-cedict-install.md) | CC-CEDICT 本地词典安装 |
 | [docs/architecture.md](docs/architecture.md) | OCR / 词头管线与存储架构 |
+| [当前开发与维护入口](docs/roadmaps/CORE_QUALITY_RESUME.md) | 当前工程优先级、架构索引及历史记录归档 |
 | [根层模块归属清单](docs/architecture/ROOT_MODULE_CLASSIFICATION_20261023.md) | 剩余根层文件的领域归属、兼容契约与已迁移路径 |
 | [docs/coordinate-system.md](docs/coordinate-system.md) | 原图像素坐标、canonical 变换与旧项目迁移 |
 | [docs/legacy-function-map.md](docs/legacy-function-map.md) | 旧 VB.NET 功能到 Python 的映射 |

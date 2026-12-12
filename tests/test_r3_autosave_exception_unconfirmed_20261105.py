@@ -4,7 +4,6 @@ No real dictionary, OCR, private data, or user source files.
 """
 from __future__ import annotations
 
-from contextlib import nullcontext
 from pathlib import Path
 import tkinter as tk
 from types import SimpleNamespace
@@ -14,12 +13,10 @@ import pytest
 from picture_capture.ui import (
     main_pdic_persistence,
     review_page_lifecycle as lifecycle,
-    review_transaction_actions,
 )
 from picture_capture.proofreading import (
     main_editor_sync,
-    review_bundle,
-    save_safety,
+    direct_review_save,
 )
 
 
@@ -59,23 +56,16 @@ def _install(monkeypatch, failing_stage: str | None):
         if failing_stage == "bridge":
             raise RuntimeError("synthetic bridge failure")
 
-    def capture(_review):
-        if failing_stage == "capture":
-            raise RuntimeError("synthetic snapshot failure")
-        return object()
-
-    def bundle(_review, _source):
-        if failing_stage == "bundle":
-            raise RuntimeError("synthetic bundle failure")
+    def direct(review):
+        if failing_stage == "write":
+            raise RuntimeError("synthetic write failure")
+        review.parent._deferred_save_uncertain = False
 
     monkeypatch.setattr(main_editor_sync, "bridge_main_canvas_text_into_review", bridge)
-    monkeypatch.setattr(review_transaction_actions, "capture_review_before", capture)
-    monkeypatch.setattr(review_transaction_actions, "record_review_after", lambda *_args: None)
-    monkeypatch.setattr(save_safety, "protect_review_pdic_commit", lambda _review: nullcontext())
-    monkeypatch.setattr(review_bundle, "commit_review_bundle", bundle)
+    monkeypatch.setattr(direct_review_save, "direct_save_review", direct)
 
 
-@pytest.mark.parametrize("failing_stage", ["bridge", "capture", "bundle"])
+@pytest.mark.parametrize("failing_stage", ["bridge", "write"])
 def test_failed_review_autosave_retains_unconfirmed_truth_through_ppp(
     monkeypatch, failing_stage,
 ):

@@ -191,6 +191,28 @@ def test_source_scan_guards_surround_decode_inference_and_publication():
     assert "source_image_hash = _source_image_sha256(page)" in source
     assert "verify_page_sources()" in source
     assert "validate_page_context=verify_page_sources" in source
-    assert source.index("verify_page_sources()\n    effective_settings") < source.index(
-        'texts = deps["ocr_entries"]('
-    )
+    # Check the real execution structure rather than indentation: both the
+    # prepared-reader and legacy branches must follow post-decode verification.
+    import ast
+    tree = ast.parse(source)
+    owner = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
+                 and n.name == "process_existing_pdic_page")
+    decode = next(n for n in owner.body if isinstance(n, ast.With))
+    region = next(n for n in owner.body if isinstance(n, ast.Try)
+                  and any(isinstance(v, ast.Name) and v.id == "prepared_reader"
+                          for v in ast.walk(n)))
+    guard = next(n for n in region.body if isinstance(n, ast.Expr)
+                 and isinstance(n.value, ast.Call)
+                 and ast.unparse(n.value.func) == "verify_page_sources")
+    branch = next(n for n in region.body if isinstance(n, ast.If)
+                  and ast.unparse(n.test) == "prepared_reader is not None")
+    assert decode.lineno < guard.lineno < branch.lineno
+    assert any(isinstance(n, ast.Call) and ast.unparse(n.func) == "prepared_reader"
+               for statement in branch.body for n in ast.walk(statement))
+    assert any(isinstance(n, ast.Call) and ast.unparse(n.func) == "deps['ocr_entries']"
+               for statement in branch.orelse for n in ast.walk(statement))
+    publication = next(n for n in ast.walk(owner) if isinstance(n, ast.Call)
+                       and ast.unparse(n.func) == "publish_existing_pdic_ocr")
+    assert branch.lineno < publication.lineno
+    assert any(k.arg == "validate_page_context" and ast.unparse(k.value) == "verify_page_sources"
+               for k in publication.keywords)

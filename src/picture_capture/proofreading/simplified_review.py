@@ -26,6 +26,21 @@ def read_records(path: Path) -> dict[str, dict]:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except Exception:
         return {}
+    return _normalize_records(payload)
+
+
+def parse_records_bytes(raw: bytes | None) -> dict[str, dict]:
+    """Normalize the exact current sidecar bytes without reopening the file."""
+    if raw is None:
+        return {}
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except Exception:
+        return {}
+    return _normalize_records(payload)
+
+
+def _normalize_records(payload) -> dict[str, dict]:
     rows = payload.get("entries", []) if isinstance(payload, dict) else []
     result: dict[str, dict] = {}
     for item in rows if isinstance(rows, list) else []:
@@ -34,7 +49,7 @@ def read_records(path: Path) -> dict[str, dict]:
         try:
             x = int(item.get("x"))
             y = int(item.get("y"))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue
         key = entry_key(x, y)
         result[key] = {

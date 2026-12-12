@@ -9,7 +9,7 @@ from picture_capture.app import PictureCaptureApp, ReviewWindow
 from picture_capture.io.formats import pdic_path, write_pdic
 from picture_capture.models import Entry
 from picture_capture.proofreading.save_safety import (
-    protect_app_pdic_commit, protect_review_pdic_commit,
+    protect_app_pdic_commit,
 )
 
 
@@ -34,41 +34,6 @@ def _app(tmp_path):
         _deferred_save_snapshot=("queued",), _deferred_save_page=page,
     )
     return app, entry, page
-
-
-def test_review_pdic_failure_restores_entry_but_preserves_user_input(tmp_path):
-    app, entry, page = _app(tmp_path)
-
-    class UnrelatedPageRecords(dict):
-        def __deepcopy__(self, memo):
-            raise AssertionError("A single-page save must not copy an unrelated cached page")
-
-    other = UnrelatedPageRecords({"other-key": {"text": "unrelated human input"}})
-    review = SimpleNamespace(
-        parent=app, _rendered_page_stem=page.stem,
-        vars=[Var("unsaved user text")],
-        _simplified_page_cache={
-            page.stem: {"key": {"text": "before"}}, "another-page": other,
-        },
-        _simplified_dirty_pages={page.stem, "another-page"},
-        simplified_manual_flags=[False],
-        simplified_actual_values=["before"],
-    )
-    original = pdic_path(page).read_bytes()
-    with pytest.raises(OSError, match="disk full"):
-        with protect_review_pdic_commit(review):
-            entry.word = "unsaved user text"
-            review._simplified_page_cache[page.stem]["key"]["text"] = "changed"
-            review.simplified_manual_flags[0] = True
-            raise OSError("disk full")
-    assert entry.word == "before"
-    assert review.vars[0].get() == "unsaved user text"
-    assert review.simplified_manual_flags == [False]
-    assert review._simplified_page_cache[page.stem]["key"]["text"] == "before"
-    assert review._simplified_page_cache["another-page"] is other
-    assert other["other-key"]["text"] == "unrelated human input"
-    assert review._simplified_dirty_pages == {page.stem, "another-page"}
-    assert pdic_path(page).read_bytes() == original
 
 
 def test_app_failed_pdic_write_restores_order_and_entry_words(tmp_path):
@@ -258,9 +223,7 @@ def test_main_save_refuses_uncertain_focused_review_before_pdic_write(tmp_path):
 def test_review_toolbar_save_failure_returns_false_keeps_input(tmp_path, monkeypatch):
     """Save-button I/O refusal must not escape Tk unreported or clear human text."""
     from picture_capture.ui import review_page_lifecycle as owner
-    from picture_capture.ui import review_transaction_actions
-    from picture_capture.proofreading import review_bundle, save_safety
-    from contextlib import nullcontext
+    from picture_capture.proofreading import direct_review_save
 
     page = tmp_path / "synthetic.png"
     page.write_bytes(b"synthetic")
@@ -281,10 +244,8 @@ def test_review_toolbar_save_failure_returns_false_keeps_input(tmp_path, monkeyp
         _review_evidence_before_save=lambda: None,
         _commit_edits=lambda: None,
     )
-    monkeypatch.setattr(review_transaction_actions, "capture_review_before", lambda *_: object())
-    monkeypatch.setattr(save_safety, "protect_review_pdic_commit", lambda *_: nullcontext())
     monkeypatch.setattr(
-        review_bundle, "commit_review_bundle",
+        direct_review_save, "direct_save_review",
         lambda *_: (_ for _ in ()).throw(OSError("SYNTHETIC_PRIVATE_FILENAME")),
     )
     result = owner.save(

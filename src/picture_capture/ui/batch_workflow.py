@@ -40,7 +40,9 @@ def _foreground_batch_state(
     if not self._batch_active or not self._batch_foreground_pages:
         return ""
     with self._batch_state_lock:
-        return self._batch_page_states.get(int(index), "")
+        state = self._batch_page_states.get(int(index), "")
+        # The worker has published, but Tk has not acknowledged its result.
+        return "processing" if state == "committed" else state
 
 
 def _set_foreground_batch_state(
@@ -55,6 +57,10 @@ def _claim_page_for_manual_edit(
     """ claim page for manual edit."""
     if index is None:
         index = self.current_index
+    if (self.__dict__.get("_batch_finishing", False)
+            or self.__dict__.get("_batch_reload_required_page") is not None):
+        self.status_var.set("后台结果尚未确认，请重新加载页面后再编辑。")
+        return False
     if not self._batch_active:
         return True
     if not self._batch_foreground_pages:
@@ -64,8 +70,8 @@ def _claim_page_for_manual_edit(
         return False
     with self._batch_state_lock:
         state = self._batch_page_states.get(int(index), "")
-        if state == "processing":
-            self.status_var.set("当前页正在后台处理，暂时只读；完成后即可校对。")
+        if state in {"processing", "committed"}:
+            self.status_var.set("当前页正在后台处理或等待刷新，暂时只读；完成后即可校对。")
             return False
         if state == "pending":
             self._batch_page_states[int(index)] = "manual_locked"
@@ -104,6 +110,43 @@ def _entry_keypress_batch_guard(
     return None
 
 
+def _launch_batch_runner(self, threading, runner, name: str) -> bool:
+    """Register the Tk observer before starting a potentially durable writer."""
+    poll_job = None
+    try:
+        poll_job = self.after(80, self._poll_batch_queue)
+        self._batch_poll_job = poll_job
+        self._batch_thread = threading.Thread(target=runner, name=name, daemon=True)
+        self._batch_thread.start()
+    except Exception:
+        if poll_job is not None:
+            try:
+                self.after_cancel(poll_job)
+            except Exception:
+                pass
+        self._batch_poll_job = None
+        self._batch_thread = None
+        self._batch_active = False
+        self._batch_in_item = False
+        self._batch_parallel = False
+        self._batch_foreground_pages = False
+        self._batch_allow_page_navigation = False
+        self._batch_allow_pdic_edits = False
+        self._batch_on_done = None
+        self._batch_title = ""
+        self._batch_refresh_page_quality = True
+        self._batch_stop_event.set()
+        self._batch_pause_event.set()
+        with self._batch_state_lock:
+            self._batch_page_states = {}
+        self.batch_pause_button.configure(text="暂停", state="disabled")
+        self.batch_stop_button.configure(text="停止", state="disabled")
+        self.batch_text_var.set("后台任务未能启动")
+        self.status_var.set("后台任务未能启动，未派发页面；请重试。")
+        return False
+    return True
+
+
 def _start_batch_task(
     deps: BatchWorkflowDeps, 
     self, title: str, items, worker, on_done=None, item_label=None,
@@ -119,13 +162,19 @@ def _start_batch_task(
     threading = deps.threading
     traceback = deps.traceback
     messagebox = deps.messagebox
+    if getattr(self, "_batch_finishing", False):
+        self.status_var.set("批量任务正在完成结果确认；请稍后重试。")
+        return False
+    if getattr(self, "_batch_reload_required_page", None) is not None:
+        self.status_var.set("当前页需要重新读取磁盘结果；请先重新加载页面。")
+        return False
     if self._batch_active:
         messagebox.showinfo("批量任务正在运行", "已有批量任务正在运行，请先暂停或停止。", parent=self)
         return False
     if self._ui_worker_key_active("crop-width-normalization"):
         self.status_var.set("PNG 宽度标准化仍在运行；请先完成或停止。")
         return False
-    if self._ui_worker_key_active("project-load"):
+    if getattr(self, "_project_switch_committing", False) or self._ui_worker_key_active("project-load"):
         self.status_var.set("项目仍在后台打开；完成后再启动批量任务。")
         return False
     if self._ui_worker_key_active("profile-validation"):
@@ -144,6 +193,7 @@ def _start_batch_task(
         return False
 
     self._batch_active = True
+    self._batch_parallel = False
     self._batch_refresh_page_quality = bool(refresh_page_quality)
     self._batch_foreground_pages = bool(foreground_page_edit)
     self._batch_allow_page_navigation = bool(allow_page_navigation)
@@ -214,7 +264,7 @@ def _start_batch_task(
                 if foreground_page_edit:
                     with self._batch_state_lock:
                         if self._batch_page_states.get(item_index) == "processing":
-                            self._batch_page_states[item_index] = "done"
+                            self._batch_page_states[item_index] = "committed"
                 self._batch_queue.put(("progress", completed, total, label, result, item_index))
                 if self._batch_stop_event.is_set():
                     break
@@ -222,10 +272,7 @@ def _start_batch_task(
         except Exception as exc:
             self._batch_queue.put(("error", completed, total, exc, traceback.format_exc(), results))
 
-    self._batch_thread = threading.Thread(target=runner, name=f"PictureCapture-{title}", daemon=True)
-    self._batch_thread.start()
-    self._batch_poll_job = self.after(80, self._poll_batch_queue)
-    return True
+    return _launch_batch_runner(self, threading, runner, f"PictureCapture-{title}")
 
 
 def _start_parallel_batch_task(
@@ -248,13 +295,19 @@ def _start_parallel_batch_task(
     traceback = deps.traceback
     messagebox = deps.messagebox
     resolve_crop_worker_count = deps.resolve_crop_worker_count
+    if getattr(self, "_batch_finishing", False):
+        self.status_var.set("批量任务正在完成结果确认；请稍后重试。")
+        return False
+    if getattr(self, "_batch_reload_required_page", None) is not None:
+        self.status_var.set("当前页需要重新读取磁盘结果；请先重新加载页面。")
+        return False
     if self._batch_active:
         messagebox.showinfo("批量任务正在运行", "已有批量任务正在运行，请先暂停或停止。", parent=self)
         return False
     if self._ui_worker_key_active("crop-width-normalization"):
         self.status_var.set("PNG 宽度标准化仍在运行；请先完成或停止。")
         return False
-    if self._ui_worker_key_active("project-load"):
+    if getattr(self, "_project_switch_committing", False) or self._ui_worker_key_active("project-load"):
         self.status_var.set("项目仍在后台打开；完成后再启动批量任务。")
         return False
     if self._ui_worker_key_active("profile-validation"):
@@ -344,13 +397,32 @@ def _start_parallel_batch_task(
         completed = 0
         next_index = 0
         futures = {}
-        context = multiprocessing.get_context("spawn")
-        executor = ProcessPoolExecutor(max_workers=workers, mp_context=context)
-        gpu_executor = (
-            ProcessPoolExecutor(max_workers=1, mp_context=context)
-            if gpu_preflight_func is not None else None
-        )
+        executor = gpu_executor = None
+        failure = None
+
+        def publish_completed(future):
+            nonlocal completed
+            item, _position, label, item_index = futures.pop(future)
+            raw = future.result()
+            result = result_consumer(item, raw) if result_consumer is not None else raw
+            results.append(result)
+            completed += 1
+            if foreground_page_edit:
+                with self._batch_state_lock:
+                    if self._batch_page_states.get(item_index) == "processing":
+                        self._batch_page_states[item_index] = "committed"
+            self._batch_queue.put((
+                "parallel_progress", completed, total, label, result,
+                len(futures), workers, item_index
+            ))
+
         try:
+            context = multiprocessing.get_context("spawn")
+            executor = ProcessPoolExecutor(max_workers=workers, mp_context=context)
+            gpu_executor = (
+                ProcessPoolExecutor(max_workers=1, mp_context=context)
+                if gpu_preflight_func is not None else None
+            )
             while True:
                 # Bound submissions so pause/stop halts new dispatches.
                 while (
@@ -412,39 +484,68 @@ def _start_parallel_batch_task(
                 if not done_set:
                     continue
                 for future in done_set:
-                    item, _position, label, item_index = futures.pop(future)
-                    raw = future.result()
-                    result = result_consumer(item, raw) if result_consumer is not None else raw
-                    results.append(result)
-                    completed += 1
-                    if foreground_page_edit:
-                        with self._batch_state_lock:
-                            if self._batch_page_states.get(item_index) == "processing":
-                                self._batch_page_states[item_index] = "done"
-                    self._batch_queue.put((
-                        "parallel_progress", completed, total, label, result,
-                        len(futures), workers, item_index
-                    ))
+                    publish_completed(future)
 
+        except Exception as exc:
+            self._batch_stop_event.set()
+            failure = (exc, traceback.format_exc())
+        finally:
+            # Never release foreground ownership before every started process
+            # has finished its filesystem operations. Try both shutdowns even
+            # if initialization or one shutdown raises.
+            try:
+                if executor is not None:
+                    executor.shutdown(wait=True, cancel_futures=True)
+            except Exception as exc:
+                if failure is None:
+                    failure = (exc, traceback.format_exc())
+            try:
+                if gpu_executor is not None:
+                    gpu_executor.shutdown(wait=True, cancel_futures=True)
+            except Exception as exc:
+                if failure is None:
+                    failure = (exc, traceback.format_exc())
+
+        if failure is not None:
+            self._batch_stop_event.set()
+            # Another already-started page may have written successfully while
+            # its peer failed. Consume completed results exactly once so the
+            # foreground refresh and report include those durable successes.
+            # Do not retry the failed consumer or dispatch additional pages.
+            for future in tuple(futures):
+                if not future.done() or future.cancelled():
+                    continue
+                try:
+                    publish_completed(future)
+                except Exception:
+                    pass
+            exc, detail = failure
+            self._batch_queue.put(("error", completed, total, exc, detail, results))
+        else:
             self._batch_queue.put((
                 "done", completed, total, self._batch_stop_event.is_set(), results
             ))
-        except Exception as exc:
-            self._batch_stop_event.set()
-            self._batch_queue.put((
-                "error", completed, total, exc, traceback.format_exc(), results
-            ))
-        finally:
-            executor.shutdown(wait=True, cancel_futures=True)
-            if gpu_executor is not None:
-                gpu_executor.shutdown(wait=True, cancel_futures=True)
 
-    self._batch_thread = threading.Thread(
-        target=runner, name=f"PictureCapture-{title}-parallel", daemon=True
-    )
-    self._batch_thread.start()
-    self._batch_poll_job = self.after(80, self._poll_batch_queue)
-    return True
+    return _launch_batch_runner(self, threading, runner, f"PictureCapture-{title}-parallel")
+
+
+def _acknowledge_foreground_result(self, index: int) -> None:
+    """Release a committed page only with a fresh foreground view."""
+    with self._batch_state_lock:
+        if self._batch_page_states.get(index) != "committed":
+            return
+        if index != self.current_index:
+            self._batch_page_states[index] = "done"
+            return
+        self._batch_page_states[index] = "done"
+    # No Tk event dispatch between ownership change and recovery fence.
+    self._batch_reload_required_page = self.current_page
+    try:
+        self.load_page(index, skip_current_save=True)
+    except Exception:
+        # The existing reload fence blocks PDIC/PPP/review writes until
+        # the user explicitly reloads the authoritative disk page.
+        return
 
 
 def _poll_batch_queue(
@@ -489,10 +590,8 @@ def _poll_batch_queue(
             self._batch_in_item = False
             self.batch_progress_var.set(100.0 * completed / max(1, total))
             if item_index is not None:
+                _acknowledge_foreground_result(self, int(item_index))
                 self._update_page_row(int(item_index))
-                if int(item_index) == self.current_index and self._foreground_batch_state(int(item_index)) == "done":
-                    # Reload without stale save.
-                    self.load_page(int(item_index))
             if not self._batch_pause_event.is_set() and not self._batch_stop_event.is_set():
                 self.batch_text_var.set(f"{self._batch_title}：已暂停 {completed}/{total}")
                 self.status_var.set(f"{self._batch_title}已暂停：完成 {completed}/{total} 页；点击“继续”恢复。")
@@ -526,11 +625,8 @@ def _poll_batch_queue(
             self.batch_progress_var.set(100.0 * completed / max(1, total))
             if page_ids and page_ids[0] is not None:
                 item_index = int(page_ids[0])
+                _acknowledge_foreground_result(self, item_index)
                 self._update_page_row(item_index)
-                if (item_index == self.current_index
-                        and self._foreground_batch_state(item_index) == "done"):
-                    # Reload saved PDIC after worker commit.
-                    self.load_page(item_index)
             if not self._batch_pause_event.is_set() and not self._batch_stop_event.is_set():
                 if active:
                     self.batch_text_var.set(
@@ -572,8 +668,32 @@ def _poll_batch_queue(
 
 def _finish_batch_task(
     deps: BatchWorkflowDeps, self, completed: int, total: int, stopped: bool, results, error) -> None:
+    if getattr(self, "_batch_finishing", False):
+        return
+    self._batch_finishing = True
+    try:
+        _finalize_batch_task(deps, self, completed, total, stopped, results, error)
+    finally:
+        self._batch_finishing = False
+
+
+def _finalize_batch_task(
+    deps: BatchWorkflowDeps, self, completed: int, total: int, stopped: bool, results, error,
+) -> None:
     callback = self._batch_on_done
     title = self._batch_title
+    # A failed foreground worker can have published its PDIC before a
+    # companion hook failed. Re-read the authoritative page before unlocking.
+    if error is not None and self._batch_foreground_pages:
+        index = self.current_index
+        with self._batch_state_lock:
+            state = self._batch_page_states.get(index)
+        if state in {"processing", "committed"}:
+            self._batch_reload_required_page = self.current_page
+            try:
+                self.load_page(index, skip_current_save=True)
+            except Exception:
+                pass
     self._batch_active = False
     self._batch_in_item = False
     self._batch_parallel = False
@@ -613,7 +733,10 @@ def _finish_batch_task(
     self.after(1800, self._hide_batch_bar_if_idle)
     if self._batch_close_after_stop:
         self._batch_close_after_stop = False
-        self.after_idle(self.on_close)
+        if error is None and self.__dict__.get("_batch_reload_required_page") is None:
+            self.after_idle(self.on_close)
+        else:
+            self.status_var.set("批量任务异常，已取消自动退出；请核对已保存结果后再关闭。")
 
 
 def _hide_batch_bar_if_idle(
@@ -624,7 +747,7 @@ def _hide_batch_bar_if_idle(
 
 def _toggle_batch_pause(
     deps: BatchWorkflowDeps, self) -> None:
-    if not self._batch_active:
+    if not self._batch_active or self._batch_stop_event.is_set():
         return
     if self._batch_pause_event.is_set():
         self._batch_pause_event.clear()

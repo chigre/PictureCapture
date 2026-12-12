@@ -89,12 +89,11 @@ def test_batch_selection_prompts_flushes_editor_and_schedules_first_pdic(tmp_pat
     deps, calls, live = make_deps(app)
     run_existing_pdic_batch(app, dependencies=deps)
     assert calls == [("prompt", "批量 OCR", app)]
-    assert app.events[:3] == [
+    assert app.events[:2] == [
         ("geometry", "批量 OCR"),
-        ("sync-editor",),
-        ("save-pdic", True, False),
+        ("save-pdic", True, True),
     ]
-    item = app.events[3]
+    item = app.events[2]
     assert item[0:3] == ("schedule", "批量 OCR", [0])
     assert item[3]["foreground_page_edit"] is True
     assert item[3]["allow_pdic_edits"] is True
@@ -168,3 +167,182 @@ def test_busy_batch_never_inspects_other_page_markers(tmp_path):
     assert calls == []
     assert app.events == []
     assert app.batch is None
+
+
+def test_batch_ocr_preflight_save_failure_cannot_dispatch(tmp_path):
+    app = FakeApp(tmp_path)
+    deps, _, _ = make_deps(app)
+    def failed_save(**kwargs):
+        assert kwargs == {"silent": True, "sync_editors": True}
+        raise OSError("review save refused")
+    app.save_pdic = failed_save
+    run_existing_pdic_batch(app, dependencies=deps)
+    assert app.batch is None
+    assert "已取消" in app.status_var.value
+    assert ("sync-editor",) not in app.events
+
+
+def test_batch_ocr_rechecks_navigation_after_confirmation(tmp_path):
+    app = FakeApp(tmp_path)
+    deps, _, live = make_deps(app)
+    def consent(*args, **kwargs):
+        app.current_index = 1
+        return True
+    live["messagebox"].askyesno = consent
+    run_existing_pdic_batch(app, dependencies=deps)
+    assert app.batch is None
+    assert app.events == [("geometry", "批量 OCR")]
+
+
+def test_batch_ocr_rechecks_saved_marker_eligibility(tmp_path):
+    app = FakeApp(tmp_path)
+    deps, _, live = make_deps(app)
+    def saved(**kwargs):
+        live["read_pdic"] = lambda path: []
+    app.save_pdic = saved
+    run_existing_pdic_batch(app, dependencies=deps)
+    assert app.batch is None
+    assert app.status_var.value == "没有含 PDIC 词条的页面可执行批量 OCR"
+
+
+def test_batch_ocr_legacy_inventory_is_scoped_around_each_read_pass(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    from picture_capture.ui import batch_ocr_flow
+    app = FakeApp(tmp_path)
+    deps, _, live = make_deps(app)
+    inventories = []
+    active = []
+    original_read = live["read_pdic"]
+    original_prompt = live["messagebox"].askyesno
+
+    @contextmanager
+    def scope(cache):
+        assert not active
+        inventories.append(cache)
+        active.append(cache)
+        try:
+            yield
+        finally:
+            active.pop()
+
+    def read(path):
+        assert active
+        return original_read(path)
+
+    def prompt(*args, **kwargs):
+        assert not active
+        return original_prompt(*args, **kwargs)
+
+    monkeypatch.setattr(batch_ocr_flow, "casefold_lookup_scope", scope)
+    live["read_pdic"] = read
+    live["messagebox"].askyesno = prompt
+    run_existing_pdic_batch(app, dependencies=deps)
+    assert app.batch is not None
+    assert len(inventories) == 2 and inventories[0] is not inventories[1]
+    assert not active
+
+
+def test_batch_ocr_includes_new_current_markers_after_confirmed_save(tmp_path):
+    app = FakeApp(tmp_path)
+    app.entries = [object()]
+    deps, calls, live = make_deps(app, eligible=False)
+    def save(**kwargs):
+        live["read_pdic"] = lambda path: ["saved"] if path.stem == "first" else []
+    app.save_pdic = save
+    run_existing_pdic_batch(app, dependencies=deps)
+    assert app.batch is not None
+    assert calls[0][0] == "prompt"
+    assert app.events[-1][2] == [0]
+
+
+def test_batch_ocr_refuses_recovery_before_reading_sidecars(tmp_path):
+    app = FakeApp(tmp_path)
+    app._batch_reload_required_page = app.project.images[0]
+    def forbidden():
+        raise AssertionError("must not inspect any sidecars during recovery")
+    run_existing_pdic_batch(app, dependencies=forbidden)
+    assert app.batch is None
+
+
+def test_batch_ocr_refuses_same_project_image_reorder_during_prompt(tmp_path):
+    app = FakeApp(tmp_path)
+    deps, _, live = make_deps(app)
+    def consent(*args, **kwargs):
+        app.project.images.reverse()
+        return True
+    live["messagebox"].askyesno = consent
+    run_existing_pdic_batch(app, dependencies=deps)
+    assert app.batch is None
+    assert app.events == [("geometry", "批量 OCR")]
+
+
+def test_batch_worker_uses_confirmed_image_paths_not_mutable_project_list(tmp_path):
+    app = FakeApp(tmp_path)
+    deps, _, live = make_deps(app)
+    run_existing_pdic_batch(app, dependencies=deps)
+    worker, _ = app.batch
+    original = app.project.images[0]
+    app.project.images.reverse()
+    captured = []
+    live["process_existing_pdic_page"] = lambda page, *args, **kwargs: captured.append(page) or 1
+    assert worker(0, 1, 1) == 1
+    assert captured == [original]
+
+
+def test_real_batch_inventory_uses_validated_count_without_entry_objects(tmp_path, monkeypatch):
+    from picture_capture.io import formats
+
+    app = FakeApp(tmp_path)
+    deps, _, live = make_deps(app)
+    live["read_pdic"] = formats.read_pdic
+    app.project.images[0].with_suffix(".PDIC").write_text("word#1#2", encoding="utf-8")
+    monkeypatch.setattr(formats, "Entry", lambda **kw: (_ for _ in ()).throw(
+        AssertionError("preflight allocated an Entry")))
+    run_existing_pdic_batch(app, dependencies=deps)
+    assert app.batch is not None
+    assert app.events[-1][2] == [0]
+
+
+def test_real_batch_inventory_rejects_late_invalid_record_before_confirmation(tmp_path):
+    import pytest
+    from picture_capture.io import formats
+
+    app = FakeApp(tmp_path)
+    deps, calls, live = make_deps(app)
+    live["read_pdic"] = formats.read_pdic
+    app.project.images[0].with_suffix(".PDIC").write_text("word#1#2\ninvalid", encoding="utf-8")
+    with pytest.raises(ValueError, match="第 2 行"):
+        run_existing_pdic_batch(app, dependencies=deps)
+    assert not calls and app.batch is None
+
+
+def test_opt_in_cpu_batch_uses_existing_foreground_parallel_coordinator(tmp_path, monkeypatch):
+    from picture_capture.ocr import batch_cpu_pool
+    app = FakeApp(tmp_path)
+    app.settings.ocr_engine = "tesseract"
+    deps, _, live = make_deps(app)
+    live["read_pdic"] = lambda _: ["marker"]
+    routes = {i: (p, p.with_suffix(".pdic"), tmp_path / "QT" / f"{p.stem}.OCRed")
+              for i, p in enumerate(app.project.images)}
+    monkeypatch.setattr(batch_cpu_pool, "plan_cpu_batch",
+                        lambda images, indices, root, settings, providers: routes)
+    captured = {}
+    def parallel(title, indices, worker, builder, **kwargs):
+        captured.update(title=title, indices=list(indices), worker=worker, builder=builder, kwargs=kwargs)
+        return True
+    app._start_parallel_batch_task = parallel
+    assert run_existing_pdic_batch(app, dependencies=deps) is True
+    assert app.batch is None  # no second serial task
+    assert captured["indices"] == [0, 1]
+    assert captured["worker"] is batch_cpu_pool.cpu_batch_ocr_page_job
+    assert captured["kwargs"]["max_workers"] == 2
+    assert captured["kwargs"]["foreground_page_edit"] is True
+    assert captured["kwargs"]["allow_pdic_edits"] is True
+    assert captured["kwargs"]["respect_cpu_workers"] is True
+    assert captured["kwargs"]["isolate_worker"] is True
+    app.project.images.reverse()
+    args = captured["builder"](0, 1, 2)
+    assert args[0] == routes[0]
+    assert args[1] == 0 and args[2] == tmp_path
+    assert args[3] is not app.settings
+    assert args[-1] == ("0", "@", "@")

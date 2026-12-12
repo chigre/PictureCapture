@@ -26,13 +26,11 @@ STATIC = {"_wordslist_lookup_key", "_review_height_pixels_from_pixel_var"}
     ("review_reference_workflow", reference, REFERENCE, "_review_reference_deps", "_review_reference"),
     ("review_appearance_workflow", appearance, APPEARANCE, "_review_appearance_deps", "_review_appearance"),
 ])
-def test_review_owners_and_unmodified_tk_delegates(file, module, names, factory, dispatch):
+def test_review_owners_and_unmodified_tk_delegates(file, module, names, factory, dispatch, review_window_adapter_ast):
     source = (ROOT / "ui" / (file + ".py")).read_text("utf-8")
     tree = ast.parse(source)
     functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
-    app_ast = ast.parse((ROOT / "app.py").read_text("utf-8"))
-    cls = next(n for n in app_ast.body if isinstance(n, ast.ClassDef) and n.name == "ReviewWindow")
-    adapters = {n.name: n for n in cls.body if isinstance(n, ast.FunctionDef)}
+    adapters = review_window_adapter_ast
     for name in names:
         assert name in functions
         assert functions[name].end_lineno - functions[name].lineno > 2, name
@@ -144,3 +142,47 @@ def test_review_zoom_clamped_with_exact_existing_callback_order():
     assert view.parent.settings.review_zoom_percent == 250.0
     assert [v[0] for v in calls] == ["commit", "save", "display", "render"]
     assert calls[-1][1] == {"focus_index": 4}
+
+
+def test_clearing_review_workspace_releases_old_crops_not_shared_images_or_dirty_records():
+    import gc
+    import weakref
+    from PIL import Image
+
+    destroyed = []
+
+    class Label:
+        def destroy(self):
+            destroyed.append(True)
+
+    fields = (
+        "vars row_entries editors editor_frames simplified_vars "
+        "simplified_editors simplified_search_buttons simplified_actual_values "
+        "simplified_manual_flags simplified_auto_refresh_flags editor_crop_widths "
+        "thumbnails filter_vars filter_editors filter_thumbnails "
+        "_filter_current_batch_targets"
+    ).split()
+    view = SimpleNamespace(**{name: [] for name in fields})
+    view._review_display_crops = [Image.new("RGB", (20, 10), "white") for _ in range(3)]
+    view._review_row_pictures = [Label() for _ in range(3)]
+    view.rows = SimpleNamespace(winfo_children=lambda: list(view._review_row_pictures))
+    crop_refs = [weakref.ref(crop) for crop in view._review_display_crops]
+    label_refs = [weakref.ref(label) for label in view._review_row_pictures]
+    shared = view._review_display_crops[-1]
+    before = shared.tobytes()
+    dirty = {"1,2": {"text": "current human edit"}}
+    view._simplified_page_cache = {"other": dirty}
+    view._simplified_dirty_pages = {"other"}
+    view._rendered_page_stem = "first"
+
+    chrome._clear_review_workspace(view, SimpleNamespace(ttk=None))
+    gc.collect()
+    assert len(destroyed) == 3
+    assert view._review_display_crops == [] and view._review_row_pictures == []
+    assert [ref() is not None for ref in crop_refs] == [False, False, True]
+    assert all(ref() is None for ref in label_refs)
+    assert shared.tobytes() == before
+    assert view._simplified_page_cache["other"] is dirty
+    assert view._simplified_dirty_pages == {"other"}
+    assert view._rendered_page_stem == "first"
+    shared.close()

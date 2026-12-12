@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 import ctypes
 import platform
 import tkinter as tk
@@ -119,6 +121,38 @@ def resolve_content_font_family(
     return preferred_font_family(widget, candidates)
 
 
+# Reuse successful font inventories only within one explicit render scope.
+# Keep the widget itself in the short-lived entry to prevent id reuse.
+_font_inventories = ContextVar("font_inventories", default=None)
+
+
+@contextmanager
+def font_inventory_scope():
+    token = _font_inventories.set({})
+    try:
+        yield
+    finally:
+        _font_inventories.reset(token)
+
+
+def _available_font_families(widget):
+    inventories = _font_inventories.get()
+    key = id(widget)
+    if inventories is not None and key in inventories:
+        return inventories[key][1]
+    try:
+        available = {
+            name.casefold(): name for name in tkfont.families(widget)
+            if not str(name).startswith("@")
+        }
+    except tk.TclError:
+        # A transient Tcl error must not poison subsequent lookups.
+        return {}
+    if inventories is not None:
+        inventories[key] = (widget, available)
+    return available
+
+
 def preferred_font_family(
     widget: tk.Misc,
     candidates: Iterable[str],
@@ -126,13 +160,7 @@ def preferred_font_family(
     fallback_named_font: str = "TkDefaultFont",
 ) -> str:
     """Return the first installed family, else the active Tk named-font family."""
-    try:
-        available = {
-            name.casefold(): name for name in tkfont.families(widget)
-            if not str(name).startswith("@")
-        }
-    except tk.TclError:
-        available = {}
+    available = _available_font_families(widget)
     for candidate in candidates:
         normal = normalize_content_font_setting(str(candidate))
         if normal == AUTO_FONT_FAMILY:

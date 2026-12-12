@@ -12,10 +12,14 @@ from pathlib import Path
 import tempfile
 from typing import Any
 
+from ..persistence.file_lock import exclusive_file_lock
 from ..persistence.project_storage import project_activity_path, settings_path
 from ..runtime.environment import user_config_root
 
 VERSION = 1
+# Windows directory timestamps can lag directory-entry changes. Only cold
+# scans need an extra name witness; leave first paint and hot hits lightweight.
+_NEEDS_DIRECTORY_WITNESS = os.name == "nt"
 FIELDS = ("full_name", "abbreviation", "image_count", "last_edited",
           "cover_path", "preview_path", "cover_source")
 
@@ -27,18 +31,27 @@ def _path() -> Path:
 def _stat_signature(path: Path) -> list[int] | None:
     try:
         stat = path.stat()
-        return [stat.st_mtime_ns, stat.st_size]
+        return [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
     except OSError:
         return None
 
 
 def identity(root: Path) -> dict[str, object]:
+    settings = settings_path(root)
     return {
         "root": _stat_signature(root),
-        "settings": _stat_signature(settings_path(root)),
-        "qt": _stat_signature(settings_path(root).parent),
+        "settings": _stat_signature(settings),
+        "qt": _stat_signature(settings.parent),
         "activity": _stat_signature(project_activity_path(root)),
     }
+
+
+def _directory_names(root: Path) -> frozenset[str] | None:
+    try:
+        with os.scandir(root) as entries:
+            return frozenset(entry.name for entry in entries)
+    except OSError:
+        return None
 
 
 def read_index() -> dict[str, Any]:
@@ -54,12 +67,19 @@ def read_index() -> dict[str, Any]:
 
 def cached_details(root: Path, index: dict[str, Any] | None = None) -> dict[str, Any] | None:
     entry = (index if index is not None else read_index()).get(str(root))
-    if not isinstance(entry, dict) or entry.get("identity") != identity(root):
+    if not isinstance(entry, dict):
+        return None
+    signature = identity(root)
+    if signature["root"] is None or entry.get("identity") != signature:
         return None
     detail = entry.get("detail")
     if not isinstance(detail, dict):
         return None
-    if not isinstance(detail.get("image_count"), int):
+    count = detail.get("image_count")
+    if type(count) is not int or count < 0:
+        return None
+    if any(key in detail and not isinstance(detail[key], str)
+           for key in FIELDS if key != "image_count"):
         return None
     # If the cover vanished, never reuse an obsolete preview pathname.
     preview = str(detail.get("preview_path") or "")
@@ -68,45 +88,53 @@ def cached_details(root: Path, index: dict[str, Any] | None = None) -> dict[str,
     return {k: detail[k] for k in FIELDS if k in detail}
 
 
-def store_details(details: list[dict[str, Any]]) -> None:
-    """Atomic best-effort write from the background metadata worker."""
+def _index_lock(path: Path):
+    # The index is disposable. Never block a project-center action on a
+    # competing writer for the registry's much longer default timeout.
+    return exclusive_file_lock(path.with_name(path.name + ".lock"),
+                               busy_message="Project metadata cache busy",
+                               timeout=0.1)
+
+
+def store_details(
+    details: list[dict[str, Any]], *,
+    observed: dict[str, dict[str, object]] | None = None,
+    directory_witnesses: dict[str, frozenset[str]] | None = None,
+) -> None:
+    """Merge and publish best-effort metadata under a cross-process lock."""
     path = _path()
-    projects = read_index()
-    for detail in details:
-        root = Path(str(detail.get("path") or "")).expanduser()
-        if not detail.get("exists") or not root.is_dir():
-            projects.pop(str(root), None)
-            continue
-        projects[str(root)] = {
-            "identity": identity(root),
-            "detail": {k: detail[k] for k in FIELDS if k in detail},
-        }
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary: Path | None = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                "w", encoding="utf-8", dir=path.parent,
-                prefix=".project-center-", suffix=".tmp", delete=False,
-            ) as handle:
-                temporary = Path(handle.name)
-                json.dump({"version": VERSION, "projects": projects}, handle, ensure_ascii=False)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temporary, path)
-        finally:
-            if temporary is not None:
-                temporary.unlink(missing_ok=True)
+        with _index_lock(path):
+            projects = read_index()
+            previous = projects.copy()
+            for detail in details:
+                root = Path(str(detail.get("path") or "")).expanduser()
+                key = str(root)
+                signature = identity(root)
+                if observed is not None and observed.get(key) != signature:
+                    # A scan that crossed a filesystem change cannot certify
+                    # its result with the newer identity.
+                    continue
+                if directory_witnesses is not None and key in directory_witnesses:
+                    if _directory_names(root) != directory_witnesses[key]:
+                        continue
+                if not detail.get("exists") or not root.is_dir():
+                    projects.pop(key, None)
+                    continue
+                projects[key] = {
+                    "identity": signature,
+                    "detail": {k: detail[k] for k in FIELDS if k in detail},
+                }
+            if projects != previous:
+                _write_index(path, projects)
     except OSError:
-        # Read-only configuration folders must not prevent listing projects.
+        # A busy/unwritable cache is a cache miss, not a project error.
         pass
 
 
-def clear_cached_details(root: Path) -> None:
-    """Drop one cache key on explicit rescan, without touching project files."""
-    projects = read_index()
-    projects.pop(str(root.expanduser()), None)
-    path = _path()
+def _write_index(path: Path, projects: dict[str, Any]) -> None:
+    """Publish best-effort metadata through a single atomic write path."""
+    temporary: Path | None = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(
@@ -115,7 +143,32 @@ def clear_cached_details(root: Path) -> None:
         ) as handle:
             temporary = Path(handle.name)
             json.dump({"version": VERSION, "projects": projects}, handle, ensure_ascii=False)
+            handle.flush()
+            os.fsync(handle.fileno())
         os.replace(temporary, path)
+    except OSError:
+        # Read-only configuration folders must not prevent listing projects.
+        pass
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                # A cleanup failure must not turn a disposable cache into
+                # a project-center failure.
+                pass
+
+
+def clear_cached_details(root: Path) -> None:
+    """Drop one cache key on explicit rescan, without touching project files."""
+    path = _path()
+    try:
+        with _index_lock(path):
+            projects = read_index()
+            key = str(root.expanduser())
+            if key in projects:
+                del projects[key]
+                _write_index(path, projects)
     except OSError:
         pass
 
@@ -148,10 +201,26 @@ def details_with_cache(rows: list[dict[str, object]]) -> list[dict[str, Any]]:
     """Load fast details, scan only misses, then update the persistent index."""
     from .recent_projects import recent_project_details
 
-    details = [
-        recent_project_details(row, cache_index=index)
-        for row, index in _batch_indices(rows)
-    ]
-    # Publication must still read the current index, not the batch snapshot.
-    store_details(details)
+    details = []
+    observed = {}
+    directory_witnesses = {}
+    publishable = []
+    for row, index in _batch_indices(rows):
+        root = Path(str(row.get("path") or "")).expanduser()
+        before = identity(root)
+        needs_witness = (_NEEDS_DIRECTORY_WITNESS and before["root"] is not None
+                         and cached_details(root, index) is None)
+        names = _directory_names(root) if needs_witness else None
+        detail = recent_project_details(row, cache_index=index)
+        details.append(detail)
+        if identity(root) != before:
+            continue
+        if needs_witness:
+            if names is None or _directory_names(root) != names:
+                continue
+            directory_witnesses[str(root)] = names
+        observed[str(root)] = before
+        publishable.append(detail)
+    # Recheck both observed witnesses under the publication lock.
+    store_details(publishable, observed=observed, directory_witnesses=directory_witnesses)
     return details
