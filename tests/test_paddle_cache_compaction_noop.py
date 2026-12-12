@@ -69,3 +69,78 @@ def test_bad_cache_does_not_delete_sidecar(tmp_path):
         _run(path, [sidecar])
     assert sidecar.exists()
     assert path.read_text(encoding="utf-8") == "[]"
+
+
+def test_cache_changed_during_compaction_preserves_newer_result(tmp_path):
+    path = tmp_path / "page.json"
+    path.write_text('{"columns":[]}', encoding="utf-8")
+    sidecar = tmp_path / "diagnostics.txt"
+    sidecar.write_text("keep", encoding="utf-8")
+    newer = '{"columns":[{"ocr_records":[{"text":"new"}]}]}'
+
+    def changed(payload):
+        path.write_text(newer, encoding="utf-8")
+        return _compact(payload)
+
+    with pytest.raises(OSError, match="changed during compaction"):
+        storage.compact_ocr_cache_file_impl(
+            path, sidecar_paths=lambda _: [sidecar], compact_payload=changed,
+            write_json=lambda *args: pytest.fail("stale data must not publish"),
+        )
+    assert path.read_text(encoding="utf-8") == newer
+    assert sidecar.read_text(encoding="utf-8") == "keep"
+
+
+def test_new_diagnostics_during_publication_are_not_deleted(tmp_path):
+    path = tmp_path / "page.json"
+    path.write_text('{"columns":[]}', encoding="utf-8")
+    a, b = tmp_path / "a.txt", tmp_path / "b.txt"
+    a.write_text("old a", encoding="utf-8")
+    b.write_text("old b", encoding="utf-8")
+
+    def writer(target, payload):
+        _writer(target, payload)
+        b.write_text("new diagnostic output", encoding="utf-8")
+
+    with pytest.raises(OSError, match="changed during compaction"):
+        _run(path, [a, b], writer)
+    assert a.read_text(encoding="utf-8") == "old a"
+    assert b.read_text(encoding="utf-8") == "new diagnostic output"
+
+
+def test_nonregular_diagnostic_rejected_before_publication(tmp_path):
+    path = tmp_path / "page.json"
+    path.write_text('{"columns":[]}', encoding="utf-8")
+    sidecar = tmp_path / "diagnostics.txt"
+    sidecar.mkdir()
+    with pytest.raises(ValueError, match="regular OCR cache"):
+        _run(path, [sidecar], lambda *args: pytest.fail("invalid role"))
+    assert sidecar.is_dir()
+    assert path.read_text(encoding="utf-8") == '{"columns":[]}'
+
+
+def test_cache_cannot_be_its_own_diagnostic(tmp_path):
+    path = tmp_path / "page.json"
+    path.write_text('{"columns":[]}', encoding="utf-8")
+    with pytest.raises(ValueError, match="Overlapping"):
+        _run(path, [path])
+    assert path.read_text(encoding="utf-8") == '{"columns":[]}'
+
+
+def test_duplicate_diagnostics_counted_only_once(tmp_path):
+    path = tmp_path / "page.json"
+    raw = _encode(_compact({"columns": []}))
+    path.write_text(raw, encoding="utf-8")
+    sidecar = tmp_path / "diagnostics.txt"
+    sidecar.write_bytes(b"debug")
+    assert _run(path, [sidecar, sidecar]) == (len(raw.encode()) + 5, len(raw.encode()), 1)
+
+
+def test_unverified_cache_publication_preserves_diagnostics(tmp_path):
+    path = tmp_path / "page.json"
+    path.write_text('{"columns":[]}', encoding="utf-8")
+    sidecar = tmp_path / "diagnostics.txt"
+    sidecar.write_bytes(b"debug")
+    with pytest.raises(OSError, match="publication could not be verified"):
+        _run(path, [sidecar], lambda *_: None)
+    assert sidecar.read_bytes() == b"debug"
