@@ -69,6 +69,14 @@ def dispose_closed_review_resources(review) -> None:
             state.pop(name)
         elif isinstance(value, (tk.PhotoImage, ImageTk.PhotoImage, Font)):
             state.pop(name)
+    # Collapsible section titles are local StringVars stored inside the
+    # section records, not direct attributes or the expanded-state mapping.
+    # The closed window can remain reachable from worker callbacks.
+    sections = state.get("_review_right_sections")
+    if sections is not None:
+        _release_traces(section.get("title_var") for section in sections.values()
+                        if section.get("title_var") is not shared)
+        sections.clear()
     # These containers are private to the review window, not model state.
     for name in ("vars", "simplified_vars", "filter_vars", "digit_map_vars",
                  "review_right_section_expanded"):

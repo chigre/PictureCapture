@@ -261,6 +261,20 @@ def _process_memory_bytes() -> tuple[int, int]:
     raise RuntimeError("Unable to observe current process resident memory")
 
 
+def _close_smoke_review(app, pump, review, description: str) -> None:
+    """Exercise real close wiring, including private section-variable ownership."""
+    import weakref
+
+    keys = ("display", "digit", "accent", "ocr", "network", "reference")
+    refs = [weakref.ref(review._review_right_sections[key]["title_var"]) for key in keys]
+    shared = review.focused_page_range_var
+    review._close_review()
+    pump(lambda: app.review_window is None, description)
+    assert not review._review_right_sections, "closed review retained section records"
+    assert all(ref() is None for ref in refs), "closed review retained section Tk variables"
+    assert app.page_range_spec_var is shared, "review replaced shared page range"
+
+
 def _exercise_large_project(app, pump, directory: Path) -> dict:
     """128 distinct scans, 1,024 markers, full traversal and repeated browsing."""
     import hashlib
@@ -396,8 +410,7 @@ def _exercise_large_project(app, pump, directory: Path) -> dict:
             assert estimate <= review_owner._REVIEW_PREFETCH_CACHE_BYTES
             review_cache_max = max(review_cache_max, estimate)
         samples.append(sample(f"review-page-{target}"))
-    review._close_review()
-    pump(lambda: app.review_window is None, "close stress proofreading")
+    _close_smoke_review(app, pump, review, "close stress proofreading")
     samples.append(sample("review-closed"))
     print("[installed-wheel-stress] real review navigation and bounded adjacent pixel cache: PASS", flush=True)
 
@@ -805,8 +818,7 @@ def _exercise_high_resolution(app, pump, directory: Path) -> dict:
     assert [(e.word, e.x, e.y) for e in read_pdic(pdic_path(pages[0]))] == [(corrected, *marker)]
     record = read_records(simplified_review_path_for_image(pages[0]))[entry_key(*marker)]
     assert record["source_word"] == corrected and record["text"] == simplified and record["manual"]
-    review._close_review()
-    pump(lambda: app.review_window is None, "close saved proofreading window")
+    _close_smoke_review(app, pump, review, "close saved proofreading window")
     assert app._request_page_load(1)
     pump(lambda: app.current_page == pages[1] and app._pending_page_index is None,
          "leave corrected page")
@@ -1017,6 +1029,20 @@ def _run_installed(target: Path, *, gui_only: bool = False, endurance_minutes: f
     module = build_application()
     app = module.PictureCaptureApp()
     callback_errors = []
+    previous_unraisable = sys.unraisablehook
+
+    def unraisable_failed(event):
+        # A Tk destructor failure is not an ordinary callback exception.
+        # Record it immediately instead of allowing a later navigation
+        # timeout to obscure the first error. This hook is smoke-only.
+        owner = getattr(event.object, "__module__", "")
+        if owner in {"tkinter", "tkinter.font", "PIL.ImageTk"}:
+            import threading
+            callback_errors.append(
+                f"Tk unraisable {owner}.{getattr(event.object, '__qualname__', '?')} "
+                f"on {threading.current_thread().name}: {type(event.exc_value).__name__}"
+            )
+        previous_unraisable(event)
 
     def callback_failed(exc_type, exc, trace):
         callback_errors.append(f"{exc_type.__name__}: {exc}")
@@ -1042,6 +1068,7 @@ def _run_installed(target: Path, *, gui_only: bool = False, endurance_minutes: f
     endurance = None
     try:
         app.report_callback_exception = callback_failed
+        sys.unraisablehook = unraisable_failed
         app.withdraw()
         with patch.object(module.messagebox, "showerror", side_effect=unexpected_dialog), patch.object(
             module.messagebox, "askyesno", side_effect=unexpected_dialog
@@ -1093,7 +1120,10 @@ def _run_installed(target: Path, *, gui_only: bool = False, endurance_minutes: f
                 app.destroy()
         except TclError:
             pass
+        finally:
+            sys.unraisablehook = previous_unraisable
 
+    assert not callback_errors, callback_errors
     p95 = sorted(timings)[int(0.95 * (len(timings) - 1))]
     current_rss_bytes, peak_rss_bytes = _process_memory_bytes()
     print(json.dumps({

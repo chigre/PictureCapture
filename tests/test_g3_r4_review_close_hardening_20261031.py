@@ -323,3 +323,42 @@ def test_closed_review_drops_private_tk_resources_before_worker_collection():
         assert owner_ref() is None
     finally:
         interpreter.after_cancel(parent_job)
+
+
+def test_closed_review_releases_nested_collapsible_section_titles():
+    import tkinter as tk
+    import weakref
+
+    from picture_capture.ui.review_trace_lifecycle import dispose_closed_review_resources
+
+    try:
+        interpreter = tk.Tcl()
+    except tk.TclError as exc:
+        pytest.skip(f"Tcl unavailable: {exc}")
+    review = SimpleNamespace(
+        focused_page_range_var=tk.StringVar(master=interpreter, value="parent"),
+        review_right_section_expanded={},
+        _review_right_sections={},
+    )
+    keys = ("display", "digit", "accent", "ocr", "network", "reference")
+    for key in keys:
+        review.review_right_section_expanded[key] = tk.BooleanVar(master=interpreter)
+        review._review_right_sections[key] = {
+            "title_var": tk.StringVar(master=interpreter, value=key),
+            "frame": SimpleNamespace(master=review),
+            "body": SimpleNamespace(master=review),
+        }
+    refs = [weakref.ref(section["title_var"])
+            for section in review._review_right_sections.values()]
+    shared = review.focused_page_range_var
+    shared_calls = []
+    shared.trace_add("write", lambda *_: shared_calls.append(shared.get()))
+    try:
+        dispose_closed_review_resources(review)
+        assert all(ref() is None for ref in refs)
+        assert not review._review_right_sections
+        shared.set("still live")
+        assert shared_calls == ["still live"]
+    finally:
+        for mode, callback in shared.trace_info():
+            shared.trace_remove(mode, callback)
