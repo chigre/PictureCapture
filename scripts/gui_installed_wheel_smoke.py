@@ -336,6 +336,11 @@ def _exercise_large_project(app, pump, directory: Path, *, cycle_id=None) -> dic
         current, peak = _process_memory_bytes()
         assert current > 0 and peak > 0
         value = {"stage": label, "rss_bytes": current, "peak_rss_bytes": peak}
+        if cycle_id is not None and label.startswith(("traversal-", "repeat-")):
+            # The existing bounded checkpoints also expose native allocation
+            # growth across the actual 128-page traversal, not a new workload.
+            value["cycle"] = cycle_id
+            value.update(_native_malloc_snapshot())
         print("[installed-wheel-stress] " + json.dumps(value, sort_keys=True), flush=True)
         return value
 
@@ -1094,7 +1099,7 @@ def _parse_native_malloc_info(xml: bytes) -> dict:
     def size(tag, kind):
         node = root.find(f"./{tag}[@type='{kind}']")
         if node is None:
-            raise ValueError("missing allocator total")
+            raise ValueError(f"missing allocator total: {tag}/{kind}")
         return int(node.attrib["size"])
     current = size("system", "current")
     free = size("total", "fast") + size("total", "rest")
@@ -1166,6 +1171,9 @@ def _native_malloc_snapshot() -> dict:
         return {"native_malloc_status": "ok", "native_malloc_method": "malloc_info", **result}
     except (AttributeError, OSError, ValueError, KeyError, ParseError) as exc:
         reason = type(exc).__name__
+        # Keep the precise schema failure visible instead of logging only
+        # ValueError for every run on a different glibc version.
+        reason_detail = str(exc)[:160]
 
     class MallInfo2(ctypes.Structure):
         _fields_ = [(name, ctypes.c_size_t) for name in (
@@ -1181,6 +1189,7 @@ def _native_malloc_snapshot() -> dict:
         return {
             "native_malloc_status": "ok", "native_malloc_method": "mallinfo2",
             "native_malloc_xml_error": reason,
+            "native_malloc_xml_error_detail": reason_detail,
             "native_malloc_arena_bytes": int(info.arena),
             "native_malloc_free_bytes": int(info.fordblks),
             "native_malloc_mmap_bytes": int(info.hblkhd),
@@ -1189,6 +1198,7 @@ def _native_malloc_snapshot() -> dict:
     except (AttributeError, OSError, ValueError) as exc:
         return {"native_malloc_status": "unavailable",
                 "native_malloc_xml_error": reason,
+                "native_malloc_xml_error_detail": reason_detail,
                 "native_malloc_error": type(exc).__name__}
 
 

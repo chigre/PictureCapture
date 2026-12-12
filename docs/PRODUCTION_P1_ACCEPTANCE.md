@@ -196,3 +196,23 @@ A separate earlier 120-minute run at `22e3acf`
 ([run 48965699035](https://github.com/chigre/PictureCapture/actions/runs/48965699035/job/150604869645))
 completed 78 cycles and failed the unchanged RSS gate
 (1,376,645,120 bytes growth versus 134,217,728 bytes budget).
+
+An additional historical endurance run at `94df820`
+([run 48966972483](https://github.com/chigre/PictureCapture/actions/runs/48966972483/job/150608866855))
+completed 108 cycles but failed with 1,943,724,032 bytes sustained RSS
+growth against the unchanged 134,217,728-byte budget. The current
+investigation does not treat an individual earlier or shorter run as
+acceptance. The latest matched diagnostics using mallinfo2 show increasing
+arena nonfree allocation, rather than growth in the separately reported
+mmap total. The bounded traversal checkpoints now also capture allocator
+data and include the cycle number. The XML fallback reports its actual
+schema error, not merely its exception class.
+
+An isolated local Python 3.13.5/Pillow 12.3.0/Tk 8.6/Xvfb comparison
+decoded the same synthetic 1600x2200 PNG and resized to 800x1100 for
+81 iterations per mode. First-to-last mallinfo2 uordblks deltas were
++0.002 MiB (synchronous), -0.001 MiB (one worker thread per decode),
+and 0.000 MiB (threaded decode plus Tk PhotoImage). This does not reproduce
+full application navigation and cannot exclude a production-path leak.
+Line and polygon alpha rendering now share owned antialias and Tk-copy
+cleanup, with no change to geometry or compositing.

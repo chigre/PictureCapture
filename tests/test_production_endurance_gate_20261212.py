@@ -153,6 +153,7 @@ def test_native_allocator_fallback_reports_method_and_does_not_invent_arena_coun
     assert result["native_malloc_status"] == "ok"
     assert result["native_malloc_method"] == "mallinfo2"
     assert result["native_malloc_xml_error"] == "ValueError"
+    assert result["native_malloc_xml_error_detail"] == "synthetic XML failure"
     assert result["native_malloc_arena_bytes"] > 0
     assert "native_malloc_arena_count" not in result
 
@@ -298,3 +299,10 @@ def test_fixture_drawing_context_released_before_save_even_on_failure():
                  and isinstance(node.func, ast.Attribute) and node.func.attr == "save"
                  and isinstance(node.func.value, ast.Name) and node.func.value.id == "image"]
         assert saves and handlers[0].end_lineno < min(saves)
+
+
+def test_allocator_schema_failure_identifies_missing_total():
+    smoke = runpy.run_path(str(ROOT / "scripts/gui_installed_wheel_smoke.py"))
+    xml = b'<malloc><system type="current" size="1000"/></malloc>'
+    with pytest.raises(ValueError, match="missing allocator total: total/fast"):
+        smoke["_parse_native_malloc_info"](xml)

@@ -9,7 +9,10 @@ from typing import Any, Iterable
 
 from PIL import Image, ImageColor, ImageDraw, ImageTk
 
-from ..ui.overlay_opacity import flatten_coordinates, normalize_opacity
+from ..ui.overlay_opacity import (
+    flatten_coordinates, normalize_opacity,
+    photo_from_owned_overlay, render_supersampled_rgba,
+)
 
 DEFAULT_DISPLAY_OPACITY = 40.0
 
@@ -30,11 +33,12 @@ def render_alpha_polygon_overlay(
     rgb = ImageColor.getrgb(str(color or "#ffe66d"))[:3]
     alpha = round(normalize_opacity(opacity) * 255.0 / 100.0)
     aa = 2
-    overlay = Image.new("RGBA", (width * aa, height * aa), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(overlay)
     shifted = [((x - min_x) * aa, (y - min_y) * aa) for x, y in points]
-    draw.polygon(shifted, fill=(rgb[0], rgb[1], rgb[2], alpha))
-    overlay = overlay.resize((width, height), Image.Resampling.LANCZOS)
+    overlay = render_supersampled_rgba(
+        (width, height),
+        lambda draw: draw.polygon(shifted, fill=(rgb[0], rgb[1], rgb[2], alpha)),
+        draw_factory=ImageDraw.Draw,
+    )
     return overlay, int(min_x), int(min_y)
 
 
@@ -68,7 +72,7 @@ def create_alpha_canvas_polygon(
         overlay, left, top = render_alpha_polygon_overlay(
             values, color=str(fill or "#ffe66d"), opacity=normalized,
         )
-        photo = ImageTk.PhotoImage(overlay)
+        photo = photo_from_owned_overlay(overlay, photo_factory=ImageTk.PhotoImage)
         fill_tags = tuple(tags) if tags and not isinstance(tags, str) else ((tags,) if tags else ())
         fill_tags = tuple(tag for tag in fill_tags if tag) + ("pc-alpha-illustration-fill",)
         fill_item = int(owner.canvas.create_image(
@@ -118,7 +122,7 @@ def refresh_alpha_polygon_fill(owner: Any, region_index: int) -> None:
         color=str(getattr(owner.settings, "illustration_fill_color", "#ffe66d")),
         opacity=getattr(owner.settings, "illustration_fill_opacity", DEFAULT_DISPLAY_OPACITY),
     )
-    photo = ImageTk.PhotoImage(overlay)
+    photo = photo_from_owned_overlay(overlay, photo_factory=ImageTk.PhotoImage)
     image_item = record.get("image_item")
     try:
         owner.canvas.coords(image_item, left, top)

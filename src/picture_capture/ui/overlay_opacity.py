@@ -63,6 +63,30 @@ def _smooth_points(points: list[tuple[float, float]]) -> list[tuple[float, float
     return current
 
 
+def render_supersampled_rgba(size, draw_shape, *, draw_factory):
+    """Own a 2x RGBA drawing surface; return only its antialiased result."""
+    width, height = size
+    supersampled = Image.new("RGBA", (width * 2, height * 2), (0, 0, 0, 0))
+    try:
+        draw = draw_factory(supersampled)
+        try:
+            draw_shape(draw)
+        finally:
+            # ImageDraw retains the native pixel core independently.
+            del draw
+        return supersampled.resize(size, Image.Resampling.LANCZOS)
+    finally:
+        supersampled.close()
+
+
+def photo_from_owned_overlay(overlay, *, photo_factory):
+    """Transfer private overlay pixels to Tk, including failed-copy cleanup."""
+    try:
+        return photo_factory(overlay)
+    finally:
+        overlay.close()
+
+
 def render_alpha_line_overlay(
     coordinates: Iterable[float],
     *,
@@ -91,23 +115,17 @@ def render_alpha_line_overlay(
     rgb = ImageColor.getrgb(str(color or "#000000"))[:3]
     alpha = round(normalize_opacity(opacity) * 255.0 / 100.0)
     aa = 2
-    supersampled = Image.new("RGBA", (image_width * aa, image_height * aa), (0, 0, 0, 0))
-    try:
-        draw = ImageDraw.Draw(supersampled)
-        try:
-            shifted = [((x - min_x) * aa, (y - min_y) * aa) for x, y in points]
-            draw.line(
-                shifted,
-                fill=(rgb[0], rgb[1], rgb[2], alpha),
-                width=max(1, line_width * aa),
-                joint="curve",
-            )
-        finally:
-            # The drawing context itself borrows the native pixel core.
-            del draw
-        overlay = supersampled.resize((image_width, image_height), Image.Resampling.LANCZOS)
-    finally:
-        supersampled.close()
+    shifted = [((x - min_x) * aa, (y - min_y) * aa) for x, y in points]
+    overlay = render_supersampled_rgba(
+        (image_width, image_height),
+        lambda draw: draw.line(
+            shifted,
+            fill=(rgb[0], rgb[1], rgb[2], alpha),
+            width=max(1, line_width * aa),
+            joint="curve",
+        ),
+        draw_factory=ImageDraw.Draw,
+    )
     return overlay, int(min_x), int(min_y)
 
 
@@ -159,11 +177,7 @@ def create_alpha_canvas_line(
         opacity=normalized,
         smooth=bool(smooth),
     )
-    try:
-        photo = ImageTk.PhotoImage(overlay)
-    finally:
-        # Tk copied the pixels; this buffer is private to the renderer.
-        overlay.close()
+    photo = photo_from_owned_overlay(overlay, photo_factory=ImageTk.PhotoImage)
     image_options: dict[str, Any] = {"anchor": "nw", "image": photo}
     if tags is not None:
         image_options["tags"] = tags
