@@ -880,7 +880,6 @@ def _request_render_rows(
 def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Image] | None = None) -> None:
     tk = deps.tk
     Image = deps.Image
-    font = deps.font
     _entry_font_spec = deps._entry_font_spec
     _review_editor_font_size = deps._review_editor_font_size
     resolve_content_font_family = deps.resolve_content_font_family
@@ -972,8 +971,10 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
             self.parent.settings.review_entry_font_family,
             self.parent.settings.ocr_language,
         )
-        review_weight = "bold" if self.parent.settings.review_entry_font_bold else "normal"
-        review_slant = "italic" if self.parent.settings.review_entry_font_italic else "roman"
+        review_font_spec = _entry_font_spec(
+            review_family, editor_font_size,
+            self.parent.settings.review_entry_font_bold, self.parent.settings.review_entry_font_italic,
+        )
         simplified_family = resolve_content_font_family(
             self,
             getattr(
@@ -986,13 +987,11 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
         simplified_font_size = max(6, int(getattr(self.parent.settings, "review_simplified_font_size", editor_font_size)))
         simplified_bold = bool(getattr(self.parent.settings, "review_simplified_font_bold", self.parent.settings.review_entry_font_bold))
         simplified_italic = bool(getattr(self.parent.settings, "review_simplified_font_italic", self.parent.settings.review_entry_font_italic))
-        measure_font = font.Font(
-            family=review_family, size=editor_font_size, weight=review_weight, slant=review_slant
+        simplified_font_spec = _entry_font_spec(
+            simplified_family, simplified_font_size, simplified_bold, simplified_italic,
         )
-        char_px = max(1, measure_font.measure("0"))
         delete_control_font = fixed_overlay_control_font(self.rows, self.parent.settings.ocr_language)
     for index, entry in enumerate(ordered):
-        next_entry = ordered[index + 1] if index + 1 < len(ordered) else None
         # Crop and LANCZOS resize are completed by a worker before this
         # UI-only materialization step. ImageTk creation stays on Tk.
         crop = preloaded_crops[index]
@@ -1007,7 +1006,6 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
         self.thumbnails.append(photo)
         self._review_row_pictures.append(picture)
         var = tk.StringVar(value=pending_original_words.get(id(entry), entry.word))
-        editor_width_chars = max(8, min(140, round(crop.width / char_px)))
         editor_bg, editor_fg, selection_bg, selection_fg = (
             self._review_membership_colors(entry.word in words)
         )
@@ -1033,10 +1031,7 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
         delete_button.grid(row=0, column=0, sticky="nsw", padx=(0, 2))
         editor = tk.Entry(
             editor_frame, textvariable=var, width=1,
-            font=_entry_font_spec(
-                review_family, editor_font_size,
-                self.parent.settings.review_entry_font_bold, self.parent.settings.review_entry_font_italic,
-            ),
+            font=review_font_spec,
             bg=editor_bg,
             disabledbackground=editor_bg,
             foreground=editor_fg,
@@ -1072,9 +1067,7 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
         )
         simplified_editor = tk.Entry(
             editor_frame, textvariable=simplified_var, width=1,
-            font=_entry_font_spec(
-                simplified_family, simplified_font_size, simplified_bold, simplified_italic,
-            ),
+            font=simplified_font_spec,
             bg="#f4f4f4", foreground="#303030",
             relief="flat", bd=0, highlightthickness=0, justify="left",
         )

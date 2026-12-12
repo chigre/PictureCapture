@@ -319,3 +319,18 @@ wheel bindings, while the row renderer owns only the five editor-side
 widgets. Six redundant registrations per row are removed without changing
 the original wheel callbacks or event sequences. Remaining growth is not
 attributed to these registrations without measurement.
+
+
+At `a6ce9c8`, all three platform CI jobs passed
+([49018714408](https://github.com/chigre/PictureCapture/actions/runs/49018714408)).
+The [eight-cycle mixed diagnostic](https://github.com/chigre/PictureCapture/actions/runs/49018714444/job/150774917105)
+reported 47,731,552 to 52,501,632 bytes estimated native nonfree allocation
+(4.55 MiB growth), with settled Tcl command counts unchanged at 3,614.
+The [high-resolution diagnostic](https://github.com/chigre/PictureCapture/actions/runs/49018714444/job/150774916842)
+reported 46,766,048 to 47,243,872 bytes (0.46 MiB growth). These
+independent short runs do not establish a memory benefit from removing
+duplicate bindings. Ordinary review row construction no longer creates a
+temporary native measurement font or computes an unused editor width;
+the original and simplified editor font tuples are each constructed once
+per nonempty page instead of once per row. Grid width, crop widths,
+appearance callbacks and explicit font-setting application are unchanged.
