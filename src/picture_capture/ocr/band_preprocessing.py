@@ -23,7 +23,8 @@ def prepare_ocr_band(
     """Return a temporary OCR image and source-to-input coordinate scale."""
     source = normalize_rgb_fn(band)
     mode = str(mode or "original").strip().lower()
-    if mode in {"grayscale", "gray", "auto_contrast", "binary"}:
+    grayscale_mode = mode in {"grayscale", "gray", "auto_contrast", "binary"}
+    if grayscale_mode:
         gray = image_ops.grayscale(source)
         if mode in {"auto_contrast", "binary"}:
             gray = image_ops.autocontrast(gray)
@@ -35,7 +36,9 @@ def prepare_ocr_band(
             binary = np_module.greater(array, threshold).astype(np_module.uint8)
             binary *= 255
             gray = image_cls.fromarray(binary, mode="L")
-        source = gray.convert("RGB")
+        # LANCZOS on a grayscale image is identical to resizing three
+        # replicated RGB channels. Keep one channel through the resize.
+        source = gray
     limit = max(256, int(max_long_side or 2800))
     scale = min(1.0, limit / max(source.size))
     if scale < 1.0:
@@ -43,6 +46,8 @@ def prepare_ocr_band(
             (max(1, round(source.width * scale)), max(1, round(source.height * scale))),
             image_cls.Resampling.LANCZOS,
         )
+    if grayscale_mode:
+        source = source.convert("RGB")
     return source, scale
 
 

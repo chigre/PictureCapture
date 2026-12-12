@@ -287,3 +287,30 @@ def test_binary_threshold_exhaustive_uint8_parity():
                 expected = np.where(ramp > threshold, 255, 0).astype(np.uint8)
                 np.testing.assert_array_equal(np.asarray(result)[:, :, 0], expected)
                 assert scale == 1.0
+
+
+def test_grayscale_resize_before_rgb_matches_historical_rgb_resize():
+    import numpy as np
+    from picture_capture.ocr.band_preprocessing import prepare_ocr_band
+
+    rng = np.random.default_rng(20261212)
+    for width, height in ((1, 513), (513, 1), (301, 417), (417, 301), (256, 256), (800, 601)):
+        with Image.fromarray(rng.integers(0, 256, (height, width), dtype=np.uint8)) as gray:
+            gray.info["custom"] = "fixture"
+            before = gray.tobytes(), gray.info.copy()
+            for limit in (256, 2800):
+                scale = min(1.0, limit / max(gray.size))
+                size = max(1, round(width * scale)), max(1, round(height * scale))
+                with gray.convert("RGB") as rgb:
+                    with rgb.resize(size, Image.Resampling.LANCZOS) if scale < 1 else rgb.copy() as expected:
+                        actual, actual_scale = prepare_ocr_band(
+                            gray, max_long_side=limit, mode="grayscale",
+                            normalize_rgb_fn=lambda image: image.convert("RGB"),
+                            otsu_fn=lambda _: 180,
+                        )
+                        with actual:
+                            assert actual_scale == scale
+                            assert actual.size == expected.size and actual.mode == expected.mode
+                            assert actual.tobytes() == expected.tobytes()
+                            assert actual.info == expected.info
+                assert (gray.tobytes(), gray.info) == before
