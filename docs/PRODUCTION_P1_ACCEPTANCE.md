@@ -123,3 +123,12 @@ Keep the GPU trace and both JSONs. No real user scan is needed.
 
 No GPU job is launched automatically on self-hosted runners from pull
 requests. A trusted maintainer must provide a compatible GPU machine.
+
+## Short navigation memory diagnostic
+
+The separate [Navigation memory diagnostic](../.github/workflows/navigation-memory-diagnostic.yml)
+workflow runs the same installed-wheel harness with eight high-resolution
+cycles and preserves its log. It is an attribution experiment, not the formal
+120-minute acceptance gate. It does not replace or cancel that gate. Use its
+fixture/open/sequential/burst RSS and allocator checkpoints to compare revisions.
+No allocator trimming or forced GC is introduced.

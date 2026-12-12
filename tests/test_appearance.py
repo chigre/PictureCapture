@@ -2,6 +2,8 @@ from pathlib import Path
 from types import SimpleNamespace
 import tkinter as tk
 
+import pytest
+
 from PIL import Image
 
 from picture_capture.ui.appearance import (
@@ -309,3 +311,69 @@ def test_toplevel_destroyed_between_theme_and_child_walk_is_safe(monkeypatch) ->
         SimpleNamespace(appearance_mode="light"), window,
     )
     assert calls == ["classic", "native"]
+
+
+@pytest.mark.parametrize("mode", ["RGB", "RGBA", "L", "LA", "P"])
+@pytest.mark.parametrize("failure", [False, True])
+def test_dark_transform_releases_private_pixel_buffers_with_exact_parity(monkeypatch, mode, failure):
+    from picture_capture.ui import appearance as owner
+    from contextlib import ExitStack, closing
+
+    with ExitStack() as fixtures:
+        rgb = fixtures.enter_context(closing(Image.new("RGB", (9, 7))))
+        rgb.putdata([(i * 13 % 256, i * 29 % 256, i * 47 % 256)
+                     for i in range(63)])
+        source = fixtures.enter_context(closing(rgb.convert(mode)))
+        if mode in ("RGBA", "LA"):
+            alpha = fixtures.enter_context(closing(Image.new("L", source.size)))
+            alpha.putdata([i * 19 % 256 for i in range(63)])
+            source.putalpha(alpha)
+        original = source.tobytes()
+
+        # Independent pre-refactor pixel formula.
+        a = source.getchannel("A") if "A" in source.getbands() else None
+        h, s, v = source.convert("RGB").convert("HSV").split()
+        rev = v.point(owner._DARK_REVERSED_VALUE)
+        strength = s.point(owner._DARK_REVERSAL_STRENGTH)
+        expected = Image.merge("HSV", (h, s, Image.composite(rev, v, strength))).convert("RGB")
+        if a is not None:
+            expected.putalpha(a)
+            a.close()
+        expected_bytes, expected_mode = expected.tobytes(), expected.mode
+        for temp in (h, s, v, rev, strength, expected):
+            temp.close()
+
+        owned = []
+        def track(original_func):
+            def call(*args, **kwargs):
+                result = original_func(*args, **kwargs)
+                for value in result if isinstance(result, tuple) else (result,):
+                    if isinstance(value, Image.Image) and value is not source:
+                        owned.append(value)
+                return result
+            return call
+
+        for name in ("convert", "split", "point", "getchannel"):
+            monkeypatch.setattr(Image.Image, name, track(getattr(Image.Image, name)))
+        monkeypatch.setattr(Image, "composite", track(Image.composite))
+        if failure:
+            def fail(*args, **kwargs):
+                raise RuntimeError("synthetic merge failure")
+            monkeypatch.setattr(Image, "merge", fail)
+            with pytest.raises(RuntimeError, match="synthetic merge failure"):
+                owner.themed_display_image(source, "dark")
+            rendered = None
+        else:
+            monkeypatch.setattr(Image, "merge", track(Image.merge))
+            rendered = owner.themed_display_image(source, "dark")
+            assert rendered.mode == expected_mode and rendered.tobytes() == expected_bytes
+        try:
+            assert owned
+            for temp in owned:
+                if temp is not rendered:
+                    with pytest.raises(ValueError):
+                        temp.getpixel((0, 0))
+            assert source.tobytes() == original
+        finally:
+            if rendered is not None:
+                rendered.close()
