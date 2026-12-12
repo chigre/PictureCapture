@@ -75,3 +75,24 @@ def test_entry_ocr_releases_crops_and_owned_page_without_closing_caller(alias, f
             source.getpixel((0, 0))
     assert caller.getpixel((0, 0)) == (0, 0, 0)
     caller.close()
+
+
+@pytest.mark.parametrize("dtype", ["uint8", "int16", "float32"])
+@pytest.mark.parametrize("layout", ["contiguous", "strided"])
+def test_otsu_uint8_copy_elision_preserves_threshold(dtype, layout):
+    import numpy as np
+    from picture_capture.ocr.band_preprocessing import otsu_threshold
+
+    gray = np.random.default_rng(541).integers(0, 256, (32, 50), dtype=np.uint8).astype(dtype)
+    if layout == "strided":
+        gray = gray[:, ::2]
+    before = gray.copy()
+
+    class LegacyArray(np.ndarray):
+        def astype(self, dtype, *args, **kwargs):
+            kwargs["copy"] = True
+            return super().astype(dtype, *args, **kwargs)
+
+    expected = otsu_threshold(gray.view(LegacyArray))
+    assert otsu_threshold(gray) == expected
+    np.testing.assert_array_equal(gray, before)

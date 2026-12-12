@@ -170,11 +170,24 @@ def compact_ocr_cache_file_impl(
         for path, stamp in stamps.items():
             _require_unchanged(path, stamp)
         # Validate compact-v1 contents; skip a write only for canonical bytes.
-        if payload.get("cache_storage") != "compact-v1" or raw_text != _compact_json(compacted):
+        expected = _compact_json(compacted)
+        if payload.get("cache_storage") != "compact-v1" or raw_text != expected:
             write_json(cache_path, compacted)
             cache_stamp = _cache_file_stamp(cache_path)
-            if cache_stamp is None or cache_path.read_text(encoding="utf-8") != _compact_json(compacted):
+            if cache_stamp is None:
                 raise OSError("OCR cache publication could not be verified")
+            published = cache_path.read_text(encoding="utf-8")
+            if published != expected:
+                # Custom historical writer hooks may preserve identical JSON
+                # data with different whitespace or object member ordering.
+                # Canonical production writes take the cheaper byte fast path.
+                try:
+                    matches = (json.dumps(json.loads(published), sort_keys=True)
+                               == json.dumps(json.loads(expected), sort_keys=True))
+                except (ValueError, TypeError):
+                    matches = False
+                if not matches:
+                    raise OSError("OCR cache publication could not be verified")
 
     # Do not remove diagnostics if a source changed while compacting.
     _require_unchanged(cache_path, cache_stamp)

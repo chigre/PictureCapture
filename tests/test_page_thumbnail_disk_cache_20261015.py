@@ -479,6 +479,9 @@ def test_fingerprint_rejects_different_open_handle_even_with_unchanged_path(tmp_
 
     source = make_scan(tmp_path / "scan.png", (10, 20, 30))
     other = make_scan(tmp_path / "other.png", (30, 20, 10))
+    # Make the wrong file observably different even on Windows, where
+    # descriptor stat does not supply pathname-compatible inode identifiers.
+    other.write_bytes(other.read_bytes() + b"other file")
     original_open = Path.open
 
     def wrong_handle(path, *args, **kwargs):
@@ -510,3 +513,17 @@ def test_fingerprint_rejects_changed_open_file_during_sampling(tmp_path, monkeyp
     monkeypatch.setattr(disk.os, "fstat", changed_fstat)
     with pytest.raises(OSError, match="changed during thumbnail fingerprint read"):
         disk.source_fingerprint(source)
+
+
+def test_windows_descriptor_stat_uses_portable_fields():
+    path = SimpleNamespace(st_dev=42, st_ino=123456, st_size=100,
+                           st_mtime_ns=1_234_567_890, st_ctime_ns=7)
+    handle = SimpleNamespace(st_dev=0, st_ino=0, st_size=100,
+                             st_mtime_ns=1_000_000_000, st_ctime_ns=0)
+    assert disk._path_handle_match(path, handle, windows=True)
+    assert not disk._path_handle_match(path, handle, windows=False)
+    handle.st_size = 101
+    assert not disk._path_handle_match(path, handle, windows=True)
+    handle.st_size = 100
+    handle.st_mtime_ns = 2_000_000_000
+    assert not disk._path_handle_match(path, handle, windows=True)

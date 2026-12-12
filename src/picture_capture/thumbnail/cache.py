@@ -113,6 +113,17 @@ def _file_version(info) -> tuple[int, ...]:
             info.st_mtime_ns, info.st_ctime_ns)
 
 
+def _path_handle_match(path_info, handle_info, *, windows: bool) -> bool:
+    # Windows' CRT descriptor stat does not expose the same file identifiers
+    # as pathname stat, and can report timestamps at coarser precision.
+    # Compare like with like for the full path and handle versions below.
+    if windows:
+        return (path_info.st_size == handle_info.st_size
+                and path_info.st_mtime_ns // 1_000_000_000
+                == handle_info.st_mtime_ns // 1_000_000_000)
+    return _file_version(path_info) == _file_version(handle_info)
+
+
 def source_fingerprint(source_path: Path) -> str:
     """Metadata + sampled actual source bytes, not just a filename/stat.
 
@@ -134,7 +145,8 @@ def source_fingerprint(source_path: Path) -> str:
                      max(0, size * 3 // 4 - _SAMPLE_BYTES // 2),
                      max(0, size - _SAMPLE_BYTES)})
     with path.open("rb") as stream:
-        if _file_version(os.fstat(stream.fileno())) != _file_version(before):
+        handle_before = os.fstat(stream.fileno())
+        if not _path_handle_match(before, handle_before, windows=os.name == "nt"):
             raise OSError("Source image changed before thumbnail fingerprint read")
         for offset in starts:
             stream.seek(offset)
@@ -142,7 +154,7 @@ def source_fingerprint(source_path: Path) -> str:
             h.update(offset.to_bytes(8, "little"))
             h.update(len(block).to_bytes(8, "little"))
             h.update(block)
-        if _file_version(os.fstat(stream.fileno())) != _file_version(before):
+        if _file_version(os.fstat(stream.fileno())) != _file_version(handle_before):
             raise OSError("Source image changed during thumbnail fingerprint read")
     after = path.stat()
     if _file_version(before) != _file_version(after):

@@ -144,3 +144,31 @@ def test_unverified_cache_publication_preserves_diagnostics(tmp_path):
     with pytest.raises(OSError, match="publication could not be verified"):
         _run(path, [sidecar], lambda *_: None)
     assert sidecar.read_bytes() == b"debug"
+
+
+def test_compaction_accepts_equivalent_json_from_custom_writer(tmp_path):
+    path = tmp_path / "page.json"
+    path.write_text('{"columns":[]}', encoding="utf-8")
+    sidecar = tmp_path / "diagnostics.txt"
+    sidecar.write_bytes(b"debug")
+
+    def pretty_writer(target, payload):
+        target.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+
+    assert _run(path, [sidecar], pretty_writer)[2] == 1
+    assert json.loads(path.read_text(encoding="utf-8")) == _compact({"columns": []})
+    assert not sidecar.exists()
+
+
+def test_compaction_rejects_semantically_different_custom_write(tmp_path):
+    path = tmp_path / "page.json"
+    path.write_text('{"columns":[]}', encoding="utf-8")
+    sidecar = tmp_path / "diagnostics.txt"
+    sidecar.write_bytes(b"keep")
+
+    def incorrect_writer(target, payload):
+        target.write_text(json.dumps(dict(payload, columns=[{"column": 99}])), encoding="utf-8")
+
+    with pytest.raises(OSError, match="publication could not be verified"):
+        _run(path, [sidecar], incorrect_writer)
+    assert sidecar.read_bytes() == b"keep"
