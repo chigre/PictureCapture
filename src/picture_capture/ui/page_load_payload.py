@@ -14,6 +14,9 @@ class PageLoadPayload(dict):
     """Dict-compatible result; only image/display_image are owned here."""
 
     def release_unadopted(self, current_image=None) -> None:
+        if getattr(self, "_released", False):
+            return
+        self._released = True
         owned = {id(image): image for image in
                  (self.get("image"), self.get("display_image"))
                  if isinstance(image, Image.Image) and image is not current_image}

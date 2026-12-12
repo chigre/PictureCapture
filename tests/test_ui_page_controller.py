@@ -496,6 +496,9 @@ def test_page_payload_alias_is_closed_once_unless_adopted(monkeypatch):
     monkeypatch.setattr(image, "close", lambda: (closed.append(True), original()))
     payload = PageLoadPayload(image=image, display_image=image)
     payload.release_unadopted(image)
-    assert not closed
     payload.release_unadopted()
+    assert not closed
+    discarded = PageLoadPayload(image=image, display_image=image)
+    discarded.release_unadopted()
+    discarded.release_unadopted()
     assert closed == [True]
