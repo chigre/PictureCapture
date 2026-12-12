@@ -548,7 +548,7 @@ def test_percentage_rulers_reuse_same_geometry_and_restore_stacking():
     # Interrupted update must remove the partial layer and invalidate its key.
     import pytest
     update = canvas.coords
-    def fail(*args):
+    def fail(*args, **kwargs):
         raise RuntimeError("injected ruler update failure")
     canvas.coords = fail
     app.view_scale = 0.75
