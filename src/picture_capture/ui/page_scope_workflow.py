@@ -6,6 +6,8 @@ dependencies. The owner never imports the heavyweight app shell.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import islice
+import stat
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -44,7 +46,7 @@ def _parse_page_spec(self, deps: PageScopeDeps, spec: str) -> list[int]:
         number = self._page_number(page)
         if number is not None:
             trailing_number_indices.setdefault(number, []).append(index)
-        if page.stem.isdigit():
+        if page.stem.isdecimal():
             numeric_page_indices.setdefault(int(page.stem), []).append(index)
     selected: list[int] = []
     for token in tokens:
@@ -57,7 +59,10 @@ def _parse_page_spec(self, deps: PageScopeDeps, spec: str) -> list[int]:
             lo, hi = sorted((int(range_match.group(1)), int(range_match.group(2))))
             page_number_indices = numeric_page_indices or trailing_number_indices
             if page_number_indices:
-                missing = [number for number in range(lo, hi + 1) if number not in page_number_indices]
+                # The message shows at most 12 missing numbers. Do not
+                # enumerate billions of absent pages on the Tk thread.
+                missing = list(islice((number for number in range(lo, hi + 1)
+                                       if number not in page_number_indices), 13))
                 if missing:
                     shown = ", ".join(str(number) for number in missing[:12])
                     suffix = " …" if len(missing) > 12 else ""
@@ -71,7 +76,7 @@ def _parse_page_spec(self, deps: PageScopeDeps, spec: str) -> list[int]:
                 selected.extend(range(lo - 1, hi))
             else:
                 raise ValueError(f"页面范围超出项目：{token}")
-        elif token.isdigit():
+        elif token.isdecimal():
             number = int(token)
             if number in numeric_page_indices:
                 selected.extend(numeric_page_indices[number])
@@ -176,13 +181,14 @@ def cleanup_paddleocr_temp_selected_scope(self, deps: PageScopeDeps) -> None:
         paths = [cache_path]
         paths.extend(cache_root / f"{stem}{suffix}" for suffix in sidecar_suffixes)
         for path in paths:
-            if not path.exists() or not path.is_file():
+            try:
+                info = path.lstat()
+            except OSError:
+                continue
+            if not stat.S_ISREG(info.st_mode):
                 continue
             found = True
-            try:
-                estimated_bytes += int(path.stat().st_size)
-            except OSError:
-                pass
+            estimated_bytes += int(info.st_size)
             if path != cache_path:
                 legacy_sidecars += 1
         if found:
