@@ -314,3 +314,35 @@ def test_real_batch_inventory_rejects_late_invalid_record_before_confirmation(tm
     with pytest.raises(ValueError, match="第 2 行"):
         run_existing_pdic_batch(app, dependencies=deps)
     assert not calls and app.batch is None
+
+
+def test_opt_in_cpu_batch_uses_existing_foreground_parallel_coordinator(tmp_path, monkeypatch):
+    from picture_capture.ocr import batch_cpu_pool
+    app = FakeApp(tmp_path)
+    app.settings.ocr_engine = "tesseract"
+    deps, _, live = make_deps(app)
+    live["read_pdic"] = lambda _: ["marker"]
+    routes = {i: (p, p.with_suffix(".pdic"), tmp_path / "QT" / f"{p.stem}.OCRed")
+              for i, p in enumerate(app.project.images)}
+    monkeypatch.setattr(batch_cpu_pool, "plan_cpu_batch",
+                        lambda images, indices, root, settings, providers: routes)
+    captured = {}
+    def parallel(title, indices, worker, builder, **kwargs):
+        captured.update(title=title, indices=list(indices), worker=worker, builder=builder, kwargs=kwargs)
+        return True
+    app._start_parallel_batch_task = parallel
+    assert run_existing_pdic_batch(app, dependencies=deps) is True
+    assert app.batch is None  # no second serial task
+    assert captured["indices"] == [0, 1]
+    assert captured["worker"] is batch_cpu_pool.cpu_batch_ocr_page_job
+    assert captured["kwargs"]["max_workers"] == 2
+    assert captured["kwargs"]["foreground_page_edit"] is True
+    assert captured["kwargs"]["allow_pdic_edits"] is True
+    assert captured["kwargs"]["respect_cpu_workers"] is True
+    assert captured["kwargs"]["isolate_worker"] is True
+    app.project.images.reverse()
+    args = captured["builder"](0, 1, 2)
+    assert args[0] == routes[0]
+    assert args[1] == 0 and args[2] == tmp_path
+    assert args[3] is not app.settings
+    assert args[-1] == ("0", "@", "@")

@@ -49,6 +49,23 @@ Windows/macOS use the same command without xvfb-run, with a usable Tk display
 and native Tesseract. The automated two-hour job is Linux only; the other
 platforms require their own endurance results for a three-platform claim.
 
+## Experimental existing-marker CPU OCR pool
+
+`PICTURE_CAPTURE_BATCH_OCR_CPU_POOL=1` opts into the existing-marker batch
+OCR path with at most two spawned page workers, only for the Tesseract
+engine and distinct, validated page/output routes. The default remains
+serial. PaddleOCR/GPU jobs and custom callbacks retain their existing
+paths. The worker sets `OMP_THREAD_LIMIT=1` locally; it does not change
+the GUI process environment. Pause/stop and manual edit ownership use
+the existing parallel coordinator.
+
+Before considering a default change, run serial/2-worker comparisons on
+identical copied projects with the same OCR engine/language/thread policy.
+Record actual distinct worker PIDs, elapsed wall time, child-inclusive
+memory, exact PDIC/OCRed bytes, and pause/stop/manual-edit behavior. Include
+Windows spawn and real scan acceptance. The experimental switch and a
+standalone native OCR benchmark are not end-to-end acceptance evidence.
+
 ## NVIDIA GPU actual inference
 
 On a real NVIDIA GPU machine, choose the existing locked CUDA profile
