@@ -16,7 +16,7 @@ from audit_locked_dependencies import locked_registry_pairs
 
 FILES = ("source-head.txt", "pyproject.toml", "uv.lock", "dependency-audit.json")
 MANIFEST = "runtime-validation.json"
-FLOOR = ">=3.11,<3.14"
+FLOOR = ">=3.13,<3.14"
 
 
 def candidate_identity(candidate: Path, head: str) -> dict:
@@ -27,7 +27,7 @@ def candidate_identity(candidate: Path, head: str) -> dict:
     lock = tomllib.loads(contents["uv.lock"].decode())
     if (project["project"]["requires-python"].replace(" ", "") != FLOOR
             or lock["requires-python"].replace(" ", "") != FLOOR):
-        raise ValueError("Not the experimental Python 3.11 candidate")
+        raise ValueError("Not the authorized Python 3.13-only candidate")
     audit = json.loads(contents["dependency-audit.json"])
     count = len(locked_registry_pairs(lock))
     if (audit.get("status") != "pass" or audit.get("findings") != []
