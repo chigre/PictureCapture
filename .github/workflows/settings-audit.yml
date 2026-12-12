@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: '3.13'
       - name: Scan every package Python file
         run: python scripts/audit_settings_runtime.py --out build/settings-audit
       - name: Check completeness of generated artifacts

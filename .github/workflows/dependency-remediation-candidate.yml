@@ -68,39 +68,6 @@ jobs:
         run: python scripts/audit_locked_dependencies.py --lock candidate/uv.lock --output candidate/dependency-audit.json
       - name: Seal passing Python 3.13 candidate for isolated runtime jobs
         run: python scripts/validate_dependency_candidate.py seal candidate
-      - name: Export exact audited lock bytes for owner-authorized adoption
-        shell: bash
-        run: |
-          set -euo pipefail
-          # Read-only bridge for the GitHub API client; no workflow write token.
-          # Only public-registry dependency metadata, no project or scan data.
-          if ! git diff --quiet -- pyproject.toml uv.lock; then
-            python - <<'PY'
-          import base64
-          import hashlib
-          from pathlib import Path
-          import tomllib
-          from urllib.parse import urlsplit
-          data = Path("candidate/uv.lock").read_bytes()
-          lock = tomllib.loads(data.decode())
-          public_hosts = {"pypi.org", "www.paddlepaddle.org.cn", "files.pythonhosted.org", "paddle-whl.cdn.bcebos.com"}
-          for package in lock["package"]:
-              urls = [package["source"].get("registry", "")]
-              urls.extend(wheel["url"] for wheel in package.get("wheels", []))
-              if "sdist" in package:
-                  urls.append(package["sdist"]["url"])
-              for url in filter(None, urls):
-                  parsed = urlsplit(url)
-                  assert parsed.scheme == "https" and parsed.hostname in public_hosts
-                  assert parsed.username is None and parsed.password is None and not parsed.query
-          encoded = base64.b64encode(data).decode("ascii")
-          chunks = [encoded[i:i + 3000] for i in range(0, len(encoded), 3000)]
-          git_sha = hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest()
-          print(f"PC_LOCK_EXPORT {len(chunks)} {len(data)} {git_sha} {hashlib.sha256(data).hexdigest()}")
-          for i, chunk in enumerate(chunks):
-              print(f"PC_LOCK_CHUNK {i} {chunk}")
-          PY
-          fi
       - name: Keep candidate lock and diagnostics even on failure
         if: always()
         uses: actions/upload-artifact@v4

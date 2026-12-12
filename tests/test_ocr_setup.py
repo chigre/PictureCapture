@@ -123,7 +123,7 @@ def test_cross_platform_ci_and_release_packaging():
     root = Path(__file__).resolve().parents[1]
     ci = (root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     # Full coverage is now generated from the risk classifier, not an
-    # unconditional YAML literal OS list. Verify both matrix outputs and their
+    # unconditional YAML literal OS list. Verify the 3.13 matrix and its
     # use by CI; never weaken the full release/platform coverage guarantee.
     spec = importlib.util.spec_from_file_location(
         "_picture_capture_ci_risk", root / "scripts" / "ci_risk_tier.py"
@@ -132,16 +132,15 @@ def test_cross_platform_ci_and_release_packaging():
     risk = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(risk)
     expected = {"ubuntu-latest", "windows-latest", "macos-latest"}
-    for key in ("os313", "os310"):
-        full = json.loads(risk.build_output("full")[key])
-        assert {item["os"] for item in full["include"]} == expected
-        assert f"fromJSON(needs.classify.outputs.{key})" in ci
+    full = json.loads(risk.build_output("full")["os313"])
+    assert {item["os"] for item in full["include"]} == expected
+    assert "fromJSON(needs.classify.outputs.os313)" in ci
     fast_313 = json.loads(risk.build_output("fast")["os313"])
-    fast_310 = json.loads(risk.build_output("fast")["os310"])
-    assert {item["os"] for item in fast_313["include"]} == {"ubuntu-latest"}
-    assert {item["os"] for item in fast_310["include"]} == {
+    assert {item["os"] for item in fast_313["include"]} == {
         "ubuntu-latest", "windows-latest"
     }
+    assert "python310-compat" not in ci
+    assert "Py_GIL_DISABLED" in ci
     assert "Risk-tier CI gate" in ci
     assert "schedule:" not in ci
     assert "workflow_dispatch:" in ci

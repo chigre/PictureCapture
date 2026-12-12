@@ -1,16 +1,17 @@
 # Picture Capture risk-tier CI policy
 
-This policy replaces the unconditional six-platform PR matrix. No tests,
-architecture guards or safety contracts are relaxed. Effective only after
-a dedicated policy PR passes the *old/current* review and acceptance gates.
+The owner approved standard CPython 3.13 as the sole runtime baseline on
+2026-12-12. The former Python 3.10 matrix is retired with the lock migration;
+all three operating systems, full test suites, architecture guards and data
+safety contracts remain required on supported Python.
 
 ## Automatic classification
 
 | Tier | Verified diff | Required checks |
 | --- | --- | --- |
 | docs | Only ordinary Markdown/RST/text docs or README/changelog | Ubuntu architecture guard; stable risk-tier CI gate |
-| fast | Test/doc changes and production implementations whose full AST is unchanged **after removing only import statements**; physical renames allowed; architecture guard only gains lines | Existing Python 3.13 suite, GUI smoke and wheel on Ubuntu; existing full Python 3.10 suite on Ubuntu **and Windows**; CodeQL, review and risk-tier CI gate |
-| full | Everything else: actual algorithm/behavior changes, project settings/schema, dependencies/workflow, critical image/geometry, persistence, GPU, spawn, bootstrap or unknown changes | Original six complete jobs: Python 3.10/3.13 × Ubuntu/Windows/macOS; CodeQL, review and risk-tier CI gate |
+| fast | Test/doc changes and production implementations whose full AST is unchanged **after removing only import statements**; physical renames allowed; architecture guard only gains lines | Full Python 3.13 suite, GUI smoke and wheel on Ubuntu **and Windows**; CodeQL, review and risk-tier CI gate |
+| full | Everything else: actual algorithm/behavior changes, project settings/schema, dependencies/workflow, critical image/geometry, persistence, GPU, spawn, bootstrap or unknown changes | Three complete Python 3.13 jobs: Ubuntu/Windows/macOS; CodeQL, review and risk-tier CI gate |
 
 The `scripts/ci_risk_tier.py` classifier uses the real Git base/head, not
 PR text, labels or a self-reported risk flag. Any unexpected Git diff,
