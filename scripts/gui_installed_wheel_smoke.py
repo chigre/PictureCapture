@@ -947,7 +947,8 @@ def _endurance_phase_sample(app, cycle_id: int, phase: str) -> None:
             if obj.im is None:
                 continue
             size = obj.width * obj.height * len(obj.getbands())
-        except (ValueError, AttributeError):
+        except (ValueError, AttributeError, AssertionError):
+            # Pillow's im property asserts for not-yet-decoded images.
             continue
         decoded += 1
         pixel_bytes += size
