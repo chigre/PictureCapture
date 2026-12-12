@@ -88,9 +88,10 @@ def _finish_close_review(self, deps: ReviewPageDeps) -> None:
     with self._prefetch_lock:
         self._prefetched_pages.clear()
     self.parent.clear_review_entry_highlight()
+    from .review_trace_lifecycle import cancel_review_after_callbacks, dispose_closed_review_resources
+    cancel_review_after_callbacks(self)
     self.destroy()
-    from .review_trace_lifecycle import release_review_window_traces
-    release_review_window_traces(self)
+    dispose_closed_review_resources(self)
     self.parent.redraw()
 
 

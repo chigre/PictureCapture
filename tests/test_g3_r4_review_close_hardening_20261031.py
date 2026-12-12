@@ -275,3 +275,51 @@ def test_closed_review_window_traces_release_owner():
     assert ref() is None
     variable.set("closed")
     assert calls == [True]
+
+
+def test_closed_review_drops_private_tk_resources_before_worker_collection():
+    import gc
+    import threading
+    import tkinter as tk
+    import weakref
+    from types import SimpleNamespace
+
+    from picture_capture.ui.review_trace_lifecycle import cancel_review_after_callbacks, dispose_closed_review_resources
+
+    try:
+        interpreter = tk.Tcl()
+    except tk.TclError as exc:
+        pytest.skip(f"Tcl unavailable: {exc}")
+    review = tk.Misc()
+    review.tk = interpreter.tk
+    review._tclCommands = []
+    review.child = SimpleNamespace(master=review)  # destroyed-widget Python cycle
+    shared = tk.StringVar(master=interpreter, value="parent")
+    review.focused_page_range_var = shared
+    review.title_var = tk.StringVar(master=interpreter)
+    review.vars = [tk.StringVar(master=interpreter)]
+    review.review_right_section_expanded = {"reference": tk.BooleanVar(master=interpreter)}
+    review.digit_map_vars = [tk.StringVar(master=interpreter)]
+    review._review_owned_trace_vars = (review.title_var,)
+    review.title_var.trace_add("write", lambda *_, owner=review: owner)
+    refs = [weakref.ref(v) for v in (review.title_var, *review.vars,
+            *review.review_right_section_expanded.values(), *review.digit_map_vars)]
+    parent_job = interpreter.after(100000, lambda: None)
+    own_job = review.after(100000, lambda: None)
+    own_idle = review.after_idle(lambda: None)
+    try:
+        cancel_review_after_callbacks(review)
+        jobs = set(interpreter.tk.splitlist(interpreter.tk.call("after", "info")))
+        assert parent_job in jobs and not jobs.intersection((own_job, own_idle))
+        dispose_closed_review_resources(review)
+        assert all(ref() is None for ref in refs)
+        shared.set("still live")
+        assert shared.get() == "still live"
+        owner_ref = weakref.ref(review)
+        del review
+        worker = threading.Thread(target=gc.collect)
+        worker.start()
+        worker.join()
+        assert owner_ref() is None
+    finally:
+        interpreter.after_cancel(parent_job)
