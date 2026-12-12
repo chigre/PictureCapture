@@ -7,6 +7,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from .review_widget_options import configure_review_options
+
 if TYPE_CHECKING:
     import tkinter as tk
     from ..models import Entry as WordEntry
@@ -102,7 +104,8 @@ def _set_editor_membership_color(self, deps: ReviewEntryDeps, index: int, in_wor
     )
     if 0 <= index < len(self.editors):
         try:
-            self.editors[index].configure(
+            configure_review_options(
+                self.editors[index],
                 bg=color,
                 disabledbackground=color,
                 foreground=foreground,
@@ -118,7 +121,8 @@ def _set_editor_membership_color(self, deps: ReviewEntryDeps, index: int, in_wor
             frame = self.editor_frames[index]
             current_border = str(frame.cget("highlightbackground"))
             mismatch_border = current_border.lower() == "#d32f2f"
-            frame.configure(
+            configure_review_options(
+                frame,
                 bg=color,
                 highlightbackground=("#d32f2f" if mismatch_border else color),
                 highlightcolor=("#d32f2f" if mismatch_border else color),

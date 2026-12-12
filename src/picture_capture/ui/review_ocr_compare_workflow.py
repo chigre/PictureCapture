@@ -8,6 +8,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from .review_widget_options import configure_review_options
+
 if TYPE_CHECKING:
     import tkinter as tk
 
@@ -64,7 +66,8 @@ def _refresh_editor_ocr_compare(self, deps: ReviewOcrDeps, index: int | None = N
         normal_bg = str(frame.cget("bg"))
         border = "#d32f2f" if mismatch else normal_bg
         try:
-            frame.configure(
+            configure_review_options(
+                frame,
                 highlightthickness=(2 if mismatch else 1),
                 highlightbackground=border,
                 highlightcolor=border,
@@ -150,7 +153,7 @@ def _refresh_ocr_similarity_colors(self, deps: ReviewOcrDeps) -> None:
     for button, candidate_word in self.ocr_result_buttons:
         color = _review_similarity_color(_review_text_similarity(current_word, candidate_word))
         try:
-            button.configure(bg=color, activebackground=color)
+            configure_review_options(button, bg=color, activebackground=color)
         except tk.TclError:
             pass
 
