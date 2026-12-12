@@ -169,3 +169,55 @@ def test_failed_export_cleans_staged_crops_without_publication(
             original, [SimpleNamespace(word="Atlas")], AppSettings(), outdir,
             integrate_illustrations=False)
     assert not list(outdir.glob("*"))
+
+
+
+@pytest.mark.parametrize("mode", ["RGB", "RGBA", "L", "P", "CMYK"])
+@pytest.mark.parametrize("skip", [None, {0}])
+def test_whitefill_single_conversion_matches_old_pixels(mode, skip):
+    from PIL import ImageDraw
+    source = Image.new("RGB", (40, 60), (31, 122, 218)).convert(mode)
+    region = _poly("photo", [(4, 4), (18, 4), (18, 18), (4, 18)])
+    before = source.tobytes()
+    expected = source.copy().convert("RGB")
+    if not skip:
+        ImageDraw.Draw(expected).polygon(region.points, fill=(255, 255, 255))
+    result = core._whitefill_polygons(source, [region], skip=skip)
+    try:
+        assert result is not source
+        assert result.mode == expected.mode and result.tobytes() == expected.tobytes()
+        assert source.tobytes() == before
+    finally:
+        for image in (source, expected, result):
+            image.close()
+
+
+@pytest.mark.parametrize("failure", [False, True])
+def test_crop_plan_releases_owned_geometry_images_even_if_traceback_retained(monkeypatch, failure):
+    from picture_capture.models import Entry
+    source = Image.new("RGB", (200, 300), "white")
+    owned = []
+    original = core._page_geometry_context
+    def context(*args, **kwargs):
+        page, settings, analysis, geometry = original(*args, **kwargs)
+        owned.extend((page, analysis))
+        return page, settings, analysis, geometry
+    monkeypatch.setattr(core, "_page_geometry_context", context)
+    settings = AppSettings(columns=1, manual_x=10, column_width=180,
+                           start_y=0, character_height=20, row_padding=2)
+    if failure:
+        def fail(*args, **kwargs):
+            raise RuntimeError("synthetic lane failure")
+        monkeypatch.setattr(core, "_entry_crop_box_for_column", fail)
+        with pytest.raises(RuntimeError, match="synthetic lane failure"):
+            core._base_entry_crop_pieces(source, [Entry("word", 10, 40)], settings)
+    else:
+        ordered, pieces = core._base_entry_crop_pieces(
+            source, [Entry("word", 10, 40)], settings)
+        assert ordered and pieces
+    assert len(owned) == 2
+    for image in owned:
+        with pytest.raises(ValueError):
+            image.getpixel((0, 0))
+    assert source.getpixel((0, 0)) == (255, 255, 255)
+    source.close()

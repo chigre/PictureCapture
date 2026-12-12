@@ -18,12 +18,22 @@ def run_tesseract_impl(image: Image.Image, language: str, executable: str = "tes
         raise RuntimeError(
             "未找到 Tesseract OCR。请在环境中心安装/选择 Tesseract 可执行程序，并检查当前项目所需语言包。"
         )
-    payload = BytesIO()
-    normalize_page_rgb(image).save(payload, format="PNG")
+    # Own the PNG encoder and normalized crop only until the byte payload
+    # has been produced; neither is needed while native inference runs.
+    normalized = normalize_page_rgb(image)
+    try:
+        with BytesIO() as payload:
+            normalized.save(payload, format="PNG")
+            encoded = payload.getvalue()
+    finally:
+        if normalized is not image:
+            close = getattr(normalized, "close", None)
+            if callable(close):
+                close()
     command = [str(resolved), "stdin", "stdout", "-l", language, "--psm", str(psm)]
     try:
         result = subprocess.run(
-            command, input=payload.getvalue(), stdout=subprocess.PIPE,
+            command, input=encoded, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, timeout=120,
         )
     except subprocess.TimeoutExpired as exc:

@@ -3632,7 +3632,7 @@ def test_v292_display_zoom_remains_display_only_and_main_image_is_rgb():
     load_start = project_session.index("def load_page(")
     load_end = len(project_session)
     load_block = project_session[load_start:load_end]
-    assert 'normalize_page_rgb(opened)' in load_block
+    assert 'normalize_owned_decoder_rgb(opened, normalize_page_rgb)' in load_block
     assert 'convert("RGBA")' not in load_block
 
     assert "_main_display_cache._get_cached_display_photo(" in text
@@ -3736,9 +3736,12 @@ def test_v293_all_primary_page_loaders_use_alpha_safe_normalization():
     layout_text = (package / "layout/detection.py").read_text(encoding="utf-8")
     paddle_text = (package / "paddle_headwords/__init__.py").read_text(encoding="utf-8")
 
-    assert "next_image = normalize_page_rgb(opened)" in project_session
-    assert project_session.index("next_image = normalize_page_rgb(opened)") < project_session.index("self.image = next_image")
-    assert "image = normalize_page_rgb(opened)" in (app_text + project_session)
+    sync_decode = "next_image = normalize_owned_decoder_rgb(opened, normalize_page_rgb)"
+    assert sync_decode in project_session
+    assert project_session.index(sync_decode) < project_session.index("self.image = next_image")
+    assert "image = normalize_owned_decoder_rgb(opened, normalize_page_rgb)" in project_session
+    from picture_capture.preprocess import page_pixels
+    assert page_pixels.normalize_owned_decoder_rgb.__defaults__[0] is page_pixels.normalize_page_rgb
     assert "_page_v2.export_training_page(" in training_text
     assert "image = normalize_page_rgb(opened)" in training_owner_text
     assert "source = normalize_page_rgb(image)" in layout_text
