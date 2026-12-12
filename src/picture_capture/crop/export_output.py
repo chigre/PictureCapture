@@ -179,6 +179,36 @@ def _natural_entry_widths(root: Path) -> dict[str, int]:
     return saved
 
 
+def _run_png_jobs(jobs, work, consume, check_cancel, max_workers: int) -> None:
+    """Bound read/encode work; drain started jobs before failure or cancellation."""
+    workers = min(2, max(1, int(max_workers)), len(jobs))
+    if workers <= 1:
+        for job in jobs:
+            check_cancel()
+            consume(work(job))
+        return
+
+    pending_jobs = iter(jobs)
+    active = set()
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="png-width") as executor:
+        while True:
+            check_cancel()
+            while len(active) < workers:
+                check_cancel()
+                job = next(pending_jobs, None)
+                if job is None:
+                    break
+                active.add(executor.submit(work, job))
+            if not active:
+                break
+            completed, _ = wait(active, timeout=0.1, return_when=FIRST_COMPLETED)
+            # Do not replenish until the coordinator has consumed every
+            # finished result. Executor exit drains already-started work.
+            for future in completed:
+                active.remove(future)
+                consume(future.result())
+
+
 def normalize_project_crop_widths(
     project_root: Path, config: dict, *,
     progress: Callable[[int, int], None] | None = None,
@@ -200,19 +230,27 @@ def normalize_project_crop_widths(
     root = qt_root(Path(project_root))
     entries = sorted((root / "PWW").glob("*_WW_*.png"))
     original_widths = _natural_entry_widths(root)
+    def check_cancel():
+        if cancelled is not None and cancelled():
+            raise InterruptedError("切图宽度标准化已取消")
+
     if mode == "fixed":
         target = int(config.get(ENTRY_FIXED_WIDTH_KEY, 0))
         if target < 1:
             raise ValueError("手动指定的词条宽度必须大于 0")
     else:
         widths = []
-        for path in entries:
-            if cancelled is not None and cancelled():
-                raise InterruptedError("切图宽度标准化已取消")
+        def probe(path):
             if path.is_symlink():
                 raise ValueError(f"切图输出路径为符号链接：{path}")
             with Image.open(path) as item:
-                widths.append(_verified_natural_width(item, original_widths.get(path.name)))
+                return _verified_natural_width(item, original_widths.get(path.name))
+
+        # With manifests, the read-only phase may decode whole PNGs to
+        # prove that discarded pixels are padding. Use the same bounded
+        # scheduler as publication. Header-only legacy scans stay serial.
+        probe_workers = max_workers if any(path.name in original_widths for path in entries) else 1
+        _run_png_jobs(entries, probe, widths.append, check_cancel, probe_workers)
         target = max(widths, default=0)
         if not target:
             return stats
@@ -241,10 +279,6 @@ def normalize_project_crop_widths(
     total = len(jobs)
     processed = 0
 
-    def check_cancel():
-        if cancelled is not None and cancelled():
-            raise InterruptedError("切图宽度标准化已取消")
-
     def normalize(job):
         group, path, transparency, source_width = job
         padded, width = _pad_png(path, target, transparent=transparency, original_width=source_width)
@@ -259,33 +293,5 @@ def normalize_project_crop_widths(
         if progress is not None:
             progress(processed, total)
 
-    # Pillow's encode/decode work can overlap in threads; keep at most two
-    # independent PNG jobs in flight to bound extra full-resolution buffers.
-    # The coordinator exclusively owns counters, callbacks and dispatch.
-    workers = min(2, max(1, int(max_workers)), total)
-    if workers <= 1:
-        for job in jobs:
-            check_cancel()
-            consume(normalize(job))
-        return stats
-
-    pending_jobs = iter(jobs)
-    active = set()
-    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="png-width") as executor:
-        while True:
-            check_cancel()
-            while len(active) < workers:
-                check_cancel()
-                job = next(pending_jobs, None)
-                if job is None:
-                    break
-                active.add(executor.submit(normalize, job))
-            if not active:
-                break
-            completed, _ = wait(active, timeout=0.1, return_when=FIRST_COMPLETED)
-            # Read all finished results before replenishing. A failed job
-            # raises immediately; executor exit drains already-started writes.
-            for future in completed:
-                active.remove(future)
-                consume(future.result())
+    _run_png_jobs(jobs, normalize, consume, check_cancel, max_workers)
     return stats

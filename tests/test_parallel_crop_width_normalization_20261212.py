@@ -132,3 +132,106 @@ def test_worker_failure_drains_other_started_write_before_return(tmp_path, monke
     assert len(started) == 2
     assert len(completed) == 1
     assert not list(tmp_path.rglob("*.tmp.png"))
+
+
+def _auto_fixture(root):
+    import json
+
+    folder = root / "QT" / "PWW"
+    folder.mkdir(parents=True)
+    for i, width in enumerate((24, 28, 32, 36)):
+        name = f"{i:03d}_WW_001.png"
+        with Image.new("RGBA", (40, 50), (10, 20, 30, 0)) as image:
+            image.paste((255, 255, 255, 255), (0, 0, width, 50))
+            image.putpixel((0, 0), (10, 20, 30, 255))
+            image.save(folder / name)
+        (folder / f"{i:03d}.PWWWidths.json").write_text(
+            json.dumps({name: width}), encoding="utf-8")
+    return {"entry_width_mode": "auto", "entry_transparent_background": True}
+
+
+def test_auto_probe_parallel_parity_and_two_phase_publication(tmp_path, monkeypatch):
+    serial, parallel = tmp_path / "serial", tmp_path / "parallel"
+    settings = _auto_fixture(serial)
+    shutil.copytree(serial, parallel)
+    expected = output.normalize_project_crop_widths(serial, settings)
+    barrier = Barrier(2, timeout=5)
+    lock = Lock()
+    threads = set()
+    probes = []
+    original_probe, original_pad = output._verified_natural_width, output._pad_png
+    publishing = Event()
+
+    def probe(*args, **kwargs):
+        if not publishing.is_set():
+            with lock:
+                threads.add(get_ident())
+            barrier.wait()
+            result = original_probe(*args, **kwargs)
+            with lock:
+                probes.append(result)
+            return result
+        return original_probe(*args, **kwargs)
+
+    def pad(*args, **kwargs):
+        assert len(probes) == 4
+        publishing.set()
+        return original_pad(*args, **kwargs)
+
+    monkeypatch.setattr(output, "_verified_natural_width", probe)
+    monkeypatch.setattr(output, "_pad_png", pad)
+    reports = []
+    actual = output.normalize_project_crop_widths(parallel, settings, max_workers=8,
+        progress=lambda *args: reports.append((get_ident(), args)))
+    assert actual == expected and actual["target_width"] == 36
+    assert len(threads) == 2 and get_ident() not in threads
+    assert reports == [(get_ident(), (i, 4)) for i in range(1, 5)]
+    for path in serial.rglob("*"):
+        if path.is_file():
+            assert path.read_bytes() == (parallel / path.relative_to(serial)).read_bytes()
+
+
+def test_auto_probe_failure_prevents_all_publication(tmp_path, monkeypatch):
+    settings = _auto_fixture(tmp_path)
+    before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+
+    def fail(*args, **kwargs):
+        raise OSError("fixture read failure")
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("publication started before all probes succeeded")
+
+    monkeypatch.setattr(output, "_verified_natural_width", fail)
+    monkeypatch.setattr(output, "_pad_png", forbidden)
+    with pytest.raises(OSError, match="fixture read failure"):
+        output.normalize_project_crop_widths(tmp_path, settings, max_workers=2)
+    assert all(p.read_bytes() == data for p, data in before.items())
+
+
+def test_auto_probe_cancel_drains_reads_without_writes(tmp_path, monkeypatch):
+    settings = _auto_fixture(tmp_path)
+    stop = Event()
+    barrier = Barrier(2, timeout=5)
+    lock = Lock()
+    started, completed = [], []
+    original = output._verified_natural_width
+
+    def probe(*args, **kwargs):
+        with lock:
+            started.append(get_ident())
+        barrier.wait()
+        stop.set()
+        result = original(*args, **kwargs)
+        with lock:
+            completed.append(get_ident())
+        return result
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("publication must not start after probe cancellation")
+
+    monkeypatch.setattr(output, "_verified_natural_width", probe)
+    monkeypatch.setattr(output, "_pad_png", forbidden)
+    with pytest.raises(InterruptedError):
+        output.normalize_project_crop_widths(tmp_path, settings, max_workers=2, cancelled=stop.is_set)
+    assert len(started) == len(completed) == 2
+    assert set(started) == set(completed)
