@@ -277,3 +277,25 @@ net allocator change. Mixed RSS rose 48,521,216 bytes from first to last
 settled sample; these independent eight-cycle runs are not formal
 endurance acceptance. Color-only ruler changes now use at most two
 tag-level Tcl configuration calls without any coordinate updates.
+
+
+The first complete post-ruler-retention [120-minute run at `85b59ba`](https://github.com/chigre/PictureCapture/actions/runs/49003691689/job/150726141371)
+completed 105 cycles in 7,211.385 seconds. It still failed the unchanged
+RSS gate: 163,573,760 bytes sustained growth versus 134,217,728 allowed
+(approximately 28 MiB above budget). Settled native nonfree estimates rose
+from 48,145,408 to 124,500,304 bytes. For comparison, the independent
+[pre-retention run at `4dc5044`](https://github.com/chigre/PictureCapture/actions/runs/49001456443/job/150718952286)
+completed 93 cycles with 1,718,448,128 bytes sustained RSS growth.
+The reduction is substantial but does not establish acceptance or causal
+attribution across runners.
+
+In cycles 10–105 of the post-retention run, mean native nonfree change
+during full large-project traversal was approximately -0.003 MiB;
+the six review navigation steps between review-open and review-navigated
+checkpoints averaged +0.694 MiB in total per cycle. Review close released
+most of the combined review-open/navigation allocation. These overlapping
+phase observations do not prove a review leak. The bounded mixed
+diagnostic now instruments those same six review navigation steps in
+cycle 2 using the existing scoped probe, separating parent and review
+methods. No extra navigation, altered edit/PDIC assertions, allocator
+trimming, or instrumentation of the formal endurance workload.

@@ -275,7 +275,7 @@ def _close_smoke_review(app, pump, review, description: str) -> None:
     assert app.page_range_spec_var is shared, "review replaced shared page range"
 
 
-def _navigation_method_diagnostic(app, navigate, indices, *, probe):
+def _navigation_method_diagnostic(app, navigate, indices, *, probe, review=None):
     """Bounded test-only attribution, with nested methods reported separately.
 
     Allocator deltas are inclusive and can overlap; never sum them as leak
@@ -334,6 +334,15 @@ def _navigation_method_diagnostic(app, navigate, indices, *, probe):
         if canvas is not None:
             for name in canvas_names:
                 instrument(canvas, name, f"canvas.{name}")
+        if review is not None:
+            for name in (
+                "change_page", "save", "_take_prefetched_page",
+                "_request_render_rows", "render_rows", "_clear_review_workspace",
+                "_ordinary_review_photo", "_update_active_crop_preview",
+                "_schedule_adjacent_preload", "_refresh_editor_ocr_compare",
+                "_set_editor_membership_color", "set_active",
+            ):
+                instrument(review, name, f"review.{name}")
         before = probe()
         for index in indices:
             navigate(index)
@@ -520,7 +529,8 @@ def _exercise_large_project(app, pump, directory: Path, *, cycle_id=None,
         _endurance_phase_sample(app, cycle_id, "large-review-open")
     review_cache_max = 0
     review_navigation = []
-    for target in (1, 2, 3, 2, 1, 0):
+    def navigate_review(target):
+        nonlocal review_cache_max
         start = time.perf_counter()
         review.change_page(target - app.current_index)
         await_review(target)
@@ -539,6 +549,18 @@ def _exercise_large_project(app, pump, directory: Path, *, cycle_id=None,
             assert estimate <= review_owner._REVIEW_PREFETCH_CACHE_BYTES
             review_cache_max = max(review_cache_max, estimate)
         samples.append(sample(f"review-page-{target}"))
+
+    review_targets = (1, 2, 3, 2, 1, 0)
+    if navigation_diagnostic:
+        report = _navigation_method_diagnostic(
+            app, navigate_review, review_targets, probe=_navigation_native_probe(),
+            review=review,
+        )
+        report["cycle"] = cycle_id
+        print("[review-navigation-method-diagnostic] " + json.dumps(report, sort_keys=True), flush=True)
+    else:
+        for target in review_targets:
+            navigate_review(target)
     if cycle_id is not None:
         _endurance_phase_sample(app, cycle_id, "large-review-navigated")
     _close_smoke_review(app, pump, review, "close stress proofreading")

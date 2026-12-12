@@ -387,3 +387,49 @@ def test_navigation_probe_attributes_canvas_and_entry_calls_without_hiding_relea
             raise RuntimeError("interrupted")
         diagnose(app, fail, range(1), probe=lambda: total[0])
     assert canvas.create_window is create_window and canvas.delete is delete
+
+
+def test_review_navigation_probe_distinguishes_review_from_parent_and_restores_methods():
+    from types import SimpleNamespace
+
+    smoke = runpy.run_path(str(ROOT / "scripts/gui_installed_wheel_smoke.py"))
+    diagnose = smoke["_navigation_method_diagnostic"]
+    total = [0]
+
+    def parent_redraw():
+        total[0] += 10
+
+    def render_rows():
+        total[0] += 7
+
+    app = SimpleNamespace(redraw=parent_redraw)
+    review = SimpleNamespace(render_rows=render_rows)
+
+    def change_page(index):
+        app.redraw()
+        review.render_rows()
+        total[0] -= 5
+        return index
+
+    review.change_page = change_page
+    targets = (1, 2, 3, 2, 1, 0)
+    seen = []
+    report = diagnose(app, lambda i: seen.append(review.change_page(i)),
+                      targets, probe=lambda: total[0], review=review)
+    assert seen == list(targets)
+    assert report["navigation_count"] == 6
+    assert report["total_delta_bytes"] == 72
+    assert report["methods"]["redraw"]["inclusive_delta_bytes"] == 60
+    assert report["methods"]["review.render_rows"]["inclusive_delta_bytes"] == 42
+    assert report["methods"]["review.change_page"]["inclusive_delta_bytes"] == 72
+    assert app.redraw is parent_redraw
+    assert review.render_rows is render_rows and review.change_page is change_page
+
+    def fail(index):
+        review.change_page(index)
+        raise RuntimeError("review interrupted")
+
+    with pytest.raises(RuntimeError, match="review interrupted"):
+        diagnose(app, fail, targets, probe=lambda: total[0], review=review)
+    assert app.redraw is parent_redraw
+    assert review.render_rows is render_rows and review.change_page is change_page
