@@ -154,3 +154,44 @@ def test_pdic_recovery_marker_quarantines_before_writer(monkeypatch,tmp_path):
     fake=SimpleNamespace(project=object(),current_page=page,image=SimpleNamespace(width=100))
     with pytest.raises(RuntimeError,match="Unresolved R3 transaction"):
         app.PictureCaptureApp.save_pdic(fake)
+
+
+@pytest.mark.parametrize("failure", [False, True])
+def test_display_closes_only_owned_pixel_buffers(monkeypatch, failure):
+    source = Image.new("RGB", (30, 40), "white")
+    temporaries = []
+
+    def binary(image):
+        copy = image.copy()
+        temporaries.append(copy)
+        return copy
+
+    def theme(image, mode):
+        temporaries.append(image)
+        copy = image.copy()
+        temporaries.append(copy)
+        return copy
+
+    def photo(image):
+        assert image.getpixel((0, 0)) == (255, 255, 255)
+        if failure:
+            raise RuntimeError("injected PhotoImage failure")
+        return object()
+
+    monkeypatch.setattr(app, "binary_preview_image", binary)
+    monkeypatch.setattr(app, "themed_display_image", theme)
+    monkeypatch.setattr(app.ImageTk, "PhotoImage", photo)
+    stub = SimpleNamespace(image=source, binary_preview_var=SimpleNamespace(get=lambda: True),
+                           appearance_mode="dark", photo=None, _display_photo_cache_key=None)
+    if failure:
+        with pytest.raises(RuntimeError, match="injected PhotoImage failure"):
+            app.PictureCaptureApp._get_cached_display_photo(stub, (15, 20))
+        assert stub._display_photo_cache_key is None
+    else:
+        assert app.PictureCaptureApp._get_cached_display_photo(stub, (15, 20)) is stub.photo
+    assert len(temporaries) == 3
+    for image in temporaries:
+        with pytest.raises(ValueError):
+            image.getpixel((0, 0))
+    assert source.getpixel((0, 0)) == (255, 255, 255)
+    source.close()
