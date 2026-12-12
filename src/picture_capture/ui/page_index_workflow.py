@@ -533,19 +533,20 @@ def jump_to_bookmark(self, deps: PageIndexDeps, direction: int) -> None:
     if not self.project or self.current_index < 0:
         return
     bookmarks = self._bookmark_stems()
-    bookmarked = [
-        index for index, page in enumerate(self.project.images)
-        if page.stem in bookmarks
-    ]
-    candidates = (
-        [index for index in bookmarked if index < self.current_index]
-        if direction < 0 else
-        [index for index in bookmarked if index > self.current_index]
-    )
-    if not candidates:
-        self.status_var.set("当前页之前没有书签" if direction < 0 else "当前页之后没有书签")
-        return
-    self._request_page_load(max(candidates) if direction < 0 else min(candidates))
+    pages = self.project.images
+    if bookmarks:
+        # Search outward in project order, not the sorted Treeview order.
+        # Stop at the nearest match without building two index lists.
+        indices = (
+            range(min(self.current_index, len(pages)) - 1, -1, -1)
+            if direction < 0 else
+            range(self.current_index + 1, len(pages))
+        )
+        for index in indices:
+            if pages[index].stem in bookmarks:
+                self._request_page_load(index)
+                return
+    self.status_var.set("当前页之前没有书签" if direction < 0 else "当前页之后没有书签")
 
 
 def _center_page_list_iid(self, deps: PageIndexDeps, iid: str) -> None:

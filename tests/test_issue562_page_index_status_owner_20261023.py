@@ -511,3 +511,45 @@ def test_visible_status_overlay_reuses_only_current_semantic_labels():
     assert not app._page_lined_overlays and not app._page_fill_status_overlays
     assert all(not label.alive for label in created)
     assert themed and all(widget is tree for widget in themed)
+
+
+@pytest.mark.parametrize("current,direction,bookmarks,expected,inspected", [
+    (500, 1, {"501", "900", "499"}, 501, [501]),
+    (500, -1, {"501", "499", "100"}, 499, [499]),
+    (500, 1, {"500", "503"}, 503, [501, 502, 503]),
+    (500, -1, {"500", "497"}, 497, [499, 498, 497]),
+    (500, 0, {"501"}, 501, [501]),
+    (500, 1, set(), None, []),
+    (999, 1, {"0"}, None, []),
+    (0, -1, {"999"}, None, []),
+    (1002, -1, {"999"}, 999, [999]),
+    (997, 1, {"0", "997"}, None, [998, 999]),
+    (-1, 1, {"0"}, None, []),
+])
+def test_bookmark_jump_stops_at_nearest_project_page(current, direction, bookmarks,
+                                                     expected, inspected):
+    reads, loads, messages = [], [], []
+
+    class Page:
+        def __init__(self, index):
+            self.index = index
+
+        @property
+        def stem(self):
+            reads.append(self.index)
+            return str(self.index)
+
+    view = SimpleNamespace(
+        project=SimpleNamespace(images=[Page(i) for i in range(1000)]),
+        current_index=current,
+        _bookmark_stems=lambda: bookmarks,
+        _request_page_load=loads.append,
+        status_var=SimpleNamespace(set=messages.append),
+    )
+    page_index.jump_to_bookmark(view, SimpleNamespace(), direction)
+    assert reads == inspected
+    assert loads == ([] if expected is None else [expected])
+    assert messages == (
+        ["当前页之前没有书签" if direction < 0 else "当前页之后没有书签"]
+        if expected is None and current >= 0 else []
+    )
