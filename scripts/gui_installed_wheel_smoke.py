@@ -985,7 +985,9 @@ def _large_image_owner_summary(obj, snapshot) -> dict:
             hint = {"kind": "frame", "function": owner.f_code.co_name,
                     "module_file": Path(owner.f_code.co_filename).name}
         elif type(owner) is dict:
-            names = [key for key, value in owner.items()
+            # Snapshot dict items in one operation: a background thread may
+            # mutate a live cache while this diagnostic is running.
+            names = [key for key, value in tuple(owner.items())
                      if value is obj and isinstance(key, str) and key.isidentifier()][:8]
             # An owner's __dict__ may be referred to by a class instance.
             # A materialized frame-local dictionary can instead have a frame.

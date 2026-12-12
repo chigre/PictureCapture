@@ -18,6 +18,7 @@ def split_single_lines_impl(
     write_manifest: bool = True,
     deps: dict[str, Any],
 ) -> list[CropRecord]:
+    from PIL import Image as PillowImage
     Image = deps["Image"]
     normalize_page_rgb = deps["normalize_page_rgb"]
     _page_geometry_context = deps["_page_geometry_context"]
@@ -37,17 +38,18 @@ def split_single_lines_impl(
             try:
                 image = normalize_page_rgb(opened)
             finally:
-                if opened is not image:
+                if opened is not image and isinstance(opened, PillowImage.Image):
                     opened.close()
         source, effective, analysis_source, geometry = _page_geometry_context(
             image, settings, profile_page_index,
         )
-        if analysis_source is not source and analysis_source is not image:
+        if (analysis_source is not source and analysis_source is not image
+                and isinstance(analysis_source, PillowImage.Image)):
             analysis_source.close()
             analysis_source = None
         from ..refinement.analysis import whiten_illustrations_for_export as whiten
         masked = whiten(source, effective, profile_page_index, source_image_path=image_path)
-        if masked is not source and source is not image:
+        if masked is not source and source is not image and isinstance(source, PillowImage.Image):
             source.close()
             source = None
         source = masked
@@ -89,7 +91,6 @@ def split_single_lines_impl(
             raise
         return records
     finally:
-        from PIL import Image as PillowImage
         for owned in {id(im): im for im in (image, source, analysis_source, masked)
                       if isinstance(im, PillowImage.Image)}.values():
             owned.close()

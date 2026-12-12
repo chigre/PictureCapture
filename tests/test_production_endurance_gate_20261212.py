@@ -65,3 +65,21 @@ def test_mixed_diagnostic_cannot_be_confused_with_formal_acceptance():
     workflow = (ROOT / ".github/workflows/production-endurance.yml").read_text()
     assert "--endurance-minutes 120" in workflow
     assert "--mixed-diagnostic-cycles" not in workflow
+
+
+
+def test_image_owner_hints_record_shape_and_fields_without_content():
+    from PIL import Image
+
+    summarize = runpy.run_path(str(ROOT / "scripts/gui_installed_wheel_smoke.py"))["_large_image_owner_summary"]
+    image = Image.new("RGB", (800, 600))
+    owner = {"private_source": image, "word": "NEVER_INCLUDE_THIS_TEXT"}
+    try:
+        summary = summarize(image, [image])
+        assert summary["size"] == [800, 600] and summary["mode"] == "RGB"
+        assert any(hint.get("kind") == "dict" and "private_source" in hint.get("fields", ())
+                   for hint in summary["owners"])
+        assert "NEVER_INCLUDE_THIS_TEXT" not in repr(summary)
+        assert owner["private_source"] is image
+    finally:
+        image.close()
