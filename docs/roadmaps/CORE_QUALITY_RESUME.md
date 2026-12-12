@@ -3,7 +3,8 @@
 The October–November 2026 round-by-round execution log is superseded. Read
 the [historical log at its last retained revision](https://github.com/chigre/PictureCapture/blob/9b549ba47e5c8a97db7e4303e8d1c7f883d1f05e/docs/roadmaps/CORE_QUALITY_RESUME.md)
 for historical regression evidence and individual commit references. The old
-STATE JSON and upgrade plan are historical records, not a live task queue.
+[STATE JSON](CORE_QUALITY_STATE.json) and [upgrade plan](CORE_QUALITY_UPGRADE_PLAN.md)
+are historical archive pointers, not a live task queue.
 
 ## Current scope
 
@@ -23,3 +24,16 @@ parity and measure actual changed hot paths. Do not claim hardware, real scan
 or platform acceptance based on synthetic results. No private project data or
 training upload. Keep completed engineering reports in Git history; do not
 append recurring progress logs here.
+
+## Documentation and cleanup ownership
+
+- Current architecture: [architecture guide](../architecture.md),
+  [package map](../architecture/PACKAGE_OWNERSHIP_ROADMAP.md) and
+  [root inventory](../architecture/ROOT_MODULE_CLASSIFICATION_20261023.md).
+- Current recovery discipline: [refactor status](../refactor/REFACTOR_STATUS.md).
+- Historical architecture and quality records:
+  [complete documentation tree at the pre-consolidation revision](https://github.com/chigre/PictureCapture/tree/1d2907d247de7b8e605ea6e60e932e7471ce2efe/docs).
+  Preserve pinned evidence instead of duplicating round logs in the live tree.
+- Before deleting code or documents, check actual references, entrypoints,
+  persisted contracts and tests. Do not treat a historical filename or a large
+  module as proof of redundancy.
