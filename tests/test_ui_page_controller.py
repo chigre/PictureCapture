@@ -504,3 +504,47 @@ def test_page_payload_alias_is_closed_once_unless_adopted(monkeypatch):
     discarded.release_unadopted()
     discarded.release_unadopted()
     assert closed == [True]
+
+
+@pytest.mark.parametrize("supersede_at", ["pdic", "ppp", "sections"])
+def test_superseded_page_worker_skips_remaining_sidecar_reads(tmp_path, monkeypatch, supersede_at):
+    from PIL import Image
+    from picture_capture.ui.controllers import page as owner
+
+    controller, app, jobs, loaded, errors, selections = _async_navigation_scene(tmp_path)
+    for path in app.project.images:
+        with Image.new("RGB", (24, 32), "white") as fixture:
+            fixture.save(path)
+    reads, images = [], []
+    original = owner.normalize_page_rgb
+
+    def normalize(opened):
+        result = original(opened)
+        images.append(result)
+        return result
+
+    def read(name):
+        def action(*args):
+            reads.append(name)
+            if name == supersede_at:
+                assert controller.request_page_load(2)
+            return []
+        return action
+
+    def forbidden(*args):
+        pytest.fail("obsolete page must not prepare a themed display")
+
+    monkeypatch.setattr(owner, "normalize_page_rgb", normalize)
+    monkeypatch.setattr(owner, "read_pdic", read("pdic"))
+    monkeypatch.setattr(owner, "read_ppp", read("ppp"))
+    monkeypatch.setattr(owner, "read_page_sections", read("sections"))
+    monkeypatch.setattr(owner, "themed_display_image", forbidden)
+    assert controller.request_page_load(1)
+    assert jobs[0][1]() is None
+    expected = ["pdic", "ppp", "sections"]
+    assert reads == expected[:expected.index(supersede_at) + 1]
+    assert len(images) == 1
+    with pytest.raises(ValueError):
+        images[0].getpixel((0, 0))
+    assert app._pending_page_index == 2
+    assert not loaded and not errors

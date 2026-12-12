@@ -199,7 +199,11 @@ def _build_thumbnail(source_path: Path) -> Image.Image:
     with Image.open(source_path) as source:
         source.draft("RGB", CACHE_BOUNDS)
         display = normalize_page_rgb(source)
-    display.thumbnail(CACHE_BOUNDS, Image.Resampling.LANCZOS)
+    try:
+        display.thumbnail(CACHE_BOUNDS, Image.Resampling.LANCZOS)
+    except BaseException:
+        display.close()
+        raise
     return display
 
 
@@ -268,16 +272,20 @@ def get_page_thumbnail(
     # image bytes. Never adopt an old thumbnail as proof of current pixels:
     # rebuild once from the scan, then safely retire the old disposable file.
     image = _build_thumbnail(source_path)
-    # Never associate pixels decoded from an old source with a newer fingerprint.
-    if source_fingerprint(source_path) != signature:
-        raise OSError("Source image changed during thumbnail decode")
     try:
-        _publish_cache(image, destination, signature, source_path)
-    except OSError:
-        # Read-only project cache: display still works from original/old preview.
+        # Never associate pixels decoded from an old source with a newer fingerprint.
+        if source_fingerprint(source_path) != signature:
+            raise OSError("Source image changed during thumbnail decode")
+        try:
+            _publish_cache(image, destination, signature, source_path)
+        except OSError:
+            # Read-only project cache: display still works from original/old preview.
+            return image
+        _retire_legacy_cache(project_root, source_path)
         return image
-    _retire_legacy_cache(project_root, source_path)
-    return image
+    except BaseException:
+        image.close()
+        raise
 
 
 def display_page_thumbnail(
@@ -285,5 +293,9 @@ def display_page_thumbnail(
     names: Mapping[str, str] | None = None,
 ) -> Image.Image:
     image = get_page_thumbnail(project_root, source_path, names)
-    image.thumbnail((int(width), round(int(width) * 1.4)), Image.Resampling.LANCZOS)
+    try:
+        image.thumbnail((int(width), round(int(width) * 1.4)), Image.Resampling.LANCZOS)
+    except BaseException:
+        image.close()
+        raise
     return image

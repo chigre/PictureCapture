@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from contextlib import closing
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 from uuid import uuid4
@@ -51,16 +52,21 @@ def prepare_crop_background(crop: Image.Image, *, transparent: bool) -> Image.Im
 
     # A pixel is pure white exactly when its minimum RGB channel is 255.
     # One lookup replaces three threshold passes, two mask products and an invert.
-    rgb_min = ImageChops.darker(rgba.getchannel("R"), rgba.getchannel("G"))
-    darkest = ImageChops.darker(rgb_min, rgba.getchannel("B"))
-    rgb_min.close()
-    nonwhite = darkest.point([255] * 255 + [0])
-    darkest.close()
-    alpha = ImageChops.multiply(rgba.getchannel("A"), nonwhite)
-    nonwhite.close()
-    rgba.putalpha(alpha)
-    alpha.close()
-    return rgba
+    try:
+        with closing(rgba.getchannel("R")) as red, closing(rgba.getchannel("G")) as green:
+            rgb_min = ImageChops.darker(red, green)
+        with closing(rgb_min), closing(rgba.getchannel("B")) as blue:
+            darkest = ImageChops.darker(rgb_min, blue)
+        with closing(darkest):
+            nonwhite = darkest.point([255] * 255 + [0])
+        with closing(nonwhite), closing(rgba.getchannel("A")) as old_alpha:
+            alpha = ImageChops.multiply(old_alpha, nonwhite)
+        with closing(alpha):
+            rgba.putalpha(alpha)
+        return rgba
+    except BaseException:
+        rgba.close()
+        raise
 
 
 def _verified_natural_width(source: Image.Image, declared: int | None) -> int:
@@ -103,7 +109,9 @@ def _pad_png(
     """Normalize width/alpha and return (changed, actual output width)."""
     target_width = int(target_width)
     expected_mode = "RGBA" if transparent else "RGB"
-    with Image.open(path) as source:
+    # Image.__exit__ closes its file stream but not necessarily its
+    # decoded ImagingCore. Release the full decoder before encoding a new PNG.
+    with closing(Image.open(path)) as source:
         # Natural width can never exceed source.width. If the requested
         # width and mode already match, no pixel decode or padding proof is
         # needed because this branch cannot discard or rewrite any pixels.
@@ -126,14 +134,14 @@ def _pad_png(
                 if original_width == source.width:
                     canvas.paste(source, (0, 0))
                 else:
-                    with source.crop((0, 0, original_width, source.height)) as source_crop:
+                    with closing(source.crop((0, 0, original_width, source.height))) as source_crop:
                         canvas.paste(source_crop, (0, 0))
             except BaseException:
                 canvas.close()
                 raise
         else:
-            with source.crop((0, 0, original_width, source.height)) as source_crop:
-                with prepare_crop_background(source_crop, transparent=transparent) as original:
+            with closing(source.crop((0, 0, original_width, source.height))) as source_crop:
+                with closing(prepare_crop_background(source_crop, transparent=transparent)) as original:
                     canvas = Image.new(expected_mode, (desired_width, source.height), fill)
                     try:
                         canvas.paste(original, (0, 0))
@@ -249,7 +257,7 @@ def normalize_project_crop_widths(
         def probe(path):
             if path.is_symlink():
                 raise ValueError(f"切图输出路径为符号链接：{path}")
-            with Image.open(path) as item:
+            with closing(Image.open(path)) as item:
                 return _verified_natural_width(item, original_widths.get(path.name))
 
         # With manifests, the read-only phase may decode whole PNGs to

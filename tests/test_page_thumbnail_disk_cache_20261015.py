@@ -527,3 +527,52 @@ def test_windows_descriptor_stat_uses_portable_fields():
     handle.st_size = 100
     handle.st_mtime_ns = 2_000_000_000
     assert not disk._path_handle_match(path, handle, windows=True)
+
+
+def test_thumbnail_closes_decoded_pixels_if_source_changes(tmp_path, monkeypatch):
+    import pytest
+
+    source = make_scan(tmp_path / "scan.png", (10, 20, 30))
+    image = Image.new("RGB", (32, 48))
+    versions = iter(["before", "after"])
+    monkeypatch.setattr(disk, "source_fingerprint", lambda _: next(versions))
+    monkeypatch.setattr(disk, "_build_thumbnail", lambda _: image)
+    with pytest.raises(OSError, match="changed during thumbnail decode"):
+        disk.get_page_thumbnail(tmp_path, source)
+    with pytest.raises(ValueError):
+        image.getpixel((0, 0))
+
+
+def test_thumbnail_closes_pixels_if_second_fingerprint_fails(tmp_path, monkeypatch):
+    import pytest
+
+    source = make_scan(tmp_path / "scan.png", (10, 20, 30))
+    image = Image.new("RGB", (32, 48))
+    calls = []
+    def fingerprint(_):
+        calls.append(True)
+        if len(calls) > 1:
+            raise PermissionError("source no longer readable")
+        return "before"
+
+    monkeypatch.setattr(disk, "source_fingerprint", fingerprint)
+    monkeypatch.setattr(disk, "_build_thumbnail", lambda _: image)
+    with pytest.raises(PermissionError):
+        disk.get_page_thumbnail(tmp_path, source)
+    with pytest.raises(ValueError):
+        image.getpixel((0, 0))
+
+
+def test_thumbnail_resize_failure_releases_owned_image(tmp_path, monkeypatch):
+    import pytest
+
+    image = Image.new("RGB", (32, 48))
+    def fail(*args, **kwargs):
+        raise RuntimeError("resize failed")
+
+    monkeypatch.setattr(image, "thumbnail", fail)
+    monkeypatch.setattr(disk, "get_page_thumbnail", lambda *args: image)
+    with pytest.raises(RuntimeError, match="resize failed"):
+        disk.display_page_thumbnail(tmp_path, tmp_path / "scan.png", 20)
+    with pytest.raises(ValueError):
+        image.getpixel((0, 0))

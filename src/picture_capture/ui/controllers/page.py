@@ -147,8 +147,17 @@ class PageController:
 
         def prepare_payload(image, source_dpi, before):
             entries = read_pdic(pdic_path(page))
+            if not owns_request():
+                image.close()
+                return None
             polygons = read_ppp(ppp_read_path_for_image(page))
+            if not owns_request():
+                image.close()
+                return None
             page_sections = read_page_sections(page)
+            if not owns_request():
+                image.close()
+                return None
             cache_path = ocr_cache_root(project_root) / f"{page.stem}.json"
             ocr_payload: dict = {}
             if cache_path.exists():

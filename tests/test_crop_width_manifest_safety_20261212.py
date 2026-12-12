@@ -292,3 +292,42 @@ def test_width_normalization_checks_cancel_after_manifest_scan(tmp_path, monkeyp
         output.normalize_project_crop_widths(tmp_path, {
             "entry_width_mode": "auto",
         }, cancelled=lambda: bool(cancelled))
+
+
+@pytest.mark.parametrize("transparent", [False, True])
+def test_png_decoder_pixels_released_before_encoding(tmp_path, monkeypatch, transparent):
+    path = page(tmp_path)
+    real_open, real_save = Image.open, Image.Image.save
+    decoders = []
+    encodes = []
+
+    def open_image(*args, **kwargs):
+        image = real_open(*args, **kwargs)
+        decoders.append(image)
+        return image
+
+    def save_image(image, *args, **kwargs):
+        assert len(decoders) == 1
+        with pytest.raises(ValueError):
+            decoders[0].getpixel((0, 0))
+        encodes.append(image.size)
+        return real_save(image, *args, **kwargs)
+
+    monkeypatch.setattr(Image, "open", open_image)
+    monkeypatch.setattr(Image.Image, "save", save_image)
+    assert output._pad_png(path, 16, transparent=transparent) == (True, 16)
+    assert encodes == [(16, 4)]
+
+
+def test_transparent_background_failure_releases_private_rgba(tmp_path, monkeypatch):
+    with Image.new("RGB", (12, 4), "white") as crop:
+        rgba = crop.convert("RGBA")
+        monkeypatch.setattr(crop, "convert", lambda *args: rgba)
+        def fail(*args):
+            raise RuntimeError("mask failure")
+        monkeypatch.setattr(output.ImageChops, "darker", fail)
+        with pytest.raises(RuntimeError, match="mask failure"):
+            output.prepare_crop_background(crop, transparent=True)
+        with pytest.raises(ValueError):
+            rgba.getpixel((0, 0))
+        assert crop.getpixel((0, 0)) == (255, 255, 255)
