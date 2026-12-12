@@ -13,6 +13,7 @@ from typing import Any, Callable, Mapping
 from tkinter import TclError
 
 from ..runtime.environment import casefold_lookup_scope
+from ..io.formats import count_pdic_entries, read_pdic as _canonical_read_pdic
 from .batch_ocr_completion import complete_existing_pdic_batch
 
 
@@ -48,6 +49,12 @@ def run_existing_pdic_batch(
     if callable(guard) and not guard():
         return
     current = dependencies()
+
+    def eligible(path):
+        reader = current["read_pdic"]
+        # Preserve live injected readers for legacy controller adapters.
+        return bool(count_pdic_entries(path) if reader is _canonical_read_pdic else reader(path))
+
     # Case-insensitive legacy sidecar lookup can otherwise enumerate the
     # same large directory for each missing or differently-cased PDIC.
     # Scope the inventory to this read-only pass; never keep it over a dialog
@@ -56,7 +63,7 @@ def run_existing_pdic_batch(
         indices = [
             i
             for i, page in enumerate(images)
-            if (current["read_pdic"](current["pdic_path"](page))
+            if (eligible(current["pdic_path"](page))
                 or (i == page_index and getattr(app, "entries", ())))
         ]
     if not indices:
@@ -96,7 +103,7 @@ def run_existing_pdic_batch(
     # an empty or stale pre-confirmation work item; do not add unconfirmed pages.
     with casefold_lookup_scope({}):
         indices = [i for i in indices
-                   if current["read_pdic"](current["pdic_path"](images[i]))]
+                   if eligible(current["pdic_path"](images[i]))]
     if not indices:
         app.status_var.set("没有含 PDIC 词条的页面可执行批量 OCR")
         return

@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, TYPE_CHECKING
 from ..runtime.environment import casefold_lookup_scope
+from ..io.formats import count_pdic_entries, read_pdic as _canonical_read_pdic
 
 if TYPE_CHECKING:
     import tkinter as tk
@@ -684,7 +685,9 @@ def _page_metadata(self, deps: PageIndexDeps, index: int) -> str:
     if index == self.current_index and self.current_page is not None:
         return str(len(self.entries))
     try:
-        return str(len(read_pdic(pdic_path(page))))
+        path = pdic_path(page)
+        count = count_pdic_entries(path) if read_pdic is _canonical_read_pdic else len(read_pdic(path))
+        return str(count)
     except (OSError, ValueError):
         return "0"
 
