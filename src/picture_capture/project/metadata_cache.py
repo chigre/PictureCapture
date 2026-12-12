@@ -55,12 +55,19 @@ def read_index() -> dict[str, Any]:
 
 def cached_details(root: Path, index: dict[str, Any] | None = None) -> dict[str, Any] | None:
     entry = (index if index is not None else read_index()).get(str(root))
-    if not isinstance(entry, dict) or entry.get("identity") != identity(root):
+    if not isinstance(entry, dict):
+        return None
+    signature = identity(root)
+    if signature["root"] is None or entry.get("identity") != signature:
         return None
     detail = entry.get("detail")
     if not isinstance(detail, dict):
         return None
-    if not isinstance(detail.get("image_count"), int):
+    count = detail.get("image_count")
+    if type(count) is not int or count < 0:
+        return None
+    if any(key in detail and not isinstance(detail[key], str)
+           for key in FIELDS if key != "image_count"):
         return None
     # If the cover vanished, never reuse an obsolete preview pathname.
     preview = str(detail.get("preview_path") or "")
@@ -85,32 +92,12 @@ def store_details(details: list[dict[str, Any]]) -> None:
         }
     if projects == previous:
         return
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary: Path | None = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                "w", encoding="utf-8", dir=path.parent,
-                prefix=".project-center-", suffix=".tmp", delete=False,
-            ) as handle:
-                temporary = Path(handle.name)
-                json.dump({"version": VERSION, "projects": projects}, handle, ensure_ascii=False)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temporary, path)
-        finally:
-            if temporary is not None:
-                temporary.unlink(missing_ok=True)
-    except OSError:
-        # Read-only configuration folders must not prevent listing projects.
-        pass
+    _write_index(path, projects)
 
 
-def clear_cached_details(root: Path) -> None:
-    """Drop one cache key on explicit rescan, without touching project files."""
-    projects = read_index()
-    projects.pop(str(root.expanduser()), None)
-    path = _path()
+def _write_index(path: Path, projects: dict[str, Any]) -> None:
+    """Publish best-effort metadata through a single atomic write path."""
+    temporary: Path | None = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(
@@ -119,9 +106,30 @@ def clear_cached_details(root: Path) -> None:
         ) as handle:
             temporary = Path(handle.name)
             json.dump({"version": VERSION, "projects": projects}, handle, ensure_ascii=False)
+            handle.flush()
+            os.fsync(handle.fileno())
         os.replace(temporary, path)
     except OSError:
+        # Read-only configuration folders must not prevent listing projects.
         pass
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                # A cleanup failure must not turn a disposable cache into
+                # a project-center failure.
+                pass
+
+
+def clear_cached_details(root: Path) -> None:
+    """Drop one cache key on explicit rescan, without touching project files."""
+    projects = read_index()
+    key = str(root.expanduser())
+    if key not in projects:
+        return
+    del projects[key]
+    _write_index(_path(), projects)
 
 
 def _index_identity(path: Path) -> tuple[int, ...] | None:
