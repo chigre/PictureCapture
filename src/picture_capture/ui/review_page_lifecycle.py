@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 from ..runtime.source_file_stamp import source_file_digest, source_file_stamp
 from .page_load_freshness import page_load_source_stamp
+from PIL import Image as _PillowImage
 from ..proofreading.save_notices import (
     EVIDENCE_WARNING, MANUAL_PENDING_WARNING, add_review_save_warning,
     manual_selection_pending,
@@ -86,6 +87,8 @@ def _finish_close_review(self, deps: ReviewPageDeps) -> None:
         self._network_poll_job = None
     self._network_pending_serials.clear()
     with self._prefetch_lock:
+        for payload in self._prefetched_pages.values():
+            _release_prefetch_pixels(payload)
         self._prefetched_pages.clear()
     self.parent.clear_review_entry_highlight()
     from .review_trace_lifecycle import cancel_review_after_callbacks, dispose_closed_review_resources
@@ -582,21 +585,28 @@ def _take_prefetched_page(self, deps: ReviewPageDeps, index: int) -> dict | None
         payload = self._prefetched_pages.pop(index, None)
     if payload is None:
         return None
-    page = self.parent.project.images[index]
-    if payload.get("project_root") != str(self.parent.project.root):
-        return None
-    if "page_load_source_stamp" in payload:
-        expected = payload["page_load_source_stamp"]
-        if expected is None or expected != page_load_source_stamp(
-            page, self.parent.project.root, pdic_path=deps.pdic_path,
-            ppp_read_path=deps.ppp_read_path_for_image, ocr_root=deps.ocr_cache_root,
-        ):
+    accepted = False
+    try:
+        page = self.parent.project.images[index]
+        if payload.get("project_root") != str(self.parent.project.root):
             return None
-    if payload.get("signature") != self._page_prefetch_signature(page):
-        return None
-    if payload.get("review_key") != self._review_prefetch_key():
-        return None
-    return payload
+        if "page_load_source_stamp" in payload:
+            expected = payload["page_load_source_stamp"]
+            if expected is None or expected != page_load_source_stamp(
+                page, self.parent.project.root, pdic_path=deps.pdic_path,
+                ppp_read_path=deps.ppp_read_path_for_image, ocr_root=deps.ocr_cache_root,
+            ):
+                return None
+        if payload.get("signature") != self._page_prefetch_signature(page):
+            return None
+        if payload.get("review_key") != self._review_prefetch_key():
+            return None
+        accepted = True
+        return payload
+    finally:
+        if not accepted:
+            _release_prefetch_pixels(payload)
+
 
 
 # PIL RGB pixel storage can occupy four bytes per pixel. Count source,
@@ -616,21 +626,39 @@ def _prefetch_payload_pixel_bytes(payload: dict) -> int:
     return sum(_prefetch_pixel_bytes(image.size) for image in images if image is not None)
 
 
+def _release_prefetch_pixels(payload: dict, *, keep=()) -> None:
+    """Close private cache pixels only; callers transfer adopted images explicitly."""
+    keep_ids = {id(image) for image in keep}
+    owned = {}
+    for image in (payload.get("image"), payload.get("display_image"),
+                  *(payload.get("review_crops") or ())):
+        if isinstance(image, _PillowImage.Image) and id(image) not in keep_ids:
+            owned[id(image)] = image
+    for image in owned.values():
+        image.close()
+
+
 def _store_prefetched_page(cache: dict, page_index: int, payload: dict, anchor_index: int) -> bool:
     """Keep only nearby, bounded optional pixels; a miss is always safe."""
     if abs(page_index - anchor_index) != 1:
         return False
     if _prefetch_payload_pixel_bytes(payload) > _REVIEW_PREFETCH_PAGE_BYTES:
         return False
+    previous = cache.get(page_index)
+    if previous is not None and previous is not payload:
+        _release_prefetch_pixels(previous)
     cache[page_index] = payload
     for index in tuple(cache):
         if abs(index - anchor_index) != 1:
-            cache.pop(index, None)
+            _release_prefetch_pixels(cache.pop(index))
     while len(cache) > 4 or sum(
         _prefetch_payload_pixel_bytes(value) for value in cache.values()
     ) > _REVIEW_PREFETCH_CACHE_BYTES:
         stale = max(cache, key=lambda i: (abs(i - anchor_index), i != page_index))
-        cache.pop(stale, None)
+        removed = cache.pop(stale)
+        # The worker retains ownership of a rejected incoming payload.
+        if removed is not payload:
+            _release_prefetch_pixels(removed)
     return page_index in cache
 
 
@@ -674,7 +702,7 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
         self._prefetch_anchor = (project, anchor_index)
         for cached_index in tuple(self._prefetched_pages):
             if cached_index not in targets:
-                self._prefetched_pages.pop(cached_index, None)
+                _release_prefetch_pixels(self._prefetched_pages.pop(cached_index))
     for index in targets:
         page = project.images[index]
         with self._prefetch_lock:
@@ -693,6 +721,9 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
             local_anchor_index=anchor_index,
         ) -> None:
             payload = None
+            image = analysis_image = display_image = None
+            review_crops = []
+            transferred = False
             try:
                 with self._prefetch_lock:
                     if self._prefetch_closed:
@@ -741,7 +772,12 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
                 analysis_image = page_template_analysis_image(
                     image, effective_settings, page_index,
                 )
-                geometry = derive_geometry(analysis_image, effective_settings)
+                try:
+                    geometry = derive_geometry(analysis_image, effective_settings)
+                finally:
+                    if analysis_image is not image and isinstance(analysis_image, _PillowImage.Image):
+                        analysis_image.close()
+                    analysis_image = None
                 sections = read_page_sections(page_path)
                 entries = sort_entries_reading_order(entries, geometry, sections)
                 polygons = read_ppp(local_ppp_path)
@@ -758,7 +794,6 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
                 review_settings, review_geometry = _review_crop_context(
                     image, local_settings, local_viewer_width, page_index
                 )
-                review_crops: list[Image.Image] = []
                 for row, entry in enumerate(entries):
                     if self._prefetch_closed:
                         return
@@ -773,11 +808,17 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
                     if pixel_bytes + max(crop_bytes, _prefetch_pixel_bytes(raw_size)) > _REVIEW_PREFETCH_PAGE_BYTES:
                         return
                     crop = image.crop(box)
-                    if crop.mode != "RGB":
-                        crop = crop.convert("RGB")
-                    if crop.size != crop_size:
-                        crop = crop.resize(crop_size, Image.Resampling.LANCZOS)
+                    # Register the owned crop before conversion/resize so a
+                    # failure also reaches the worker's final cleanup.
                     review_crops.append(crop)
+                    if crop.mode != "RGB":
+                        converted = crop.convert("RGB")
+                        crop.close()
+                        review_crops[-1] = crop = converted
+                    if crop.size != crop_size:
+                        scaled = crop.resize(crop_size, Image.Resampling.LANCZOS)
+                        crop.close()
+                        review_crops[-1] = scaled
                     pixel_bytes += crop_bytes
 
                 if self._prefetch_closed:
@@ -813,9 +854,14 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
                             and latest[0] is project):
                         # Read only a lock-protected Tk-published snapshot,
                         # not mutable live application state from a worker.
-                        _store_prefetched_page(
+                        transferred = _store_prefetched_page(
                             self._prefetched_pages, page_index, payload, latest[1],
                         )
+                if not transferred:
+                    _release_prefetch_pixels({
+                        "image": image, "display_image": display_image,
+                        "review_crops": review_crops,
+                    })
 
         # Optional prefetch must not disrupt the active ReviewWindow if the
         # OS cannot start another background thread. No worker ran, so its
@@ -843,7 +889,15 @@ def change_page(self, deps: ReviewPageDeps, delta: int) -> None:
     if saved is False:
         return
     preloaded = self._take_prefetched_page(target)
-    self.parent.change_page(
-        delta, preloaded=preloaded, current_already_saved=True, async_allowed=False
-    )
+    try:
+        self.parent.change_page(
+            delta, preloaded=preloaded, current_already_saved=True, async_allowed=False
+        )
+    finally:
+        if preloaded is not None:
+            # A completed page commit may adopt the source and render crops.
+            # A refused commit owns neither. Tk has copied the display pixels.
+            keep = (getattr(self.parent, "image", None),
+                    *getattr(self, "_review_display_crops", ()))
+            _release_prefetch_pixels(preloaded, keep=keep)
 

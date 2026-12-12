@@ -158,3 +158,61 @@ def test_missing_sidecars_are_valid(scene):
     scene.deps.read_ppp = lambda p: []
     warm(scene)
     assert lifecycle._take_prefetched_page(scene.review, scene.deps, 1) is not None
+
+
+
+def test_stale_taken_cache_releases_all_owned_images(scene):
+    warm(scene)
+    payload = scene.review._prefetched_pages[1]
+    images = [payload["image"], payload["display_image"], *payload["review_crops"]]
+    replace_same_stamp(scene.files["pdic"])
+    assert lifecycle._take_prefetched_page(scene.review, scene.deps, 1) is None
+    for image in images:
+        with pytest.raises(ValueError):
+            image.getpixel((0, 0))
+
+
+@pytest.mark.parametrize("failure", ["budget", "read_error", "changed", "closed"])
+def test_unpublished_prefetch_closes_decoded_image(scene, failure, monkeypatch):
+    decoded = []
+    original = scene.deps.normalize_page_rgb
+    def decode(image):
+        result = original(image)
+        decoded.append(result)
+        return result
+    scene.deps.normalize_page_rgb = decode
+    if failure == "budget":
+        monkeypatch.setattr(lifecycle, "_REVIEW_PREFETCH_PAGE_BYTES", 3000)
+    elif failure == "read_error":
+        def fail(_):
+            raise OSError("synthetic sidecar read error")
+        scene.deps.read_pdic = fail
+    else:
+        original_box = scene.deps._review_line_box
+        def box(*args):
+            if failure == "changed":
+                replace_same_stamp(scene.files["pdic"])
+            else:
+                scene.review._prefetch_closed = True
+            return original_box(*args)
+        scene.deps._review_line_box = box
+    warm(scene)
+    assert len(decoded) == 1 and not scene.review._prefetched_pages
+    with pytest.raises(ValueError):
+        decoded[0].getpixel((0, 0))
+
+
+def test_prefetched_page_transfer_releases_only_unadopted_pixels(scene):
+    warm(scene)
+    cached = scene.review._prefetched_pages[1]
+    scene.review.save = lambda **kw: True
+    scene.review._take_prefetched_page = lambda i: lifecycle._take_prefetched_page(scene.review, scene.deps, i)
+    def commit(delta, *, preloaded, **kw):
+        scene.app.image = preloaded["image"]
+        scene.review._review_display_crops = list(preloaded["review_crops"])
+    scene.app.change_page = commit
+    lifecycle.change_page(scene.review, scene.deps, 1)
+    assert scene.app.image.getpixel((0, 0)) == (255, 255, 255)
+    assert scene.review._review_display_crops[0].getpixel((0, 0)) == (255, 255, 255)
+    with pytest.raises(ValueError):
+        cached["display_image"].getpixel((0, 0))

@@ -41,3 +41,23 @@ def test_prefetch_total_budget_evicts_old_neighbor(monkeypatch):
     newest = payload()
     assert owner._store_prefetched_page(cache, 3, newest, 2)
     assert cache == {3: newest}
+
+
+
+def test_prefetch_cache_replacement_and_eviction_close_old_pixels():
+    import pytest
+    from PIL import Image
+    def actual():
+        return {"image": Image.new("RGB", (10, 10)),
+                "display_image": Image.new("RGB", (5, 5)),
+                "review_crops": [Image.new("RGB", (3, 3))]}
+    old, stale, new = actual(), actual(), actual()
+    cache = {1: old, 4: stale}
+    assert owner._store_prefetched_page(cache, 1, new, 2)
+    assert cache == {1: new}
+    for discarded in (old, stale):
+        for image in [discarded["image"], discarded["display_image"], *discarded["review_crops"]]:
+            with pytest.raises(ValueError):
+                image.getpixel((0, 0))
+    assert new["image"].getpixel((0, 0)) == (0, 0, 0)
+    owner._release_prefetch_pixels(new)
