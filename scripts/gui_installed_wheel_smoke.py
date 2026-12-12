@@ -1502,6 +1502,53 @@ def _exercise_production_endurance(app, pump, module, root, pages, hashes, minut
     }
 
 
+def _exercise_native_ruler_reuse(app) -> None:
+    """Check real Tcl item identity, ordering and rendered specification."""
+    import tkinter as tk
+    from types import SimpleNamespace
+    from picture_capture.ui.controllers.canvas import (
+        CanvasController, clear_canvas_for_redraw, discard_percentage_rulers,
+    )
+
+    def owner(canvas, scale, color, mode):
+        return SimpleNamespace(
+            canvas=canvas, image=SimpleNamespace(width=1000, height=2000),
+            view_scale=scale, settings=SimpleNamespace(show_rulers=True, ruler_color=color),
+            appearance_mode=mode,
+        )
+
+    def snapshot(canvas, ids):
+        return [(canvas.type(i), canvas.coords(i), canvas.gettags(i),
+                 canvas.itemcget(i, "fill")) for i in ids]
+
+    first, second = tk.Canvas(app), tk.Canvas(app)
+    tags = "ruler-margin||measurement-ruler"
+    try:
+        state = owner(first, 1.0, "#1976d2", "light")
+        controller = CanvasController(state)
+        controller.draw_percentage_rulers()
+        ids = first.find_withtag(tags)
+        assert len(ids) == 887
+        clear_canvas_for_redraw(state)
+        page = first.create_rectangle(0, 0, 50, 50, tags=("page",))
+        controller.draw_percentage_rulers()
+        assert first.find_all() == (page, *ids)
+        state.view_scale = 0.5
+        state.settings.ruler_color = "#123456"
+        state.appearance_mode = "dark"
+        controller.draw_percentage_rulers()
+        assert first.find_withtag(tags) == ids
+        fresh = owner(second, 0.5, "#123456", "dark")
+        CanvasController(fresh).draw_percentage_rulers()
+        assert snapshot(first, ids) == snapshot(second, second.find_withtag(tags))
+        discard_percentage_rulers(state)
+        assert first.find_all() == (page,)
+    finally:
+        first.destroy()
+        second.destroy()
+    print("[installed-wheel] native ruler identity and repaint parity: PASS", flush=True)
+
+
 def _run_installed(target: Path, *, gui_only: bool = False, endurance_minutes: float = 0,
                    high_resolution_cycles: int = 0, mixed_diagnostic_cycles: int = 0) -> None:
     import hashlib
@@ -1674,6 +1721,7 @@ def _run_installed(target: Path, *, gui_only: bool = False, endurance_minutes: f
                     app, pump, module, root, pages, hashes, endurance_minutes,
                 )
                 print("[production-endurance] " + json.dumps(endurance, sort_keys=True), flush=True)
+            _exercise_native_ruler_reuse(app)
             batch_directory = Path.cwd() / "batch-fixtures"
             _exercise_batch_controls(app, pump, batch_directory)
             assert app.load_page(0, skip_current_save=True) is not False

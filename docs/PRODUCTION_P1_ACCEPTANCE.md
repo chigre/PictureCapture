@@ -246,3 +246,21 @@ also records entry/appearance/tooltip rendering, display-photo lookup
 and Canvas item creation/deletion, separating positive and negative
 per-call deltas. These totals remain overlapping, process-wide diagnostic
 estimates, not additive leak measurements. The formal gate is unchanged.
+
+
+At `85b59ba`, the [mixed diagnostic](https://github.com/chigre/PictureCapture/actions/runs/49003691659/job/150726140900)
+showed estimated native nonfree allocation of 48,158,416 to 54,990,464
+bytes across eight cycles (6.52 MiB growth versus 116.65 MiB at
+`4dc5044`, on separate runners with the same labelled mallinfo2 method).
+The instrumented 16-page traversal made zero ruler line/text/rectangle
+creation calls, versus 12,928/1,216/48 before retaining the ruler layer;
+the total navigation allocator delta was 3,184 versus 951,200 bytes.
+Mixed settled RSS changed from 378,580,992 to 386,883,584 bytes.
+The [high-resolution-only diagnostic](https://github.com/chigre/PictureCapture/actions/runs/49003691659/job/150726141220)
+reported 46,836,272 to 47,221,024 bytes estimated native nonfree allocation.
+These short results support ruler churn as a major contributor, but do not
+prove causality across runners or replace the two-hour RSS gate. Mixed
+navigation median latency did not clearly improve. Ruler size/style changes
+now also update the same native items in place, with fresh-render parity,
+failure cleanup and real Tcl item identity checks. The native ruler check
+runs after any endurance or short diagnostic measurement.

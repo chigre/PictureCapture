@@ -481,6 +481,14 @@ def test_percentage_rulers_reuse_same_geometry_and_restore_stacking():
                         or (tag == "!(ruler-margin||measurement-ruler)" and i not in rulers)):
                     del self.live[i]
 
+        def coords(self, item, *coords):
+            _, kw = self.live[item]
+            self.live[item] = (coords, kw)
+
+        def itemconfigure(self, item, **options):
+            coords, kw = self.live[item]
+            self.live[item] = (coords, {**kw, **options})
+
         def tag_raise(self, tag):
             super().tag_raise(tag)
             for i in self.find_withtag(tag):
@@ -502,9 +510,35 @@ def test_percentage_rulers_reuse_same_geometry_and_restore_stacking():
     clear_canvas_for_redraw(app)
     app.view_scale = 0.5
     controller.draw_percentage_rulers()
-    assert len(canvas.live) == 887 and not set(original) & set(canvas.live)
+    assert tuple(canvas.live) == tuple(original)
+    assert canvas.serial == 888
+    app.settings.ruler_color = "#123456"
+    app.appearance_mode = "dark"
+    controller.draw_percentage_rulers()
+    assert tuple(canvas.live) == tuple(original)
+    fresh = _App()
+    fresh.canvas = LiveCanvas()
+    fresh.view_scale = app.view_scale
+    fresh.settings.ruler_color = app.settings.ruler_color
+    fresh.appearance_mode = app.appearance_mode
+    CanvasController(fresh).draw_percentage_rulers()
+    assert list(canvas.live.values()) == list(fresh.canvas.live.values())
     # A missing item must force a complete repaint, not a partial ruler.
     canvas.live.pop(next(iter(canvas.live)))
+    controller.draw_percentage_rulers()
+    assert len(canvas.live) == 887
+    assert not set(original) & set(canvas.live)
+    # Interrupted update must remove the partial layer and invalidate its key.
+    import pytest
+    update = canvas.coords
+    def fail(*args):
+        raise RuntimeError("injected ruler update failure")
+    canvas.coords = fail
+    app.view_scale = 0.75
+    with pytest.raises(RuntimeError, match="injected ruler update failure"):
+        controller.draw_percentage_rulers()
+    assert not canvas.live and app._pc_ruler_render_key is None
+    canvas.coords = update
     controller.draw_percentage_rulers()
     assert len(canvas.live) == 887
     app.quick_bool_vars["show_rulers"].set(False)

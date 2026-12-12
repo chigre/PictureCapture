@@ -151,22 +151,56 @@ class CanvasController:
         key = (id(app.canvas), display_width, display_height, color, margin_color)
         previous = getattr(app, "_pc_ruler_render_key", None)
         find = getattr(app.canvas, "find_withtag", None)
-        if (previous == key and callable(find)
-                and len(find(_RULER_TAGS)) == 887):
-            # Restore the original stacking point: after page/guides/sections,
-            # before the newly drawn editable entry widgets.
-            app.canvas.tag_raise(_RULER_TAGS)
-            return
-        discard_percentage_rulers(app)
-        app.canvas.create_rectangle(
+        existing = ()
+        if previous is not None and previous[0] == key[0] and callable(find):
+            existing = find(_RULER_TAGS)
+        if len(existing) == 887:
+            if previous == key:
+                # Restore the original stacking point before entry widgets.
+                app.canvas.tag_raise(_RULER_TAGS)
+                return
+            items = iter(existing)
+            geometry_changed = previous[1:3] != key[1:3]
+            style_changed = previous[3:] != key[3:]
+
+            def paint(kind, *coords, **options):
+                item = next(items)
+                if geometry_changed:
+                    app.canvas.coords(item, *coords)
+                if style_changed:
+                    app.canvas.itemconfigure(item, fill=options["fill"])
+        else:
+            discard_percentage_rulers(app)
+
+            def paint(kind, *coords, **options):
+                getattr(app.canvas, f"create_{kind}")(*coords, **options)
+
+        # Mark even a partially painted layer for cleanup on failure. Only
+        # publish the new geometry/style key after every item is updated.
+        try:
+            self._paint_percentage_rulers(
+                paint, display_width, display_height, color, margin_color, margin,
+            )
+            if existing and len(existing) == 887:
+                app.canvas.tag_raise(_RULER_TAGS)
+        except Exception:
+            app.canvas.delete(_RULER_TAGS)
+            app._pc_ruler_render_key = None
+            raise
+        app._pc_ruler_render_key = key
+
+    @staticmethod
+    def _paint_percentage_rulers(paint, display_width, display_height, color, margin_color, margin):
+        """One canonical ordered specification for creation and in-place updates."""
+        paint("rectangle",
             -margin, 0, 0, display_height + margin,
             fill=margin_color, outline="", tags=("ruler-margin",),
         )
-        app.canvas.create_rectangle(
+        paint("rectangle",
             display_width, 0, display_width + margin, display_height + margin,
             fill=margin_color, outline="", tags=("ruler-margin",),
         )
-        app.canvas.create_rectangle(
+        paint("rectangle",
             0, display_height, display_width, display_height + margin,
             fill=margin_color, outline="", tags=("ruler-margin",),
         )
@@ -178,7 +212,7 @@ class CanvasController:
 
         for ruler_id, y in (("top", 0.0), ("bottom", display_height)):
             tags = ("measurement-ruler", "ruler-horizontal", f"ruler-{ruler_id}")
-            app.canvas.create_line(
+            paint("line",
                 0, y, display_width, y,
                 fill=color, width=1, tags=tags,
             )
@@ -186,20 +220,20 @@ class CanvasController:
                 pct = half_percent * 0.5
                 x = display_width * pct / 100.0
                 tick = major_tick if half_percent % 2 == 0 else minor_tick
-                app.canvas.create_line(
+                paint("line",
                     x, y - tick, x, y + tick,
                     fill=color, width=1, tags=tags,
                 )
             for value in range(5, 100, 5):
                 x = display_width * value / 100.0
-                app.canvas.create_text(
+                paint("text",
                     x, y + label_gap, text=str(value), fill=color,
                     anchor="n", font=font_spec, tags=tags,
                 )
 
         for ruler_id, x in (("left", 0.0), ("right", display_width)):
             tags = ("measurement-ruler", "ruler-vertical", f"ruler-{ruler_id}")
-            app.canvas.create_line(
+            paint("line",
                 x, 0, x, display_height,
                 fill=color, width=1, tags=tags,
             )
@@ -207,7 +241,7 @@ class CanvasController:
                 pct = half_percent * 0.5
                 y = display_height * pct / 100.0
                 tick = major_tick if half_percent % 2 == 0 else minor_tick
-                app.canvas.create_line(
+                paint("line",
                     x - tick, y, x + tick, y,
                     fill=color, width=1, tags=tags,
                 )
@@ -215,11 +249,10 @@ class CanvasController:
             anchor = "e" if ruler_id == "left" else "w"
             for value in range(5, 100, 5):
                 y = display_height * value / 100.0
-                app.canvas.create_text(
+                paint("text",
                     label_x, y, text=str(value), fill=color,
                     anchor=anchor, font=font_spec, tags=tags,
                 )
-        app._pc_ruler_render_key = key
 
     def ruler_hit_id(self, source_x: float, source_y: float) -> str | None:
         app = self.app
