@@ -80,3 +80,69 @@ def test_pending_suffix_is_authoritative_even_with_committed_word_in_token(tmp_p
     assert recover_incomplete_crop_publications(tmp_path) == 1
     assert target.read_bytes() == b"old"
     assert pdic.read_bytes() == b"markers"
+
+
+@pytest.mark.parametrize("fault", [
+    "missing-stage", "duplicate-stage", "duplicate-target", "stage-is-target",
+    "stage-is-stale", "directory-stage", "directory-target",
+])
+def test_live_transaction_rejects_invalid_roles_before_journal(tmp_path, fault, monkeypatch):
+    from picture_capture.persistence import file_publication as publication
+
+    stage = tmp_path / ".stage.tmp"
+    target = tmp_path / "output.png"
+    other = tmp_path / ".other.tmp"
+    second = tmp_path / "second.png"
+    stage.write_bytes(b"new")
+    target.write_bytes(b"old")
+    other.write_bytes(b"other new")
+    second.write_bytes(b"other old")
+    pairs = [(stage, target)]
+    stale = []
+    if fault == "missing-stage":
+        pairs.append((tmp_path / ".absent.tmp", second))
+    elif fault == "duplicate-stage":
+        pairs.append((stage, second))
+    elif fault == "duplicate-target":
+        pairs.append((other, target))
+    elif fault == "stage-is-target":
+        pairs = [(target, target)]
+    elif fault == "stage-is-stale":
+        stale = [stage]
+    elif fault == "directory-stage":
+        directory = tmp_path / "directory"
+        directory.mkdir()
+        pairs.append((directory, second))
+    elif fault == "directory-target":
+        directory = tmp_path / "directory"
+        directory.mkdir()
+        pairs.append((other, directory))
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("invalid plan must not create a journal")
+
+    monkeypatch.setattr(publication, "_write_journal", forbidden)
+    with pytest.raises((ValueError, FileNotFoundError)):
+        publication.publish_file_transaction(
+            pairs, stale_paths=stale, namespace="crop", rollback_failure="rollback failed")
+    assert stage.read_bytes() == b"new"
+    assert target.read_bytes() == b"old"
+    assert other.read_bytes() == b"other new"
+    assert second.read_bytes() == b"other old"
+    assert not list(tmp_path.glob("*.bak"))
+
+
+def test_live_transaction_allows_stale_glob_overlap_with_output(tmp_path):
+    from picture_capture.persistence.file_publication import publish_file_transaction
+
+    stage = tmp_path / ".stage.tmp"
+    target = tmp_path / "output.png"
+    stale = tmp_path / "obsolete.png"
+    stage.write_bytes(b"new")
+    target.write_bytes(b"old")
+    stale.write_bytes(b"obsolete")
+    publish_file_transaction([(stage, target)], stale_paths=[target, stale, stale],
+                             namespace="crop", rollback_failure="rollback failed")
+    assert target.read_bytes() == b"new"
+    assert not stage.exists() and not stale.exists()
+    assert list(tmp_path.iterdir()) == [target]
