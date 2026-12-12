@@ -347,3 +347,28 @@ throughput or memory improvement. The newer session, font and bookmark
 changes passed all three platform CI jobs at `d34eb1d`
 ([49024948519](https://github.com/chigre/PictureCapture/actions/runs/49024948519));
 their own full endurance result remains pending.
+
+
+### Further full-run evidence
+
+| Revision | Cycles | Sustained RSS growth (bytes) | Result | Run |
+| --- | ---: | ---: | --- | --- |
+| `4a37244` | 83 | -15,699,968 | pass | [49016666327](https://github.com/chigre/PictureCapture/actions/runs/49016666327/job/150768296462) |
+| `a6ce9c8` | 109 | 74,645,504 | pass | [49018714536](https://github.com/chigre/PictureCapture/actions/runs/49018714536/job/150774917287) |
+| `d5d9dab` | 96 | 189,497,344 | fail | [49022200786](https://github.com/chigre/PictureCapture/actions/runs/49022200786/job/150786253910) |
+| `d35d6c5` | 112 | 188,223,488 | fail | [49023521994](https://github.com/chigre/PictureCapture/actions/runs/49023521994/job/150790531779) |
+| `aaafcae` | 106 | 109,060,096 | pass | [49023605028](https://github.com/chigre/PictureCapture/actions/runs/49023605028/job/150790805515) |
+| `d34eb1d` | 97 | 139,603,968 | fail | [49024948525](https://github.com/chigre/PictureCapture/actions/runs/49024948525/job/150795181175) |
+
+All six completed the requested duration under the unchanged 134,217,728-byte
+budget rule. Across the eight full runs since ruler geometry reuse, five
+passed and three failed. The gate is not consistently satisfied. At
+`d34eb1d`, settled native nonfree allocation grew from 47,730,256 to
+84,991,152 bytes. Mean inclusive phase differences in cycles 10–97 were
++15.178 MiB for large review open, +2.747 MiB for navigation, and
+-17.708 MiB for close (net +0.217 MiB); these overlapping process-wide
+measurements do not establish individual allocation ownership.
+The empty OCR-choice row now reuses its four existing disabled buttons
+only when actual options and empty commands agree. Changed or populated
+choices retain the prior reconstruction path. This removes a verified
+source of widget churn, not a proven cause of the remaining RSS growth.

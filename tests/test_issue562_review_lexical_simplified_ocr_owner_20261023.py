@@ -214,3 +214,74 @@ def test_ocr_comparison_uses_selected_engine_while_preserving_empty_neutral():
                         candidate.get(source,"") if candidate else "")
     assert ocr._ocr_compare_word(view, d, {"paddle":"ABC","fusion":"XYZ"}) == "ABC"
     assert ocr._ocr_compare_word(view, d, None) == ""
+
+
+def test_empty_ocr_choices_reuse_native_placeholders_without_stale_commands():
+    class Button:
+        def __init__(self, parent, **options):
+            self.parent = parent
+            self.options = options
+            parent.children.append(self)
+
+        def cget(self, key):
+            return self.options.get(key, "")
+
+        def grid(self, **kwargs):
+            self.geometry = kwargs
+
+        def destroy(self):
+            self.parent.children.remove(self)
+
+    class Host:
+        def __init__(self):
+            self.children = []
+
+        def winfo_children(self):
+            return list(self.children)
+
+        def columnconfigure(self, *args, **kwargs):
+            pass
+
+    used = []
+    host = Host()
+    view = SimpleNamespace(
+        ocr_options=host, vars=[SimpleNamespace(get=lambda: "甲")],
+        active_index=0, use_ocr_word=used.append,
+    )
+    deps = SimpleNamespace(
+        tk=SimpleNamespace(Button=Button, TclError=RuntimeError),
+        _candidate_choice_rows=lambda candidate: candidate["rows"],
+        _review_similarity_color=lambda _score: "#ffffff",
+        _review_text_similarity=lambda *_args: 1.0,
+    )
+    ocr._show_ocr_options(view, deps, None)
+    first = list(host.children)
+    for _ in range(100):
+        ocr._show_ocr_options(view, deps, None)
+        assert host.children == first
+    assert view.active_candidate is None and view.ocr_result_buttons == []
+    empty_candidate = {"rows": []}
+    ocr._show_ocr_options(view, deps, empty_candidate)
+    assert host.children == first and view.active_candidate is empty_candidate
+    # A changed theme option must follow the previous rebuild path.
+    first[0].options["background"] = "#222222"
+    ocr._show_ocr_options(view, deps, None)
+    assert host.children != first
+    assert host.children[0].cget("background") == "#f1f2f4"
+    candidate = {"rows": [("paddle", "P", "乙", 0.9, False)]}
+    ocr._show_ocr_options(view, deps, candidate)
+    assert view.active_candidate is candidate
+    button, word = view.ocr_result_buttons[0]
+    assert word == "乙"
+    button.options["command"]()
+    assert used == ["乙"]
+    ocr._show_ocr_options(view, deps, None)
+    assert view.active_candidate is None and view.ocr_result_buttons == []
+    assert all(not child.cget("command") for child in host.children)
+    assert [child.cget("text") for child in host.children] == [
+        "P: -", "T: -", "L: -", "融: -",
+    ]
+    # A missing child must be restored, not treated as a complete row.
+    host.children[0].destroy()
+    ocr._show_ocr_options(view, deps, None)
+    assert len(host.children) == 4
