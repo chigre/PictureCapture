@@ -4,6 +4,8 @@ No import of the heavyweight app module; original Tk callback signatures remain.
 """
 from __future__ import annotations
 
+from ..preprocess.page_pixels import normalize_owned_decoder_rgb
+
 from dataclasses import dataclass
 from hashlib import sha256
 from tkinter import TclError
@@ -757,7 +759,7 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
                 with Image.open(page_path) as opened:
                     if _prefetch_pixel_bytes(opened.size) > _REVIEW_PREFETCH_PAGE_BYTES:
                         return
-                    image = normalize_page_rgb(opened)
+                    image = normalize_owned_decoder_rgb(opened, normalize_page_rgb)
                 display_size = (
                     max(1, round(image.width * local_view_scale)),
                     max(1, round(image.height * local_view_scale)),

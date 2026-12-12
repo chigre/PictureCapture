@@ -6,6 +6,8 @@ The source PictureCaptureApp retains nine callable Tk signatures, including
 the native static tooltip helper, with runtime patchpoint-compatible delegation.
 """
 from __future__ import annotations
+
+from ..preprocess.page_pixels import normalize_owned_decoder_rgb
 from dataclasses import dataclass
 from tkinter import TclError
 from .controller_lifecycle import get_or_create_controller
@@ -685,7 +687,7 @@ def _load_project(
         before = observe_sources(project, page)
         with Image.open(page) as opened:
             source_dpi = image_dpi(opened.info)
-            image = normalize_page_rgb(opened)
+            image = normalize_owned_decoder_rgb(opened, normalize_page_rgb)
         display_image = None
         transferred = False
         try:
@@ -1171,7 +1173,7 @@ def load_page(
         else:
             with Image.open(target_page) as opened:
                 source_dpi = image_dpi(opened.info)
-                next_image = normalize_page_rgb(opened)
+                next_image = normalize_owned_decoder_rgb(opened, normalize_page_rgb)
             next_sections = read_page_sections(target_page)
             next_entries = read_pdic(pdic_path(target_page))
             next_polygons = read_ppp(self._ppp_read_path(target_page))

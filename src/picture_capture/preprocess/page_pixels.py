@@ -57,6 +57,22 @@ def normalize_page_rgb(image: Image.Image) -> Image.Image:
             oriented.close()
 
 
+def normalize_owned_decoder_rgb(opened: Image.Image, normalize_rgb_fn=normalize_page_rgb) -> Image.Image:
+    """Normalize an exclusively owned file decoder and release its pixels.
+
+    Pillow's context manager closes the backing stream, not the ImagingCore.
+    Call this only for a newly opened decoder, never for a live page. Preserve
+    an injected normalizer's ownership transfer if it returns the input.
+    """
+    normalized = None
+    try:
+        normalized = normalize_rgb_fn(opened)
+        return normalized
+    finally:
+        if normalized is not opened and isinstance(opened, Image.Image):
+            opened.close()
+
+
 def _iter_box_sums(
     mask: np.ndarray,
     radii: tuple[tuple[int, int], ...],

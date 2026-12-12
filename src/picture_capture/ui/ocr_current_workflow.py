@@ -4,6 +4,8 @@ Only the existing batch worker performs OCR/file IO; GUI updates stay in the
 existing batch dispatcher callback on the Tk main thread.
 """
 from __future__ import annotations
+
+from ..preprocess.page_pixels import normalize_owned_decoder_rgb
 from typing import Any
 from tkinter import TclError
 
@@ -88,7 +90,7 @@ def ocr_current(self, *, deps: dict[str, Any]) -> None:
         verify_context()
         rules = load_replace_rules(rules_path)
         with Image.open(page) as opened:
-            image = normalize_page_rgb(opened)
+            image = normalize_owned_decoder_rgb(opened, normalize_page_rgb)
         try:
             verify_context()
             coordinates = [(entry.x, entry.y) for entry in ordered_entries]

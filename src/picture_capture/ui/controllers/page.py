@@ -21,6 +21,7 @@ from ..page_load_freshness import page_load_source_stamp
 from ..page_load_payload import PageLoadPayload
 from ...io.formats import pdic_path, read_pdic, read_ppp
 from ...preprocess.analysis_image import normalize_page_rgb
+from ...preprocess.page_pixels import normalize_owned_decoder_rgb
 from ...preprocess.image_metadata_status import image_dpi
 from ...persistence.page_sections import read_page_sections
 from ...persistence.project_storage import ocr_cache_root, ppp_read_path_for_image
@@ -134,7 +135,7 @@ class PageController:
             before = observe_sources()
             with Image.open(page) as opened:
                 source_dpi = image_dpi(opened.info)
-                image = normalize_page_rgb(opened)
+                image = normalize_owned_decoder_rgb(opened, normalize_page_rgb)
             if not owns_request():
                 image.close()
                 return None

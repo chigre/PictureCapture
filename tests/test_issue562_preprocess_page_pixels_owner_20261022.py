@@ -226,3 +226,44 @@ def test_integral_windows_match_independent_historical_algorithm(shape, dtype):
             np.testing.assert_array_equal(pixels._box_sum(source, ry, rx), expected)
             assert actual.dtype == np.int32
         np.testing.assert_array_equal(source, before)
+
+
+
+@pytest.mark.parametrize("mode", ["RGB", "RGBA", "L"])
+@pytest.mark.parametrize("orientation", [1, 6, 8])
+def test_owned_file_decoder_releases_pixels_and_preserves_normalized_bytes(tmp_path, mode, orientation):
+    path = tmp_path / "source.png"
+    with Image.new(mode, (31, 19)) as fixture:
+        exif = fixture.getexif()
+        exif[274] = orientation
+        fixture.save(path, exif=exif)
+    with Image.open(path) as before:
+        expected = pixels.normalize_page_rgb(before)
+    with Image.open(path) as opened:
+        actual = pixels.normalize_owned_decoder_rgb(opened)
+        assert actual is not opened
+        assert actual.size == expected.size and actual.tobytes() == expected.tobytes()
+        with pytest.raises(ValueError, match="closed image"):
+            opened.getpixel((0, 0))
+    actual.close()
+    expected.close()
+
+
+def test_owned_decoder_exception_releases_retained_input(tmp_path):
+    path = tmp_path / "source.png"
+    Image.new("RGB", (16, 32)).save(path)
+    with Image.open(path) as opened:
+        def fail(source):
+            source.load()
+            raise RuntimeError("injected normalizer failure")
+        with pytest.raises(RuntimeError, match="injected normalizer failure"):
+            pixels.normalize_owned_decoder_rgb(opened, fail)
+        with pytest.raises(ValueError, match="closed image"):
+            opened.getpixel((0, 0))
+
+
+def test_owned_decoder_preserves_explicit_identity_transfer():
+    source = Image.new("RGB", (8, 8), "white")
+    assert pixels.normalize_owned_decoder_rgb(source, lambda value: value) is source
+    assert source.getpixel((0, 0)) == (255, 255, 255)
+    source.close()

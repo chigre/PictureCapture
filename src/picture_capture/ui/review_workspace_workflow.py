@@ -6,6 +6,8 @@ No imports from the heavyweight app module or native OCR engines.
 """
 from __future__ import annotations
 
+from ..preprocess.page_pixels import normalize_owned_decoder_rgb
+
 from dataclasses import dataclass
 from hashlib import sha256
 from io import BytesIO
@@ -680,7 +682,7 @@ def _request_render_rows(
         source_bytes = _read_crop_source_bytes(page)
         source_digest = sha256(source_bytes).digest()
         with BytesIO(source_bytes) as snapshot, Image.open(snapshot) as opened:
-            image = normalize_page_rgb(opened)
+            image = normalize_owned_decoder_rgb(opened, normalize_page_rgb)
         del source_bytes
         crops: list[Image.Image] = []
         transferred = False
