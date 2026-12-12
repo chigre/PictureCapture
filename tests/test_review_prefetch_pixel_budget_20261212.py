@@ -63,31 +63,29 @@ def test_prefetch_cache_replacement_and_eviction_close_old_pixels():
     owner._release_prefetch_pixels(new)
 
 
-def test_review_display_crop_replacement_and_close_preserve_adopted_aliases():
-    import pytest
+def test_review_close_drops_private_references_without_closing_borrowed_pixels():
+    import weakref
     from PIL import Image
-    from picture_capture.ui.review_trace_lifecycle import (
-        replace_review_display_crops, dispose_closed_review_resources,
-    )
+    from picture_capture.ui.review_trace_lifecycle import dispose_closed_review_resources
 
     source = Image.new("RGB", (10, 10))
-    stale, kept, incoming = (Image.new("RGB", (3, 3)) for _ in range(3))
+    borrowed = Image.new("RGB", (3, 3), (23, 45, 67))
+    private = Image.new("RGB", (3, 3))
+    private_ref = weakref.ref(private)
     review = SimpleNamespace(parent=SimpleNamespace(image=source),
-                             _review_display_crops=[stale, stale, kept, source])
+                             _review_display_crops=[private, private, borrowed, source],
+                             _review_row_pictures=[object()])
+    del private
+    before = borrowed.tobytes()
     try:
-        replace_review_display_crops(review, [kept, incoming])
-        assert review._review_display_crops == [kept, incoming]
-        with pytest.raises(ValueError):
-            stale.getpixel((0, 0))
-        assert kept.getpixel((0, 0)) == (0, 0, 0)
-        assert incoming.getpixel((0, 0)) == (0, 0, 0)
         dispose_closed_review_resources(review)
         assert review._review_display_crops == []
-        for image in (kept, incoming):
-            with pytest.raises(ValueError):
-                image.getpixel((0, 0))
+        assert review._review_row_pictures == []
+        assert private_ref() is None
+        assert borrowed.tobytes() == before
         assert source.getpixel((0, 0)) == (0, 0, 0)
         dispose_closed_review_resources(review)
+        assert borrowed.tobytes() == before
     finally:
-        for image in (source, stale, kept, incoming):
-            image.close()
+        source.close()
+        borrowed.close()

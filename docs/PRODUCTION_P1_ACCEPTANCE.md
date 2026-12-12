@@ -171,7 +171,10 @@ rose from 67.89 to 84.29 MiB on that estimate.
 
 Investigate the large-project group separately: fixture generation, open,
 full traversal, repeated navigation, review open/navigation/close and
-pre-crop checkpoints now report the same allocator statistics. Visible
-review crop replacement and window disposal explicitly close superseded
-private buffers; this is an ownership correction, not a demonstrated
-resolution of the sustained growth.
+pre-crop checkpoints now report the same allocator statistics. The first attempt at explicit visible-row crop closure (`5460e9b`) failed
+the existing borrowed-image contract on all three platforms. Revert that
+unproven ownership assumption: row replacement drops references as before,
+and window disposal drops its crop and row-picture lists without closing
+borrowed images. Explicit prefetch ownership and release rules remain intact.
+This is a compatibility correction, not a demonstrated resolution of the
+sustained growth.

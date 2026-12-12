@@ -48,22 +48,6 @@ def cancel_review_after_callbacks(review) -> None:
             continue
 
 
-def replace_review_display_crops(review, crops=()) -> None:
-    """Transfer the visible-row crop list; close only superseded private pixels."""
-    from PIL import Image
-
-    previous = getattr(review, "_review_display_crops", ())
-    current = list(crops)
-    review._review_display_crops = current
-    keep = {id(image) for image in current}
-    parent_image = getattr(getattr(review, "parent", None), "image", None)
-    owned = {id(image): image for image in previous
-             if isinstance(image, Image.Image) and image is not parent_image
-             and id(image) not in keep}
-    for image in owned.values():
-        image.close()
-
-
 def dispose_closed_review_resources(review) -> None:
     """Drop private Tk handles on the UI thread, even if a worker holds review.
 
@@ -75,8 +59,13 @@ def dispose_closed_review_resources(review) -> None:
     from PIL import ImageTk
 
     release_review_window_traces(review)
-    replace_review_display_crops(review)
     state = vars(review)
+    # Display crop lists can contain caller-borrowed Pillow images. Drop the
+    # closed window's references, never close a possibly shared pixel core.
+    # Prefetch eviction separately closes its explicitly owned payloads.
+    for name in ("_review_display_crops", "_review_row_pictures"):
+        if name in state:
+            state[name] = []
     shared = state.get("focused_page_range_var")
     for name, value in tuple(state.items()):
         if value is shared:
