@@ -259,19 +259,28 @@ def normalize_project_crop_widths(
         if target < 1:
             raise ValueError("手动指定的词条宽度必须大于 0")
     else:
-        widths = []
+        target = 0
         def probe(path):
             if path.is_symlink():
                 raise ValueError(f"切图输出路径为符号链接：{path}")
             with closing(Image.open(path)) as item:
+                # Natural width is at most the physical width. If even this
+                # upper bound cannot increase our established maximum, pixel
+                # validation cannot affect the auto-width result. A worker
+                # seeing an older (smaller) maximum only does extra work.
+                if item.width <= target:
+                    return item.width
                 return _verified_natural_width(item, original_widths.get(path.name))
+
+        def consume_width(width):
+            nonlocal target
+            target = max(target, width)
 
         # With manifests, the read-only phase may decode whole PNGs to
         # prove that discarded pixels are padding. Use the same bounded
         # scheduler as publication. Header-only legacy scans stay serial.
         probe_workers = max_workers if any(path.name in original_widths for path in entries) else 1
-        _run_png_jobs(entries, probe, widths.append, check_cancel, probe_workers)
-        target = max(widths, default=0)
+        _run_png_jobs(entries, probe, consume_width, check_cancel, probe_workers)
         if not target:
             return stats
     stats["target_width"] = target

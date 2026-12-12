@@ -235,3 +235,67 @@ def test_auto_probe_cancel_drains_reads_without_writes(tmp_path, monkeypatch):
         output.normalize_project_crop_widths(tmp_path, settings, max_workers=2, cancelled=stop.is_set)
     assert len(started) == len(completed) == 2
     assert set(started) == set(completed)
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_auto_width_skips_proof_below_established_upper_bound(tmp_path, monkeypatch, workers):
+    import json
+
+    folder = tmp_path / "QT" / "PWW"
+    folder.mkdir(parents=True)
+    # First pair establishes a maximum of 100. The rest are physically
+    # narrower, including a stale manifest that must not affect the maximum.
+    for i, (physical, declared) in enumerate([(100, 100), (100, 100),
+                                               (80, 5), (70, 10), (60, 1000)]):
+        name = f"{i:03d}_WW_001.png"
+        with Image.new("RGB", (physical, 10), "white") as image:
+            image.putpixel((0, 0), (0, 0, 0))
+            image.save(folder / name)
+        (folder / f"{i:03d}.PWWWidths.json").write_text(
+            json.dumps({name: declared}), encoding="utf-8")
+    proofs = []
+    original = output._verified_natural_width
+
+    def observe(image, declared):
+        proofs.append((image.width, declared))
+        return original(image, declared)
+
+    monkeypatch.setattr(output, "_verified_natural_width", observe)
+    stats = output.normalize_project_crop_widths(
+        tmp_path, {"entry_width_mode": "auto"}, max_workers=workers)
+    assert stats == {"target_width": 100, "entries_padded": 3,
+                     "illustrations_padded": 0, "oversize": 0}
+    assert proofs and all(physical == 100 for physical, declared in proofs)
+    for path in folder.glob("*.png"):
+        with Image.open(path) as image:
+            assert image.size == (100, 10)
+            assert image.getpixel((0, 0)) == (0, 0, 0)
+
+
+def test_auto_width_skip_never_replaces_publication_padding_proof(tmp_path, monkeypatch):
+    import json
+
+    folder = tmp_path / "QT" / "PWW"
+    folder.mkdir(parents=True)
+    with Image.new("RGBA", (100, 10), (0, 0, 0, 255)) as image:
+        image.save(folder / "a_WW_001.png")
+    path = folder / "b_WW_001.png"
+    with Image.new("RGBA", (80, 10), (10, 20, 30, 0)) as image:
+        image.putpixel((0, 0), (0, 0, 0, 255))
+        image.save(path)
+    (folder / "b.PWWWidths.json").write_text(
+        json.dumps({path.name: 5}), encoding="utf-8")
+    calls = []
+    original = output._verified_natural_width
+    def observe(image, declared):
+        calls.append((image.width, declared))
+        return original(image, declared)
+    monkeypatch.setattr(output, "_verified_natural_width", observe)
+    stats = output.normalize_project_crop_widths(tmp_path, {
+        "entry_width_mode": "auto", "entry_transparent_background": True,
+    })
+    assert stats["target_width"] == 100
+    assert calls.count((80, 5)) == 1  # publication only
+    with Image.open(path) as result:
+        assert result.getpixel((79, 0)) == (0, 0, 0, 0)
+        assert result.getpixel((0, 0)) == (0, 0, 0, 255)

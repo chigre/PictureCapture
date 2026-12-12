@@ -398,3 +398,52 @@ def test_unchanged_zoom_still_redraws_if_photo_was_invalidated():
     assert app.redraw_calls == 1
     controller.apply_view_zoom_text()
     assert app.redraw_calls == 2
+
+
+def test_cursor_motion_reuses_live_canvas_lines_and_recovers_after_redraw():
+    class LiveCanvas(_Canvas):
+        def __init__(self):
+            super().__init__()
+            self.live = {}
+            self.updates = []
+
+        def create_line(self, *args, **kwargs):
+            item = super().create_line(*args, **kwargs)
+            self.live[item] = (args, kwargs)
+            return item
+
+        def find_withtag(self, tag):
+            return tuple(item for item, (_, kw) in self.live.items()
+                         if tag in kw.get("tags", ()))
+
+        def coords(self, item, *args):
+            _, kw = self.live[item]
+            self.live[item] = (args, kw)
+            self.updates.append(item)
+
+        def delete(self, tag):
+            super().delete(tag)
+            for item in tuple(self.live):
+                if tag == "all" or tag in self.live[item][1].get("tags", ()):
+                    del self.live[item]
+
+    app = _App()
+    app.canvas = LiveCanvas()
+    controller = CanvasController(app)
+    controller.draw_cursor_guides(10, 20)
+    for index in range(1, 101):
+        controller.draw_cursor_guides(10 + index, 20 + index)
+    assert len(app.canvas.lines) == 2
+    assert len(app.canvas.updates) == 200
+    assert app.canvas.live[1][0] == (0, 120, 1000, 120)
+    assert app.canvas.live[2][0] == (110, 0, 110, 2000)
+    app.canvas.delete("all")
+    controller.draw_cursor_guides(200, 300)
+    assert len(app.canvas.lines) == 4
+    assert app.canvas.find_withtag("cursor-guide") == (3, 4)
+    app._section_editing = True
+    controller.draw_cursor_guides(200, 300)
+    assert not app.canvas.live
+    app._section_editing = False
+    controller.draw_cursor_guides(-1, 0)
+    assert not app.canvas.live

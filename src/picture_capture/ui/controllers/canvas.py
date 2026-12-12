@@ -323,13 +323,25 @@ class CanvasController:
     def draw_cursor_guides(self, canvas_x: float, canvas_y: float) -> None:
         """Draw the blue dashed crosshair in the current canvas view."""
         app = self.app
-        app.canvas.delete("cursor-guide")
         if app.image is None or app._section_editing:
+            app.canvas.delete("cursor-guide")
             return
         width = app.image.width * app.view_scale
         height = app.image.height * app.view_scale
         if not (0 <= canvas_x < width and 0 <= canvas_y < height):
+            app.canvas.delete("cursor-guide")
             return
+        # A full redraw or canvas leave may delete these items at any time.
+        # Query the live tag rather than retaining stale Canvas item IDs.
+        find = getattr(app.canvas, "find_withtag", None)
+        coords = getattr(app.canvas, "coords", None)
+        existing = find("cursor-guide") if callable(find) and callable(coords) else ()
+        if len(existing) == 2:
+            coords(existing[0], 0, canvas_y, width, canvas_y)
+            coords(existing[1], canvas_x, 0, canvas_x, height)
+            app.canvas.tag_raise("cursor-guide")
+            return
+        app.canvas.delete("cursor-guide")
         style = dict(fill="#1976d2", width=1, dash=(4, 4), tags=("cursor-guide",))
         app.canvas.create_line(0, canvas_y, width, canvas_y, **style)
         app.canvas.create_line(canvas_x, 0, canvas_x, height, **style)
