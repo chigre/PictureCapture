@@ -149,6 +149,21 @@ def run_existing_pdic_batch(
     if source_session_changed():
         app.status_var.set("批量 OCR 准备期间页面已变化，请重新启动。")
         return
+    # Experimental CPU-only page scheduling. Unset by default; the same
+    # foreground ownership and stop/drain protocol serves both paths.
+    from ..ocr.batch_cpu_pool import plan_cpu_batch, cpu_batch_ocr_page_job
+    parallel_start = getattr(app, "_start_parallel_batch_task", None)
+    routes = plan_cpu_batch(images, indices, project_root, settings, current) if callable(parallel_start) else None
+    if routes is not None:
+        return parallel_start(
+            "批量 OCR", indices, cpu_batch_ocr_page_job,
+            lambda i, _position, _total: (
+                routes[i], i, project_root, settings, rules, pages_info[i],
+            ),
+            on_done=done, item_label=lambda i: images[i].name, max_workers=2,
+            foreground_page_edit=True, allow_pdic_edits=True,
+            respect_cpu_workers=True, isolate_worker=True,
+        )
     app._start_batch_task(
         "批量 OCR",
         indices,
