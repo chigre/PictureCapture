@@ -59,3 +59,65 @@ def test_main_menu_guard_and_drawing_checkbox_semantics_are_separate():
     assert 'ocr_x = marker_right_screen_x' in ui
     assert 'ocr_anchor = "nw"' in ui
     assert 'paddle_show_candidate_checkboxes' not in ui
+
+
+def test_disabled_main_ocr_menu_does_not_evaluate_candidate_lookup():
+    import ast
+    from picture_capture.ui import entry_overlay_builder as owner
+    tree = ast.parse(Path(owner.__file__).read_text(encoding="utf-8"))
+    method = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
+                  and node.name == "draw_entry_overlay")
+    expression = next(node.value for node in ast.walk(method)
+                      if isinstance(node, ast.Assign)
+                      and any(isinstance(t, ast.Name) and t.id == "ocr_menu"
+                              for t in node.targets))
+    class App:
+        def _main_ocr_review_option_enabled(self, name):
+            return False
+        def _candidate_for_entry(self, entry):
+            raise AssertionError("disabled menu must not scan candidates")
+    assert eval(compile(ast.Expression(expression), "<menu>", "eval"),
+                {"self": App(), "entry": object(), "editor": object()}) is None
+
+
+def test_candidate_streaming_min_preserves_id_ties_and_missing_coordinates():
+    from picture_capture.ui import main_entry_actions as owner
+    entry = SimpleNamespace(candidate_id="", x=100, y=200)
+    first = {"candidate_id": "first", "source_x": 110, "source_y": 200}
+    second = {"candidate_id": "second", "source_x": 100, "source_y": 201}
+    invalid = {"source_x": "bad", "source_y": 200}
+    app = SimpleNamespace(ocr_review_candidates=[invalid, first, second],
+                          _quick_geometry_value=lambda _: 20)
+    assert owner._candidate_for_entry(app, None, entry) is first
+    entry.candidate_id = "second"
+    assert owner._candidate_for_entry(app, None, entry) is second
+    entry.candidate_id = ""
+    implicit = {"candidate_id": "implicit"}
+    app.ocr_review_candidates.append(implicit)
+    assert owner._candidate_for_entry(app, None, entry) is implicit
+
+
+def test_wordlist_render_reuses_presence_only_during_current_redraw(tmp_path):
+    from picture_capture.ui import main_entry_actions as owner
+    wordlist = tmp_path / "wordslist.txt"
+    wordlist.write_text("known", encoding="utf-8")
+    calls = []
+    def resolve(root, path):
+        calls.append((root, path))
+        return wordlist
+    deps = SimpleNamespace(resolve_wordslist_path=resolve)
+    app = SimpleNamespace(project=SimpleNamespace(root=tmp_path),
+                          settings=SimpleNamespace(wordslist_path="wordslist.txt",
+                                                   main_entry_default_color="white"),
+                          _project_words={"known"},
+                          _main_ocr_review_option_enabled=lambda _: False)
+    known, unknown = SimpleNamespace(word="known"), SimpleNamespace(word="unknown")
+    with owner.wordlist_render_scope():
+        for _ in range(100):
+            assert owner._entry_overlay_style(app, deps, known)[1:] == ("#b0b0b0", 1)
+            assert owner._entry_overlay_style(app, deps, unknown)[1:] == ("#d32f2f", 2)
+        assert len(calls) == 1
+    wordlist.unlink()
+    with owner.wordlist_render_scope():
+        assert owner._entry_overlay_style(app, deps, unknown)[1:] == ("#c7c7c7", 1)
+    assert len(calls) == 2

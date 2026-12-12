@@ -631,6 +631,25 @@ def _attest_cpu_ocr_job(*args):
     return os.getpid(), cpu_batch_ocr_page_job(*args)
 
 
+def _native_ocr_comparison(serial: dict, parallel: dict) -> dict:
+    """Summarize measured, equal-workload acceptance without a speed gate."""
+    import math
+    if (serial["pages"], serial["exact_texts"]) != (parallel["pages"], parallel["exact_texts"]):
+        raise RuntimeError("native OCR workloads differ")
+    if serial["source_hashes"] != parallel["source_hashes"] or serial["sidecar_hashes"] != parallel["sidecar_hashes"]:
+        raise RuntimeError("native OCR output parity failed")
+    first, second = serial["seconds"], parallel["seconds"]
+    if not all(math.isfinite(value) and value > 0 for value in (first, second)):
+        raise RuntimeError("invalid native OCR timing")
+    return {
+        "speedup": round(first / second, 4),
+        "wall_time_reduction_percent": round(100 * (1 - second / first), 2),
+        "source_and_sidecar_byte_parity": True,
+        "memory_scope": "GUI process only; excludes child worker RSS",
+        "timing_scope": "one installed-wheel synthetic workload per mode",
+    }
+
+
 def _exercise_batch_native_ocr(app, pump, directory: Path, module, *, parallel=False) -> dict:
     """Real native OCR over existing PDIC markers on multiple distinct pages."""
     import hashlib
@@ -1468,6 +1487,9 @@ def _run_installed(target: Path, *, gui_only: bool = False, endurance_minutes: f
                 )
                 assert parallel_ocr["source_hashes"] == batch_native_ocr["source_hashes"]
                 assert parallel_ocr["sidecar_hashes"] == batch_native_ocr["sidecar_hashes"]
+                batch_native_ocr["comparison_summary"] = _native_ocr_comparison(
+                    batch_native_ocr, parallel_ocr,
+                )
                 batch_native_ocr["parallel_comparison"] = parallel_ocr
                 print("[installed-wheel] serial/two-worker native OCR exact PDIC/OCRed byte parity: PASS", flush=True)
                 app._load_project(root)

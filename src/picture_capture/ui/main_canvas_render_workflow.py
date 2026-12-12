@@ -209,8 +209,9 @@ def redraw(self, deps: MainCanvasRenderDeps) -> None:
     self._draw_percentage_rulers(geometry)
     if not hidden:
         from .compat import font_inventory_scope
+        from .main_entry_actions import wordlist_render_scope
         processing_readonly = self._foreground_batch_state(self.current_index) == "processing"
-        with font_inventory_scope():
+        with font_inventory_scope(), wordlist_render_scope():
             for index, entry in enumerate(self._ordered_entries_reading_order()):
                 self._draw_entry_overlay(
                     entry, index, geometry, size, overlay_scale,

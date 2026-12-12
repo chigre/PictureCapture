@@ -163,3 +163,19 @@ def test_native_allocator_unavailable_is_not_silent(monkeypatch):
     assert smoke["_native_malloc_snapshot"]() == {
         "native_malloc_status": "unavailable", "native_malloc_error": "libc",
     }
+
+
+def test_native_ocr_speed_summary_requires_equal_workloads_and_byte_parity():
+    compare = runpy.run_path(str(ROOT / "scripts/gui_installed_wheel_smoke.py"))["_native_ocr_comparison"]
+    serial = {"pages": 16, "exact_texts": 32, "source_hashes": ["a"],
+              "sidecar_hashes": ["b"], "seconds": 4.0}
+    parallel = dict(serial, seconds=2.5)
+    result = compare(serial, parallel)
+    assert result["speedup"] == 1.6
+    assert result["wall_time_reduction_percent"] == 37.5
+    assert "excludes child" in result["memory_scope"]
+    for update in ({"pages": 15}, {"exact_texts": 31}, {"source_hashes": ["c"]},
+                   {"sidecar_hashes": ["c"]}, {"seconds": 0}, {"seconds": float("nan")}):
+        with pytest.raises(RuntimeError):
+            compare(serial, dict(parallel, **update))
+    assert compare(serial, dict(parallel, seconds=5.0))["speedup"] == 0.8
