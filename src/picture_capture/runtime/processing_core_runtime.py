@@ -237,11 +237,35 @@ def _derive_geometry_canonical(image: Image.Image, settings: AppSettings) -> Geo
     )
 
 
+_GEOMETRY_FAST_PATH_OWNERS = (
+    normalize_page_rgb, LayoutTransform, LayoutTransform.canonical_image_for_analysis,
+    LayoutTransform.canonical_size, _derive_geometry_canonical,
+    _geometry_construction.derive_geometry_canonical,
+    _geometry_construction.derive_geometry,
+    derive_nominal_geometry, _derive_nominal_geometry_canonical,
+)
+
+
 def derive_geometry(image: Image.Image, settings: AppSettings) -> Geometry:
+    # Preserve historical live patch points. Only the unchanged built-in
+    # geometry/normalization owners can skip their pixel-copy stage.
+    live = (
+        normalize_page_rgb, LayoutTransform, LayoutTransform.canonical_image_for_analysis,
+        LayoutTransform.canonical_size, _derive_geometry_canonical,
+        _geometry_construction.derive_geometry_canonical,
+        _geometry_construction.derive_geometry,
+        derive_nominal_geometry, _derive_nominal_geometry_canonical,
+    )
+    options = (
+        {"nominal_fn": derive_nominal_geometry}
+        if all(a is b for a, b in zip(live, _GEOMETRY_FAST_PATH_OWNERS))
+        else {}
+    )
     return _geometry_construction.derive_geometry(
         image, settings,
         normalize_rgb_fn=normalize_page_rgb, transform_cls=LayoutTransform,
         derive_canonical_fn=_derive_geometry_canonical,
+        **options,
     )
 
 def _page_geometry_context(

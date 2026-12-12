@@ -184,3 +184,46 @@ def test_analysis_small_image_transfers_normalized_buffer_and_keeps_source():
         assert result.tobytes() == expected
         result.close()
         assert image.getpixel((0, 0)) == (50, 90, 100, 128)
+
+
+
+@pytest.mark.parametrize("transform", ["identity", "mirror_x", "rotate_cw90", "rotate_ccw90"])
+def test_loaded_plain_rgb_straight_geometry_uses_no_pixel_copy(monkeypatch, transform):
+    cfg = settings(transform=transform)
+    image = Image.new("RGB", (2400, 3200), "white")
+    expected = core.derive_nominal_geometry(*image.size, cfg)
+    monkeypatch.setattr(Image.Image, "copy", lambda *_: pytest.fail("unexpected full-page copy"))
+    assert core.derive_geometry(image, cfg) == expected
+    assert image.getpixel((0, 0)) == (255, 255, 255)
+    image.close()
+
+
+@pytest.mark.parametrize("orientation", range(1, 9))
+@pytest.mark.parametrize("mode", ["RGB", "RGBA", "L"])
+def test_geometry_fast_path_matches_legacy_with_exif_and_alpha(monkeypatch, orientation, mode):
+    image = Image.new(mode, (180, 100))
+    image.getexif()[274] = orientation
+    for transform in ("identity", "mirror_x", "rotate_cw90", "rotate_ccw90"):
+        cfg = settings(transform=transform)
+        actual = core.derive_geometry(image, cfg)
+        # Direct leaf call omits the optional nominal fast path.
+        legacy = geometry_construction.derive_geometry(
+            image, cfg, normalize_rgb_fn=core.normalize_page_rgb,
+            transform_cls=core.LayoutTransform, derive_canonical_fn=core._derive_geometry_canonical,
+        )
+        assert actual == legacy
+    image.close()
+
+
+def test_geometry_fast_path_keeps_injected_normalizer(monkeypatch):
+    cfg = settings()
+    image = Image.new("RGB", (80, 100))
+    seen = []
+    original = core.normalize_page_rgb
+    def normalize(value):
+        seen.append(value)
+        return original(value)
+    monkeypatch.setattr(core, "normalize_page_rgb", normalize)
+    assert core.derive_geometry(image, cfg).source_size == image.size
+    assert seen == [image]
+    image.close()
