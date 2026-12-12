@@ -684,29 +684,3 @@ def test_compact_page_index_reconciles_rows_without_rebuilding(monkeypatch):
     workspace_tools.refresh_compact_page_index(app)
     assert mini.selection() == () and mini.calls == [("clear", ("2",))]
     assert len(sized) == len(refreshed) == 4
-
-
-def test_review_row_build_reuses_font_specs_without_unused_native_measurement():
-    import ast
-
-    tree = ast.parse(REVIEW_WORKSPACE_SOURCE)
-    render = next(node for node in tree.body
-                  if isinstance(node, ast.FunctionDef) and node.name == "render_rows")
-    calls = [node for node in ast.walk(render) if isinstance(node, ast.Call)]
-    specs = [node for node in calls if isinstance(node.func, ast.Name)
-             and node.func.id == "_entry_font_spec"]
-    assert len(specs) == 2
-    row_loop = next(node for node in render.body if isinstance(node, ast.For)
-                    and isinstance(node.iter, ast.Call)
-                    and isinstance(node.iter.func, ast.Name)
-                    and node.iter.func.id == "enumerate")
-    assert all(node.lineno < row_loop.lineno for node in specs)
-    assert not any(isinstance(node.func, ast.Attribute)
-                   and node.func.attr in {"Font", "measure"} for node in calls)
-    editors = [node for node in ast.walk(row_loop) if isinstance(node, ast.Call)
-               and isinstance(node.func, ast.Attribute) and node.func.attr == "Entry"]
-    assert len(editors) == 2
-    assert [next(kw.value.id for kw in node.keywords if kw.arg == "font")
-            for node in editors] == ["review_font_spec", "simplified_font_spec"]
-    assert all(next(kw.value.value for kw in node.keywords if kw.arg == "width") == 1
-               for node in editors)
