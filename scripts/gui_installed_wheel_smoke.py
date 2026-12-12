@@ -608,7 +608,13 @@ def _exercise_thousand_page_index(app, pump, directory: Path) -> dict:
     }
 
 
-def _exercise_batch_native_ocr(app, pump, directory: Path, module) -> dict:
+def _attest_cpu_ocr_job(*args):
+    """Report the PID of the actual shipped page job, not a synthetic task."""
+    from picture_capture.ocr.batch_cpu_pool import cpu_batch_ocr_page_job
+    return os.getpid(), cpu_batch_ocr_page_job(*args)
+
+
+def _exercise_batch_native_ocr(app, pump, directory: Path, module, *, parallel=False) -> dict:
     """Real native OCR over existing PDIC markers on multiple distinct pages."""
     import hashlib
     from unittest.mock import patch
@@ -664,17 +670,49 @@ def _exercise_batch_native_ocr(app, pump, directory: Path, module) -> dict:
     pump(lambda: app.current_page == pages[0] and app.image is not None,
          "native batch OCR project open")
     assert app.settings.ocr_engine == "tesseract"
-    start = time.perf_counter()
-    with patch.object(module.messagebox, "askyesno", return_value=True):
+    from picture_capture.ocr.batch_cpu_pool import cpu_batch_ocr_page_job
+    from contextlib import ExitStack
+
+    worker_pids = set()
+    start_parallel = app._start_parallel_batch_task
+
+    def observe_parallel(title, items, worker, builder, **kwargs):
+        assert worker is cpu_batch_ocr_page_job
+        assert kwargs["max_workers"] == 2 and kwargs["foreground_page_edit"]
+        assert kwargs.get("result_consumer") is None
+
+        def consume(_item, result):
+            pid, count = result
+            assert pid != os.getpid()
+            worker_pids.add(pid)
+            return count
+
+        return start_parallel(title, items, _attest_cpu_ocr_job, builder,
+                              **dict(kwargs, result_consumer=consume))
+
+    # Compare the same native thread policy and source fixtures. The wrapper
+    # observes actual child PIDs without altering the shipped page job.
+    with ExitStack() as stack:
+        stack.enter_context(patch.dict(os.environ, {
+            "PICTURE_CAPTURE_BATCH_OCR_CPU_POOL": "1" if parallel else "0",
+            "OMP_THREAD_LIMIT": "1",
+        }))
+        stack.enter_context(patch.object(module.messagebox, "askyesno", return_value=True))
+        if parallel:
+            stack.enter_context(patch.object(app, "_start_parallel_batch_task", side_effect=observe_parallel))
+        start = time.perf_counter()
         app.batch_ocr()
-    assert app._batch_active and app._batch_foreground_pages, app.status_var.get()
-    deadline = time.monotonic() + 180
-    while app._batch_active:
-        previous = app.batch_progress_var.get()
-        pump(lambda: not app._batch_active or app.batch_progress_var.get() > previous,
-             "native batch OCR progress")
-        assert time.monotonic() < deadline, "native batch OCR exceeded liveness bound"
-    elapsed = time.perf_counter() - start
+        assert app._batch_active and app._batch_foreground_pages, app.status_var.get()
+        assert app._batch_parallel == parallel, "requested native OCR mode was not dispatched"
+        deadline = time.monotonic() + 180
+        while app._batch_active:
+            previous = app.batch_progress_var.get()
+            pump(lambda: not app._batch_active or app.batch_progress_var.get() > previous,
+                 "native batch OCR progress")
+            assert time.monotonic() < deadline, "native batch OCR exceeded liveness bound"
+        elapsed = time.perf_counter() - start
+    if parallel:
+        assert len(worker_pids) == 2, worker_pids
     assert not app._batch_finishing
     assert app._batch_reload_required_page is None
     assert "批量 OCR 完成：32 个词条" == app.status_var.get(), app.status_var.get()
@@ -690,9 +728,17 @@ def _exercise_batch_native_ocr(app, pump, directory: Path, module) -> dict:
          "reopen final OCR batch page")
     assert [e.word for e in app.entries] == expected(count - 1)
     current, peak = _process_memory_bytes()
-    print("[installed-wheel-stress] 16-page native batch OCR, 32 exact texts and durable source coordinates: PASS", flush=True)
+    sidecar_hashes = [
+        (hashlib.sha256(pdic_path(page).read_bytes()).hexdigest(),
+         hashlib.sha256((qt_root(root) / f"{page.stem}.OCRed").read_bytes()).hexdigest())
+        for page in pages
+    ]
+    print(f"[installed-wheel-stress] 16-page native batch OCR (parallel={parallel}), "
+          f"32 exact texts and durable source coordinates; child PIDs={sorted(worker_pids)}: PASS", flush=True)
     return {
         "pages": count, "exact_texts": count * len(markers),
+        "parallel": parallel, "worker_pids": sorted(worker_pids),
+        "source_hashes": hashes, "sidecar_hashes": sidecar_hashes,
         "seconds": round(elapsed, 4),
         "entries_per_second": round(count * len(markers) / elapsed, 2),
         "rss_bytes": current, "peak_rss_bytes": peak,
@@ -1099,6 +1145,13 @@ def _run_installed(target: Path, *, gui_only: bool = False, endurance_minutes: f
                 large_project = _exercise_large_project(app, pump, Path.cwd() / "stress-project")
                 thousand_page_index = _exercise_thousand_page_index(app, pump, Path.cwd() / "index-project")
                 batch_native_ocr = _exercise_batch_native_ocr(app, pump, Path.cwd() / "batch-ocr-project", module)
+                parallel_ocr = _exercise_batch_native_ocr(
+                    app, pump, Path.cwd() / "parallel-ocr-project", module, parallel=True,
+                )
+                assert parallel_ocr["source_hashes"] == batch_native_ocr["source_hashes"]
+                assert parallel_ocr["sidecar_hashes"] == batch_native_ocr["sidecar_hashes"]
+                batch_native_ocr["parallel_comparison"] = parallel_ocr
+                print("[installed-wheel] serial/two-worker native OCR exact PDIC/OCRed byte parity: PASS", flush=True)
                 app._load_project(root)
                 pump(lambda: app.current_page == pages[0] and app.image is not None,
                      "return from high-resolution project")
