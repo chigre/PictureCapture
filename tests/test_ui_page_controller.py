@@ -437,8 +437,9 @@ def test_rapid_navigation_serializes_decode_and_discards_superseded_pixels(tmp_p
 
 
 
+@pytest.mark.parametrize("key", ["page-load", "project-load"])
 @pytest.mark.parametrize("delivery", ["stale", "adopted", "refused", "callback_error", "close_requested"])
-def test_page_queue_releases_unadopted_pixels_even_when_payload_is_retained(delivery):
+def test_page_queue_releases_unadopted_pixels_even_when_payload_is_retained(delivery, key):
     import queue
     import traceback
     import tkinter as tk
@@ -450,15 +451,16 @@ def test_page_queue_releases_unadopted_pixels_even_when_payload_is_retained(deli
     display = source.resize((16, 24))
     existing = Image.new("RGB", (32, 48), "black")
     payload = PageLoadPayload(image=source, display_image=display)
-    token = ("page-load", 1)
+    token = (key, 1)
     events = queue.Queue()
-    events.put(("done", *token, payload, None, None))
+    result = payload if key == "page-load" else (object(), 0, payload, 1.0, "")
+    events.put(("done", *token, result, None, None))
     calls = []
     app = SimpleNamespace(
         image=existing, _ui_worker_queue=events, _ui_worker_poll_job=None,
         _ui_worker_shutdown=False, _ui_close_requested=delivery == "close_requested",
         _ui_worker_active={token}, _ui_worker_close_wait=set(),
-        _ui_worker_generations={"page-load": 2 if delivery == "stale" else 1},
+        _ui_worker_generations={key: 2 if delivery == "stale" else 1},
         after_idle=lambda *_: None, on_close=lambda: None,
         show_error=lambda *args: calls.append("error"),
     )
@@ -466,7 +468,7 @@ def test_page_queue_releases_unadopted_pixels_even_when_payload_is_retained(deli
     def done(result):
         calls.append("done")
         if delivery in {"adopted", "callback_error"}:
-            app.image = result["image"]
+            app.image = (result if key == "page-load" else result[2])["image"]
         if delivery == "callback_error":
             raise RuntimeError("synthetic callback failure")
 

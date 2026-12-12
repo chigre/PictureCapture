@@ -165,10 +165,9 @@ def poll_ui_worker_queue(self, *, deps: dict[str, Any]) -> None:
                     except tk.TclError:
                         pass
         finally:
-            if key == "page-load" and kind == "done":
-                from .page_load_payload import PageLoadPayload
-                if isinstance(result, PageLoadPayload):
-                    result.release_unadopted(getattr(self, "image", None))
+            if kind == "done" and key in {"page-load", "project-load"}:
+                from .page_load_payload import release_page_worker_result
+                release_page_worker_result(key, result, getattr(self, "image", None))
 
     if self._ui_close_requested and not self._ui_worker_close_wait:
         try:

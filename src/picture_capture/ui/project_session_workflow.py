@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from tkinter import TclError
 from .controller_lifecycle import get_or_create_controller
 from .page_load_freshness import page_load_source_stamp
+from .page_load_payload import PageLoadPayload
 from .project_switch_guard import prepare_project_switch, verify_project_page_ready
 from typing import TYPE_CHECKING
 
@@ -685,41 +686,51 @@ def _load_project(
         with Image.open(page) as opened:
             source_dpi = image_dpi(opened.info)
             image = normalize_page_rgb(opened)
-        entries = read_pdic(pdic_path(page))
-        polygons = read_ppp(ppp_read_path_for_image(page))
-        page_sections = read_page_sections(page)
-        cache_path = ocr_cache_root(project.root) / f"{page.stem}.json"
-        ocr_payload: dict = {}
-        if cache_path.exists():
+        display_image = None
+        transferred = False
+        try:
+            entries = read_pdic(pdic_path(page))
+            polygons = read_ppp(ppp_read_path_for_image(page))
+            page_sections = read_page_sections(page)
+            cache_path = ocr_cache_root(project.root) / f"{page.stem}.json"
+            ocr_payload: dict = {}
+            if cache_path.exists():
+                try:
+                    loaded = json.loads(cache_path.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        ocr_payload = loaded
+                except Exception:
+                    ocr_payload = {}
+            if target_view_scale is None:
+                view_scale = min(1.0, canvas_available / max(1, image.width))
+            else:
+                view_scale = min(3.0, max(0.08, float(target_view_scale)))
+            display_size = (
+                max(1, round(image.width * view_scale)),
+                max(1, round(image.height * view_scale)),
+            )
+            resized = image.resize(display_size, Image.Resampling.LANCZOS)
             try:
-                loaded = json.loads(cache_path.read_text(encoding="utf-8"))
-                if isinstance(loaded, dict):
-                    ocr_payload = loaded
-            except Exception:
-                ocr_payload = {}
-        if target_view_scale is None:
-            view_scale = min(1.0, canvas_available / max(1, image.width))
-        else:
-            view_scale = min(3.0, max(0.08, float(target_view_scale)))
-        display_size = (
-            max(1, round(image.width * view_scale)),
-            max(1, round(image.height * view_scale)),
-        )
-        display_image = themed_display_image(
-            image.resize(display_size, Image.Resampling.LANCZOS),
-            appearance_mode,
-        )
-        after = observe_sources(project, page)
-        payload = {
-            "page_load_source_stamp": before if before == after else None,
-            "project_root": str(project.root), "index": selected_index, "image": image,
-            "source_dpi": source_dpi,
-            "entries": entries, "polygons": polygons, "page_sections": page_sections,
-            "ocr_payload": ocr_payload,
-            "display_size": display_size, "display_image": display_image,
-            "view_scale": view_scale, "appearance_mode": appearance_mode,
-        }
-        return project, selected_index, payload, view_scale, migration_detail
+                display_image = themed_display_image(resized, appearance_mode)
+            finally:
+                if display_image is not resized:
+                    resized.close()
+            after = observe_sources(project, page)
+            payload = PageLoadPayload({
+                "page_load_source_stamp": before if before == after else None,
+                "project_root": str(project.root), "index": selected_index, "image": image,
+                "source_dpi": source_dpi,
+                "entries": entries, "polygons": polygons, "page_sections": page_sections,
+                "ocr_payload": ocr_payload,
+                "display_size": display_size, "display_image": display_image,
+                "view_scale": view_scale, "appearance_mode": appearance_mode,
+            })
+            transferred = True
+            return project, selected_index, payload, view_scale, migration_detail
+        finally:
+            if not transferred:
+                PageLoadPayload(image=image, display_image=display_image).release_unadopted()
+
 
     def done(result) -> None:
         project, selected_index, payload, view_scale, migration_detail = result
@@ -1149,6 +1160,7 @@ def load_page(
     )
     from ..preprocess.image_metadata_status import image_dpi, image_status
     # Stage all primary files before changing the live page pointer.
+    next_image = None
     try:
         if use_preloaded:
             source_dpi = preloaded.get("source_dpi")
@@ -1164,6 +1176,8 @@ def load_page(
             next_entries = read_pdic(pdic_path(target_page))
             next_polygons = read_ppp(self._ppp_read_path(target_page))
     except (OSError, RuntimeError, ValueError):
+        if not use_preloaded and isinstance(next_image, Image.Image):
+            next_image.close()
         if self.current_index >= 0:
             self._set_page_list_selection(self.current_index, ensure_visible=True)
         self.status_var.set("目标页面读取失败，已保留当前页；请检查图片和数据文件。")
