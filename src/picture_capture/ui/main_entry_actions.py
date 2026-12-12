@@ -228,16 +228,51 @@ def _entry_overlay_style(self, deps: MainEntryActionsDeps, entry: WordEntry, dis
         thickness = 2
     return bg, border, thickness
 
+_candidate_render_indexes = ContextVar("candidate_render_indexes", default=None)
+
+
+@contextmanager
+def candidate_render_scope():
+    """Index candidate IDs for one synchronous render, never across edits/pages."""
+    token = _candidate_render_indexes.set({})
+    try:
+        yield
+    finally:
+        _candidate_render_indexes.reset(token)
+
+
 def _candidate_for_entry(self, deps: MainEntryActionsDeps, entry: WordEntry) -> dict | None:
     """Find the OCR review candidate corresponding to a visible headword row."""
+    candidates = self.ocr_review_candidates
     if entry.candidate_id:
-        for candidate in self.ocr_review_candidates:
-            if str(candidate.get("candidate_id", "")) == entry.candidate_id:
-                return candidate
+        state = _candidate_render_indexes.get()
+        if state is None or not isinstance(candidates, list):
+            index = None
+        else:
+            key = id(candidates)
+            if key not in state:
+                # Preserve the first exact match even for duplicate IDs.
+                # Unexpected records retain the historical lookup path.
+                index = {}
+                for candidate in candidates:
+                    if not isinstance(candidate, dict):
+                        index = None
+                        break
+                    index.setdefault(str(candidate.get("candidate_id", "")), candidate)
+                state[key] = (candidates, index)
+            index = state[key][1]
+        if index is not None:
+            match = index.get(entry.candidate_id)
+            if match is not None:
+                return match
+        else:
+            for candidate in candidates:
+                if str(candidate.get("candidate_id", "")) == entry.candidate_id:
+                    return candidate
     tolerance = max(6, round(self._quick_geometry_value("character_height") * 0.55))
     best = None
     best_score = float("inf")
-    for candidate in self.ocr_review_candidates:
+    for candidate in candidates:
         try:
             dx = abs(int(candidate.get("source_x", entry.x)) - entry.x)
             dy = abs(int(candidate.get("source_y", entry.y)) - entry.y)
