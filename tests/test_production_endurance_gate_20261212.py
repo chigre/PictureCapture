@@ -105,9 +105,61 @@ def test_native_allocator_parser_uses_aggregate_totals_without_double_counting()
 
 
 def test_native_allocator_probe_is_optional_and_nonnegative():
+    import os
+    import sys
     smoke = runpy.run_path(str(ROOT / "scripts/gui_installed_wheel_smoke.py"))
     for _ in range(3):
         result = smoke["_native_malloc_snapshot"]()
-        if result:
-            assert result["native_malloc_arena_count"] >= 1
-            assert all(type(value) is int and value >= 0 for value in result.values())
+        if not sys.platform.startswith("linux"):
+            assert result == {}
+            continue
+        assert result["native_malloc_status"] in {"ok", "unavailable"}
+        if os.confstr_names.get("CS_GNU_LIBC_VERSION") is not None:
+            if os.confstr("CS_GNU_LIBC_VERSION"):
+                assert result["native_malloc_status"] == "ok", result
+        if result["native_malloc_status"] == "ok":
+            assert result["native_malloc_method"] in {"malloc_info", "mallinfo2"}
+            assert result["native_malloc_arena_bytes"] > 0
+            assert all(value >= 0 for value in result.values() if type(value) is int)
+            if result["native_malloc_method"] == "malloc_info":
+                assert result["native_malloc_arena_count"] >= 1
+        else:
+            assert "native_malloc_error" in result
+
+
+
+def test_native_allocator_fallback_reports_method_and_does_not_invent_arena_count(monkeypatch):
+    import ctypes
+    import sys
+    if not sys.platform.startswith("linux"):
+        pytest.skip("glibc diagnostic only")
+    smoke = runpy.run_path(str(ROOT / "scripts/gui_installed_wheel_smoke.py"))
+    probe = smoke["_native_malloc_snapshot"]
+    original = ctypes.CDLL
+    def fail_xml(libc):
+        raise ValueError("synthetic XML failure")
+    monkeypatch.setitem(probe.__globals__, "_native_malloc_xml_snapshot", fail_xml)
+    try:
+        getattr(original("libc.so.6"), "mallinfo2")
+    except (OSError, AttributeError):
+        pytest.skip("mallinfo2 not available")
+    result = probe()
+    assert result["native_malloc_status"] == "ok"
+    assert result["native_malloc_method"] == "mallinfo2"
+    assert result["native_malloc_xml_error"] == "ValueError"
+    assert result["native_malloc_arena_bytes"] > 0
+    assert "native_malloc_arena_count" not in result
+
+
+def test_native_allocator_unavailable_is_not_silent(monkeypatch):
+    import ctypes
+    import sys
+    if not sys.platform.startswith("linux"):
+        pytest.skip("glibc diagnostic only")
+    smoke = runpy.run_path(str(ROOT / "scripts/gui_installed_wheel_smoke.py"))
+    def missing(*args, **kwargs):
+        raise OSError("synthetic missing libc")
+    monkeypatch.setattr(ctypes, "CDLL", missing)
+    assert smoke["_native_malloc_snapshot"]() == {
+        "native_malloc_status": "unavailable", "native_malloc_error": "libc",
+    }

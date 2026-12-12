@@ -278,6 +278,7 @@ def _close_smoke_review(app, pump, review, description: str) -> None:
 def _exercise_large_project(app, pump, directory: Path, *, cycle_id=None) -> dict:
     """128 distinct scans, 1,024 markers, full traversal and repeated browsing."""
     import hashlib
+    from contextlib import closing
     from PIL import Image, ImageDraw
     from picture_capture import __version__
     from picture_capture.io.formats import pdic_path, read_pdic, write_pdic
@@ -304,7 +305,7 @@ def _exercise_large_project(app, pump, directory: Path, *, cycle_id=None) -> dic
 
     font = _fixture_font(40)
     for i, page in enumerate(pages):
-        with Image.new("RGB", size, "white") as image:
+        with closing(Image.new("RGB", size, "white")) as image:
             draw = ImageDraw.Draw(image)
             for word, x, y in expected_rows(i):
                 draw.text((x + 35, y + 15), word, font=font, fill="black")
@@ -765,6 +766,7 @@ def _exercise_batch_native_ocr(app, pump, directory: Path, module, *, parallel=F
 def _exercise_high_resolution(app, pump, directory: Path, *, cycle_id=None) -> dict:
     """Native OCR -> durable PDIC/OCRed -> GUI crop export on large scans."""
     import hashlib
+    from contextlib import closing
     from PIL import Image, ImageChops, ImageDraw
     from picture_capture import __version__, processing_core
     from picture_capture.io.formats import pdic_path, read_pdic, write_pdic
@@ -790,7 +792,7 @@ def _exercise_high_resolution(app, pump, directory: Path, *, cycle_id=None) -> d
     pages = [root / f"large-{i:03d}.png" for i in range(12)]
     marker = (100, 300)
     for i, page in enumerate(pages):
-        with Image.new("RGB", size, "white") as image:
+        with closing(Image.new("RGB", size, "white")) as image:
             image.putpixel((0, 0), (i, 99, 150))
             image.save(page, dpi=(300, 300))
         assert write_pdic(pdic_path(page), [Entry(f"large-{i:03d}", *marker)],
@@ -853,12 +855,11 @@ def _exercise_high_resolution(app, pump, directory: Path, *, cycle_id=None) -> d
     assert box[2] - box[0] >= 1000 and box[3] - box[1] >= 150, box
     expected = "Picture Capture 123"
     font = _fixture_font(72)
-    with Image.open(pages[0]) as original:
+    with closing(Image.open(pages[0])) as original:
         fixture = original.convert("RGB")
-    with fixture:
+    with closing(fixture):
         ImageDraw.Draw(fixture).text((box[0] + 55, box[1] + 35), expected, font=font, fill="black")
         fixture.save(pages[0], dpi=(300, 300))
-    fixture.close()
     assert app.load_page(0, skip_current_save=True) is not False
     hashes = [hashlib.sha256(page.read_bytes()).hexdigest() for page in pages]
     assert app.settings.ocr_engine == "tesseract"
@@ -925,7 +926,7 @@ def _exercise_high_resolution(app, pump, directory: Path, *, cycle_id=None) -> d
         stack.callback(source.close)
         expected_pixels = source.crop(final_box)
         stack.callback(expected_pixels.close)
-        exported = stack.enter_context(Image.open(png))
+        exported = stack.enter_context(closing(Image.open(png)))
         actual = exported.convert("RGB")
         stack.callback(actual.close)
         expected_rgb = expected_pixels.convert("RGB")
@@ -1051,45 +1052,86 @@ def _parse_native_malloc_info(xml: bytes) -> dict:
     }
 
 
+def _native_malloc_xml_snapshot(libc) -> dict:
+    """Use one libc handle for allocating, writing and freeing the stream."""
+    import ctypes
+    open_stream = libc.open_memstream
+    malloc_info = libc.malloc_info
+    close_stream = libc.fclose
+    free_buffer = libc.free
+    open_stream.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_size_t)]
+    open_stream.restype = ctypes.c_void_p
+    malloc_info.argtypes = [ctypes.c_int, ctypes.c_void_p]
+    malloc_info.restype = ctypes.c_int
+    close_stream.argtypes = [ctypes.c_void_p]
+    close_stream.restype = ctypes.c_int
+    free_buffer.argtypes = [ctypes.c_void_p]
+    free_buffer.restype = None
+    pointer = ctypes.c_void_p()
+    length = ctypes.c_size_t()
+    stream = open_stream(ctypes.byref(pointer), ctypes.byref(length))
+    if not stream:
+        raise OSError("open_memstream failed")
+    try:
+        try:
+            status = malloc_info(0, stream)
+        finally:
+            close_status = close_stream(stream)
+        if status != 0 or close_status != 0 or not pointer.value:
+            raise OSError("malloc_info stream failed")
+        return _parse_native_malloc_info(ctypes.string_at(pointer, length.value))
+    finally:
+        if pointer.value:
+            free_buffer(pointer)
+
+
+
 def _native_malloc_snapshot() -> dict:
-    """Read-only glibc allocator statistics; absent on unsupported systems."""
+    """Read-only glibc accounting; report missing measurements explicitly.
+
+    Prefer aggregate malloc_info XML. mallinfo2 is a separately labelled
+    fallback (no arena count), not a zero-filled substitute for failed XML.
+    """
     if not sys.platform.startswith("linux"):
         return {}
     import ctypes
     from xml.etree.ElementTree import ParseError
 
     try:
-        libc = ctypes.CDLL(None)
-        open_stream = libc.open_memstream
-        malloc_info = libc.malloc_info
-        close_stream = libc.fclose
-        free_buffer = libc.free
-        open_stream.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_size_t)]
-        open_stream.restype = ctypes.c_void_p
-        malloc_info.argtypes = [ctypes.c_int, ctypes.c_void_p]
-        malloc_info.restype = ctypes.c_int
-        close_stream.argtypes = [ctypes.c_void_p]
-        close_stream.restype = ctypes.c_int
-        free_buffer.argtypes = [ctypes.c_void_p]
-        free_buffer.restype = None
-        pointer = ctypes.c_void_p()
-        length = ctypes.c_size_t()
-        stream = open_stream(ctypes.byref(pointer), ctypes.byref(length))
-        if not stream:
-            return {}
-        try:
-            try:
-                status = malloc_info(0, stream)
-            finally:
-                close_status = close_stream(stream)
-            if status != 0 or close_status != 0 or not pointer.value:
-                return {}
-            return _parse_native_malloc_info(ctypes.string_at(pointer, length.value))
-        finally:
-            if pointer.value:
-                free_buffer(pointer)
-    except (AttributeError, OSError, ValueError, KeyError, ParseError):
-        return {}
+        # Resolve glibc directly rather than depending on process-global
+        # symbol visibility or allocator interposition in the Python build.
+        libc = ctypes.CDLL("libc.so.6")
+    except OSError:
+        return {"native_malloc_status": "unavailable", "native_malloc_error": "libc"}
+    try:
+        result = _native_malloc_xml_snapshot(libc)
+        return {"native_malloc_status": "ok", "native_malloc_method": "malloc_info", **result}
+    except (AttributeError, OSError, ValueError, KeyError, ParseError) as exc:
+        reason = type(exc).__name__
+
+    class MallInfo2(ctypes.Structure):
+        _fields_ = [(name, ctypes.c_size_t) for name in (
+            "arena", "ordblks", "smblks", "hblks", "hblkhd",
+            "usmblks", "fsmblks", "uordblks", "fordblks", "keepcost",
+        )]
+
+    try:
+        query = libc.mallinfo2
+        query.argtypes = []
+        query.restype = MallInfo2
+        info = query()
+        return {
+            "native_malloc_status": "ok", "native_malloc_method": "mallinfo2",
+            "native_malloc_xml_error": reason,
+            "native_malloc_arena_bytes": int(info.arena),
+            "native_malloc_free_bytes": int(info.fordblks),
+            "native_malloc_mmap_bytes": int(info.hblkhd),
+            "native_malloc_nonfree_estimate_bytes": int(info.uordblks + info.hblkhd),
+        }
+    except (AttributeError, OSError, ValueError) as exc:
+        return {"native_malloc_status": "unavailable",
+                "native_malloc_xml_error": reason,
+                "native_malloc_error": type(exc).__name__}
 
 
 def _endurance_phase_sample(app, cycle_id: int, phase: str) -> None:
