@@ -12,9 +12,16 @@ def configure_review_options(widget, **options) -> None:
     if not callable(cget):
         widget.configure(**options)
         return
-    changed = {
-        key: value for key, value in options.items()
-        if str(cget(key)) != str(value)
-    }
+    changed = {}
+    for key, value in options.items():
+        try:
+            current = cget(key)
+        except KeyError:
+            # Partial widget adapters may expose only previously written
+            # options. An unreadable value is not evidence of equality.
+            changed[key] = value
+            continue
+        if str(current) != str(value):
+            changed[key] = value
     if changed:
         widget.configure(**changed)

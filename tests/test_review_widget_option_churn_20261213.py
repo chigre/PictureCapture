@@ -103,3 +103,21 @@ def test_legacy_configure_only_widget_keeps_previous_behaviour():
     configure_review_options(SimpleNamespace(configure=lambda **kw: writes.append(kw)),
                              bg="#fff")
     assert writes == [{"bg": "#fff"}]
+
+
+def test_partial_readback_writes_only_unknown_or_changed_options():
+    class Frame(Widget):
+        def cget(self, key):
+            return self.options[key]
+
+    frame = Frame(bg="#b3fddd", highlightbackground="#b3fddd")
+    configure_review_options(frame, highlightthickness=1,
+                             highlightbackground="#b3fddd",
+                             highlightcolor="#b3fddd")
+    assert frame.writes == [{
+        "highlightthickness": 1, "highlightcolor": "#b3fddd",
+    }]
+    configure_review_options(frame, highlightthickness=1,
+                             highlightbackground="#b3fddd",
+                             highlightcolor="#b3fddd")
+    assert len(frame.writes) == 1
