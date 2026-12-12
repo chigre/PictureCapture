@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/dependency-remediation-candidate.yml"
+      - "scripts/validate_dependency_candidate.py"
   workflow_dispatch:
 
 permissions:
@@ -65,6 +66,9 @@ jobs:
           git diff -- pyproject.toml uv.lock > candidate/dependency.patch
       - name: Scan resolved candidate before considering adoption
         run: python scripts/audit_locked_dependencies.py --lock candidate/uv.lock --output candidate/dependency-audit.json
+      - name: Seal passing experimental candidate for isolated runtime jobs
+        if: matrix.policy == 'evaluate-python311'
+        run: python scripts/validate_dependency_candidate.py seal candidate
       - name: Keep candidate lock and diagnostics even on failure
         if: always()
         uses: actions/upload-artifact@v4
@@ -72,3 +76,65 @@ jobs:
           name: dependency-remediation-${{ matrix.policy }}
           path: candidate/
           if-no-files-found: error
+
+  candidate-runtime:
+    name: Experimental CPU runtime (${{ matrix.os }}, Python ${{ matrix.python }})
+    needs: resolve
+    # The preserve-3.10 leg may fail. Never treat its failure as success,
+    # but independently test the audited 3.11 artifact if it exists.
+    if: ${{ always() && !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python: "3.11"
+          - os: windows-latest
+            python: "3.11"
+          - os: macos-latest
+            python: "3.11"
+          - os: ubuntu-latest
+            python: "3.13"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      PICTURE_CAPTURE_PADDLE_DEVICE: cpu
+      PICTURE_CAPTURE_PADDLE_MKLDNN: "off"
+      PICTURE_CAPTURE_PADDLE_CPU_THREADS: "2"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.5"
+          python-version: ${{ matrix.python }}
+          enable-cache: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: dependency-remediation-evaluate-python311
+          path: candidate
+      - name: Verify source, audit and exact candidate bytes
+        run: python scripts/validate_dependency_candidate.py apply candidate
+      - name: Install candidate CPU profile without re-resolution
+        run: uv sync --locked --group dev --extra ocr-cpu
+      - name: Verify installed dependency consistency
+        run: uv pip check
+      - name: Verify actual Python version
+        env:
+          EXPECTED_PYTHON: ${{ matrix.python }}
+        run: uv run --no-sync python -c "import os, sys; assert sys.version_info[:2] == tuple(map(int, os.environ['EXPECTED_PYTHON'].split('.'))); print(sys.version)"
+      - name: Verify actual Paddle CPU kernel
+        run: uv run --no-sync python scripts/verify_ocr_environment.py --expect cpu --profile ocr-cpu
+      - name: Run candidate application roundtrip (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a uv run --no-sync python scripts/gui_project_roundtrip_smoke.py
+      - name: Run candidate application roundtrip (Windows and macOS)
+        if: runner.os != 'Linux'
+        run: uv run --no-sync python scripts/gui_project_roundtrip_smoke.py
+      - name: Install synthetic OCR font
+        if: runner.os == 'Linux' && matrix.python == '3.11'
+        run: sudo apt-get update && sudo apt-get install -y fonts-dejavu-core
+      - name: Run real PaddleOCR inference at experimental minimum Python
+        if: runner.os == 'Linux' && matrix.python == '3.11'
+        run: uv run --no-sync python scripts/paddle_model_runtime_smoke.py
