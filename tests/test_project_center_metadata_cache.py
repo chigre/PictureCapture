@@ -189,3 +189,78 @@ def test_metadata_store_skips_unchanged_publications_but_persists_edits(tmp_path
     cache.store_details([dict(changed, exists=False)])
     assert len(replacements) == len(syncs) == 2
     assert not list(cache._path().parent.glob("*.tmp"))
+
+
+def test_metadata_clear_failure_preserves_index_and_removes_stage(tmp_path, monkeypatch):
+    monkeypatch.setattr(cache, "user_config_root", lambda: tmp_path / "home")
+    root = tmp_path / "dictionary"
+    root.mkdir()
+    (root / "0001.png").touch()
+    cache.store_details([recent_project_details({"path": str(root)})])
+    before = cache._path().read_bytes()
+
+    def fail_replace(*args):
+        raise PermissionError("synthetic locked destination")
+
+    monkeypatch.setattr(cache.os, "replace", fail_replace)
+    cache.clear_cached_details(root)
+    assert cache._path().read_bytes() == before
+    assert not list(cache._path().parent.glob(".project-center-*.tmp"))
+    assert cache.cached_details(root)["image_count"] == 1
+
+
+def test_metadata_clear_missing_key_does_not_publish(tmp_path, monkeypatch):
+    monkeypatch.setattr(cache, "user_config_root", lambda: tmp_path / "home")
+    root = tmp_path / "dictionary"
+    root.mkdir()
+
+    def forbidden(*args):
+        raise AssertionError("no-op clear must not publish")
+
+    monkeypatch.setattr(cache.os, "replace", forbidden)
+    cache.clear_cached_details(root)
+    assert not cache._path().exists()
+
+
+def test_invalid_metadata_fields_are_cache_misses(tmp_path):
+    root = tmp_path / "dictionary"
+    root.mkdir()
+    for detail in (
+        {"image_count": True},
+        {"image_count": -1},
+        {"image_count": "2"},
+        {"image_count": 2, "preview_path": []},
+        {"image_count": 2, "full_name": {"bad": "type"}},
+    ):
+        index = {str(root): {"identity": cache.identity(root), "detail": detail}}
+        assert cache.cached_details(root, index) is None
+    valid = {"image_count": 0, "full_name": "Dictionary", "preview_path": ""}
+    index = {str(root): {"identity": cache.identity(root), "detail": valid}}
+    assert cache.cached_details(root, index) == valid
+
+
+def test_missing_project_never_becomes_valid_cache_hit(tmp_path):
+    root = tmp_path / "missing"
+    index = {str(root): {"identity": cache.identity(root),
+                         "detail": {"image_count": 0}}}
+    assert cache.cached_details(root, index) is None
+
+
+def test_metadata_store_and_clear_use_same_durable_writer(tmp_path, monkeypatch):
+    monkeypatch.setattr(cache, "user_config_root", lambda: tmp_path / "home")
+    root = tmp_path / "dictionary"
+    root.mkdir()
+    detail = recent_project_details({"path": str(root)})
+    syncs = []
+    real_sync = cache.os.fsync
+
+    def sync(fd):
+        syncs.append(fd)
+        return real_sync(fd)
+
+    monkeypatch.setattr(cache.os, "fsync", sync)
+    cache.store_details([detail])
+    cache.clear_cached_details(root)
+    assert len(syncs) == 2
+    assert cache.cached_details(root) is None
+    assert not list(cache._path().parent.glob(".project-center-*.tmp"))
