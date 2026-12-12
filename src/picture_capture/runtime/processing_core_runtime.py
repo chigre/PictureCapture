@@ -250,8 +250,8 @@ def derive_geometry(image: Image.Image, settings: AppSettings) -> Geometry:
     # Preserve historical live patch points. Only the unchanged built-in
     # geometry/normalization owners can skip their pixel-copy stage.
     live = (
-        normalize_page_rgb, LayoutTransform, LayoutTransform.canonical_image_for_analysis,
-        LayoutTransform.canonical_size, _derive_geometry_canonical,
+        normalize_page_rgb, LayoutTransform, getattr(LayoutTransform, "canonical_image_for_analysis", None),
+        getattr(LayoutTransform, "canonical_size", None), _derive_geometry_canonical,
         _geometry_construction.derive_geometry_canonical,
         _geometry_construction.derive_geometry,
         derive_nominal_geometry, _derive_nominal_geometry_canonical,
