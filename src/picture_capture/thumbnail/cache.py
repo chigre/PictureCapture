@@ -53,11 +53,14 @@ def _safe_stem(source_path: Path) -> str:
     name = unicodedata.normalize("NFC", name).rstrip(" .")
     if not name:
         name = "page"
-    if name.casefold() in _WINDOWS_RESERVED:
+    # Windows also reserves device names followed by an extension.
+    if name.split(".", 1)[0].rstrip(" ").casefold() in _WINDOWS_RESERVED:
         name = "_" + name
-    # Keep PNG names below Windows' per-component length even for long scans.
-    if len(name.encode("utf-8")) > 180:
-        name = name[:60] + "__" + _path_hash(source_path)[:12]
+    # Bound UTF-8 bytes, not code points: supplementary-plane characters
+    # consume four bytes each on Linux/macOS.
+    encoded = name.encode("utf-8", "surrogatepass")
+    if len(encoded) > 180:
+        name = encoded[:166].decode("utf-8", "ignore") + "__" + _path_hash(source_path)[:12]
     return name
 
 
@@ -70,10 +73,23 @@ def thumbnail_name_map(image_paths: Iterable[Path]) -> dict[str, str]:
     identities = {_canonical(path): Path(path) for path in image_paths}
     stems = {identity: _safe_stem(path) for identity, path in identities.items()}
     counts = Counter(stem.casefold() for stem in stems.values())
-    result = {}
-    for identity, stem in stems.items():
-        suffix = "__" + _path_hash(identities[identity])[:12] if counts[stem.casefold()] > 1 else ""
-        result[identity] = stem + suffix + ".png"
+    # Reserve ordinary unique names first. A generated hash-suffixed name
+    # can itself be an actual source stem (or collide with another suffix).
+    result = {identity: stem + ".png" for identity, stem in stems.items()
+              if counts[stem.casefold()] == 1}
+    used = {name.casefold() for name in result.values()}
+    for identity in sorted(stems):
+        if identity in result:
+            continue
+        stem = stems[identity]
+        digest = hashlib.sha256(identity.encode("utf-8", "surrogatepass")).hexdigest()
+        candidate = stem + "__" + digest[:12] + ".png"
+        sequence = 0
+        while candidate.casefold() in used:
+            sequence += 1
+            candidate = stem + "__" + digest[:12] + f"_{sequence}.png"
+        result[identity] = candidate
+        used.add(candidate.casefold())
     return result
 
 
