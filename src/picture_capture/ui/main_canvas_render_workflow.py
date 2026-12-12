@@ -208,12 +208,14 @@ def redraw(self, deps: MainCanvasRenderDeps) -> None:
     self._auxiliary_controller.redraw()
     self._draw_percentage_rulers(geometry)
     if not hidden:
+        from .compat import font_inventory_scope
         processing_readonly = self._foreground_batch_state(self.current_index) == "processing"
-        for index, entry in enumerate(self._ordered_entries_reading_order()):
-            self._draw_entry_overlay(
-                entry, index, geometry, size, overlay_scale,
-                processing_readonly=processing_readonly,
-            )
+        with font_inventory_scope():
+            for index, entry in enumerate(self._ordered_entries_reading_order()):
+                self._draw_entry_overlay(
+                    entry, index, geometry, size, overlay_scale,
+                    processing_readonly=processing_readonly,
+                )
 
     # v2.0: expose every OCR left-edge candidate as a right-side checkbox.
     # Rejected lemma rows can therefore be promoted manually without

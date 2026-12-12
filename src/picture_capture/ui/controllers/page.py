@@ -160,13 +160,14 @@ class PageController:
                 return None
             cache_path = ocr_cache_root(project_root) / f"{page.stem}.json"
             ocr_payload: dict = {}
-            if cache_path.exists():
-                try:
-                    loaded = json.loads(cache_path.read_text(encoding="utf-8"))
-                    if isinstance(loaded, dict):
-                        ocr_payload = loaded
-                except Exception:
-                    ocr_payload = {}
+            try:
+                loaded = json.loads(cache_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    ocr_payload = loaded
+            except (OSError, ValueError, RecursionError):
+                # Missing, unreadable or corrupt optional cache is a miss.
+                # Open directly instead of a redundant exists()/read pair.
+                pass
             display_size = (
                 max(1, round(image.width * view_scale)),
                 max(1, round(image.height * view_scale)),

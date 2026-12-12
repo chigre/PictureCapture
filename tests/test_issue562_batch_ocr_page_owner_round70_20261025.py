@@ -209,3 +209,52 @@ def test_batch_decoded_buffers_released_before_publication_or_on_failure(tmp_pat
         assert process_existing_pdic_page(
             page, 1, tmp_path, object(), [], ("001", "@", "002"), deps=deps) == 2
     assert_closed()
+
+
+@pytest.mark.parametrize("alias", [False, True])
+def test_batch_decoder_released_before_inference_unless_transferred(tmp_path, alias):
+    page = tmp_path / "001.png"
+    with Image.new("RGB", (80, 120), "white") as fixture:
+        fixture.save(page)
+    deps = _test_deps(tmp_path, [])
+    decoders = []
+    original_ocr = deps["ocr_entries"]
+
+    def normalize(opened):
+        opened.load()
+        decoders.append(opened)
+        return opened if alias else opened.copy()
+
+    def recognize(image, *args, **kwargs):
+        assert image.getpixel((0, 0)) == (255, 255, 255)
+        if not alias:
+            with pytest.raises(ValueError):
+                decoders[0].getpixel((0, 0))
+        else:
+            assert image is decoders[0]
+        return original_ocr(image, *args, **kwargs)
+
+    deps.update(normalize_page_rgb=normalize, ocr_entries=recognize)
+    assert process_existing_pdic_page(
+        page, 1, tmp_path, object(), [], ("001", "@", "002"), deps=deps) == 2
+    with pytest.raises(ValueError):
+        decoders[0].getpixel((0, 0))
+
+
+def test_batch_normalizer_failure_releases_retained_decoder(tmp_path):
+    page = tmp_path / "001.png"
+    with Image.new("RGB", (80, 120), "white") as fixture:
+        fixture.save(page)
+    deps = _test_deps(tmp_path, [])
+    decoders = []
+    def normalize(opened):
+        opened.load()
+        decoders.append(opened)
+        raise RuntimeError("normalization failed")
+    deps["normalize_page_rgb"] = normalize
+    with pytest.raises(RuntimeError, match="normalization failed"):
+        process_existing_pdic_page(
+            page, 1, tmp_path, object(), [], ("001", "@", "002"), deps=deps)
+    assert len(decoders) == 1
+    with pytest.raises(ValueError):
+        decoders[0].getpixel((0, 0))

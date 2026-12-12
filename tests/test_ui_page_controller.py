@@ -548,3 +548,35 @@ def test_superseded_page_worker_skips_remaining_sidecar_reads(tmp_path, monkeypa
         images[0].getpixel((0, 0))
     assert app._pending_page_index == 2
     assert not loaded and not errors
+
+
+@pytest.mark.parametrize("content,expected", [
+    (None, {}), ("{bad", {}), ("[]", {}), ('{"columns":[]}', {"columns": []}),
+])
+def test_async_page_optional_ocr_cache_uses_direct_read(tmp_path, monkeypatch, content, expected):
+    from PIL import Image
+    from picture_capture.ui.controllers import page as owner
+
+    controller, app, jobs, loaded, errors, selections = _async_navigation_scene(tmp_path)
+    page = app.project.images[1]
+    with Image.new("RGB", (24, 32), "white") as fixture:
+        fixture.save(page)
+    folder = tmp_path / "ocr-cache"
+    folder.mkdir()
+    cache = folder / f"{page.stem}.json"
+    if content is not None:
+        cache.write_text(content, encoding="utf-8")
+    monkeypatch.setattr(owner, "ocr_cache_root", lambda _: folder)
+    original = Path.exists
+    def exists(path, *args, **kwargs):
+        if path == cache:
+            pytest.fail("optional OCR cache must use direct read")
+        return original(path, *args, **kwargs)
+    monkeypatch.setattr(Path, "exists", exists)
+    assert controller.request_page_load(1)
+    payload = jobs[0][1]()
+    try:
+        assert payload["ocr_payload"] == expected
+    finally:
+        payload["image"].close()
+        payload["display_image"].close()

@@ -21,6 +21,7 @@ from .batch_publication import publish_existing_pdic_ocr
 from .text_io import render_ocred_bytes
 from ..persistence.project_storage import page_sections_read_path_for_image
 from ..text.encoding import decode_text_bytes
+from ..preprocess.page_pixels import normalize_owned_decoder_rgb
 
 
 def _source_image_sha256(path: Path) -> bytes:
@@ -153,7 +154,7 @@ def process_existing_pdic_page(
     # duplicate locations remain accounted for without relying on order.
     source_marker_coordinates = Counter((entry.x, entry.y) for entry in entries)
     with deps["Image"].open(page) as opened:
-        image = deps["normalize_page_rgb"](opened)
+        image = normalize_owned_decoder_rgb(opened, deps["normalize_page_rgb"])
     image_width = image.width
     analysis_image = image
     try:
