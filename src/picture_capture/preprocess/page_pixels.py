@@ -8,6 +8,8 @@ scans, construct OCR engines or apply higher-level denoising policy.
 The shared analysis_image owner re-exports the exact function objects.
 """
 
+from collections.abc import Iterator
+
 import numpy as np
 from PIL import Image, ImageFilter, ImageOps
 
@@ -55,27 +57,57 @@ def normalize_page_rgb(image: Image.Image) -> Image.Image:
             oriented.close()
 
 
+def _iter_box_sums(
+    mask: np.ndarray,
+    radii: tuple[tuple[int, int], ...],
+) -> Iterator[np.ndarray]:
+    """Yield independent int32 sums so callers can release consumed windows."""
+    if not radii:
+        return
+
+    normalized = tuple(
+        (max(0, int(radius_y)), max(0, int(radius_x)))
+        for radius_y, radius_x in radii
+    )
+    max_ry = max(radius_y for radius_y, _radius_x in normalized)
+    max_rx = max(radius_x for _radius_y, radius_x in normalized)
+    source = np.asarray(mask, dtype=np.uint8)
+    height, width = source.shape
+
+    # Build the padded integral image in one int32 allocation. The historical
+    # version allocated one full-page array per cumulative-sum pass and copied
+    # again to add the leading zero border. In-place accumulation preserves the
+    # exact integer integral while reducing full-page memory churn.
+    integral = np.zeros(
+        (height + 2 * max_ry + 1, width + 2 * max_rx + 1),
+        dtype=np.int32,
+    )
+    integral[
+        1 + max_ry:1 + max_ry + height,
+        1 + max_rx:1 + max_rx + width,
+    ] = source
+    np.cumsum(integral, axis=0, dtype=np.int32, out=integral)
+    np.cumsum(integral, axis=1, dtype=np.int32, out=integral)
+
+    del source
+    for radius_y, radius_x in normalized:
+        top = max_ry - radius_y
+        bottom = max_ry + radius_y + 1
+        left = max_rx - radius_x
+        right = max_rx + radius_x + 1
+        total = (
+            integral[bottom:bottom + height, right:right + width]
+            - integral[top:top + height, right:right + width]
+        )
+        total -= integral[bottom:bottom + height, left:left + width]
+        total += integral[top:top + height, left:left + width]
+        yield total
+        del total
+
+
 def _box_sum(mask: np.ndarray, radius_y: int, radius_x: int) -> np.ndarray:
-    """Backward-compatible local foreground count helper."""
-    ry = max(0, int(radius_y))
-    rx = max(0, int(radius_x))
-    src = np.pad(
-        np.asarray(mask, dtype=np.uint8),
-        ((ry, ry), (rx, rx)),
-        mode="constant",
-    )
-    integral = np.pad(
-        src.cumsum(axis=0, dtype=np.int32).cumsum(axis=1, dtype=np.int32),
-        ((1, 0), (1, 0)),
-    )
-    height = 2 * ry + 1
-    width = 2 * rx + 1
-    return (
-        integral[height:, width:]
-        - integral[:-height, width:]
-        - integral[height:, :-width]
-        + integral[:-height, :-width]
-    )
+    """Backward-compatible single window, using the shared integral owner."""
+    return next(_iter_box_sums(mask, ((radius_y, radius_x),)))
 
 
 def _generic_analysis_ink(

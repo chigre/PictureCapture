@@ -53,3 +53,33 @@ def test_layout_cleanup_closes_owned_page_on_backend_failure(monkeypatch):
     finally:
         source.close()
         owned.close()
+
+def test_streamed_windows_share_pixel_owner():
+    assert reliability._iter_box_sums is adaptive_denoise._iter_box_sums is page_pixels._iter_box_sums
+
+
+def test_dense_layout_skips_unused_directional_windows(monkeypatch):
+    mask = np.ones((80, 90), dtype=bool)
+    called = []
+    closed = []
+    original = reliability._iter_box_sums
+
+    def observe(ink, radii):
+        generator = original(ink, radii)
+        try:
+            for radius, counts in zip(radii, generator):
+                called.append(radius)
+                yield counts
+        finally:
+            generator.close()
+            closed.append(True)
+
+    monkeypatch.setattr(reliability, "_iter_box_sums", observe)
+    with Image.new("RGB", (90, 80), "black") as source:
+        with reliability.clean_layout_speckles(
+            source, None, SimpleNamespace(_analysis_ink_mask=lambda gray, settings: mask)
+        ) as result:
+            assert result.tobytes() == source.tobytes()
+            assert result is not source
+    assert called == [(2, 2)]
+    assert closed == [True]

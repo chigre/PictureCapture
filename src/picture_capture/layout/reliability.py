@@ -7,7 +7,7 @@ import numpy as np
 from PIL import Image, ImageOps
 
 from ..preprocess.analysis_image import normalize_page_rgb
-from ..preprocess.adaptive_denoise import _iter_box_sums
+from ..preprocess.page_pixels import _iter_box_sums
 from ..preprocess.page_pixels import _box_sum as _box_sum
 from ..geometry.layout_transform import LayoutTransform
 from ..models import AppSettings
@@ -37,9 +37,14 @@ def clean_layout_speckles(image: Image.Image, settings: AppSettings, backend: An
         counts = _iter_box_sums(ink, ((2, 2), (5, 5), (6, 0), (0, 6)))
         try:
             remove = ink & (next(counts) <= 6)
-            remove &= next(counts) <= 10
-            remove &= next(counts) < 6
-            remove &= next(counts) < 6
+            # Thresholds only remove candidates; once none remain, no later
+            # directional window can add any pixels back.
+            if np.any(remove):
+                remove &= next(counts) <= 10
+            if np.any(remove):
+                remove &= next(counts) < 6
+            if np.any(remove):
+                remove &= next(counts) < 6
         finally:
             counts.close()
         if not np.any(remove):

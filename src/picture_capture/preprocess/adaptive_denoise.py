@@ -8,7 +8,6 @@ We therefore profile the *whole page* first and only remove ink with unusually
 weak local support relative to the page's observed sparse-ink distribution.
 """
 
-from collections.abc import Iterator
 from dataclasses import dataclass
 import os
 from typing import Any
@@ -16,6 +15,7 @@ from typing import Any
 import numpy as np
 
 from .page_pixels import _box_sum as _box_sum
+from .page_pixels import _iter_box_sums as _iter_box_sums
 
 
 DENOISE_ENV = "PICTURE_CAPTURE_DENOISE_STRENGTH"
@@ -78,54 +78,6 @@ def _box_sums(
 ) -> tuple[np.ndarray, ...]:
     """Return several zero-padded local sums from one shared integral image."""
     return tuple(_iter_box_sums(mask, radii))
-
-
-def _iter_box_sums(
-    mask: np.ndarray,
-    radii: tuple[tuple[int, int], ...],
-) -> Iterator[np.ndarray]:
-    """Yield independent int32 sums so callers can release consumed windows."""
-    if not radii:
-        return
-
-    normalized = tuple(
-        (max(0, int(radius_y)), max(0, int(radius_x)))
-        for radius_y, radius_x in radii
-    )
-    max_ry = max(radius_y for radius_y, _radius_x in normalized)
-    max_rx = max(radius_x for _radius_y, radius_x in normalized)
-    source = np.asarray(mask, dtype=np.uint8)
-    height, width = source.shape
-
-    # Build the padded integral image in one int32 allocation. The historical
-    # version allocated one full-page array per cumulative-sum pass and copied
-    # again to add the leading zero border. In-place accumulation preserves the
-    # exact integer integral while reducing full-page memory churn.
-    integral = np.zeros(
-        (height + 2 * max_ry + 1, width + 2 * max_rx + 1),
-        dtype=np.int32,
-    )
-    integral[
-        1 + max_ry:1 + max_ry + height,
-        1 + max_rx:1 + max_rx + width,
-    ] = source
-    np.cumsum(integral, axis=0, dtype=np.int32, out=integral)
-    np.cumsum(integral, axis=1, dtype=np.int32, out=integral)
-
-    del source
-    for radius_y, radius_x in normalized:
-        top = max_ry - radius_y
-        bottom = max_ry + radius_y + 1
-        left = max_rx - radius_x
-        right = max_rx + radius_x + 1
-        total = (
-            integral[bottom:bottom + height, right:right + width]
-            - integral[top:top + height, right:right + width]
-        )
-        total -= integral[bottom:bottom + height, left:left + width]
-        total += integral[top:top + height, left:left + width]
-        yield total
-        del total
 
 
 def _auto_scale(ink: np.ndarray, local5: np.ndarray, local11: np.ndarray) -> tuple[float, float]:

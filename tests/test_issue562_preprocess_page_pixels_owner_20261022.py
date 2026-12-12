@@ -203,3 +203,26 @@ def test_non_rgb_normalization_keeps_white_backed_pixels(mode, orientation):
                     assert normalized.size == expected.size
                     assert normalized.tobytes() == expected.tobytes()
             assert source.tobytes() == before
+
+@pytest.mark.parametrize("shape", [(0, 0), (0, 7), (7, 0), (1, 1), (1, 29), (29, 1), (67, 53)])
+@pytest.mark.parametrize("dtype", [bool, np.uint8, np.int16])
+def test_integral_windows_match_independent_historical_algorithm(shape, dtype):
+    rng = np.random.default_rng(541)
+    mask = rng.integers(0, 256, shape, dtype=np.uint8).astype(dtype)
+    for source in (mask, mask[::-1, ::-1]):
+        before = source.copy()
+        radii = ((0, 0), (2, 2), (5, 1), (0, 6), (6, 0), (-2, 3), (100, 90))
+        actual_windows = tuple(pixels._iter_box_sums(source, radii))
+        for (ry, rx), actual in zip(radii, actual_windows):
+            ry, rx = max(0, ry), max(0, rx)
+            padded = np.pad(np.asarray(source, dtype=np.uint8), ((ry, ry), (rx, rx)))
+            integral = np.pad(
+                padded.cumsum(axis=0, dtype=np.int32).cumsum(axis=1, dtype=np.int32),
+                ((1, 0), (1, 0)),
+            )
+            h, w = 2 * ry + 1, 2 * rx + 1
+            expected = integral[h:, w:] - integral[:-h, w:] - integral[h:, :-w] + integral[:-h, :-w]
+            np.testing.assert_array_equal(actual, expected)
+            np.testing.assert_array_equal(pixels._box_sum(source, ry, rx), expected)
+            assert actual.dtype == np.int32
+        np.testing.assert_array_equal(source, before)
