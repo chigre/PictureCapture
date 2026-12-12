@@ -101,3 +101,57 @@ def test_single_line_export_keeps_current_stage_and_publish_hooks(monkeypatch, t
     assert seen["_stage_crop"] is fake_stage
     assert seen["_publish_file_transaction"] is core._publish_file_transaction
     assert seen["CropRecord"] is core.CropRecord
+
+
+
+def test_single_line_export_releases_full_page_buffers_on_success_and_failure(tmp_path, monkeypatch):
+    from picture_capture.refinement import analysis
+    import pytest
+
+    page = tmp_path / "page.png"
+    with Image.new("RGB", (200, 300), "white") as fixture:
+        fixture.save(page)
+    settings = AppSettings(columns=1, manual_x=10, column_width=180,
+                           start_y=0, character_height=20, row_padding=2)
+    original_context = core._page_geometry_context
+    original_normalize = core.normalize_page_rgb
+    original_stage = core._stage_crop
+
+    for fault in (None, "geometry", "mask", "stage"):
+        with monkeypatch.context() as patch:
+            owned = []
+            def normalize(image):
+                result = original_normalize(image)
+                owned.extend((image, result))
+                return result
+            def context(image, *args, **kwargs):
+                if fault == "geometry":
+                    raise RuntimeError("geometry")
+                source, effective, pixels, geometry = original_context(image, *args, **kwargs)
+                owned.extend((source, pixels))
+                return source, effective, pixels, geometry
+            def mask(source, *args, **kwargs):
+                if fault == "mask":
+                    raise RuntimeError("mask")
+                result = source.copy()
+                owned.append(result)
+                return result
+            def stage(*args, **kwargs):
+                if fault == "stage":
+                    raise RuntimeError("stage")
+                return original_stage(*args, **kwargs)
+            patch.setattr(core, "normalize_page_rgb", normalize)
+            patch.setattr(core, "_page_geometry_context", context)
+            patch.setattr(analysis, "whiten_illustrations_for_export", mask)
+            patch.setattr(core, "_stage_crop", stage)
+            if fault:
+                with pytest.raises(RuntimeError, match=fault):
+                    core.split_single_lines(page, [Entry("word", 10, 40)], settings,
+                                            tmp_path / fault)
+            else:
+                assert len(core.split_single_lines(page, [Entry("word", 10, 40)],
+                                                  settings, tmp_path / "ok")) == 1
+            assert owned
+            for image in owned:
+                with pytest.raises(ValueError):
+                    image.getpixel((0, 0))

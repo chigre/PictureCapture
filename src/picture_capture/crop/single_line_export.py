@@ -28,47 +28,68 @@ def split_single_lines_impl(
     CropRecord = deps["CropRecord"]
     _stage_text_file = deps["_stage_text_file"]
     _publish_file_transaction = deps["_publish_file_transaction"]
-    with Image.open(image_path) as opened:
-        image = normalize_page_rgb(opened)
-    source, effective, _analysis_source, geometry = _page_geometry_context(
-        image, settings, profile_page_index,
-    )
-    from ..refinement.analysis import whiten_illustrations_for_export as whiten
-    source = whiten(source, effective, profile_page_index, source_image_path=image_path)
-    if page_sections is None:
-        page_sections = read_page_sections(image_path)
-    records: list[CropRecord] = []
-    manifest: list[str] = []
-    replacements: list[tuple[Path, Path]] = []
-    staged: list[Path] = []
+    # All decoded buffers belong to this export; only CropRecords leave it.
+    # In particular Pillow's context manager closes the file, not the
+    # decoded pixel allocation. Exception frames may outlive a worker.
+    image = source = analysis_source = masked = None
     try:
-        for index, entry in enumerate(sort_entries_reading_order(entries, geometry, page_sections)):
-            filename = f"{image_path.stem}_SW_{index:03d}.png"
-            target = output_dir / filename
-            box, temp = _stage_crop(
-                source, target, line_box(entry, geometry, source, effective),
-            )
-            staged.append(temp)
-            replacements.append((temp, target))
-            records.append(CropRecord(image_path.name, index, entry.word, filename, box))
-            manifest.append(filename)
-        manifest_target = output_dir / f"{image_path.stem}.PSWords"
-        if write_manifest:
-            manifest_temp = _stage_text_file(
-                manifest_target, "\n".join(manifest) + ("\n" if manifest else ""),
-            )
-            staged.append(manifest_temp)
-            replacements.append((manifest_temp, manifest_target))
-        stale = list(output_dir.glob(f"{image_path.stem}_SW_*.png"))
-        if not write_manifest:
-            stale.append(manifest_target)
-        if replacements:
-            _publish_file_transaction(replacements, stale_paths=stale)
-        else:
-            for path in stale:
-                path.unlink(missing_ok=True)
-    except Exception:
-        for temp in staged:
-            temp.unlink(missing_ok=True)
-        raise
-    return records
+        with Image.open(image_path) as opened:
+            try:
+                image = normalize_page_rgb(opened)
+            finally:
+                if opened is not image:
+                    opened.close()
+        source, effective, analysis_source, geometry = _page_geometry_context(
+            image, settings, profile_page_index,
+        )
+        if analysis_source is not source and analysis_source is not image:
+            analysis_source.close()
+            analysis_source = None
+        from ..refinement.analysis import whiten_illustrations_for_export as whiten
+        masked = whiten(source, effective, profile_page_index, source_image_path=image_path)
+        if masked is not source and source is not image:
+            source.close()
+            source = None
+        source = masked
+        if page_sections is None:
+            page_sections = read_page_sections(image_path)
+        records: list[CropRecord] = []
+        manifest: list[str] = []
+        replacements: list[tuple[Path, Path]] = []
+        staged: list[Path] = []
+        try:
+            for index, entry in enumerate(sort_entries_reading_order(entries, geometry, page_sections)):
+                filename = f"{image_path.stem}_SW_{index:03d}.png"
+                target = output_dir / filename
+                box, temp = _stage_crop(
+                    source, target, line_box(entry, geometry, source, effective),
+                )
+                staged.append(temp)
+                replacements.append((temp, target))
+                records.append(CropRecord(image_path.name, index, entry.word, filename, box))
+                manifest.append(filename)
+            manifest_target = output_dir / f"{image_path.stem}.PSWords"
+            if write_manifest:
+                manifest_temp = _stage_text_file(
+                    manifest_target, "\n".join(manifest) + ("\n" if manifest else ""),
+                )
+                staged.append(manifest_temp)
+                replacements.append((manifest_temp, manifest_target))
+            stale = list(output_dir.glob(f"{image_path.stem}_SW_*.png"))
+            if not write_manifest:
+                stale.append(manifest_target)
+            if replacements:
+                _publish_file_transaction(replacements, stale_paths=stale)
+            else:
+                for path in stale:
+                    path.unlink(missing_ok=True)
+        except Exception:
+            for temp in staged:
+                temp.unlink(missing_ok=True)
+            raise
+        return records
+    finally:
+        from PIL import Image as PillowImage
+        for owned in {id(im): im for im in (image, source, analysis_source, masked)
+                      if isinstance(im, PillowImage.Image)}.values():
+            owned.close()
