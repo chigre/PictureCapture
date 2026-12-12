@@ -154,35 +154,36 @@ class CanvasController:
         existing = ()
         if previous is not None and previous[0] == key[0] and callable(find):
             existing = find(_RULER_TAGS)
-        if len(existing) == 887:
-            if previous == key:
-                # Restore the original stacking point before entry widgets.
-                app.canvas.tag_raise(_RULER_TAGS)
-                return
-            items = iter(existing)
-            geometry_changed = previous[1:3] != key[1:3]
-            style_changed = previous[3:] != key[3:]
-
-            def paint(kind, *coords, **options):
-                item = next(items)
-                if geometry_changed:
-                    app.canvas.coords(item, *coords)
-                if style_changed:
-                    app.canvas.itemconfigure(item, fill=options["fill"])
-        else:
-            discard_percentage_rulers(app)
-
-            def paint(kind, *coords, **options):
-                getattr(app.canvas, f"create_{kind}")(*coords, **options)
-
-        # Mark even a partially painted layer for cleanup on failure. Only
-        # publish the new geometry/style key after every item is updated.
+        # Only publish the new geometry/style key after every update succeeds.
+        # A failed creation or update must not leave a partial ruler layer.
         try:
-            self._paint_percentage_rulers(
-                paint, display_width, display_height, color, margin_color, margin,
-            )
-            if existing and len(existing) == 887:
+            if len(existing) == 887:
+                if previous[1:3] != key[1:3]:
+                    items = iter(existing)
+
+                    def move(kind, *coords, **options):
+                        app.canvas.coords(next(items), *coords)
+
+                    self._paint_percentage_rulers(
+                        move, display_width, display_height, color, margin_color, margin,
+                    )
+                # The two existing tags own disjoint, uniform fill colors.
+                # One Tcl call per changed group, no coordinate work for a
+                # color-only update, and no per-item color round trips.
+                if previous[3] != color:
+                    app.canvas.itemconfigure("measurement-ruler", fill=color)
+                if previous[4] != margin_color:
+                    app.canvas.itemconfigure("ruler-margin", fill=margin_color)
                 app.canvas.tag_raise(_RULER_TAGS)
+            else:
+                discard_percentage_rulers(app)
+
+                def paint(kind, *coords, **options):
+                    getattr(app.canvas, f"create_{kind}")(*coords, **options)
+
+                self._paint_percentage_rulers(
+                    paint, display_width, display_height, color, margin_color, margin,
+                )
         except Exception:
             app.canvas.delete(_RULER_TAGS)
             app._pc_ruler_render_key = None

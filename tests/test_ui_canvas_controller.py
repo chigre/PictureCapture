@@ -458,6 +458,8 @@ def test_percentage_rulers_reuse_same_geometry_and_restore_stacking():
             super().__init__()
             self.live = {}
             self.serial = 0
+            self.coord_calls = []
+            self.configure_calls = []
 
         def _add(self, args, kwargs):
             self.serial += 1
@@ -482,12 +484,15 @@ def test_percentage_rulers_reuse_same_geometry_and_restore_stacking():
                     del self.live[i]
 
         def coords(self, item, *coords):
+            self.coord_calls.append(item)
             _, kw = self.live[item]
             self.live[item] = (coords, kw)
 
-        def itemconfigure(self, item, **options):
-            coords, kw = self.live[item]
-            self.live[item] = (coords, {**kw, **options})
+        def itemconfigure(self, tag, **options):
+            self.configure_calls.append((tag, options))
+            for item, (coords, kw) in tuple(self.live.items()):
+                if tag in kw.get("tags", ()):
+                    self.live[item] = (coords, {**kw, **options})
 
         def tag_raise(self, tag):
             super().tag_raise(tag)
@@ -512,9 +517,21 @@ def test_percentage_rulers_reuse_same_geometry_and_restore_stacking():
     controller.draw_percentage_rulers()
     assert tuple(canvas.live) == tuple(original)
     assert canvas.serial == 888
+    assert len(canvas.coord_calls) == 887
+    assert canvas.configure_calls == []
     app.settings.ruler_color = "#123456"
+    controller.draw_percentage_rulers()
+    assert canvas.configure_calls == [("measurement-ruler", {"fill": "#123456"})]
     app.appearance_mode = "dark"
     controller.draw_percentage_rulers()
+    assert canvas.configure_calls == [
+        ("measurement-ruler", {"fill": "#123456"}),
+        ("ruler-margin", {"fill": "#20252b"}),
+    ]
+    assert len(canvas.coord_calls) == 887
+    controller.draw_percentage_rulers()
+    assert len(canvas.configure_calls) == 2
+    assert len(canvas.coord_calls) == 887
     assert tuple(canvas.live) == tuple(original)
     fresh = _App()
     fresh.canvas = LiveCanvas()
@@ -539,6 +556,15 @@ def test_percentage_rulers_reuse_same_geometry_and_restore_stacking():
         controller.draw_percentage_rulers()
     assert not canvas.live and app._pc_ruler_render_key is None
     canvas.coords = update
+    controller.draw_percentage_rulers()
+    assert len(canvas.live) == 887
+    configure = canvas.itemconfigure
+    canvas.itemconfigure = fail
+    app.settings.ruler_color = "#abcdef"
+    with pytest.raises(RuntimeError, match="injected ruler update failure"):
+        controller.draw_percentage_rulers()
+    assert not canvas.live and app._pc_ruler_render_key is None
+    canvas.itemconfigure = configure
     controller.draw_percentage_rulers()
     assert len(canvas.live) == 887
     app.quick_bool_vars["show_rulers"].set(False)

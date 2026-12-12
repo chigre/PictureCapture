@@ -1541,6 +1541,22 @@ def _exercise_native_ruler_reuse(app) -> None:
         fresh = owner(second, 0.5, "#123456", "dark")
         CanvasController(fresh).draw_percentage_rulers()
         assert snapshot(first, ids) == snapshot(second, second.find_withtag(tags))
+        # Independently change just the ruler and margin colors; compare to
+        # a fresh native draw on each transition without recreating the first layer.
+        state.settings.ruler_color = "#456789"
+        controller.draw_percentage_rulers()
+        fresh.settings.ruler_color = state.settings.ruler_color
+        discard_percentage_rulers(fresh)
+        CanvasController(fresh).draw_percentage_rulers()
+        assert first.find_withtag(tags) == ids
+        assert snapshot(first, ids) == snapshot(second, second.find_withtag(tags))
+        state.appearance_mode = "light"
+        controller.draw_percentage_rulers()
+        fresh.appearance_mode = state.appearance_mode
+        discard_percentage_rulers(fresh)
+        CanvasController(fresh).draw_percentage_rulers()
+        assert first.find_withtag(tags) == ids
+        assert snapshot(first, ids) == snapshot(second, second.find_withtag(tags))
         discard_percentage_rulers(state)
         assert first.find_all() == (page,)
     finally:

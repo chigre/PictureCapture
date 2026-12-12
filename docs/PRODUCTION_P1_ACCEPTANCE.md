@@ -264,3 +264,16 @@ navigation median latency did not clearly improve. Ruler size/style changes
 now also update the same native items in place, with fresh-render parity,
 failure cleanup and real Tcl item identity checks. The native ruler check
 runs after any endurance or short diagnostic measurement.
+
+
+At `4a9f94f`, the [mixed diagnostic](https://github.com/chigre/PictureCapture/actions/runs/49005500466/job/150732000075)
+showed 47,615,712 to 51,117,264 bytes estimated native nonfree allocation
+(3.34 MiB growth); the [high-resolution diagnostic](https://github.com/chigre/PictureCapture/actions/runs/49005500466/job/150731999781)
+showed 46,687,264 to 46,873,616 bytes (0.18 MiB growth). The independent
+[three-platform CI](https://github.com/chigre/PictureCapture/actions/runs/49005500495)
+and both native ruler parity checks passed. The 16-page navigation
+diagnostic still created no ruler items, with 3,824 bytes process-wide
+net allocator change. Mixed RSS rose 48,521,216 bytes from first to last
+settled sample; these independent eight-cycle runs are not formal
+endurance acceptance. Color-only ruler changes now use at most two
+tag-level Tcl configuration calls without any coordinate updates.
