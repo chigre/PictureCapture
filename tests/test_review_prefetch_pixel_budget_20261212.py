@@ -61,3 +61,33 @@ def test_prefetch_cache_replacement_and_eviction_close_old_pixels():
                 image.getpixel((0, 0))
     assert new["image"].getpixel((0, 0)) == (0, 0, 0)
     owner._release_prefetch_pixels(new)
+
+
+def test_review_display_crop_replacement_and_close_preserve_adopted_aliases():
+    import pytest
+    from PIL import Image
+    from picture_capture.ui.review_trace_lifecycle import (
+        replace_review_display_crops, dispose_closed_review_resources,
+    )
+
+    source = Image.new("RGB", (10, 10))
+    stale, kept, incoming = (Image.new("RGB", (3, 3)) for _ in range(3))
+    review = SimpleNamespace(parent=SimpleNamespace(image=source),
+                             _review_display_crops=[stale, stale, kept, source])
+    try:
+        replace_review_display_crops(review, [kept, incoming])
+        assert review._review_display_crops == [kept, incoming]
+        with pytest.raises(ValueError):
+            stale.getpixel((0, 0))
+        assert kept.getpixel((0, 0)) == (0, 0, 0)
+        assert incoming.getpixel((0, 0)) == (0, 0, 0)
+        dispose_closed_review_resources(review)
+        assert review._review_display_crops == []
+        for image in (kept, incoming):
+            with pytest.raises(ValueError):
+                image.getpixel((0, 0))
+        assert source.getpixel((0, 0)) == (0, 0, 0)
+        dispose_closed_review_resources(review)
+    finally:
+        for image in (source, stale, kept, incoming):
+            image.close()

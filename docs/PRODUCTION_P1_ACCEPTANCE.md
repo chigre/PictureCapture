@@ -157,3 +157,21 @@ project opening, OCR and final page reopening. Those operations now have
 separate allocator checkpoints. Fixture-owned pixel buffers are explicitly
 closed and source/analysis aliases deduplicated; no change to workload size,
 OCR expectations, or endurance thresholds.
+
+At `5596273`, the [mixed diagnostic](https://github.com/chigre/PictureCapture/actions/runs/48976780034/job/150639964590)
+showed mean native nonfree changes of +0.20 MiB for batch OCR fixtures,
++17.93 MiB for opening its project, +0.01 MiB during actual batch
+recognition, approximately zero for reopening the last page, and
+-16.37 MiB on returning to the control project. These are phase differences,
+not proven leaks. The recognition phase is not the dominant observed
+increase. Settled mixed native nonfree estimates still rose from 96.13
+to 281.61 MiB across eight cycles. The
+[high-resolution-only job](https://github.com/chigre/PictureCapture/actions/runs/48976780034/job/150639964342)
+rose from 67.89 to 84.29 MiB on that estimate.
+
+Investigate the large-project group separately: fixture generation, open,
+full traversal, repeated navigation, review open/navigation/close and
+pre-crop checkpoints now report the same allocator statistics. Visible
+review crop replacement and window disposal explicitly close superseded
+private buffers; this is an ownership correction, not a demonstrated
+resolution of the sustained growth.

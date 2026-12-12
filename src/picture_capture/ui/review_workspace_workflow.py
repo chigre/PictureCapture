@@ -956,7 +956,8 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
     self._rendered_page_stem = current_stem
     self.__dict__.pop("_r3_simplified_capture_blocked", None)
     simplified_records = self._simplified_page_records(current_stem) if current_stem else {}
-    self._review_display_crops = list(preloaded_crops)
+    from .review_trace_lifecycle import replace_review_display_crops
+    replace_review_display_crops(self, preloaded_crops)
     self._review_row_pictures.clear()
     words = self.parent._project_words if self.parent.project else set()
     from .review_crop_sequence import create_review_crop_with_index
@@ -1216,7 +1217,8 @@ def _clear_review_workspace(self, deps: ReviewWorkspaceDeps, message: str = "") 
     self.thumbnails.clear()
     # The ordinary rows no longer exist; do not retain their PIL crops
     # or destroyed labels throughout a focused filtering session.
-    self._review_display_crops = []
+    from .review_trace_lifecycle import replace_review_display_crops
+    replace_review_display_crops(self)
     self._review_row_pictures = []
     self.filter_vars = []
     self.filter_editors = []

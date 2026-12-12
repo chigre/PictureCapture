@@ -353,6 +353,13 @@ def test_metadata_changed_before_publication_not_published(tmp_path, monkeypatch
     detail = recent_project_details({"path": str(root)})
     observed = {str(root): cache.identity(root)}
     (root / "0002.png").touch()
+    # This test exercises changed stat identity, not the OS's timing of
+    # directory-entry notifications. Windows may defer the latter.
+    # The separate directory-witness test covers unchanged stat identity.
+    import os
+    info = root.stat()
+    os.utime(root, ns=(info.st_atime_ns, info.st_mtime_ns + 2_000_000_000))
+    assert cache.identity(root) != observed[str(root)]
     cache.store_details([detail], observed=observed)
     assert cache.cached_details(root) is None
 

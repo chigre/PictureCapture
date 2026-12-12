@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 from ..runtime.source_file_stamp import source_file_digest, source_file_stamp
 from .page_load_freshness import page_load_source_stamp
+from .page_load_payload import read_optional_page_ocr
 from PIL import Image as _PillowImage
 from ..proofreading.save_notices import (
     EVIDENCE_WARNING, MANUAL_PENDING_WARNING, add_review_save_warning,
@@ -784,14 +785,7 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
                 entries = sort_entries_reading_order(entries, geometry, sections)
                 polygons = read_ppp(local_ppp_path)
                 cache_path = ocr_cache_root(Path(local_project_root)) / f"{page_path.stem}.json"
-                ocr_payload: dict = {}
-                if cache_path.exists():
-                    try:
-                        loaded = json.loads(cache_path.read_text(encoding="utf-8"))
-                        if isinstance(loaded, dict):
-                            ocr_payload = loaded
-                    except Exception:
-                        ocr_payload = {}
+                ocr_payload = read_optional_page_ocr(cache_path, json_module=json)
 
                 review_settings, review_geometry = _review_crop_context(
                     image, local_settings, local_viewer_width, page_index

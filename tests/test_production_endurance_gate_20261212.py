@@ -260,3 +260,17 @@ def test_native_batch_diagnostic_distinguishes_fixtures_open_inference_and_reope
     probe = inspect.getsource(smoke["_endurance_phase_sample"])
     assert all('"' + phase + '"' in probe for phase in phases)
     assert 'cycle_id=cycle_id' in inspect.getsource(smoke["_exercise_production_endurance"])
+
+
+def test_large_project_diagnostic_separates_traversal_and_review_lifetime():
+    import inspect
+    smoke = runpy.run_path(str(ROOT / "scripts/gui_installed_wheel_smoke.py"))
+    source = inspect.getsource(smoke["_exercise_large_project"])
+    phases = ["large-fixtures", "large-open", "large-traversal",
+              "large-before-review", "large-review-open",
+              "large-review-navigated", "large-review-closed",
+              "large-before-batch-crop"]
+    positions = [source.index('"' + phase + '"') for phase in phases]
+    assert positions == sorted(positions)
+    probe = inspect.getsource(smoke["_endurance_phase_sample"])
+    assert all('"' + phase + '"' in probe for phase in phases)

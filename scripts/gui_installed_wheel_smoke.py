@@ -333,6 +333,8 @@ def _exercise_large_project(app, pump, directory: Path, *, cycle_id=None) -> dic
         print("[installed-wheel-stress] " + json.dumps(value, sort_keys=True), flush=True)
         return value
 
+    if cycle_id is not None:
+        _endurance_phase_sample(app, cycle_id, "large-fixtures")
     started = time.perf_counter()
     app._load_project(root)
     pump(lambda: app.current_page == pages[0] and app.image is not None,
@@ -341,6 +343,8 @@ def _exercise_large_project(app, pump, directory: Path, *, cycle_id=None) -> dic
     assert len(app.project.images) == count
     verify(0)
     samples = [sample("initial")]
+    if cycle_id is not None:
+        _endurance_phase_sample(app, cycle_id, "large-open")
     timings = []
 
     def navigate(index):
@@ -356,6 +360,8 @@ def _exercise_large_project(app, pump, directory: Path, *, cycle_id=None) -> dic
         if index % 16 == 0 or index == count - 1:
             samples.append(sample(f"traversal-{index}"))
 
+    if cycle_id is not None:
+        _endurance_phase_sample(app, cycle_id, "large-traversal")
     # Repeat the same widely spaced working set to expose retained images
     # and progressive memory growth after the initial filesystem warm-up.
     repeated = [0, 127, 16, 111, 32, 95, 48, 79, 64, 63, 80, 47, 96, 31, 112, 15]
@@ -371,6 +377,8 @@ def _exercise_large_project(app, pump, directory: Path, *, cycle_id=None) -> dic
         samples.append(sample(f"repeat-{round_index + 1}"))
 
     navigate(0)
+    if cycle_id is not None:
+        _endurance_phase_sample(app, cycle_id, "large-before-review")
     # Real proofreading navigation under the new optional pixel budget.
     # Keep source geometry/words intact even when a cache build is refused.
     from picture_capture.ui import review_page_lifecycle as review_owner
@@ -390,6 +398,8 @@ def _exercise_large_project(app, pump, directory: Path, *, cycle_id=None) -> dic
 
     await_review(0)
     samples.append(sample("review-open"))
+    if cycle_id is not None:
+        _endurance_phase_sample(app, cycle_id, "large-review-open")
     review_cache_max = 0
     review_navigation = []
     for target in (1, 2, 3, 2, 1, 0):
@@ -411,6 +421,8 @@ def _exercise_large_project(app, pump, directory: Path, *, cycle_id=None) -> dic
             assert estimate <= review_owner._REVIEW_PREFETCH_CACHE_BYTES
             review_cache_max = max(review_cache_max, estimate)
         samples.append(sample(f"review-page-{target}"))
+    if cycle_id is not None:
+        _endurance_phase_sample(app, cycle_id, "large-review-navigated")
     _close_smoke_review(app, pump, review, "close stress proofreading")
     samples.append(sample("review-closed"))
     if cycle_id is not None:
@@ -1231,7 +1243,10 @@ def _endurance_phase_sample(app, cycle_id: int, phase: str) -> None:
                  "high-resolution-current-ocr", "high-resolution-review",
                  "high-resolution", "large-project-crop", "thousand-page-index",
                  "batch-native-ocr", "batch-ocr-fixtures", "batch-ocr-open",
-                 "batch-ocr-completed", "batch-ocr-reopened"}:
+                 "batch-ocr-completed", "batch-ocr-reopened",
+                 "large-fixtures", "large-open", "large-traversal",
+                 "large-before-review", "large-review-open",
+                 "large-review-navigated", "large-before-batch-crop"}:
         sample.update(_native_malloc_snapshot())
     for key, command in (("tk_images", ("image", "names")),
                          ("tcl_commands", ("info", "commands")),
