@@ -486,11 +486,13 @@ def _draw_review_entry_highlight(self, deps: MainCanvasRenderDeps, geometry=None
         (max(1, x1 - x0), max(1, y1 - y0)),
         (255, 238, 128, 92),
     )
-    self._review_entry_highlight_photo = ImageTk.PhotoImage(overlay)
+    from .overlay_opacity import photo_from_owned_overlay
+    photo = photo_from_owned_overlay(overlay, photo_factory=ImageTk.PhotoImage)
     item = self.canvas.create_image(
-        x0, y0, anchor="nw", image=self._review_entry_highlight_photo,
+        x0, y0, anchor="nw", image=photo,
         tags=("proofread-entry-highlight",),
     )
+    self._review_entry_highlight_photo = photo
     # Keep the highlight above the scanned page but below all editable
     # overlays, so it reads as a line-level marker rather than a cover.
     try:
