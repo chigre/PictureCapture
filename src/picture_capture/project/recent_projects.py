@@ -27,7 +27,22 @@ def _load_recent_projects(path: Path | None, *, include_card_cache: bool) -> lis
         try:
             value = json.loads(candidate.read_text(encoding="utf-8"))
             if isinstance(value, list):
-                rows = [dict(row) for row in value if isinstance(row, dict) and row.get("path")]
+                rows = []
+                for raw in value:
+                    if not isinstance(raw, dict):
+                        continue
+                    raw_path = raw.get("path")
+                    if not isinstance(raw_path, str) or not raw_path or "\x00" in raw_path:
+                        continue
+                    try:
+                        Path(raw_path).expanduser()
+                    except (ValueError, RuntimeError, OSError):
+                        continue
+                    row = dict(raw)
+                    # Only the independently validated metadata index can
+                    # provide transient first-paint card data.
+                    row.pop("card_cache", None)
+                    rows.append(row)
                 if include_card_cache:
                     # One tiny index read; no scan-directory inventory before first paint.
                     from .metadata_cache import cached_details, read_index
@@ -36,9 +51,6 @@ def _load_recent_projects(path: Path | None, *, include_card_cache: bool) -> lis
                         cached = cached_details(Path(str(row["path"])).expanduser(), index)
                         if cached is not None:
                             row["card_cache"] = {"version": 1, **cached}
-                else:
-                    for row in rows:
-                        row.pop("card_cache", None)
                 return sorted(rows, key=lambda row: not bool(row.get("pinned", False)))
         except (OSError, ValueError, TypeError):
             continue
@@ -171,14 +183,19 @@ def _display_recent_timestamp(value: object) -> str:
         return text[:16] if len(text) >= 16 else text
 
 
+def _resume_index(row: dict[str, object]) -> int:
+    value = row.get("last_page_index")
+    try:
+        return max(-1, int(value)) if value is not None and type(value) is not bool else -1
+    except (TypeError, ValueError, OverflowError):
+        return -1
+
+
 def recent_project_stub_details(row: dict[str, object]) -> dict[str, str | int | bool]:
     """Render an immediate card from the user registry, without touching disk."""
     root = Path(str(row.get("path") or "")).expanduser()
     last_page = str(row.get("last_page") or "").strip()
-    try:
-        index = int(row.get("last_page_index")) if row.get("last_page_index") is not None else -1
-    except (TypeError, ValueError, OverflowError):
-        index = -1
+    index = _resume_index(row)
     cached = row.get("card_cache")
     if isinstance(cached, dict) and cached.get("version") == 1:
         detail = {
@@ -219,10 +236,7 @@ def recent_project_details(
     """Read display metadata without initializing or modifying the project."""
     root = Path(str(row.get("path") or "")).expanduser()
     last_page = str(row.get("last_page") or "").strip()
-    try:
-        last_page_index = int(row.get("last_page_index")) if row.get("last_page_index") is not None else -1
-    except (TypeError, ValueError):
-        last_page_index = -1
+    last_page_index = _resume_index(row)
     from .metadata_cache import cached_details
     cached = cached_details(root) if cache_index is None else cached_details(root, cache_index)
     if cached is not None:
