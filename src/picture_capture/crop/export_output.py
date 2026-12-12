@@ -35,12 +35,19 @@ def prepare_crop_background(crop: Image.Image, *, transparent: bool) -> Image.Im
         return result
     rgba = crop.convert("RGBA")
     if not transparent:
-        background = Image.new("RGBA", rgba.size, "white")
-        background.alpha_composite(rgba)
-        rgba.close()
-        result = background.convert("RGB")
-        background.close()
-        return result
+        # For an opaque white destination, RGB paste with the RGBA alpha
+        # mask has the same per-channel rounding as alpha_composite.
+        # Avoid a full RGBA background plus its final RGB conversion.
+        try:
+            background = Image.new("RGB", rgba.size, "white")
+            try:
+                background.paste(rgba, (0, 0), rgba)
+            except BaseException:
+                background.close()
+                raise
+            return background
+        finally:
+            rgba.close()
 
     # A pixel is pure white exactly when its minimum RGB channel is 255.
     # One lookup replaces three threshold passes, two mask products and an invert.

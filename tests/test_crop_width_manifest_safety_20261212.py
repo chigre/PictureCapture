@@ -163,3 +163,22 @@ def test_opaque_rgb_tail_extrema_preserve_width_policy(tail):
         assert output._verified_natural_width(image, 5) == (5 if tail == (255, 255, 255) else 12)
     finally:
         image.close()
+
+def test_opaque_composite_all_channel_alpha_pairs_and_metadata():
+    # Each possible color value is combined with every possible alpha.
+    # Different RGB channels exercise rounding independently.
+    pixels = [(v, 255 - v, (v + 73) % 256, a)
+              for a in range(256) for v in range(256)]
+    with Image.new("RGBA", (256, 256)) as crop:
+        crop.putdata(pixels)
+        crop.info["custom"] = "source-only"
+        before = crop.tobytes()
+        with Image.new("RGBA", crop.size, "white") as white:
+            white.alpha_composite(crop)
+            with white.convert("RGB") as expected:
+                with output.prepare_crop_background(crop, transparent=False) as actual:
+                    assert actual.mode == expected.mode
+                    assert actual.tobytes() == expected.tobytes()
+                    assert actual.info == expected.info
+        assert crop.tobytes() == before
+        assert crop.info == {"custom": "source-only"}

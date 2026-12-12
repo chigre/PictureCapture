@@ -80,8 +80,11 @@ def _box_sums(
     return tuple(_iter_box_sums(mask, radii))
 
 
-def _auto_scale(ink: np.ndarray, local5: np.ndarray, local11: np.ndarray) -> tuple[float, float]:
-    total = int(np.count_nonzero(ink))
+def _auto_scale(
+    ink: np.ndarray, local5: np.ndarray, local11: np.ndarray, *, total: int | None = None,
+) -> tuple[float, float]:
+    if total is None:
+        total = int(np.count_nonzero(ink))
     if total <= 0:
         return 1.0, 0.0
 
@@ -112,11 +115,13 @@ def adaptive_speck_remove_mask(
     """Return a mask of pixels to whiten plus whole-page noise diagnostics."""
     ink = np.asarray(ink_mask, dtype=bool)
     requested = normalize_denoise_strength(strength)
-    if ink.size == 0 or not bool(np.any(ink)) or requested == "off":
+    # Count the original ink once for all early exits and diagnostics.
+    ink_pixels = int(np.count_nonzero(ink))
+    if ink_pixels == 0 or requested == "off":
         profile = DenoiseProfile(
             requested=requested,
             effective_scale=0.0 if requested == "off" else 1.0,
-            ink_pixels=int(np.count_nonzero(ink)),
+            ink_pixels=ink_pixels,
             sparse_ratio=0.0,
             local5_limit=0,
             local11_limit=0,
@@ -132,7 +137,7 @@ def adaptive_speck_remove_mask(
         ((2, 2), (5, 5), (6, 0), (0, 6), (8, 8)),
     )
     local5, local11 = next(counts), next(counts)
-    auto_scale, sparse_ratio = _auto_scale(ink, local5, local11)
+    auto_scale, sparse_ratio = _auto_scale(ink, local5, local11, total=ink_pixels)
 
     if requested == "weak":
         scale = max(0.65, auto_scale * 0.70)
@@ -155,8 +160,11 @@ def adaptive_speck_remove_mask(
     del local5
     candidate &= local11 <= local11_limit
     del local11
-    candidate &= next(counts) <= directional_limit
-    candidate &= next(counts) <= directional_limit
+    # No later window can restore an excluded candidate. Avoid allocating
+    # directional windows entirely for pages with no locally sparse ink.
+    if np.any(candidate):
+        candidate &= next(counts) <= directional_limit
+        candidate &= next(counts) <= directional_limit
     candidate_pixels = int(np.count_nonzero(candidate))
 
     # Detached punctuation/diacritics close to a real word can look sparse in a
@@ -166,20 +174,21 @@ def adaptive_speck_remove_mask(
     # scan dirt while retaining those legitimate glyph components. Strong mode
     # deliberately keeps a higher bar for users who explicitly request cleanup.
     near_text_limit = 10 if requested == "weak" else 12 if requested == "auto" else 18
-    candidate &= next(counts) < near_text_limit
+    if candidate_pixels:
+        candidate &= next(counts) < near_text_limit
     counts.close()
     remove = candidate
 
     profile = DenoiseProfile(
         requested=requested,
         effective_scale=float(scale),
-        ink_pixels=int(np.count_nonzero(ink)),
+        ink_pixels=ink_pixels,
         sparse_ratio=float(sparse_ratio),
         local5_limit=int(local5_limit),
         local11_limit=int(local11_limit),
         directional_limit=int(directional_limit),
         near_text_limit=int(near_text_limit),
         candidate_pixels=candidate_pixels,
-        removed_pixels=int(np.count_nonzero(remove)),
+        removed_pixels=int(np.count_nonzero(remove)) if candidate_pixels else 0,
     )
     return remove, profile

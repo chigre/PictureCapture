@@ -60,7 +60,10 @@ def test_windows_released_before_next_directional_window(monkeypatch):
             del array
 
     monkeypatch.setattr(denoise, '_iter_box_sums', observe)
-    ink = np.eye(80, dtype=bool)
+    # Widely separated points survive every candidate threshold, so this
+    # fixture exercises all five windows even with the empty-candidate exit.
+    ink = np.zeros((80, 80), dtype=bool)
+    ink[10::30, 10::30] = True
     denoise.adaptive_speck_remove_mask(ink)
     assert len(seen) == 5
     assert all(ref() is None for ref in seen)
@@ -99,3 +102,31 @@ def test_shared_box_sums_match_individual_zero_padded_sums() -> None:
 def test_shared_box_sums_accepts_empty_radius_list() -> None:
     mask = np.zeros((5, 7), dtype=bool)
     assert denoise._box_sums(mask, ()) == ()
+
+@pytest.mark.parametrize("strength", ["weak", "auto", "strong"])
+def test_dense_page_preserves_profile_without_unused_windows(monkeypatch, strength):
+    original = denoise._iter_box_sums
+    visited = []
+    closed = []
+
+    def observe(ink, radii):
+        generator = original(ink, radii)
+        try:
+            for radius, counts in zip(radii, generator):
+                visited.append(radius)
+                yield counts
+        finally:
+            generator.close()
+            closed.append(True)
+
+    ink = np.ones((80, 90), dtype=bool)
+    expected, profile = denoise.adaptive_speck_remove_mask(ink, strength=strength)
+    monkeypatch.setattr(denoise, "_iter_box_sums", observe)
+    actual, actual_profile = denoise.adaptive_speck_remove_mask(ink, strength=strength)
+    np.testing.assert_array_equal(actual, expected)
+    assert actual_profile == profile
+    assert not actual.any()
+    assert profile.ink_pixels == 7200
+    assert profile.candidate_pixels == profile.removed_pixels == 0
+    assert visited == [(2, 2), (5, 5)]
+    assert closed == [True]
