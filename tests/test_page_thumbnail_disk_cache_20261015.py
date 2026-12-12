@@ -446,3 +446,29 @@ def test_verified_cache_rejects_png_crc_corruption(tmp_path):
     assert disk._read_valid_thumbnail(cache, signature, source) is None
     with disk.get_page_thumbnail(tmp_path, source) as thumbnail:
         assert thumbnail.getpixel((0, 0)) == (80, 120, 160)
+
+
+def test_generated_thumbnail_name_does_not_collide_with_literal_stem(tmp_path):
+    a = tmp_path / "vol1" / "001.jpg"
+    b = tmp_path / "vol2" / "001.png"
+    literal = tmp_path / ("001__" + disk._path_hash(a)[:12] + ".png")
+    paths = [a, b, literal]
+    names = disk.thumbnail_name_map(paths)
+    assert names[str(literal.resolve())] == literal.name
+    assert len({value.casefold() for value in names.values()}) == 3
+    assert disk.thumbnail_name_map(reversed(paths)) == names
+
+
+def test_long_multibyte_thumbnail_stem_has_byte_budget(tmp_path):
+    # Pure naming test: source need not exist or exceed local component limits.
+    a = tmp_path / "a" / ("𠀀" * 60 + ".jpg")
+    b = tmp_path / "b" / ("𠀀" * 60 + ".png")
+    names = disk.thumbnail_name_map([a, b])
+    assert len(set(names.values())) == 2
+    assert all(len(name.encode("utf-8")) <= 255 for name in names.values())
+    assert all(name.endswith(".png") for name in names.values())
+
+
+def test_windows_device_stem_with_extra_extension_is_sanitized(tmp_path):
+    path = tmp_path / "CON.preview.jpg"
+    assert disk._safe_stem(path) == "_CON.preview"
