@@ -131,20 +131,24 @@ def _read_valid_thumbnail(
     cache_path: Path, fingerprint: str, source_path: Path | None = None,
 ) -> Image.Image | None:
     try:
-        # PNG CRC integrity check before returning cached pixel data.
-        with Image.open(cache_path) as probe:
-            if probe.format != "PNG" or probe.info.get(FINGERPRINT_KEY) != fingerprint:
-                return None
-            if source_path is not None:
-                for key, value in _metadata_identity(source_path).items():
-                    if probe.info.get(key) != value:
-                        return None
-            if not (0 < probe.width <= CACHE_BOUNDS[0] and 0 < probe.height <= CACHE_BOUNDS[1]):
-                return None
-            probe.verify()
-        with Image.open(cache_path) as saved:
-            saved.load()
-            return saved.convert("RGB")
+        # Verify and decode the same open file. Reopening the pathname
+        # could read a different PNG after a concurrent atomic publication.
+        # Pillow requires a new decoder after verify(), not a new file handle.
+        with cache_path.open("rb") as stream:
+            with Image.open(stream) as probe:
+                if probe.format != "PNG" or probe.info.get(FINGERPRINT_KEY) != fingerprint:
+                    return None
+                if source_path is not None:
+                    for key, value in _metadata_identity(source_path).items():
+                        if probe.info.get(key) != value:
+                            return None
+                if not (0 < probe.width <= CACHE_BOUNDS[0] and 0 < probe.height <= CACHE_BOUNDS[1]):
+                    return None
+                probe.verify()
+            stream.seek(0)
+            with Image.open(stream) as saved:
+                saved.load()
+                return saved.convert("RGB")
     except (OSError, ValueError, SyntaxError):
         return None
 

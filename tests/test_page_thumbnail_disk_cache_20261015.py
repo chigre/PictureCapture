@@ -395,3 +395,54 @@ def test_thumbnail_atomic_replace_failure_preserves_previous_cache(tmp_path, mon
     assert cache.read_bytes() == previous
     assert scan.read_bytes() == changed
     assert not list(cache.parent.glob(".thumbnail-*.tmp"))
+
+
+def test_verified_cache_is_decoded_from_same_open_file(tmp_path, monkeypatch):
+    from PIL import PngImagePlugin
+
+    source = make_scan(tmp_path / "scan.png", (80, 120, 160))
+    disk.get_page_thumbnail(tmp_path, source).close()
+    cache = disk.thumbnail_cache_path(tmp_path, source)
+    signature = disk.source_fingerprint(source)
+    replacement = tmp_path / "replacement.png"
+    with Image.new("RGB", (85, 120), "red") as image:
+        image.save(replacement, format="PNG", pnginfo=PngImagePlugin.PngInfo())
+
+    real_open = disk.Image.open
+    opened = []
+
+    def simulated_publication(fp, *args, **kwargs):
+        opened.append(fp)
+        # Simulate a pathname being rebound immediately after verification,
+        # without depending on Windows' sharing rules for open handles.
+        if len(opened) == 2 and isinstance(fp, (str, Path)):
+            fp = replacement
+        return real_open(fp, *args, **kwargs)
+
+    monkeypatch.setattr(disk.Image, "open", simulated_publication)
+    with disk._read_valid_thumbnail(cache, signature, source) as thumbnail:
+        assert thumbnail.getpixel((0, 0)) == (80, 120, 160)
+    assert len(opened) == 2 and opened[0] is opened[1]
+    assert opened[0].closed
+
+
+def test_verified_cache_rejects_png_crc_corruption(tmp_path):
+    source = make_scan(tmp_path / "scan.png", (80, 120, 160))
+    disk.get_page_thumbnail(tmp_path, source).close()
+    cache = disk.thumbnail_cache_path(tmp_path, source)
+    signature = disk.source_fingerprint(source)
+    content = bytearray(cache.read_bytes())
+    # Corrupt only the first IDAT CRC; all metadata and image bytes survive.
+    offset = 8
+    while offset < len(content):
+        length = int.from_bytes(content[offset:offset + 4], "big")
+        if content[offset + 4:offset + 8] == b"IDAT":
+            content[offset + 8 + length] ^= 1
+            break
+        offset += 12 + length
+    else:
+        raise AssertionError("fixture missing PNG IDAT")
+    cache.write_bytes(content)
+    assert disk._read_valid_thumbnail(cache, signature, source) is None
+    with disk.get_page_thumbnail(tmp_path, source) as thumbnail:
+        assert thumbnail.getpixel((0, 0)) == (80, 120, 160)
