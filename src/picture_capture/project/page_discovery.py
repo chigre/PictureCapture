@@ -16,10 +16,6 @@ def project_cover_path(root: Path, *, candidates: tuple[Path, ...] | None = None
     root = Path(root)
     # _cover.* is the simple current convention. _project_cover.* remains a
     # compatibility fallback for projects that used the earlier name.
-    try:
-        items = candidates if candidates is not None else tuple(root.iterdir())
-    except OSError:
-        return None
     matches = None
     for stem in cover_stems:
         for suffix in cover_extensions:
@@ -30,6 +26,10 @@ def project_cover_path(root: Path, *, candidates: tuple[Path, ...] | None = None
             # Only possible covers need a filesystem type check. Preserve
             # exact-name preference and the original inventory order.
             if matches is None:
+                try:
+                    items = candidates if candidates is not None else tuple(root.iterdir())
+                except OSError:
+                    return None
                 matches = {}
                 wanted_stems = {name.casefold() for name in cover_stems}
                 for item in items:
@@ -60,4 +60,4 @@ def project_page_images(root: Path, *, candidates: tuple[Path, ...] | None = Non
 def natural_text_key(value: object) -> tuple:
     """Return the application's single natural, case-insensitive sort key."""
     parts = re.split(r"(\d+)", str(value or "").casefold())
-    return tuple((0, int(part)) if part.isdigit() else (1, part) for part in parts if part)
+    return tuple((0, int(part)) if part.isdecimal() else (1, part) for part in parts if part)
