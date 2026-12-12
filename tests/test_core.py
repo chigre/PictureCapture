@@ -4299,8 +4299,11 @@ def test_v2912_fill_status_cell_semantic_colors():
 def test_v2912_fill_status_overlay_targets_third_cell_and_keeps_legacy_warning():
     block = PAGE_INDEX_SOURCE.split("def _refresh_lined_cell_overlays(", 1)[1].split("\ndef _page_metadata(", 1)[0]
     assert 'bbox(iid, "fill_status")' in block
-    assert 'self.page_list.set(iid, "fill_status")' in block
-    assert '_fill_status_cell_style(status_text)' in block
+    # The reconciler aliases the same Treeview to tree; keep the column
+    # and semantic-style contract without requiring the old loop spelling.
+    assert 'tree = self.page_list' in block
+    assert 'tree.set(iid, "fill_status")' in block
+    assert '_fill_status_cell_style(text)' in block
     assert 'bbox(iid, "lined")' in block  # legacy mismatch warning retained, column may be hidden
 
 
