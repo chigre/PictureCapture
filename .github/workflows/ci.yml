@@ -91,13 +91,8 @@ jobs:
             uv run --locked python scripts/change_architecture_guard.py
           fi
 
-      - name: Quality golden fixtures and benchmark provenance (no scan pixels)
-        run: >-
-          uv run --locked pytest -q
-          tests/test_headword_quality_golden_20261014.py
-          tests/test_b1_benchmark_provenance_20261014.py
-          tests/test_b1_merged_ocr_safety_20261014.py
-
+      # The full suite includes all golden-fixture, provenance and B1 safety
+      # cases. Do not run the same files twice in a second pytest process.
       - name: Run pytest
         run: uv run --locked pytest
 
