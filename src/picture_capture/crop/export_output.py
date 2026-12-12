@@ -72,23 +72,25 @@ def _verified_natural_width(source: Image.Image, declared: int | None) -> int:
         if tail.mode == "RGB" and "transparency" not in tail.info:
             # An opaque RGB tail needs only the three channel extrema.
             return declared if all(low == high == 255 for low, high in tail.getextrema()) else source.width
-        rgba = tail.convert("RGBA")
+        rgba = tail if tail.mode == "RGBA" else tail.convert("RGBA")
         try:
-            rgb = rgba.convert("RGB")
-            alpha = rgba.getchannel("A")
-            try:
-                invisible = alpha.point(lambda value: 255 if value == 0 else 0)
-                try:
-                    rgb.paste("white", mask=invisible)
-                    if all(low == high == 255 for low, high in rgb.getextrema()):
-                        return declared
-                finally:
-                    invisible.close()
-            finally:
-                alpha.close()
-                rgb.close()
+            with rgba.getchannel("A") as alpha:
+                alpha_min, alpha_max = alpha.getextrema()
+                # An entirely invisible tail is padding regardless of RGB.
+                # If no pixel is invisible, only exact white is padding.
+                if alpha_max == 0:
+                    return declared
+                if alpha_min > 0:
+                    return declared if all(low == high == 255 for low, high in rgba.getextrema()[:3]) else source.width
+                # Mixed alpha still requires the original pixel-wise proof.
+                with rgba.convert("RGB") as rgb:
+                    with alpha.point(lambda value: 255 if value == 0 else 0) as invisible:
+                        rgb.paste("white", mask=invisible)
+                        if all(low == high == 255 for low, high in rgb.getextrema()):
+                            return declared
         finally:
-            rgba.close()
+            if rgba is not tail:
+                rgba.close()
     finally:
         tail.close()
     return source.width
@@ -113,17 +115,29 @@ def _pad_png(
             return False, source.width
         # A recorded natural width allows a previously padded file to shrink
         # safely when the desired width decreases. Never crop genuine pixels.
-        source_crop = source.crop((0, 0, original_width, source.height))
-        try:
-            original = prepare_crop_background(source_crop, transparent=transparent)
-        finally:
-            source_crop.close()
         fill = (0, 0, 0, 0) if transparent else "white"
-        canvas = Image.new(expected_mode, (desired_width, source.height), fill)
-        try:
-            canvas.paste(original, (0, 0))
-        finally:
-            original.close()
+        if not transparent and source.mode == "RGB" and "transparency" not in source.info:
+            # Opaque RGB already has the requested pixel format. Paste it
+            # into the fresh canvas without intermediate full-size copies.
+            canvas = Image.new(expected_mode, (desired_width, source.height), fill)
+            try:
+                if original_width == source.width:
+                    canvas.paste(source, (0, 0))
+                else:
+                    with source.crop((0, 0, original_width, source.height)) as source_crop:
+                        canvas.paste(source_crop, (0, 0))
+            except BaseException:
+                canvas.close()
+                raise
+        else:
+            with source.crop((0, 0, original_width, source.height)) as source_crop:
+                with prepare_crop_background(source_crop, transparent=transparent) as original:
+                    canvas = Image.new(expected_mode, (desired_width, source.height), fill)
+                    try:
+                        canvas.paste(original, (0, 0))
+                    except BaseException:
+                        canvas.close()
+                        raise
     temp = path.with_name(f".{path.stem}.{uuid4().hex}.tmp.png")
     try:
         canvas.save(temp, format="PNG")

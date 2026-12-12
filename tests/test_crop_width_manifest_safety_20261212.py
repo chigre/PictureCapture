@@ -182,3 +182,67 @@ def test_opaque_composite_all_channel_alpha_pairs_and_metadata():
                     assert actual.info == expected.info
         assert crop.tobytes() == before
         assert crop.info == {"custom": "source-only"}
+
+
+@pytest.mark.parametrize("mode", ["RGBA", "RGB", "LA", "L", "P", "1", "RGB-key", "P-key"])
+@pytest.mark.parametrize("kind", ["random", "white", "invisible", "mixed-safe", "mixed-unsafe", "opaque-nonwhite"])
+def test_tail_alpha_shortcuts_match_independent_pixel_predicate(mode, kind):
+    from random import Random
+
+    rng = Random(541)
+    with Image.new("RGBA", (20, 12)) as rgba:
+        rgba.putdata([(rng.randrange(256), rng.randrange(256), rng.randrange(256), rng.randrange(256))
+                      for _ in range(240)])
+        for x in range(5, 20):
+            for y in range(12):
+                if kind == "white":
+                    rgba.putpixel((x, y), (255, 255, 255, 128))
+                elif kind == "invisible":
+                    rgba.putpixel((x, y), (10, 20, 30, 0))
+                elif kind.startswith("mixed"):
+                    rgba.putpixel((x, y), (10, 20, 30, 0) if y % 2 == 0 else (255, 255, 255, 128))
+                elif kind == "opaque-nonwhite":
+                    rgba.putpixel((x, y), (254, 255, 255, 255))
+        if kind == "mixed-unsafe":
+            rgba.putpixel((19, 11), (254, 255, 255, 1))
+        with rgba.convert(mode.split("-")[0]) as source:
+            if mode == "RGB-key":
+                source.info["transparency"] = (255, 255, 255)
+            elif mode == "P-key":
+                source.info["transparency"] = 0
+            before, info = source.tobytes(), source.info.copy()
+            for width in (1, 5, 12, 20):
+                with source.convert("RGBA") as converted:
+                    with converted.crop((width, 0, 20, 12)) as tail:
+                        safe = all(a == 0 or (r, g, b) == (255, 255, 255)
+                                   for r, g, b, a in tail.get_flattened_data())
+                assert output._verified_natural_width(source, width) == (width if safe else 20)
+            assert source.tobytes() == before
+            assert source.info == info
+
+
+@pytest.mark.parametrize("declared,target", [(None, 16), (5, 16), (5, 8)])
+def test_opaque_rgb_canvas_bypasses_background_copy(tmp_path, monkeypatch, declared, target):
+    path = page(tmp_path)
+    with Image.open(path) as source, source.convert("RGB") as rgb:
+        rgb.save(path)
+    if declared is not None:
+        manifest(path, declared)
+    with Image.open(path) as source:
+        expected = Image.new("RGB", (target, source.height), "white")
+        with source.crop((0, 0, declared or source.width, source.height)) as crop:
+            expected.paste(crop, (0, 0))
+    def forbidden(*args, **kwargs):
+        pytest.fail("opaque RGB should not allocate an intermediate background copy")
+    monkeypatch.setattr(output, "prepare_crop_background", forbidden)
+    try:
+        stats = output.normalize_project_crop_widths(tmp_path, {
+            "entry_width_mode": "fixed", "entry_fixed_width": target,
+        })
+        assert stats["entries_padded"] == 1
+        with Image.open(path) as actual:
+            assert actual.mode == expected.mode and actual.size == expected.size
+            assert actual.tobytes() == expected.tobytes()
+            assert actual.info == expected.info
+    finally:
+        expected.close()
