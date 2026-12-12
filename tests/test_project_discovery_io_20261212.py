@@ -70,3 +70,29 @@ def test_direct_cover_not_in_supplied_inventory_still_wins(tmp_path):
     cover = tmp_path / "_cover.jpg"
     cover.touch()
     assert models.project_cover_path(tmp_path, candidates=(page,)) == cover
+
+
+def test_first_exact_cover_skips_directory_inventory(tmp_path, monkeypatch):
+    stem = models.PROJECT_COVER_STEMS[0]
+    suffix = next(iter(models.PROJECT_COVER_EXTENSIONS))
+    cover = tmp_path / f"{stem}{suffix}"
+    cover.touch()
+
+    def forbidden(_root):
+        raise AssertionError("first exact cover needs no inventory")
+
+    monkeypatch.setattr(Path, "iterdir", forbidden)
+    assert models.project_cover_path(tmp_path) == cover
+
+
+def test_natural_sort_accepts_nondecimal_unicode_digits(tmp_path):
+    from picture_capture.project.page_discovery import natural_text_key
+
+    names = ["10.png", "2.png", "².png", "①.png", "٣.png"]
+    for name in names:
+        (tmp_path / name).touch()
+    assert natural_text_key("²") == ((1, "²"),)
+    assert natural_text_key("٣") == ((0, 3),)
+    assert [p.name for p in models.project_page_images(tmp_path)] == [
+        "2.png", "٣.png", "10.png", "².png", "①.png",
+    ]
