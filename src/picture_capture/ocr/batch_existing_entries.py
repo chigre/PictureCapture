@@ -154,48 +154,64 @@ def process_existing_pdic_page(
     source_marker_coordinates = Counter((entry.x, entry.y) for entry in entries)
     with deps["Image"].open(page) as opened:
         image = deps["normalize_page_rgb"](opened)
-    # A scan replaced between the initial fingerprint and decoding is
-    # already stale, even if no subsequent edit occurs during inference.
-    verify_page_sources()
-    effective_settings = deps["effective_page_settings"](
-        settings, image.size, index,
-    )
-    analysis_image = deps["page_template_analysis_image"](
-        image, effective_settings, index,
-    )
-    sections = deps["read_page_sections"](page)
-    # A custom SECTION reader may rewrite its own source while returning
-    # stale lanes. Recheck canonical SECTION bytes before sorting/inference;
-    # retain the established image-hash checkpoints and their timing.
-    verify_section_source()
-    entries = deps["sort_entries_reading_order"](
-        entries,
-        deps["derive_geometry"](analysis_image, effective_settings),
-        sections,
-    )
-    if Counter((entry.x, entry.y) for entry in entries) != source_marker_coordinates:
-        raise RuntimeError(
-            "批量 OCR 排序期间词条数量或原图像素坐标被修改；"
-            "已跳过当前页保存，避免覆盖原有 PDIC 标记"
+    image_width = image.width
+    analysis_image = image
+    try:
+        # A scan replaced between the initial fingerprint and decoding is
+        # already stale, even if no subsequent edit occurs during inference.
+        verify_page_sources()
+        effective_settings = deps["effective_page_settings"](
+            settings, image.size, index,
         )
-    # OCR callbacks receive mutable Entry objects to support the legacy
-    # reading pipeline, but recognition is only authorized to supply text.
-    # Freeze the sorted coordinate sequence, and reject any later move or
-    # reorder before writing either OCRed or PDIC.
-    sorted_marker_coordinates = [(entry.x, entry.y) for entry in entries]
-    texts = deps["ocr_entries"](
-        image,
-        entries,
-        settings,
-        rules,
-        profile_page_index=index,
-        page_sections=sections,
-    )
-    if [(entry.x, entry.y) for entry in entries] != sorted_marker_coordinates:
-        raise RuntimeError(
-            "批量 OCR 识别期间词条原图像素坐标或顺序被修改；"
-            "已跳过当前页保存，避免覆盖原有 PDIC 标记"
+        analysis_image = deps["page_template_analysis_image"](
+            image, effective_settings, index,
         )
+        sections = deps["read_page_sections"](page)
+        # A custom SECTION reader may rewrite its own source while returning
+        # stale lanes. Recheck canonical SECTION bytes before sorting/inference;
+        # retain the established image-hash checkpoints and their timing.
+        verify_section_source()
+        geometry = deps["derive_geometry"](analysis_image, effective_settings)
+        entries = deps["sort_entries_reading_order"](entries, geometry, sections)
+        if Counter((entry.x, entry.y) for entry in entries) != source_marker_coordinates:
+            raise RuntimeError(
+                "批量 OCR 排序期间词条数量或原图像素坐标被修改；"
+                "已跳过当前页保存，避免覆盖原有 PDIC 标记"
+            )
+        # OCR callbacks receive mutable Entry objects to support the legacy
+        # reading pipeline, but recognition is only authorized to supply text.
+        # Freeze the sorted coordinate sequence, and reject any later move or
+        # reorder before writing either OCRed or PDIC.
+        sorted_marker_coordinates = [(entry.x, entry.y) for entry in entries]
+        from .. import processing_core
+        prepared_reader = processing_core._batch_prepared_ocr_reader(deps)
+        if prepared_reader is not None:
+            texts = prepared_reader(
+                image, entries, settings, rules, effective=effective_settings,
+                geometry=geometry, page_index=index, sections=sections,
+            )
+        else:
+            texts = deps["ocr_entries"](
+                image,
+                entries,
+                settings,
+                rules,
+                profile_page_index=index,
+                page_sections=sections,
+            )
+        if [(entry.x, entry.y) for entry in entries] != sorted_marker_coordinates:
+            raise RuntimeError(
+                "批量 OCR 识别期间词条原图像素坐标或顺序被修改；"
+                "已跳过当前页保存，避免覆盖原有 PDIC 标记"
+            )
+    finally:
+        if analysis_image is not image:
+            close = getattr(analysis_image, "close", None)
+            if callable(close):
+                close()
+        close = getattr(image, "close", None)
+        if callable(close):
+            close()
     try:
         current_pdic_bytes = pdic_file.read_bytes()
     except FileNotFoundError:
@@ -238,7 +254,7 @@ def process_existing_pdic_page(
     publish_existing_pdic_ocr(
         ocred_file,
         pdic_file,
-        publication_texts, publication_entries, image.width, pages_info,
+        publication_texts, publication_entries, image_width, pages_info,
         export_ocred=deps["export_ocred"],
         write_pdic=deps["write_pdic"],
         expected_pdic_bytes=source_pdic_bytes,
@@ -312,7 +328,7 @@ def process_existing_pdic_page(
     # accepts extra fields. Check the same captured PDIC version's full rows
     # against write_pdic's canonical eight-field serialization as well.
     _verify_pdic_serialized_rows(
-        pdic_after_reopen, intended_entries, image.width, pages_info,
+        pdic_after_reopen, intended_entries, image_width, pages_info,
     )
 
     # Reopening/parsing a large PDIC can take time. An external proofreader
