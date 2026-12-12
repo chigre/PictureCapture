@@ -1025,6 +1025,73 @@ def _large_image_owner_summary(obj, snapshot) -> dict:
             "image_type": type(obj).__name__, "owners": hints}
 
 
+def _parse_native_malloc_info(xml: bytes) -> dict:
+    """Read aggregate glibc totals once, not the duplicated per-arena rows."""
+    from xml.etree import ElementTree
+
+    root = ElementTree.fromstring(xml)
+    if root.tag != "malloc":
+        raise ValueError("unexpected allocator XML")
+    def size(tag, kind):
+        node = root.find(f"./{tag}[@type='{kind}']")
+        if node is None:
+            raise ValueError("missing allocator total")
+        return int(node.attrib["size"])
+    current = size("system", "current")
+    free = size("total", "fast") + size("total", "rest")
+    mapped = size("total", "mmap")
+    return {
+        "native_malloc_arena_count": len(root.findall("./heap")),
+        "native_malloc_arena_bytes": current,
+        "native_malloc_free_bytes": free,
+        "native_malloc_mmap_bytes": mapped,
+        # Approximate non-free bytes, including allocator overhead. This is
+        # not total process RSS and does not cover other native allocators.
+        "native_malloc_nonfree_estimate_bytes": max(0, current - free) + mapped,
+    }
+
+
+def _native_malloc_snapshot() -> dict:
+    """Read-only glibc allocator statistics; absent on unsupported systems."""
+    if not sys.platform.startswith("linux"):
+        return {}
+    import ctypes
+    from xml.etree.ElementTree import ParseError
+
+    try:
+        libc = ctypes.CDLL(None)
+        open_stream = libc.open_memstream
+        malloc_info = libc.malloc_info
+        close_stream = libc.fclose
+        free_buffer = libc.free
+        open_stream.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_size_t)]
+        open_stream.restype = ctypes.c_void_p
+        malloc_info.argtypes = [ctypes.c_int, ctypes.c_void_p]
+        malloc_info.restype = ctypes.c_int
+        close_stream.argtypes = [ctypes.c_void_p]
+        close_stream.restype = ctypes.c_int
+        free_buffer.argtypes = [ctypes.c_void_p]
+        free_buffer.restype = None
+        pointer = ctypes.c_void_p()
+        length = ctypes.c_size_t()
+        stream = open_stream(ctypes.byref(pointer), ctypes.byref(length))
+        if not stream:
+            return {}
+        try:
+            try:
+                status = malloc_info(0, stream)
+            finally:
+                close_status = close_stream(stream)
+            if status != 0 or close_status != 0 or not pointer.value:
+                return {}
+            return _parse_native_malloc_info(ctypes.string_at(pointer, length.value))
+        finally:
+            if pointer.value:
+                free_buffer(pointer)
+    except (AttributeError, OSError, ValueError, KeyError, ParseError):
+        return {}
+
+
 def _endurance_phase_sample(app, cycle_id: int, phase: str) -> None:
     """Attribute growth without forcing GC or altering the production workload."""
     import gc
@@ -1076,6 +1143,10 @@ def _endurance_phase_sample(app, cycle_id: int, phase: str) -> None:
                 sample["smaps_" + key.lower() + "_bytes"] = int(value.split()[0]) * 1024
     except (OSError, ValueError, IndexError):
         pass
+    if phase in {"start", "settled", "large-review-closed",
+                 "large-after-batch-crop-before-verify", "large-after-pixel-verification",
+                 "diagnostic-start", "diagnostic-settled"}:
+        sample.update(_native_malloc_snapshot())
     for key, command in (("tk_images", ("image", "names")),
                          ("tcl_commands", ("info", "commands")),
                          ("tk_pending_after", ("after", "info"))):

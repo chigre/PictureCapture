@@ -198,3 +198,73 @@ def test_saved_before_page_switch_and_delete_evidence_markers_maintained():
     for marker in ("candidate_id_unique", "capture_saved_review_deletion",
                    "direct_save_review(self, delete_entry=entry)", "invalidate_review_history"):
         assert marker in deleted
+
+
+
+@pytest.mark.parametrize("photo_error", [False, True])
+def test_pinned_preview_releases_private_pixel_buffers_and_keeps_source(photo_error, monkeypatch):
+    from PIL import Image
+    import tkinter as tk
+
+    source = Image.new("RGB", (80, 100), "white")
+    ordinary = source.crop((4, 80, 64, 94))
+    captures = []
+    real_crop = Image.Image.crop
+    real_resize = Image.Image.resize
+    real_new = Image.new
+
+    def record_crop(image, box):
+        result = real_crop(image, box)
+        captures.append(result)
+        return result
+    def record_resize(image, size, *args, **kwargs):
+        result = real_resize(image, size, *args, **kwargs)
+        captures.append(result)
+        return result
+    def record_new(*args, **kwargs):
+        result = real_new(*args, **kwargs)
+        captures.append(result)
+        return result
+    def theme(image, mode):
+        result = image.copy()
+        captures.append(result)
+        return result
+    def photo(image):
+        assert image.size == (60, 35)
+        assert image.getpixel((0, 0)) == (255, 255, 255)
+        if photo_error:
+            raise tk.TclError("synthetic photo failure")
+        return object()
+
+    monkeypatch.setattr(Image.Image, "crop", record_crop)
+    monkeypatch.setattr(Image.Image, "resize", record_resize)
+    monkeypatch.setattr(Image, "new", record_new)
+    view = SimpleNamespace(
+        _review_display_crops=[ordinary], _bound_row_entries=lambda: [object()],
+        parent=SimpleNamespace(image=source, settings=SimpleNamespace(),
+                               canvas=SimpleNamespace(winfo_width=lambda: 800),
+                               current_index=0, appearance_mode="dark"),
+        vars=[SimpleNamespace(get=lambda: "word")], review_zoom=1.0,
+        _active_crop_fixed_size=None,
+        active_crop_label=SimpleNamespace(configure=lambda **kw: None),
+        active_crop_host=SimpleNamespace(configure=lambda **kw: None),
+    )
+    deps = SimpleNamespace(
+        tk=tk, Image=Image, ImageTk=SimpleNamespace(PhotoImage=photo),
+        _review_crop_context=lambda *a: (object(), object()),
+        _review_line_box=lambda *a, **kw: (4, 80, 64, 94),
+        parse_review_crop_multiplier=float,
+        extended_review_crop_box=lambda *_: (4, 80, 64, 100),
+        themed_display_image=theme,
+    )
+    try:
+        crop._update_active_crop_preview(view, deps, 0)
+        assert len(captures) >= 4
+        for image in captures:
+            with pytest.raises(ValueError):
+                image.getpixel((0, 0))
+        assert ordinary.getpixel((0, 0)) == (255, 255, 255)
+        assert source.getpixel((0, 0)) == (255, 255, 255)
+    finally:
+        ordinary.close()
+        source.close()

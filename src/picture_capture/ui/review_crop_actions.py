@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
+from PIL import Image as _PillowImage
 
 if TYPE_CHECKING:
     import tkinter as tk
@@ -44,6 +45,7 @@ def _update_active_crop_preview(self, deps: ReviewCropDeps, index: int) -> None:
     row_entries = self._bound_row_entries()
     if index >= len(row_entries) or self.parent.image is None:
         return
+    owned = []
     try:
         entry = row_entries[index]
         # Match the source box calculation used by the inline-crop worker:
@@ -62,13 +64,18 @@ def _update_active_crop_preview(self, deps: ReviewCropDeps, index: int) -> None:
         extended_box = extended_review_crop_box(
             ordinary_box, self.parent.image.height, multiplier,
         )
-        extended = self.parent.image.crop(extended_box).convert("RGB")
+        extended = self.parent.image.crop(extended_box)
+        owned.append(extended)
+        if extended.mode != "RGB":
+            extended = extended.convert("RGB")
+            owned.append(extended)
         # At the bottom of the page, pad below rather than stretching
         # the clipped text to the expected larger preview height.
         source_height = max(1, ordinary_box[3] - ordinary_box[1])
         expected_height = max(1, round(source_height * multiplier))
         if extended.height < expected_height:
             padded = Image.new("RGB", (extended.width, expected_height), "white")
+            owned.append(padded)
             padded.paste(extended, (0, 0))
             extended = padded
         current_zoom = max(0.01, float(self.review_zoom))
@@ -86,13 +93,19 @@ def _update_active_crop_preview(self, deps: ReviewCropDeps, index: int) -> None:
             )
             self._active_crop_fixed_zoom = current_zoom
         preview = extended.resize(self._active_crop_fixed_size, Image.Resampling.LANCZOS)
-        self.active_crop_photo = ImageTk.PhotoImage(
-            themed_display_image(preview, self.parent.appearance_mode)
-        )
+        owned.append(preview)
+        themed = themed_display_image(preview, self.parent.appearance_mode)
+        owned.append(themed)
+        self.active_crop_photo = ImageTk.PhotoImage(themed)
         self.active_crop_label.configure(image=self.active_crop_photo)
         self.active_crop_host.configure(height=self._active_crop_fixed_size[1] + 14)
     except (ValueError, tk.TclError, AttributeError):
         return
+    finally:
+        for temporary in {id(im): im for im in owned
+                          if isinstance(im, _PillowImage.Image)
+                          and im is not crop and im is not self.parent.image}.values():
+            temporary.close()
 
 
 def _schedule_review_crop_height_update(self, deps: ReviewCropDeps, index: int) -> None:
@@ -148,14 +161,24 @@ def _refresh_review_row_crop(self, deps: ReviewCropDeps, index: int) -> None:
         box = _review_line_box(
             snapshot, geometry, image, crop_settings, editor_text=text,
         )
-        crop = image.crop(box).convert("RGB")
-        return crop.resize(
-            (max(1, round(crop.width * zoom)),
-             max(1, round(crop.height * zoom))),
-            Image.Resampling.LANCZOS,
-        )
+        raw = image.crop(box)
+        crop = raw
+        output = None
+        try:
+            if raw.mode != "RGB":
+                crop = raw.convert("RGB")
+            size = (max(1, round(crop.width * zoom)),
+                    max(1, round(crop.height * zoom)))
+            output = crop if crop.size == size else crop.resize(size, Image.Resampling.LANCZOS)
+            return output
+        finally:
+            for temporary in {id(im): im for im in (raw, crop)
+                              if isinstance(im, _PillowImage.Image)
+                              and im is not output and im is not image}.values():
+                temporary.close()
 
     def done(crop):
+        adopted = False
         try:
             if (not self.winfo_exists() or self.parent.current_page != page
                     or self.parent.image is not image
@@ -169,6 +192,7 @@ def _refresh_review_row_crop(self, deps: ReviewCropDeps, index: int) -> None:
                     or self.vars[index].get() != text):
                 return
             self._review_display_crops[index] = crop
+            adopted = True
             photo = self._ordinary_review_photo(index)
             self._review_row_pictures[index].configure(image=photo)
             self.thumbnails[index] = photo
@@ -179,6 +203,9 @@ def _refresh_review_row_crop(self, deps: ReviewCropDeps, index: int) -> None:
                 self._update_active_crop_preview(index)
         except (AttributeError, IndexError, tk.TclError):
             return
+        finally:
+            if not adopted and isinstance(crop, _PillowImage.Image):
+                crop.close()
 
     self.parent._start_ui_worker(
         f"{self._review_render_worker_key}-height-{index}",
@@ -191,7 +218,10 @@ def _ordinary_review_photo(self, deps: ReviewCropDeps, index: int) -> ImageTk.Ph
     ImageTk = deps.ImageTk
     themed_display_image = deps.themed_display_image
     crop = self._review_display_crops[index]
-    return ImageTk.PhotoImage(
-        themed_display_image(crop, self.parent.appearance_mode)
-    )
+    themed = themed_display_image(crop, self.parent.appearance_mode)
+    try:
+        return ImageTk.PhotoImage(themed)
+    finally:
+        if themed is not crop and isinstance(themed, _PillowImage.Image):
+            themed.close()
 

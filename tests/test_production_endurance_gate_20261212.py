@@ -83,3 +83,31 @@ def test_image_owner_hints_record_shape_and_fields_without_content():
         assert owner["private_source"] is image
     finally:
         image.close()
+
+
+
+def test_native_allocator_parser_uses_aggregate_totals_without_double_counting():
+    smoke = runpy.run_path(str(ROOT / "scripts/gui_installed_wheel_smoke.py"))
+    parse = smoke["_parse_native_malloc_info"]
+    xml = b"""<malloc version="1">
+      <heap nr="0"><total type="rest" size="100"/><system type="current" size="1000"/></heap>
+      <heap nr="1"><total type="rest" size="200"/><system type="current" size="2000"/></heap>
+      <total type="fast" size="50"/><total type="rest" size="300"/>
+      <total type="mmap" size="4000"/><system type="current" size="3000"/>
+    </malloc>"""
+    assert parse(xml) == {
+        "native_malloc_arena_count": 2,
+        "native_malloc_arena_bytes": 3000,
+        "native_malloc_free_bytes": 350,
+        "native_malloc_mmap_bytes": 4000,
+        "native_malloc_nonfree_estimate_bytes": 6650,
+    }
+
+
+def test_native_allocator_probe_is_optional_and_nonnegative():
+    smoke = runpy.run_path(str(ROOT / "scripts/gui_installed_wheel_smoke.py"))
+    for _ in range(3):
+        result = smoke["_native_malloc_snapshot"]()
+        if result:
+            assert result["native_malloc_arena_count"] >= 1
+            assert all(type(value) is int and value >= 0 for value in result.values())
