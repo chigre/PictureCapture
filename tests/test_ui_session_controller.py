@@ -31,7 +31,7 @@ def test_session_controller_has_no_reverse_app_dependency() -> None:
             assert node.module not in {"app", "picture_capture.app"}
 
 
-def test_session_controller_persists_current_session_state(tmp_path: Path) -> None:
+def test_session_controller_persists_current_session_state(tmp_path: Path, monkeypatch) -> None:
     path = tmp_path / "session_state.json"
     app = SimpleNamespace(
         _session_path=path,
@@ -60,6 +60,49 @@ def test_session_controller_persists_current_session_state(tmp_path: Path) -> No
     assert saved["view_zoom_percent"] == 125
     assert saved["appearance_mode"] == "dark"
     assert saved["section_expanded"] == {"pages": True, "normal": False}
+
+    # Count the actual atomic publications, not just a changed timestamp.
+    original_replace = Path.replace
+    publications = []
+
+    def replace(source, target):
+        publications.append(target)
+        return original_replace(source, target)
+
+    monkeypatch.setattr(Path, "replace", replace)
+    controller.save_state()
+    assert publications == []
+    app.current_index = 8
+    controller.save_state()
+    assert publications == [path]
+    assert controller.read_state()["last_page_index"] == 8
+
+    # Equal in-memory state is insufficient when the current file is gone,
+    # externally changed or invalid UTF-8.
+    path.unlink()
+    controller.save_state()
+    assert publications == [path, path]
+    path.write_text("{}", encoding="utf-8")
+    controller.save_state()
+    assert publications == [path, path, path]
+    path.write_bytes(b"\xff")
+    controller.save_state()
+    assert publications == [path, path, path, path]
+    assert controller.read_state() == app._last_session
+
+    # Do not treat a failed atomic replacement as a successful save.
+    def fail_replace(source, target):
+        raise OSError("injected session write failure")
+
+    monkeypatch.setattr(Path, "replace", fail_replace)
+    app.current_index = 9
+    controller.save_state()
+    assert controller.read_state()["last_page_index"] == 8
+    assert app._last_session["last_page_index"] == 8
+    monkeypatch.setattr(Path, "replace", replace)
+    controller.save_state()
+    assert publications == [path, path, path, path, path]
+    assert controller.read_state()["last_page_index"] == 9
 
 
 def test_session_restore_delegates_project_loading_with_saved_targets(tmp_path: Path) -> None:

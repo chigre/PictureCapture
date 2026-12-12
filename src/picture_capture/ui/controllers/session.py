@@ -39,7 +39,6 @@ class SessionController:
     def save_state(self) -> None:
         app = self.app
         try:
-            app._session_path.parent.mkdir(parents=True, exist_ok=True)
             state = {
                 "last_project": str(app.project.root) if app.project else "",
                 "last_page": app.current_page.name if app.current_page else "",
@@ -60,11 +59,19 @@ class SessionController:
                 "workspace_mode": getattr(app, "workspace_mode", "最大"),
                 "section_expanded": dict(app.section_expanded),
             }
+            rendered = json.dumps(state, ensure_ascii=False, indent=2)
+            # Project open and layout restoration can request the same save
+            # twice. Only skip publication if the actual current file agrees;
+            # an external replacement, deletion or legacy restore must heal.
+            if getattr(app, "_last_session", None) == state:
+                try:
+                    if app._session_path.read_text(encoding="utf-8") == rendered:
+                        return
+                except (OSError, UnicodeError):
+                    pass
+            app._session_path.parent.mkdir(parents=True, exist_ok=True)
             tmp = app._session_path.with_suffix(".tmp")
-            tmp.write_text(
-                json.dumps(state, ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
+            tmp.write_text(rendered, encoding="utf-8")
             tmp.replace(app._session_path)
             app._last_session = state
         except OSError:
