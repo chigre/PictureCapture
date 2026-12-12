@@ -408,3 +408,49 @@ def test_recent_resume_index_is_consistent_for_corrupt_values(tmp_path, monkeypa
     row = {"path": str(root), "last_page_index": "2"}
     assert recent_project_stub_details(row)["last_page_index"] == 2
     assert recent_project_details(row)["last_page_index"] == 2
+
+
+def test_directory_witness_detects_cold_scan_change_with_unchanged_stat(tmp_path, monkeypatch):
+    from picture_capture.project import recent_projects
+
+    monkeypatch.setattr(cache, "user_config_root", lambda: tmp_path / "home")
+    monkeypatch.setattr(cache, "_NEEDS_DIRECTORY_WITNESS", True)
+    root = tmp_path / "dictionary"
+    root.mkdir()
+    (root / "0001.png").touch()
+    fixed = cache.identity(root)
+    monkeypatch.setattr(cache, "identity", lambda path: fixed)
+    original = recent_projects.recent_project_details
+
+    def scan_then_change(row, **kwargs):
+        detail = original(row, **kwargs)
+        (root / "0002.png").touch()
+        return detail
+
+    monkeypatch.setattr(recent_projects, "recent_project_details", scan_then_change)
+    assert cache.details_with_cache([{"path": str(root)}])[0]["image_count"] == 1
+    assert cache.cached_details(root) is None
+    monkeypatch.setattr(recent_projects, "recent_project_details", original)
+    assert cache.details_with_cache([{"path": str(root)}])[0]["image_count"] == 2
+    assert cache.cached_details(root)["image_count"] == 2
+
+    def forbidden(*args):
+        raise AssertionError("hot cache must not enumerate directory names")
+
+    monkeypatch.setattr(cache, "_directory_names", forbidden)
+    assert cache.details_with_cache([{"path": str(root)}])[0]["image_count"] == 2
+
+
+def test_directory_witness_rechecked_before_publication(tmp_path, monkeypatch):
+    monkeypatch.setattr(cache, "user_config_root", lambda: tmp_path / "home")
+    root = tmp_path / "dictionary"
+    root.mkdir()
+    (root / "0001.png").touch()
+    detail = recent_project_details({"path": str(root)})
+    fixed = cache.identity(root)
+    names = cache._directory_names(root)
+    monkeypatch.setattr(cache, "identity", lambda path: fixed)
+    (root / "0002.png").touch()
+    cache.store_details([detail], observed={str(root): fixed},
+                        directory_witnesses={str(root): names})
+    assert cache.cached_details(root) is None

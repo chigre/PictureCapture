@@ -22,33 +22,44 @@ def prepare_ocr_band(
 ) -> tuple[Image.Image, float]:
     """Return a temporary OCR image and source-to-input coordinate scale."""
     source = normalize_rgb_fn(band)
-    mode = str(mode or "original").strip().lower()
-    grayscale_mode = mode in {"grayscale", "gray", "auto_contrast", "binary"}
-    if grayscale_mode:
-        gray = image_ops.grayscale(source)
-        if mode in {"auto_contrast", "binary"}:
-            gray = image_ops.autocontrast(gray)
-        if mode == "binary":
-            array = np_module.asarray(gray)
-            threshold = otsu_fn(array)
-            # np.where with Python integer literals creates a full int64
-            # intermediate. Keep the same strict threshold in uint8 instead.
-            binary = np_module.greater(array, threshold).astype(np_module.uint8)
-            binary *= 255
-            gray = image_cls.fromarray(binary, mode="L")
-        # LANCZOS on a grayscale image is identical to resizing three
-        # replicated RGB channels. Keep one channel through the resize.
-        source = gray
-    limit = max(256, int(max_long_side or 2800))
-    scale = min(1.0, limit / max(source.size))
-    if scale < 1.0:
-        source = source.resize(
-            (max(1, round(source.width * scale)), max(1, round(source.height * scale))),
-            image_cls.Resampling.LANCZOS,
-        )
-    if grayscale_mode:
-        source = source.convert("RGB")
-    return source, scale
+
+    def advance(next_image):
+        nonlocal source
+        previous, source = source, next_image
+        if previous is not band and previous is not source and isinstance(previous, Image.Image):
+            previous.close()
+
+    transferred = False
+    try:
+        mode = str(mode or "original").strip().lower()
+        grayscale_mode = mode in {"grayscale", "gray", "auto_contrast", "binary"}
+        if grayscale_mode:
+            advance(image_ops.grayscale(source))
+            if mode in {"auto_contrast", "binary"}:
+                advance(image_ops.autocontrast(source))
+            if mode == "binary":
+                array = np_module.asarray(source)
+                threshold = otsu_fn(array)
+                binary = np_module.greater(array, threshold).astype(np_module.uint8)
+                binary *= 255
+                advance(image_cls.fromarray(binary, mode="L"))
+                del array, binary
+        # Keep grayscale through resize; replicated RGB channels have the
+        # same LANCZOS result. Release each superseded private ImagingCore.
+        limit = max(256, int(max_long_side or 2800))
+        scale = min(1.0, limit / max(source.size))
+        if scale < 1.0:
+            advance(source.resize(
+                (max(1, round(source.width * scale)), max(1, round(source.height * scale))),
+                image_cls.Resampling.LANCZOS,
+            ))
+        if grayscale_mode:
+            advance(source.convert("RGB"))
+        transferred = True
+        return source, scale
+    finally:
+        if not transferred and source is not band and isinstance(source, Image.Image):
+            source.close()
 
 
 def otsu_threshold(gray: np.ndarray, *, np_module: Any = np) -> int:

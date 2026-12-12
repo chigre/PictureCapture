@@ -17,6 +17,9 @@ from ..persistence.project_storage import project_activity_path, settings_path
 from ..runtime.environment import user_config_root
 
 VERSION = 1
+# Windows directory timestamps can lag directory-entry changes. Only cold
+# scans need an extra name witness; leave first paint and hot hits lightweight.
+_NEEDS_DIRECTORY_WITNESS = os.name == "nt"
 FIELDS = ("full_name", "abbreviation", "image_count", "last_edited",
           "cover_path", "preview_path", "cover_source")
 
@@ -41,6 +44,14 @@ def identity(root: Path) -> dict[str, object]:
         "qt": _stat_signature(settings.parent),
         "activity": _stat_signature(project_activity_path(root)),
     }
+
+
+def _directory_names(root: Path) -> frozenset[str] | None:
+    try:
+        with os.scandir(root) as entries:
+            return frozenset(entry.name for entry in entries)
+    except OSError:
+        return None
 
 
 def read_index() -> dict[str, Any]:
@@ -88,6 +99,7 @@ def _index_lock(path: Path):
 def store_details(
     details: list[dict[str, Any]], *,
     observed: dict[str, dict[str, object]] | None = None,
+    directory_witnesses: dict[str, frozenset[str]] | None = None,
 ) -> None:
     """Merge and publish best-effort metadata under a cross-process lock."""
     path = _path()
@@ -103,6 +115,9 @@ def store_details(
                     # A scan that crossed a filesystem change cannot certify
                     # its result with the newer identity.
                     continue
+                if directory_witnesses is not None and key in directory_witnesses:
+                    if _directory_names(root) != directory_witnesses[key]:
+                        continue
                 if not detail.get("exists") or not root.is_dir():
                     projects.pop(key, None)
                     continue
@@ -188,15 +203,24 @@ def details_with_cache(rows: list[dict[str, object]]) -> list[dict[str, Any]]:
 
     details = []
     observed = {}
+    directory_witnesses = {}
     publishable = []
     for row, index in _batch_indices(rows):
         root = Path(str(row.get("path") or "")).expanduser()
         before = identity(root)
+        needs_witness = (_NEEDS_DIRECTORY_WITNESS and before["root"] is not None
+                         and cached_details(root, index) is None)
+        names = _directory_names(root) if needs_witness else None
         detail = recent_project_details(row, cache_index=index)
         details.append(detail)
-        if identity(root) == before:
-            observed[str(root)] = before
-            publishable.append(detail)
-    # Recheck the observed identity again under the publication lock.
-    store_details(publishable, observed=observed)
+        if identity(root) != before:
+            continue
+        if needs_witness:
+            if names is None or _directory_names(root) != names:
+                continue
+            directory_witnesses[str(root)] = names
+        observed[str(root)] = before
+        publishable.append(detail)
+    # Recheck both observed witnesses under the publication lock.
+    store_details(publishable, observed=observed, directory_witnesses=directory_witnesses)
     return details

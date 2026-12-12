@@ -96,3 +96,98 @@ def test_otsu_uint8_copy_elision_preserves_threshold(dtype, layout):
     expected = otsu_threshold(gray.view(LegacyArray))
     assert otsu_threshold(gray) == expected
     np.testing.assert_array_equal(gray, before)
+
+
+@pytest.mark.parametrize("mode", ["original", "gray", "auto_contrast", "binary"])
+@pytest.mark.parametrize("alias", [False, True])
+def test_band_preparation_releases_superseded_private_buffers(mode, alias):
+    import numpy as np
+    from PIL import ImageOps
+    from picture_capture.ocr.band_preprocessing import prepare_ocr_band, otsu_threshold
+
+    with Image.fromarray(np.random.default_rng(541).integers(
+            0, 256, (400, 300, 3), dtype=np.uint8)) as band:
+        before = band.tobytes()
+        owned = []
+        def normalize(source):
+            result = source if alias else source.copy()
+            if result is not source:
+                owned.append(result)
+            return result
+
+        def grayscale(source):
+            result = ImageOps.grayscale(source)
+            owned.append(result)
+            return result
+
+        def autocontrast(source):
+            result = ImageOps.autocontrast(source)
+            owned.append(result)
+            return result
+
+        reference = band.copy()
+        try:
+            if mode != "original":
+                gray = ImageOps.grayscale(reference)
+                reference.close()
+                reference = gray
+                if mode in {"auto_contrast", "binary"}:
+                    gray = ImageOps.autocontrast(reference)
+                    reference.close()
+                    reference = gray
+                if mode == "binary":
+                    array = np.asarray(reference)
+                    binary = (array > otsu_threshold(array)).astype(np.uint8) * 255
+                    reference.close()
+                    reference = Image.fromarray(binary)
+            resized = reference.resize((192, 256), Image.Resampling.LANCZOS)
+            reference.close()
+            reference = resized.convert("RGB")
+            resized.close()
+            result, scale = prepare_ocr_band(
+                band, mode=mode, max_long_side=256, normalize_rgb_fn=normalize,
+                otsu_fn=otsu_threshold, image_ops=SimpleNamespace(
+                    grayscale=grayscale, autocontrast=autocontrast))
+            try:
+                assert scale == 0.64 and result.tobytes() == reference.tobytes()
+                for item in owned:
+                    if item is not result:
+                        with pytest.raises(ValueError):
+                            item.getpixel((0, 0))
+                assert band.tobytes() == before
+            finally:
+                result.close()
+        finally:
+            reference.close()
+
+
+def test_band_preparation_threshold_failure_releases_private_buffers():
+    from PIL import ImageOps
+    from picture_capture.ocr.band_preprocessing import prepare_ocr_band
+
+    owned = []
+    with Image.new("RGB", (32, 48)) as band:
+        def normalize(source):
+            result = source.copy()
+            owned.append(result)
+            return result
+        def gray(source):
+            result = ImageOps.grayscale(source)
+            owned.append(result)
+            return result
+        def contrast(source):
+            result = ImageOps.autocontrast(source)
+            owned.append(result)
+            return result
+        def fail(array):
+            raise RuntimeError("threshold failure")
+
+        with pytest.raises(RuntimeError, match="threshold failure"):
+            prepare_ocr_band(band, mode="binary", normalize_rgb_fn=normalize,
+                             otsu_fn=fail, image_ops=SimpleNamespace(
+                                 grayscale=gray, autocontrast=contrast))
+        assert len(owned) == 3
+        for item in owned:
+            with pytest.raises(ValueError):
+                item.getpixel((0, 0))
+        assert band.getpixel((0, 0)) == (0, 0, 0)
