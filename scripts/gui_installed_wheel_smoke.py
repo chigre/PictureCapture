@@ -820,10 +820,20 @@ def _exercise_high_resolution(app, pump, directory: Path, *, cycle_id=None) -> d
     # Complete the fixture only after resolving the actual application's
     # effective source-pixel crop. The production OCR and crop functions
     # below use the same settings; no OCR engine or file writer is mocked.
-    source, effective, _analysis, geometry = processing_core._page_geometry_context(
-        app.image, app.settings, 0
-    )
-    box = processing_core.line_box(app.entries[0], geometry, source, effective)
+    def fixture_crop_box():
+        # These are test-owned full-size pixel buffers, not live application
+        # state. Do not hold them across OCR/review/crop memory measurements.
+        source, effective, analysis, geometry = processing_core._page_geometry_context(
+            app.image, app.settings, 0
+        )
+        try:
+            return processing_core.line_box(app.entries[0], geometry, source, effective)
+        finally:
+            for owned in {id(im): im for im in (source, analysis)
+                          if im is not app.image}.values():
+                owned.close()
+
+    box = fixture_crop_box()
     assert box[2] - box[0] >= 1000 and box[3] - box[1] >= 150, box
     expected = "Picture Capture 123"
     font = _fixture_font(72)
@@ -832,6 +842,7 @@ def _exercise_high_resolution(app, pump, directory: Path, *, cycle_id=None) -> d
     with fixture:
         ImageDraw.Draw(fixture).text((box[0] + 55, box[1] + 35), expected, font=font, fill="black")
         fixture.save(pages[0], dpi=(300, 300))
+    fixture.close()
     assert app.load_page(0, skip_current_save=True) is not False
     hashes = [hashlib.sha256(page.read_bytes()).hexdigest() for page in pages]
     assert app.settings.ocr_engine == "tesseract"
@@ -888,12 +899,24 @@ def _exercise_high_resolution(app, pump, directory: Path, *, cycle_id=None) -> d
     output = qt_root(root) / "PSW"
     png = output / f"{pages[0].stem}_SW_000.png"
     assert (output / f"{pages[0].stem}.PSWords").read_text(encoding="utf-8").splitlines() == [png.name]
-    source, effective, _analysis, geometry = processing_core._page_geometry_context(
-        app.image, app.settings, 0
-    )
-    final_box = processing_core.line_box(app.entries[0], geometry, source, effective)
-    with Image.open(png) as exported, source.crop(final_box) as expected_pixels:
-        assert ImageChops.difference(exported.convert("RGB"), expected_pixels.convert("RGB")).getbbox() is None
+    final_box = fixture_crop_box()
+    # The expected crop is taken from the same normalized current source,
+    # not a second retained full-resolution test image.
+    from contextlib import ExitStack
+    from picture_capture.preprocess.page_pixels import normalize_page_rgb
+    with ExitStack() as stack:
+        source = normalize_page_rgb(app.image)
+        stack.callback(source.close)
+        expected_pixels = source.crop(final_box)
+        stack.callback(expected_pixels.close)
+        exported = stack.enter_context(Image.open(png))
+        actual = exported.convert("RGB")
+        stack.callback(actual.close)
+        expected_rgb = expected_pixels.convert("RGB")
+        stack.callback(expected_rgb.close)
+        difference = ImageChops.difference(actual, expected_rgb)
+        stack.callback(difference.close)
+        assert difference.getbbox() is None
     assert [hashlib.sha256(page.read_bytes()).hexdigest() for page in pages] == hashes
     print("[installed-wheel] large scans native current OCR + PDIC/OCRed + pixel-exact crop export: PASS", flush=True)
     return {
@@ -1015,7 +1038,8 @@ def _exercise_high_resolution_diagnostic(app, pump, root, pages, hashes, cycles:
             "rss_delta_bytes": samples[-1]["rss_bytes"] - samples[0]["rss_bytes"]}
 
 
-def _exercise_production_endurance(app, pump, module, root, pages, hashes, minutes: float) -> dict:
+def _exercise_production_endurance(app, pump, module, root, pages, hashes, minutes: float,
+                                   *, diagnostic_cycles: int = 0) -> dict:
     """Keep one installed-wheel Tk process alive under repeated real workloads."""
     import hashlib
     import multiprocessing
@@ -1024,7 +1048,8 @@ def _exercise_production_endurance(app, pump, module, root, pages, hashes, minut
 
     started = time.monotonic()
     cycles = []
-    while time.monotonic() - started < minutes * 60 or len(cycles) < 8:
+    while (len(cycles) < diagnostic_cycles if diagnostic_cycles else
+           (time.monotonic() - started < minutes * 60 or len(cycles) < 8)):
         cycle_id = len(cycles) + 1
         directory = Path.cwd() / f"endurance-{cycle_id:04d}"
         directory.mkdir()
@@ -1077,6 +1102,16 @@ def _exercise_production_endurance(app, pump, module, root, pages, hashes, minut
         print("[production-endurance-cycle] " + json.dumps(cycle, sort_keys=True), flush=True)
     elapsed = time.monotonic() - started
     assert elapsed >= minutes * 60
+    if diagnostic_cycles:
+        # Same complete workload, fixed count, observation only. Never
+        # label this as a passed two-hour production memory gate.
+        samples = [c["rss_bytes"] for c in cycles]
+        return {
+            "diagnostic_only": True, "cycles": cycles,
+            "elapsed_seconds": round(elapsed, 3),
+            "rss_first_bytes": samples[0], "rss_last_bytes": samples[-1],
+            "rss_delta_bytes": samples[-1] - samples[0],
+        }
     return {
         "requested_minutes": minutes, "elapsed_seconds": round(elapsed, 3),
         "cycles": cycles, "total_crop_images": sum(c["crop_images"] for c in cycles),
@@ -1087,7 +1122,7 @@ def _exercise_production_endurance(app, pump, module, root, pages, hashes, minut
 
 
 def _run_installed(target: Path, *, gui_only: bool = False, endurance_minutes: float = 0,
-                   high_resolution_cycles: int = 0) -> None:
+                   high_resolution_cycles: int = 0, mixed_diagnostic_cycles: int = 0) -> None:
     import hashlib
     import shutil
     from tkinter import TclError
@@ -1194,6 +1229,7 @@ def _run_installed(target: Path, *, gui_only: bool = False, endurance_minutes: f
     batch_native_ocr = None
     endurance = None
     high_resolution_diagnostic = None
+    mixed_diagnostic = None
     try:
         app.report_callback_exception = callback_failed
         sys.unraisablehook = unraisable_failed
@@ -1243,6 +1279,12 @@ def _run_installed(target: Path, *, gui_only: bool = False, endurance_minutes: f
                     app, pump, root, pages, hashes, high_resolution_cycles,
                 )
                 print("[high-resolution-diagnostic] " + json.dumps(high_resolution_diagnostic, sort_keys=True), flush=True)
+            if mixed_diagnostic_cycles:
+                mixed_diagnostic = _exercise_production_endurance(
+                    app, pump, module, root, pages, hashes, 0,
+                    diagnostic_cycles=mixed_diagnostic_cycles,
+                )
+                print("[mixed-memory-diagnostic] " + json.dumps(mixed_diagnostic, sort_keys=True), flush=True)
             if endurance_minutes:
                 endurance = _exercise_production_endurance(
                     app, pump, module, root, pages, hashes, endurance_minutes,
@@ -1287,6 +1329,7 @@ def _run_installed(target: Path, *, gui_only: bool = False, endurance_minutes: f
         "batch_native_ocr": batch_native_ocr,
         "production_endurance": endurance,
         "high_resolution_diagnostic": high_resolution_diagnostic,
+        "mixed_memory_diagnostic": mixed_diagnostic,
     }, sort_keys=True), flush=True)
 
 
@@ -1299,6 +1342,8 @@ def main() -> int:
     parser.add_argument("--endurance-minutes", type=float, default=0)
     parser.add_argument("--high-resolution-cycles", type=int, default=0,
                         help="short high-resolution memory attribution run (not endurance acceptance)")
+    parser.add_argument("--mixed-diagnostic-cycles", type=int, default=0,
+                        help="repeat the full production workload for diagnosis, not endurance acceptance")
     args = parser.parse_args()
     if not math.isfinite(args.endurance_minutes) or not 0 <= args.endurance_minutes <= 240:
         parser.error("endurance minutes must be between 0 and 240")
@@ -1308,9 +1353,14 @@ def main() -> int:
         parser.error("high-resolution cycles must be between 0 and 32")
     if args.high_resolution_cycles and (args.gui_only or args.endurance_minutes):
         parser.error("high-resolution diagnostic requires native OCR and a separate run from endurance")
+    if not 0 <= args.mixed_diagnostic_cycles <= 16:
+        parser.error("mixed diagnostic cycles must be between 0 and 16")
+    if args.mixed_diagnostic_cycles and (args.gui_only or args.endurance_minutes or args.high_resolution_cycles):
+        parser.error("mixed diagnostic requires a separate native OCR run")
     if args.installed is not None:
         _run_installed(args.installed, gui_only=args.gui_only, endurance_minutes=args.endurance_minutes,
-                       high_resolution_cycles=args.high_resolution_cycles)
+                       high_resolution_cycles=args.high_resolution_cycles,
+                       mixed_diagnostic_cycles=args.mixed_diagnostic_cycles)
         return 0
     gui_only = args.gui_only
     repo = Path(__file__).resolve().parents[1]
@@ -1340,9 +1390,11 @@ def main() -> int:
             command.extend(("--endurance-minutes", str(args.endurance_minutes)))
         if args.high_resolution_cycles:
             command.extend(("--high-resolution-cycles", str(args.high_resolution_cycles)))
+        if args.mixed_diagnostic_cycles:
+            command.extend(("--mixed-diagnostic-cycles", str(args.mixed_diagnostic_cycles)))
         subprocess.run(command, cwd=directory, env=env, check=True,
                        timeout=780 + args.endurance_minutes * 60 + (600 if args.endurance_minutes else 0)
-                       + args.high_resolution_cycles * 60)
+                       + args.high_resolution_cycles * 60 + args.mixed_diagnostic_cycles * 180)
     return 0
 
 

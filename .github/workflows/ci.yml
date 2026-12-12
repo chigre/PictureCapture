@@ -160,7 +160,7 @@ jobs:
         if: runner.os == 'Linux'
         # Short attribution probe in the same installed application. The
         # independent 120-minute production endurance gate remains unchanged.
-        run: xvfb-run -a uv run --locked python scripts/gui_installed_wheel_smoke.py --high-resolution-cycles 8
+        run: xvfb-run -a uv run --locked python scripts/gui_installed_wheel_smoke.py --mixed-diagnostic-cycles 8
 
       - name: Install native Tesseract for packaged runtime smoke (macOS)
         if: runner.os == 'macOS'

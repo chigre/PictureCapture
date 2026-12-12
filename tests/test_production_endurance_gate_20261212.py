@@ -51,3 +51,17 @@ def test_short_memory_diagnostic_is_separate_from_endurance_gate():
     workflow = (ROOT / ".github/workflows/production-endurance.yml").read_text()
     assert "--endurance-minutes 120" in workflow
     assert "--high-resolution-cycles" not in workflow
+
+
+
+def test_mixed_diagnostic_cannot_be_confused_with_formal_acceptance():
+    import inspect
+
+    smoke = runpy.run_path(str(ROOT / "scripts/gui_installed_wheel_smoke.py"))
+    source = inspect.getsource(smoke["_exercise_production_endurance"])
+    assert '"diagnostic_only": True' in source
+    assert "len(cycles) < diagnostic_cycles if diagnostic_cycles else" in source
+    assert source.index("if diagnostic_cycles:") < source.index("_endurance_memory_report(")
+    workflow = (ROOT / ".github/workflows/production-endurance.yml").read_text()
+    assert "--endurance-minutes 120" in workflow
+    assert "--mixed-diagnostic-cycles" not in workflow
