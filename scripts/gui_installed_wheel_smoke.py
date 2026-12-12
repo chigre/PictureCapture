@@ -863,6 +863,20 @@ def _endurance_memory_report(samples: list[int]) -> dict:
             "growth_budget_bytes": budget, "rss_growth_bytes": int(tail - baseline)}
 
 
+def _endurance_phase_sample(app, cycle_id: int, phase: str) -> None:
+    """Attribute growth without forcing GC or altering the production workload."""
+    import threading
+
+    rss, peak = _process_memory_bytes()
+    sample = {"cycle": cycle_id, "phase": phase, "rss_bytes": rss,
+              "peak_rss_bytes": peak, "threads": threading.active_count()}
+    for key, command in (("tk_images", ("image", "names")),
+                         ("tcl_commands", ("info", "commands")),
+                         ("tk_pending_after", ("after", "info"))):
+        sample[key] = len(app.tk.splitlist(app.tk.call(*command)))
+    print("[production-endurance-phase] " + json.dumps(sample, sort_keys=True), flush=True)
+
+
 def _exercise_production_endurance(app, pump, module, root, pages, hashes, minutes: float) -> dict:
     """Keep one installed-wheel Tk process alive under repeated real workloads."""
     import hashlib
@@ -876,16 +890,21 @@ def _exercise_production_endurance(app, pump, module, root, pages, hashes, minut
         cycle_id = len(cycles) + 1
         directory = Path.cwd() / f"endurance-{cycle_id:04d}"
         directory.mkdir()
+        _endurance_phase_sample(app, cycle_id, "start")
         # These helpers exercise the same actual OCR, crop publication,
         # proofreading, navigation and disk-integrity checks as normal CI.
         print(f"[production-endurance] cycle={cycle_id} phase=high-resolution", flush=True)
         high = _exercise_high_resolution(app, pump, directory / "high")
+        _endurance_phase_sample(app, cycle_id, "high-resolution")
         print(f"[production-endurance] cycle={cycle_id} phase=large-project-crop", flush=True)
         large = _exercise_large_project(app, pump, directory / "large")
+        _endurance_phase_sample(app, cycle_id, "large-project-crop")
         print(f"[production-endurance] cycle={cycle_id} phase=thousand-page-index", flush=True)
         index = _exercise_thousand_page_index(app, pump, directory / "index")
+        _endurance_phase_sample(app, cycle_id, "thousand-page-index")
         print(f"[production-endurance] cycle={cycle_id} phase=batch-native-ocr", flush=True)
         ocr = _exercise_batch_native_ocr(app, pump, directory / "ocr", module)
+        _endurance_phase_sample(app, cycle_id, "batch-native-ocr")
         print(f"[production-endurance] cycle={cycle_id} phase=settle-and-verify", flush=True)
         app._load_project(root)
         pump(lambda: app.current_page == pages[0] and app.image is not None,
@@ -902,6 +921,7 @@ def _exercise_production_endurance(app, pump, module, root, pages, hashes, minut
         # Only remove synthetic data after switching away; no user project
         # is ever selected or removed by this isolated temporary runtime.
         shutil.rmtree(directory)
+        _endurance_phase_sample(app, cycle_id, "settled")
         rss, peak = _process_memory_bytes()
         if rss <= 0 or peak <= 0:
             raise RuntimeError("endurance process RSS sampling failed")
