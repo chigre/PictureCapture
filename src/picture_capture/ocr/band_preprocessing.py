@@ -30,7 +30,11 @@ def prepare_ocr_band(
         if mode == "binary":
             array = np_module.asarray(gray)
             threshold = otsu_fn(array)
-            gray = image_cls.fromarray(np_module.where(array > threshold, 255, 0).astype(np_module.uint8), mode="L")
+            # np.where with Python integer literals creates a full int64
+            # intermediate. Keep the same strict threshold in uint8 instead.
+            binary = np_module.greater(array, threshold).astype(np_module.uint8)
+            binary *= 255
+            gray = image_cls.fromarray(binary, mode="L")
         source = gray.convert("RGB")
     limit = max(256, int(max_long_side or 2800))
     scale = min(1.0, limit / max(source.size))

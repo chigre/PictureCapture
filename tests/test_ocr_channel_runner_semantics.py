@@ -217,3 +217,73 @@ def test_channel_tesseract_parses_tsv_by_header_name(monkeypatch):
         "7",
         "tsv",
     ]
+
+
+def test_shared_binary_preprocessing_matches_historical_threshold_and_scale():
+    import numpy as np
+    from PIL import ImageOps
+    from picture_capture.ocr import band_preprocessing, channel_preparation
+    from picture_capture.preprocess.page_pixels import normalize_page_rgb
+    from picture_capture.ocr_channel import prepare_ocr_input
+
+    rng = np.random.default_rng(541)
+    for mode in ("RGB", "RGBA", "L", "LA", "P", "1"):
+        with Image.fromarray(rng.integers(0, 256, (301, 417, 4), dtype=np.uint8)) as rgba:
+            with rgba.convert(mode) as image:
+                if mode == "P":
+                    image.info["transparency"] = 0
+                exif = image.getexif()
+                exif[274] = 6
+                image.info["exif"] = exif.tobytes()
+                before, info = image.tobytes(), image.info.copy()
+                for preprocessing in ("original", "gray", "grayscale", "auto_contrast", "binary"):
+                    with normalize_page_rgb(image) as normalized:
+                        expected = normalized.copy()
+                    if preprocessing != "original":
+                        gray = ImageOps.grayscale(expected)
+                        expected.close()
+                        if preprocessing in ("auto_contrast", "binary"):
+                            contrasted = ImageOps.autocontrast(gray)
+                            gray.close()
+                            gray = contrasted
+                        if preprocessing == "binary":
+                            array = np.asarray(gray)
+                            threshold = band_preprocessing.otsu_threshold(array)
+                            assert channel_preparation.otsu_threshold(array, np_module=np) == threshold
+                            binary = Image.fromarray(np.where(array > threshold, 255, 0).astype(np.uint8), mode="L")
+                            gray.close()
+                            gray = binary
+                        expected = gray.convert("RGB")
+                        gray.close()
+                    for limit in (256, 2800):
+                        scale = min(1.0, limit / max(expected.size))
+                        with expected.resize(
+                            (max(1, round(expected.width * scale)), max(1, round(expected.height * scale))),
+                            Image.Resampling.LANCZOS,
+                        ) if scale < 1 else expected.copy() as reference:
+                            actual, actual_scale = prepare_ocr_input(image, max_long_side=limit, mode=preprocessing)
+                            with actual:
+                                assert actual_scale == scale
+                                assert actual.mode == reference.mode and actual.size == reference.size
+                                assert actual.tobytes() == reference.tobytes()
+                                assert actual.info == reference.info
+                    expected.close()
+                assert image.tobytes() == before and image.info == info
+
+
+def test_binary_threshold_exhaustive_uint8_parity():
+    import numpy as np
+    from PIL import ImageOps
+    from picture_capture.ocr.band_preprocessing import prepare_ocr_band
+
+    ramp = np.arange(256, dtype=np.uint8).reshape(16, 16)
+    with Image.fromarray(ramp).convert("RGB") as source:
+        for threshold in range(256):
+            result, scale = prepare_ocr_band(
+                source, mode="binary", normalize_rgb_fn=lambda image: image.copy(),
+                otsu_fn=lambda _: threshold,
+            )
+            with result:
+                expected = np.where(ramp > threshold, 255, 0).astype(np.uint8)
+                np.testing.assert_array_equal(np.asarray(result)[:, :, 0], expected)
+                assert scale == 1.0
