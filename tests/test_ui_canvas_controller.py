@@ -447,3 +447,71 @@ def test_cursor_motion_reuses_live_canvas_lines_and_recovers_after_redraw():
     app._section_editing = False
     controller.draw_cursor_guides(-1, 0)
     assert not app.canvas.live
+
+
+def test_percentage_rulers_reuse_same_geometry_and_restore_stacking():
+    from picture_capture.ui.controllers.canvas import (
+        clear_canvas_for_redraw, discard_percentage_rulers,
+    )
+    class LiveCanvas(_Canvas):
+        def __init__(self):
+            super().__init__()
+            self.live = {}
+            self.serial = 0
+
+        def _add(self, args, kwargs):
+            self.serial += 1
+            self.live[self.serial] = (args, kwargs)
+            return self.serial
+
+        create_line = lambda self, *a, **k: self._add(a, k)
+        create_text = create_line
+        create_rectangle = create_line
+
+        def find_withtag(self, tag):
+            assert tag == "ruler-margin||measurement-ruler"
+            return tuple(i for i, (_, kw) in self.live.items()
+                         if set(kw.get("tags", ())) & {"ruler-margin", "measurement-ruler"})
+
+        def delete(self, tag):
+            super().delete(tag)
+            rulers = set(self.find_withtag("ruler-margin||measurement-ruler"))
+            for i in tuple(self.live):
+                if (tag == "all" or (tag == "ruler-margin||measurement-ruler" and i in rulers)
+                        or (tag == "!(ruler-margin||measurement-ruler)" and i not in rulers)):
+                    del self.live[i]
+
+        def tag_raise(self, tag):
+            super().tag_raise(tag)
+            for i in self.find_withtag(tag):
+                self.live[i] = self.live.pop(i)
+
+    app = _App()
+    app.canvas = LiveCanvas()
+    canvas = app.canvas
+    controller = CanvasController(app)
+    controller.draw_percentage_rulers()
+    original = dict(canvas.live)
+    assert len(original) == 887
+    clear_canvas_for_redraw(app)
+    page = canvas.create_rectangle(0, 0, 10, 10, tags=("page",))
+    controller.draw_percentage_rulers()
+    assert canvas.serial == 888
+    assert tuple(canvas.live) == (page, *original)
+    assert all(canvas.live[i] == spec for i, spec in original.items())
+    clear_canvas_for_redraw(app)
+    app.view_scale = 0.5
+    controller.draw_percentage_rulers()
+    assert len(canvas.live) == 887 and not set(original) & set(canvas.live)
+    # A missing item must force a complete repaint, not a partial ruler.
+    canvas.live.pop(next(iter(canvas.live)))
+    controller.draw_percentage_rulers()
+    assert len(canvas.live) == 887
+    app.quick_bool_vars["show_rulers"].set(False)
+    controller.draw_percentage_rulers()
+    assert not canvas.live and app._pc_ruler_render_key is None
+    app.quick_bool_vars["show_rulers"].set(True)
+    controller.draw_percentage_rulers()
+    assert len(canvas.live) == 887
+    discard_percentage_rulers(app)
+    assert not canvas.live

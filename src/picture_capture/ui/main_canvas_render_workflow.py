@@ -144,7 +144,8 @@ def redraw(self, deps: MainCanvasRenderDeps) -> None:
     clear_alpha_line_photos(self)
     clear_alpha_polygon_records(self)
     self._sync_polygon_label_texts()
-    self.canvas.delete("all")
+    from .controllers.canvas import clear_canvas_for_redraw, discard_percentage_rulers
+    clear_canvas_for_redraw(self)
     for widget in self.overlay_widgets:
         widget.destroy()
     self.overlay_widgets.clear()
@@ -154,9 +155,11 @@ def redraw(self, deps: MainCanvasRenderDeps) -> None:
     self.candidate_check_vars.clear()
     self._entry_visuals.clear()
     if self.image is None:
+        discard_percentage_rulers(self)
         return
     size = (max(1, round(self.image.width * self.view_scale)), max(1, round(self.image.height * self.view_scale)))
     if self._preprocess_mode_active():
+        discard_percentage_rulers(self)
         self._redraw_preprocess_preview(size)
         draw_layout_visualization_if_enabled(self)
         return
@@ -164,6 +167,7 @@ def redraw(self, deps: MainCanvasRenderDeps) -> None:
     self.canvas.create_image(0, 0, image=photo, anchor="nw", tags="page")
     from .illustrated_main_canvas import render_illustrated_main_overlay
     if render_illustrated_main_overlay(self):
+        discard_percentage_rulers(self)
         return
     if self.crop_preview_var.get():
         self._draw_crop_plan_preview()

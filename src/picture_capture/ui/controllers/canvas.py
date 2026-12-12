@@ -5,6 +5,24 @@ import tkinter as tk
 from tkinter import ttk
 
 
+_RULER_TAGS = "ruler-margin||measurement-ruler"
+
+
+def clear_canvas_for_redraw(app) -> None:
+    """Keep only the existing ruler layer until its geometry is revalidated."""
+    if getattr(app, "_pc_ruler_render_key", None) is not None:
+        app.canvas.delete(f"!({_RULER_TAGS})")
+    else:
+        app.canvas.delete("all")
+
+
+def discard_percentage_rulers(app) -> None:
+    """Remove retained rulers when the next display mode does not draw them."""
+    if getattr(app, "_pc_ruler_render_key", None) is not None:
+        app.canvas.delete(_RULER_TAGS)
+        app._pc_ruler_render_key = None
+
+
 class CanvasController:
     """Coordinate main-canvas display modes and viewport interactions.
 
@@ -118,6 +136,7 @@ class CanvasController:
         _ = geometry
         app = self.app
         if not self.rulers_visible() or app.image is None:
+            discard_percentage_rulers(app)
             return
         display_width = float(max(1, app.image.width - 1)) * app.view_scale
         display_height = float(max(1, app.image.height - 1)) * app.view_scale
@@ -129,6 +148,16 @@ class CanvasController:
                 "#20252b" if app.appearance_mode == "dark" else "#f1f3f6",
             )
         )
+        key = (id(app.canvas), display_width, display_height, color, margin_color)
+        previous = getattr(app, "_pc_ruler_render_key", None)
+        find = getattr(app.canvas, "find_withtag", None)
+        if (previous == key and callable(find)
+                and len(find(_RULER_TAGS)) == 887):
+            # Restore the original stacking point: after page/guides/sections,
+            # before the newly drawn editable entry widgets.
+            app.canvas.tag_raise(_RULER_TAGS)
+            return
+        discard_percentage_rulers(app)
         app.canvas.create_rectangle(
             -margin, 0, 0, display_height + margin,
             fill=margin_color, outline="", tags=("ruler-margin",),
@@ -190,6 +219,7 @@ class CanvasController:
                     label_x, y, text=str(value), fill=color,
                     anchor=anchor, font=font_spec, tags=tags,
                 )
+        app._pc_ruler_render_key = key
 
     def ruler_hit_id(self, source_x: float, source_y: float) -> str | None:
         app = self.app
