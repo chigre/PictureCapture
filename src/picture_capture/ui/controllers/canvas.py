@@ -241,10 +241,7 @@ class CanvasController:
     def zoom(self, factor: float) -> None:
         app = self.app
         if app.image:
-            app.view_scale = min(3.0, max(0.08, app.view_scale * factor))
-            app._update_view_zoom_label()
-            app.redraw()
-            app._set_idle_cursor_status()
+            self._apply_zoom_scale(app.view_scale * factor)
 
     def apply_view_zoom_text(self, _event: Any = None) -> None:
         app = self.app
@@ -255,9 +252,17 @@ class CanvasController:
         except ValueError:
             app._update_view_zoom_label()
             return
-        app.view_scale = min(3.0, max(0.08, percent / 100.0))
+        self._apply_zoom_scale(percent / 100.0)
+
+    def _apply_zoom_scale(self, requested: float) -> None:
+        app = self.app
+        previous = app.view_scale
+        app.view_scale = min(3.0, max(0.08, requested))
         app._update_view_zoom_label()
-        app.redraw()
+        # Wheel events at either zoom limit must not rebuild all annotations
+        # and rulers. A missing photo still requires the normal redraw.
+        if previous != app.view_scale or getattr(app, "photo", None) is None:
+            app.redraw()
         app._set_idle_cursor_status()
 
     def fit_page_width(self) -> None:

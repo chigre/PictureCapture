@@ -119,7 +119,13 @@ def _pad_png(
                         and not (expected_mode == "RGB" and "transparency" in source.info))
         if source.width == target_width and mode_matches:
             return False, source.width
-        original_width = _verified_natural_width(source, original_width)
+        if mode_matches and not transparent and target_width >= source.width:
+            # Opaque RGB expansion preserves every pixel. A verified white
+            # tail would be replaced by identical white canvas pixels anyway.
+            # Do not allocate/scan the tail or crop the retained prefix.
+            original_width = source.width
+        else:
+            original_width = _verified_natural_width(source, original_width)
         desired_width = max(original_width, target_width)
         if source.width == desired_width and mode_matches:
             return False, source.width

@@ -21,6 +21,7 @@ from PIL import Image, PngImagePlugin
 
 from picture_capture.persistence.project_storage import storage_root
 from picture_capture.preprocess.analysis_image import normalize_page_rgb
+from picture_capture.preprocess.page_pixels import normalize_owned_decoder_rgb
 
 CACHE_VERSION = "page-index-v5"
 CACHE_BOUNDS = (120, 120)
@@ -197,8 +198,12 @@ def _build_thumbnail(source_path: Path) -> Image.Image:
     bilevel and transparent pages to opaque RGB before resampling.
     """
     with Image.open(source_path) as source:
-        source.draft("RGB", CACHE_BOUNDS)
-        display = normalize_page_rgb(source)
+        try:
+            source.draft("RGB", CACHE_BOUNDS)
+        except BaseException:
+            source.close()
+            raise
+        display = normalize_owned_decoder_rgb(source, normalize_page_rgb)
     try:
         display.thumbnail(CACHE_BOUNDS, Image.Resampling.LANCZOS)
     except BaseException:

@@ -368,3 +368,33 @@ def test_fit_width_and_height_use_full_canvas_extent() -> None:
     controller.fit_page_height()
     assert app.view_scale == 0.412
     assert app.canvas.ymoves[-1] == 0.0
+
+
+def test_zoom_at_limits_and_same_text_avoid_redundant_redraws():
+    app = _App()
+    controller = CanvasController(app)
+    controller.zoom(10.0)
+    assert app.redraw_calls == 1 and app.view_scale == 3.0
+    for _ in range(20):
+        controller.zoom(1.15)
+    assert app.redraw_calls == 1
+    app.view_zoom_var.set("300.0%")
+    controller.apply_view_zoom_text()
+    assert app.view_zoom_var.get() == "300%"
+    assert app.redraw_calls == 1
+    controller.zoom(0.001)
+    assert app.redraw_calls == 2 and app.view_scale == 0.08
+    for _ in range(20):
+        controller.zoom(0.87)
+    assert app.redraw_calls == 2
+    assert app.view_zoom_var.get() == "8%"
+
+
+def test_unchanged_zoom_still_redraws_if_photo_was_invalidated():
+    app = _App()
+    app.photo = None
+    controller = CanvasController(app)
+    controller.zoom(1.0)
+    assert app.redraw_calls == 1
+    controller.apply_view_zoom_text()
+    assert app.redraw_calls == 2

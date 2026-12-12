@@ -331,3 +331,35 @@ def test_transparent_background_failure_releases_private_rgba(tmp_path, monkeypa
         with pytest.raises(ValueError):
             rgba.getpixel((0, 0))
         assert crop.getpixel((0, 0)) == (255, 255, 255)
+
+
+@pytest.mark.parametrize("tail", ["white", (254, 255, 255), (10, 20, 30)])
+def test_opaque_expansion_does_not_reverify_or_copy_padding(tmp_path, monkeypatch, tail):
+    path = page(tmp_path)
+    with Image.new("RGB", (12, 4), tail) as original:
+        original.paste("black", (0, 0, 5, 4))
+        original.save(path)
+        with Image.new("RGB", (16, 4), "white") as expected:
+            expected.paste(original, (0, 0))
+            expected_bytes = expected.tobytes()
+    manifest(path, 5)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("expansion cannot discard visible pixels; no proof needed")
+
+    monkeypatch.setattr(output, "_verified_natural_width", forbidden)
+    stats = output.normalize_project_crop_widths(tmp_path, {
+        "entry_width_mode": "fixed", "entry_fixed_width": 16,
+    })
+    assert stats["entries_padded"] == 1
+    with Image.open(path) as result:
+        assert result.size == (16, 4) and result.tobytes() == expected_bytes
+
+
+def test_transparent_expansion_still_verifies_hidden_rgb(tmp_path):
+    path = page(tmp_path, tail=(10, 20, 30, 0))
+    manifest(path, 5)
+    assert output._pad_png(path, 16, transparent=True, original_width=5) == (True, 16)
+    with Image.open(path) as result:
+        assert result.getpixel((11, 0)) == (0, 0, 0, 0)
+        assert result.getpixel((4, 0)) == (0, 0, 0, 255)

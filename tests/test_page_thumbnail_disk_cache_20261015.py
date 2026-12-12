@@ -576,3 +576,26 @@ def test_thumbnail_resize_failure_releases_owned_image(tmp_path, monkeypatch):
         disk.display_page_thumbnail(tmp_path, tmp_path / "scan.png", 20)
     with pytest.raises(ValueError):
         image.getpixel((0, 0))
+
+
+def test_thumbnail_releases_full_decoder_before_resampling(tmp_path, monkeypatch):
+    import pytest
+
+    source = make_scan(tmp_path / "scan.png", (20, 30, 40))
+    original_normalize = disk.normalize_page_rgb
+    opened = []
+    def normalize(image):
+        opened.append(image)
+        result = original_normalize(image)
+        original_thumbnail = result.thumbnail
+        def resize(*args, **kwargs):
+            with pytest.raises(ValueError):
+                opened[0].getpixel((0, 0))
+            return original_thumbnail(*args, **kwargs)
+        monkeypatch.setattr(result, "thumbnail", resize)
+        return result
+
+    monkeypatch.setattr(disk, "normalize_page_rgb", normalize)
+    with disk._build_thumbnail(source) as result:
+        assert result.getpixel((0, 0)) == (20, 30, 40)
+        assert max(result.size) == 120
