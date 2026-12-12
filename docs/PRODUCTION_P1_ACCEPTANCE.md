@@ -229,3 +229,20 @@ are process-wide, inclusive and overlapping, not additive or proof of a
 leak. The formal endurance path does not install these wrappers. REF
 overlay rendering uses the same private-buffer Tk-copy owner as line/PPP
 rendering; thumbnail publication explicitly closes only its resize copy.
+
+
+At `4b356a1`, the [complete 120-minute run](https://github.com/chigre/PictureCapture/actions/runs/48987315159/job/150673669728)
+completed 108 cycles in 7,261.367 seconds but failed the unchanged RSS gate:
+1,934,491,648 bytes sustained growth versus 134,217,728 bytes budget.
+Settled native nonfree estimates rose from 86,948,064 to 1,941,716,752
+bytes while Tk image (24) and Tcl command (3,614) counts were unchanged.
+The later [mixed diagnostic at `2663849`](https://github.com/chigre/PictureCapture/actions/runs/48999145959/job/150711409268)
+rose from about 82.9 to 199.8 MiB estimated nonfree allocation over eight
+cycles. The first 16 instrumented navigation calls in cycle 2 showed
+43,167,104 bytes inclusive net allocation inside redraw, but only 950,608
+bytes net across the navigation calls as a whole. Do not equate the
+redraw delta with retained memory. The existing bounded method probe now
+also records entry/appearance/tooltip rendering, display-photo lookup
+and Canvas item creation/deletion, separating positive and negative
+per-call deltas. These totals remain overlapping, process-wide diagnostic
+estimates, not additive leak measurements. The formal gate is unchanged.

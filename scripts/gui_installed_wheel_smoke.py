@@ -291,10 +291,21 @@ def _navigation_method_diagnostic(app, navigate, indices, *, probe):
         "_restore_workspace_layout", "_save_session_state",
         "_save_current_page_by_mode", "_sort_entries_reading_order",
         "_current_page_quality_text",
+        "_get_cached_display_photo", "_draw_entry_overlay",
+        "_draw_review_entry_highlight", "_draw_page_sections",
+        "_draw_percentage_rulers", "_apply_current_appearance",
+        "_attach_tooltip", "_style_entry_editor", "_candidate_for_entry",
+    )
+    canvas_names = (
+        "delete", "create_image", "create_window", "create_line",
+        "create_text", "create_rectangle", "create_polygon",
     )
     rows = {}
     def wrap(name, original):
-        stats = rows[name] = {"calls": 0, "measured_calls": 0, "inclusive_delta_bytes": 0}
+        stats = rows[name] = {
+            "calls": 0, "measured_calls": 0, "inclusive_delta_bytes": 0,
+            "positive_delta_bytes": 0, "negative_delta_bytes": 0,
+        }
         @wraps(original)
         def measured(*args, **kwargs):
             before = probe()
@@ -305,14 +316,24 @@ def _navigation_method_diagnostic(app, navigate, indices, *, probe):
                 stats["calls"] += 1
                 if before is not None and after is not None:
                     stats["measured_calls"] += 1
-                    stats["inclusive_delta_bytes"] += after - before
+                    delta = after - before
+                    stats["inclusive_delta_bytes"] += delta
+                    stats["positive_delta_bytes"] += max(0, delta)
+                    stats["negative_delta_bytes"] += min(0, delta)
         return measured
 
     with ExitStack() as stack:
-        for name in names:
-            original = getattr(app, name, None)
+        def instrument(owner, name, label):
+            original = getattr(owner, name, None)
             if callable(original):
-                stack.enter_context(patch.object(app, name, wrap(name, original)))
+                stack.enter_context(patch.object(owner, name, wrap(label, original)))
+
+        for name in names:
+            instrument(app, name, name)
+        canvas = getattr(app, "canvas", None)
+        if canvas is not None:
+            for name in canvas_names:
+                instrument(canvas, name, f"canvas.{name}")
         before = probe()
         for index in indices:
             navigate(index)

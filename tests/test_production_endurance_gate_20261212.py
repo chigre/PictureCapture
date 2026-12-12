@@ -350,3 +350,40 @@ def test_method_diagnostic_never_changes_formal_endurance_workload():
     large = inspect.getsource(smoke["_exercise_large_project"])
     assert "range(1, 17)" in large and "first = 17" in large
     assert "navigation_diagnostic=False" in large
+
+
+def test_navigation_probe_attributes_canvas_and_entry_calls_without_hiding_releases():
+    from types import SimpleNamespace
+    smoke = runpy.run_path(str(ROOT / "scripts/gui_installed_wheel_smoke.py"))
+    diagnose = smoke["_navigation_method_diagnostic"]
+    total = [100]
+    def create_window(*args, **kwargs):
+        total[0] += 30
+        return 7
+    def delete(*args):
+        total[0] -= 20
+    canvas = SimpleNamespace(create_window=create_window, delete=delete)
+    app = SimpleNamespace(canvas=canvas)
+    def draw_entry():
+        assert app.canvas.create_window(1, 2, window=object()) == 7
+    def redraw():
+        app.canvas.delete("all")
+        app._draw_entry_overlay()
+    app.redraw = redraw
+    app._draw_entry_overlay = draw_entry
+    report = diagnose(app, lambda _: app.redraw(), range(3), probe=lambda: total[0])
+    rows = report["methods"]
+    assert report["total_delta_bytes"] == 30
+    assert rows["redraw"]["inclusive_delta_bytes"] == 30
+    assert rows["_draw_entry_overlay"]["positive_delta_bytes"] == 90
+    assert rows["canvas.create_window"]["positive_delta_bytes"] == 90
+    assert rows["canvas.delete"]["negative_delta_bytes"] == -60
+    assert rows["canvas.delete"]["measured_calls"] == 3
+    assert app.redraw is redraw and app._draw_entry_overlay is draw_entry
+    assert canvas.create_window is create_window and canvas.delete is delete
+    with pytest.raises(RuntimeError, match="interrupted"):
+        def fail(_):
+            app.redraw()
+            raise RuntimeError("interrupted")
+        diagnose(app, fail, range(1), probe=lambda: total[0])
+    assert canvas.create_window is create_window and canvas.delete is delete
