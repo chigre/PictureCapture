@@ -580,3 +580,60 @@ def test_async_page_optional_ocr_cache_uses_direct_read(tmp_path, monkeypatch, c
     finally:
         payload["image"].close()
         payload["display_image"].close()
+
+
+@pytest.mark.parametrize("mode", ["light", "dark", "error"])
+def test_shared_page_display_closes_intermediate_and_preserves_source(mode):
+    from PIL import Image
+    from picture_capture.ui.page_load_payload import prepare_page_display
+    from picture_capture.ui.appearance import themed_display_image
+
+    captured = []
+    with Image.new("RGB", (80, 120), (245, 220, 190)) as source:
+        original = source.tobytes()
+        def theme(resized, appearance):
+            captured.append(resized)
+            if mode == "error":
+                raise RuntimeError("theme failure")
+            return themed_display_image(resized, appearance)
+
+        def prepare():
+            return prepare_page_display(source, (40, 60), mode, theme=theme,
+                                        resampling=Image.Resampling.LANCZOS)
+        if mode == "error":
+            with pytest.raises(RuntimeError, match="theme failure"):
+                prepare()
+        else:
+            display = prepare()
+            try:
+                with source.resize((40, 60), Image.Resampling.LANCZOS) as scaled:
+                    expected = themed_display_image(scaled, mode)
+                    try:
+                        assert display.tobytes() == expected.tobytes()
+                    finally:
+                        if expected is not scaled:
+                            expected.close()
+                if mode == "light":
+                    assert display is captured[0]
+                    assert display.getpixel((0, 0)) == (245, 220, 190)
+                else:
+                    with pytest.raises(ValueError):
+                        captured[0].getpixel((0, 0))
+            finally:
+                display.close()
+        with pytest.raises(ValueError):
+            captured[0].getpixel((0, 0))
+        assert source.tobytes() == original
+
+
+def test_shared_optional_ocr_reader_keeps_injected_json_loader(tmp_path):
+    from picture_capture.ui.page_load_payload import read_optional_page_ocr
+    cache = tmp_path / "ocr.json"
+    cache.write_text("custom", encoding="utf-8")
+    calls = []
+    loader = SimpleNamespace(loads=lambda value: calls.append(value) or {"entries": []})
+    assert read_optional_page_ocr(cache, json_module=loader) == {"entries": []}
+    assert calls == ["custom"]
+    cache.unlink()
+    assert read_optional_page_ocr(cache, json_module=loader) == {}
+    assert calls == ["custom"]

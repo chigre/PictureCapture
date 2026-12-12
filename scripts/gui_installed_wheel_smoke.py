@@ -817,12 +817,16 @@ def _exercise_high_resolution(app, pump, directory: Path, *, cycle_id=None) -> d
         assert write_pdic(pdic_path(page), [Entry(f"large-{i:03d}", *marker)],
                           size[0], (page.stem, "@", "@"))
 
+    if cycle_id is not None:
+        _endurance_phase_sample(app, cycle_id, "high-resolution-fixtures")
     start = time.perf_counter()
     app._load_project(root)
     pump(lambda: app.current_page == pages[0] and app.image is not None,
          "large project open")
     open_seconds = time.perf_counter() - start
     assert app.image.size == size and len(app.entries) == 1
+    if cycle_id is not None:
+        _endurance_phase_sample(app, cycle_id, "high-resolution-open")
     timings = []
     for i in list(range(1, len(pages))) + list(range(len(pages) - 2, -1, -1)):
         start = time.perf_counter()
@@ -835,6 +839,9 @@ def _exercise_high_resolution(app, pump, directory: Path, *, cycle_id=None) -> d
         assert [(entry.word, entry.x, entry.y) for entry in app.entries] == [
             (f"large-{i:03d}", *marker)
         ]
+
+    if cycle_id is not None:
+        _endurance_phase_sample(app, cycle_id, "high-resolution-sequential")
 
     # Burst navigation without pumping Tk: obsolete requests must not publish
     # over the final selection. Then return to the OCR fixture page.
@@ -1206,7 +1213,9 @@ def _endurance_phase_sample(app, cycle_id: int, phase: str) -> None:
         pass
     if phase in {"start", "settled", "large-review-closed",
                  "large-after-batch-crop-before-verify", "large-after-pixel-verification",
-                 "diagnostic-start", "diagnostic-settled"}:
+                 "diagnostic-start", "diagnostic-settled",
+                 "high-resolution-fixtures", "high-resolution-open",
+                 "high-resolution-sequential", "high-resolution-navigation"}:
         sample.update(_native_malloc_snapshot())
     for key, command in (("tk_images", ("image", "names")),
                          ("tcl_commands", ("info", "commands")),

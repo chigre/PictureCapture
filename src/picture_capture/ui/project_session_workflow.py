@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from tkinter import TclError
 from .controller_lifecycle import get_or_create_controller
 from .page_load_freshness import page_load_source_stamp
-from .page_load_payload import PageLoadPayload
+from .page_load_payload import PageLoadPayload, prepare_page_display, read_optional_page_ocr
 from .project_switch_guard import prepare_project_switch, verify_project_page_ready
 from typing import TYPE_CHECKING
 
@@ -695,14 +695,7 @@ def _load_project(
             polygons = read_ppp(ppp_read_path_for_image(page))
             page_sections = read_page_sections(page)
             cache_path = ocr_cache_root(project.root) / f"{page.stem}.json"
-            ocr_payload: dict = {}
-            if cache_path.exists():
-                try:
-                    loaded = json.loads(cache_path.read_text(encoding="utf-8"))
-                    if isinstance(loaded, dict):
-                        ocr_payload = loaded
-                except Exception:
-                    ocr_payload = {}
+            ocr_payload = read_optional_page_ocr(cache_path, json_module=json)
             if target_view_scale is None:
                 view_scale = min(1.0, canvas_available / max(1, image.width))
             else:
@@ -711,12 +704,10 @@ def _load_project(
                 max(1, round(image.width * view_scale)),
                 max(1, round(image.height * view_scale)),
             )
-            resized = image.resize(display_size, Image.Resampling.LANCZOS)
-            try:
-                display_image = themed_display_image(resized, appearance_mode)
-            finally:
-                if display_image is not resized:
-                    resized.close()
+            display_image = prepare_page_display(
+                image, display_size, appearance_mode, theme=themed_display_image,
+                resampling=Image.Resampling.LANCZOS,
+            )
             after = observe_sources(project, page)
             payload = PageLoadPayload({
                 "page_load_source_stamp": before if before == after else None,

@@ -7,7 +7,35 @@ raises; never close that image.
 """
 from __future__ import annotations
 
+import json
+
 from PIL import Image
+
+
+def read_optional_page_ocr(path, *, json_module=json) -> dict:
+    """Read the optional OCR snapshot once; a malformed cache is a miss."""
+    try:
+        loaded = json_module.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return loaded if isinstance(loaded, dict) else {}
+
+
+def prepare_page_display(image, size, appearance_mode, *, theme, resampling):
+    """Return an owned display buffer; never close the source page.
+
+    Both initial project opening and async navigation use this path. A
+    light-mode theme may return the resized buffer itself. A replacement
+    or failed theme must release that intermediate exactly once.
+    """
+    resized = image.resize(size, resampling)
+    display = None
+    try:
+        display = theme(resized, appearance_mode)
+        return display
+    finally:
+        if resized is not image and resized is not display:
+            resized.close()
 
 
 class PageLoadPayload(dict):

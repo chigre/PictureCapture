@@ -179,3 +179,17 @@ def test_native_ocr_speed_summary_requires_equal_workloads_and_byte_parity():
         with pytest.raises(RuntimeError):
             compare(serial, dict(parallel, **update))
     assert compare(serial, dict(parallel, seconds=5.0))["speedup"] == 0.8
+
+
+def test_high_resolution_diagnostics_separate_fixture_open_and_navigation():
+    import inspect
+    smoke = runpy.run_path(str(ROOT / "scripts/gui_installed_wheel_smoke.py"))
+    source = inspect.getsource(smoke["_exercise_high_resolution"])
+    markers = ["high-resolution-fixtures", "high-resolution-open",
+               "high-resolution-sequential", "high-resolution-navigation"]
+    assert [source.index('"' + name + '"') for name in markers] == sorted(
+        source.index('"' + name + '"') for name in markers)
+    probe = inspect.getsource(smoke["_endurance_phase_sample"])
+    for name in markers:
+        assert '"' + name + '"' in probe
+    assert "gc.collect(" not in probe and "malloc_trim(" not in probe

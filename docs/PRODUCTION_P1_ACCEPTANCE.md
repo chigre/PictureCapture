@@ -12,7 +12,13 @@ report P1 hardware acceptance on a simulated device or after a short run.
   for installed-wheel job logs. The final compatibility gate is tracked
   independently of these individual production results.
 - Two-hour CPU/Tesseract production endurance: active P1 acceptance item.
-  Requires a complete measured run; ordinary smoke results are not a substitute.
+  The first complete run at `02c7575` failed the settled-RSS gate, despite
+  completing 96 cycles in 7,216.546 seconds. See
+  [run 48958266786](https://github.com/chigre/PictureCapture/actions/runs/48958266786/job/150581248948).
+  Observed sustained growth: 1,820,487,680 bytes versus a 134,217,728-byte
+  budget. This is historical revision-specific evidence, not the result
+  of the current branch. Ordinary smoke is not a substitute for a new
+  complete passing run.
 - NVIDIA GPU hardware acceptance: explicitly deferred at the owner's request.
   Preserve the test script and evidence criteria for later local Windows
   execution. It is not a blocker for current CPU-focused development or
@@ -36,6 +42,25 @@ acceptance rather than being silently treated as low memory use. The job
 prints the active cycle and phase before each major operation, and flushes
 each completed cycle's metrics to the log. Preserve the complete log and
 final JSON, including failed or interrupted attempts.
+
+### First completed failure: diagnostic interpretation
+
+The 96-cycle run's settled RSS rose from 414 MiB (cycle 1) to 2,239 MiB
+(cycle 96). The glibc mallinfo2-based nonfree estimate rose from 96 MiB
+to 1,681 MiB; settled Tk image count (24), Tcl command count (3,614) and
+thread count (1) were unchanged. Logical live Pillow pixels stayed below
+4 MiB at the sampled settled checkpoints. These counters do not capture
+every native allocation or prove a particular leak. Phase differences
+after cycle 5 show the high-resolution navigation group as the largest
+mean positive RSS change; that group included fixture generation, initial
+project open, sequential and burst navigation. Do not attribute the entire
+increase to the page controller without further isolation.
+
+The existing high-resolution diagnostic and endurance workload now emit
+separate native allocator/RSS checkpoints after fixture generation, project
+open, sequential navigation and burst navigation. They do not force GC or
+trim the allocator. Keep the original gate unchanged; compare the same
+revision and workload before claiming resolution.
 
 Local Linux run (with Xvfb, English Tesseract and a fixture font installed):
 

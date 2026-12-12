@@ -18,7 +18,7 @@ from PIL import Image
 
 from ..appearance import themed_display_image
 from ..page_load_freshness import page_load_source_stamp
-from ..page_load_payload import PageLoadPayload
+from ..page_load_payload import PageLoadPayload, prepare_page_display, read_optional_page_ocr
 from ...io.formats import pdic_path, read_pdic, read_ppp
 from ...preprocess.analysis_image import normalize_page_rgb
 from ...preprocess.page_pixels import normalize_owned_decoder_rgb
@@ -159,15 +159,7 @@ class PageController:
                 image.close()
                 return None
             cache_path = ocr_cache_root(project_root) / f"{page.stem}.json"
-            ocr_payload: dict = {}
-            try:
-                loaded = json.loads(cache_path.read_text(encoding="utf-8"))
-                if isinstance(loaded, dict):
-                    ocr_payload = loaded
-            except (OSError, ValueError, RecursionError):
-                # Missing, unreadable or corrupt optional cache is a miss.
-                # Open directly instead of a redundant exists()/read pair.
-                pass
+            ocr_payload = read_optional_page_ocr(cache_path, json_module=json)
             display_size = (
                 max(1, round(image.width * view_scale)),
                 max(1, round(image.height * view_scale)),
@@ -175,16 +167,10 @@ class PageController:
             if not owns_request():
                 image.close()
                 return None
-            # Release the intermediate resized image if the theme produces
-            # a different image; retain only the final display payload.
-            resized = image.resize(display_size, Image.Resampling.LANCZOS)
-            try:
-                display_image = themed_display_image(resized, appearance_mode)
-            except BaseException:
-                resized.close()
-                raise
-            if display_image is not resized:
-                resized.close()
+            display_image = prepare_page_display(
+                image, display_size, appearance_mode, theme=themed_display_image,
+                resampling=Image.Resampling.LANCZOS,
+            )
             try:
                 after = observe_sources()
                 if not owns_request():
