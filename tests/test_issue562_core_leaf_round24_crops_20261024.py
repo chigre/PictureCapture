@@ -155,3 +155,34 @@ def test_single_line_export_releases_full_page_buffers_on_success_and_failure(tm
             for image in owned:
                 with pytest.raises(ValueError):
                     image.getpixel((0, 0))
+
+
+
+def test_illustration_export_closes_decoder_orientation_and_plan_on_failure(tmp_path, monkeypatch):
+    from PIL import ImageOps
+    import pytest
+
+    for mode in ("RGB", "RGBA"):
+        source = tmp_path / f"{mode}.png"
+        Image.new(mode, (80, 100), "white").save(source)
+        owned = []
+        transpose = ImageOps.exif_transpose
+        def orient(image):
+            result = transpose(image)
+            owned.extend((image, result))
+            return result
+        def fail(image, *args, **kwargs):
+            owned.append(image)
+            assert image.mode == "RGB"
+            raise RuntimeError("synthetic plan failure")
+        with monkeypatch.context() as patch:
+            patch.setattr(ImageOps, "exif_transpose", orient)
+            patch.setattr(core, "build_page_crop_plan", fail)
+            patch.setattr(core, "read_page_sections", lambda _: [])
+            patch.setattr(core, "read_auxiliary_lines", lambda _: [])
+            with pytest.raises(RuntimeError, match="synthetic plan failure"):
+                core.split_illustrations(source, [], tmp_path / "out")
+        assert len(owned) == 3
+        for image in owned:
+            with pytest.raises(ValueError):
+                image.getpixel((0, 0))

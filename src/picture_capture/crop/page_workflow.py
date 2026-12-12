@@ -394,19 +394,25 @@ def _save_union_crop(
     boxes=[base_box]+[b for r in regions if (b:=_polygon_bbox(r)) is not None]
     union=(min(b[0] for b in boxes),min(b[1] for b in boxes),max(b[2] for b in boxes),max(b[3] for b in boxes))
     union=clamp_box(union,image)
-    crop=image.crop(union).convert("RGB")
-    mask=Image.new("L",crop.size,0); d=ImageDraw.Draw(mask)
-    d.rectangle((base_box[0]-union[0],base_box[1]-union[1],base_box[2]-union[0],base_box[3]-union[1]),fill=255)
-    for region in regions:
-        d.polygon([(x-union[0],y-union[1]) for x,y in region.points],fill=255)
-    white=Image.new("RGB",crop.size,"white"); white.paste(crop,(0,0),mask); path.parent.mkdir(parents=True,exist_ok=True)
-    result = prepare_crop_background(white, transparent=True) if transparent_background else white
+    raw = crop = mask = white = result = None
     try:
+        raw = image.crop(union)
+        crop = raw if raw.mode == "RGB" else raw.convert("RGB")
+        mask = Image.new("L", crop.size, 0)
+        draw = ImageDraw.Draw(mask)
+        draw.rectangle((base_box[0]-union[0], base_box[1]-union[1],
+                        base_box[2]-union[0], base_box[3]-union[1]), fill=255)
+        for region in regions:
+            draw.polygon([(x-union[0], y-union[1]) for x, y in region.points], fill=255)
+        white = Image.new("RGB", crop.size, "white")
+        white.paste(crop, (0, 0), mask)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        result = prepare_crop_background(white, transparent=True) if transparent_background else white
         result.save(path, "PNG")
     finally:
-        if result is not white:
-            result.close()
-        crop.close(); mask.close(); white.close()
+        for temporary in {id(im): im for im in (raw, crop, mask, white, result)
+                          if im is not image and isinstance(im, Image.Image)}.values():
+            temporary.close()
     return union
 
 

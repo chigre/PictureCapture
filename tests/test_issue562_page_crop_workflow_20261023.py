@@ -221,3 +221,64 @@ def test_crop_plan_releases_owned_geometry_images_even_if_traceback_retained(mon
             image.getpixel((0, 0))
     assert source.getpixel((0, 0)) == (255, 255, 255)
     source.close()
+
+
+
+@pytest.mark.parametrize("mode", ["RGB", "RGBA", "L"])
+@pytest.mark.parametrize("fault", [False, True])
+def test_union_crop_preserves_pixels_and_releases_intermediates(tmp_path, monkeypatch, mode, fault):
+    from PIL import ImageDraw
+    source = Image.new("RGB", (80, 100), (12, 34, 56)).convert(mode)
+    base = (10, 20, 50, 60)
+    region = _poly("photo", [(40, 40), (65, 40), (65, 70), (40, 70)])
+    # Reference uses the historic crop+convert, rectangle/polygon mask and
+    # exact Pillow paste rounding, with the same canonical union bounds.
+    bbox = core._polygon_bbox(region)
+    union = core.clamp_box((min(base[0], bbox[0]), min(base[1], bbox[1]),
+                            max(base[2], bbox[2]), max(base[3], bbox[3])), source)
+    expected_crop = source.crop(union).convert("RGB")
+    expected_mask = Image.new("L", expected_crop.size, 0)
+    draw = ImageDraw.Draw(expected_mask)
+    draw.rectangle((base[0]-union[0], base[1]-union[1], base[2]-union[0], base[3]-union[1]), fill=255)
+    draw.polygon([(x-union[0], y-union[1]) for x,y in region.points], fill=255)
+    expected = Image.new("RGB", expected_crop.size, "white")
+    expected.paste(expected_crop, (0,0), expected_mask)
+    retained = []
+    new = Image.new
+    crop = Image.Image.crop
+    convert = Image.Image.convert
+    def observe_new(*args, **kwargs):
+        value = new(*args, **kwargs)
+        retained.append(value)
+        return value
+    def observe_crop(image, *args, **kwargs):
+        value = crop(image, *args, **kwargs)
+        retained.append(value)
+        return value
+    def observe_convert(image, *args, **kwargs):
+        value = convert(image, *args, **kwargs)
+        retained.append(value)
+        return value
+    with monkeypatch.context() as patch:
+        patch.setattr(Image, "new", observe_new)
+        patch.setattr(Image.Image, "crop", observe_crop)
+        patch.setattr(Image.Image, "convert", observe_convert)
+        output = tmp_path / "union.png"
+        if fault:
+            def fail(*args, **kwargs):
+                raise OSError("synthetic background failure")
+            patch.setattr(core, "prepare_crop_background", fail)
+            with pytest.raises(OSError, match="synthetic background failure"):
+                core._save_union_crop(source, output, base, [region], transparent_background=True)
+            assert not output.exists()
+        else:
+            assert core._save_union_crop(source, output, base, [region]) == union
+            with Image.open(output) as actual:
+                assert actual.tobytes() == expected.tobytes()
+        for image in retained:
+            with pytest.raises(ValueError):
+                image.getpixel((0, 0))
+    assert source.size == (80,100)
+    source.getpixel((0,0))
+    for image in (source, expected_crop, expected_mask, expected):
+        image.close()

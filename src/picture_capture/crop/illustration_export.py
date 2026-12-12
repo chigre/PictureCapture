@@ -47,32 +47,47 @@ def split_illustrations_impl(
     _stage_page_crop_plan = deps["_stage_page_crop_plan"]
     _publish_file_transaction = deps["_publish_file_transaction"]
     IllustrationSplitResult = deps["IllustrationSplitResult"]
+    from PIL import Image as PillowImage
     with Image.open(image_path) as opened:
-        image = ImageOps.exif_transpose(opened).convert("RGBA")
-    effective_settings = settings or AppSettings()
-    if page_sections is None:
-        page_sections = read_page_sections(image_path)
-    rgb_for_plan = image.convert("RGB")
+        oriented = image = None
+        try:
+            oriented = ImageOps.exif_transpose(opened)
+            # EXIF transpose owns a detached result; an already-RGBA result
+            # needs no additional full-page allocation.
+            image = oriented if oriented.mode == "RGBA" else oriented.convert("RGBA")
+        finally:
+            for temporary in {id(im): im for im in (opened, oriented)
+                              if im is not image and isinstance(im, PillowImage.Image)}.values():
+                temporary.close()
     try:
-        plan = build_page_crop_plan(
-            rgb_for_plan, list(entries or []), polygons, effective_settings,
-            top_y=top_y, bottom_y=bottom_y, illustration_margin=margin,
-            entry_left_padding=entry_left_padding, entry_right_padding=entry_right_padding,
-            integrate_illustrations=integrate_illustrations,
-            profile_page_index=profile_page_index, page_sections=page_sections,
-            auxiliary_lines=read_auxiliary_lines(image_path),
-            page_stem=image_path.stem, previous_entry_ref=previous_entry_ref,
-        )
-    finally:
-        rgb_for_plan.close()
+        effective_settings = settings or AppSettings()
+        if page_sections is None:
+            page_sections = read_page_sections(image_path)
+        rgb_for_plan = image.convert("RGB")
+        try:
+            plan = build_page_crop_plan(
+                rgb_for_plan, list(entries or []), polygons, effective_settings,
+                top_y=top_y, bottom_y=bottom_y, illustration_margin=margin,
+                entry_left_padding=entry_left_padding, entry_right_padding=entry_right_padding,
+                integrate_illustrations=integrate_illustrations,
+                profile_page_index=profile_page_index, page_sections=page_sections,
+                auxiliary_lines=read_auxiliary_lines(image_path),
+                page_stem=image_path.stem, previous_entry_ref=previous_entry_ref,
+            )
+        finally:
+            rgb_for_plan.close()
 
-    output_dir.mkdir(parents=True, exist_ok=True)
-    records: list[CropRecord] = []
-    events: list[IllustrationCropEvent] = []
-    manifest: list[str] = []
-    replacements: list[tuple[Path, Path]] = []
-    staged: list[Path] = []
-    p_counter: dict[int, int] = {}
+        output_dir.mkdir(parents=True, exist_ok=True)
+        records: list[CropRecord] = []
+        events: list[IllustrationCropEvent] = []
+        manifest: list[str] = []
+        replacements: list[tuple[Path, Path]] = []
+        staged: list[Path] = []
+        p_counter: dict[int, int] = {}
+    except BaseException:
+        image.close()
+        raise
+
     try:
         for decision in plan.illustrations:
             region = polygons[decision.polygon_index]
@@ -99,29 +114,32 @@ def split_illustrations_impl(
                     "跳过：超出有效切图范围", "",
                 ))
                 continue
-            crop = image.crop(box)
-            mask = Image.new("L", crop.size, 0)
-            draw = ImageDraw.Draw(mask)
-            draw.polygon([(x-box[0], y-box[1]) for x, y in region.points], fill=255)
-            crop.putalpha(mask)
-            formatted = prepare_crop_background(crop, transparent=transparent_background)
-            if decision.associated_entry_index is not None and decision.associated_entry_index >= 0:
-                ei = decision.associated_entry_index
-                p_counter[ei] = p_counter.get(ei, 0) + 1
-                filename = f"{image_path.stem}_WW_{ei:03d}(P{p_counter[ei]}).png"
-            else:
-                filename = f"{image_path.stem}_PIC_{decision.polygon_index+1:03d}.png"
-            target = output_dir / filename
-            temp = _publish_temp_path(target)
+            crop = mask = formatted = temp = None
             try:
+                crop = image.crop(box)
+                mask = Image.new("L", crop.size, 0)
+                draw = ImageDraw.Draw(mask)
+                draw.polygon([(x-box[0], y-box[1]) for x, y in region.points], fill=255)
+                crop.putalpha(mask)
+                formatted = prepare_crop_background(crop, transparent=transparent_background)
+                if decision.associated_entry_index is not None and decision.associated_entry_index >= 0:
+                    ei = decision.associated_entry_index
+                    p_counter[ei] = p_counter.get(ei, 0) + 1
+                    filename = f"{image_path.stem}_WW_{ei:03d}(P{p_counter[ei]}).png"
+                else:
+                    filename = f"{image_path.stem}_PIC_{decision.polygon_index+1:03d}.png"
+                target = output_dir / filename
+                temp = _publish_temp_path(target)
                 formatted.save(temp, "PNG")
-            except Exception:
-                temp.unlink(missing_ok=True)
+            except BaseException:
+                if temp is not None:
+                    temp.unlink(missing_ok=True)
                 raise
             finally:
-                crop.close()
-                formatted.close()
-                mask.close()
+                for temporary in {id(im): im for im in (crop, mask, formatted)
+                                  if isinstance(im, PillowImage.Image)}.values():
+                    temporary.close()
+
             staged.append(temp)
             replacements.append((temp, target))
             label = region.label or (
