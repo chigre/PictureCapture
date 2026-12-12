@@ -275,7 +275,7 @@ def _close_smoke_review(app, pump, review, description: str) -> None:
     assert app.page_range_spec_var is shared, "review replaced shared page range"
 
 
-def _exercise_large_project(app, pump, directory: Path) -> dict:
+def _exercise_large_project(app, pump, directory: Path, *, cycle_id=None) -> dict:
     """128 distinct scans, 1,024 markers, full traversal and repeated browsing."""
     import hashlib
     from PIL import Image, ImageDraw
@@ -412,6 +412,8 @@ def _exercise_large_project(app, pump, directory: Path) -> dict:
         samples.append(sample(f"review-page-{target}"))
     _close_smoke_review(app, pump, review, "close stress proofreading")
     samples.append(sample("review-closed"))
+    if cycle_id is not None:
+        _endurance_phase_sample(app, cycle_id, "large-review-closed")
     print("[installed-wheel-stress] real review navigation and bounded adjacent pixel cache: PASS", flush=True)
 
     app.entries[0].word = "corrected-stress-marker"
@@ -433,6 +435,8 @@ def _exercise_large_project(app, pump, directory: Path) -> dict:
         if index:
             assert [(e.word, e.x, e.y) for e in read_pdic(pdic_path(page))] == expected_rows(index)
     samples.append(sample("final"))
+    if cycle_id is not None:
+        _endurance_phase_sample(app, cycle_id, "large-before-batch-crop")
     print("[installed-wheel] 128-page/1024-marker full traversal and repeated navigation: PASS", flush=True)
 
     # Actual selected-scope postproduction command, with two spawned CPU
@@ -458,6 +462,8 @@ def _exercise_large_project(app, pump, directory: Path) -> dict:
              "large selected-scope crop progress")
         assert time.monotonic() < deadline, "large crop batch exceeded liveness bound"
     crop_seconds = time.perf_counter() - start
+    if cycle_id is not None:
+        _endurance_phase_sample(app, cycle_id, "large-after-batch-crop-before-verify")
     assert not app._batch_finishing
     assert "共 1024 行" in app.status_var.get(), app.status_var.get()
     output = qt_root(root) / "PSW"
@@ -476,12 +482,20 @@ def _exercise_large_project(app, pump, directory: Path) -> dict:
     assert not list(output.glob("*.PSWords"))  # postproduction is manifest-free
     for index, page in enumerate(pages):
         assert len(by_page[page.name]) == len(markers)
-        with Image.open(page) as original:
+        from contextlib import closing, ExitStack
+        # The parity checker owns its own decoded page and crop buffers.
+        # Do not allow fixture allocations to pollute application RSS.
+        with closing(Image.open(page)) as original:
             for filename, (x, y, width, height) in by_page[page.name]:
                 assert 0 <= x < x + width <= size[0] and 0 <= y < y + height <= size[1]
-                with Image.open(output / filename) as exported, original.crop((x, y, x + width, y + height)) as expected:
+                with ExitStack() as stack:
+                    exported = stack.enter_context(closing(Image.open(output / filename)))
+                    expected = stack.enter_context(closing(original.crop((x, y, x + width, y + height))))
                     assert exported.size == expected.size
-                    assert ImageChops.difference(exported.convert("RGB"), expected.convert("RGB")).getbbox() is None
+                    actual_rgb = stack.enter_context(closing(exported.convert("RGB")))
+                    expected_rgb = stack.enter_context(closing(expected.convert("RGB")))
+                    diff = stack.enter_context(closing(ImageChops.difference(actual_rgb, expected_rgb)))
+                    assert diff.getbbox() is None
         assert hashlib.sha256(page.read_bytes()).hexdigest() == hashes[index]
         expected = expected_rows(index)
         if index == 0:
@@ -489,6 +503,8 @@ def _exercise_large_project(app, pump, directory: Path) -> dict:
         assert [(e.word, e.x, e.y) for e in read_pdic(pdic_path(page))] == expected
     app.page_range_var.set("current")
     samples.append(sample("after-batch-crop"))
+    if cycle_id is not None:
+        _endurance_phase_sample(app, cycle_id, "large-after-pixel-verification")
     print("[installed-wheel-stress] 128-page parallel crop, 1024 PNGs and log/pixel parity: PASS", flush=True)
     return {
         "pages": count, "dimensions": list(size), "markers": count * len(markers),
@@ -950,6 +966,63 @@ def _endurance_memory_report(samples: list[int]) -> dict:
             "growth_budget_bytes": budget, "rss_growth_bytes": int(tail - baseline)}
 
 
+def _large_image_owner_summary(obj, snapshot) -> dict:
+    """Bounded, content-free owner hints for synthetic fixture diagnostics.
+
+    Record only types, sizes, Python identifiers and function names. Never
+    retain objects, dump locals/reprs, or force GC to change the result.
+    gc.get_referrers can include unreachable cycles, not just live roots.
+    """
+    import gc
+    import types
+    import sys
+
+    hints = []
+    for owner in gc.get_referrers(obj):
+        if owner is snapshot or owner is sys._getframe():
+            continue
+        if isinstance(owner, types.FrameType):
+            hint = {"kind": "frame", "function": owner.f_code.co_name,
+                    "module_file": Path(owner.f_code.co_filename).name}
+        elif type(owner) is dict:
+            names = [key for key, value in owner.items()
+                     if value is obj and isinstance(key, str) and key.isidentifier()][:8]
+            # An owner's __dict__ may be referred to by a class instance.
+            # A materialized frame-local dictionary can instead have a frame.
+            parents = []
+            for parent in gc.get_referrers(owner):
+                if parent is snapshot:
+                    continue
+                if isinstance(parent, types.FrameType):
+                    parents.append("frame:" + parent.f_code.co_name)
+                elif getattr(type(parent), "__module__", "").startswith("picture_capture"):
+                    parents.append(type(parent).__name__)
+                if len(parents) >= 6:
+                    break
+            hint = {"kind": "dict", "fields": names, "parents": parents}
+        elif isinstance(owner, types.CellType):
+            functions = []
+            for closure in gc.get_referrers(owner):
+                if type(closure) is not tuple or closure is snapshot:
+                    continue
+                for function in gc.get_referrers(closure):
+                    if isinstance(function, types.FunctionType) and function.__closure__ is closure:
+                        functions.append(function.__qualname__)
+                    if len(functions) >= 6:
+                        break
+                if len(functions) >= 6:
+                    break
+            hint = {"kind": "closure-cell", "functions": functions}
+        else:
+            hint = {"kind": type(owner).__name__}
+        if hint not in hints:
+            hints.append(hint)
+        if len(hints) >= 8:
+            break
+    return {"size": list(obj.size), "mode": obj.mode,
+            "image_type": type(obj).__name__, "owners": hints}
+
+
 def _endurance_phase_sample(app, cycle_id: int, phase: str) -> None:
     """Attribute growth without forcing GC or altering the production workload."""
     import gc
@@ -963,7 +1036,14 @@ def _endurance_phase_sample(app, cycle_id: int, phase: str) -> None:
     # arenas or altering any production cache. These are logical pixel sizes,
     # not actual native allocation/RSS accounting.
     decoded = pixel_bytes = large = 0
-    for obj in gc.get_objects():
+    # Restrict ownership walks to selected checkpoints, bounded to 12
+    # largest-class buffers. Snapshot is excluded from the referrer hints.
+    owner_hints = []
+    inspect_owners = phase in {"settled", "large-review-closed",
+                              "large-after-batch-crop-before-verify",
+                              "large-after-pixel-verification"}
+    snapshot = gc.get_objects()
+    for obj in snapshot:
         if not isinstance(obj, Image.Image):
             continue
         try:
@@ -976,6 +1056,11 @@ def _endurance_phase_sample(app, cycle_id: int, phase: str) -> None:
         decoded += 1
         pixel_bytes += size
         large += int(size >= 1024**2)
+        if inspect_owners and size >= 1024**2 and len(owner_hints) < 12:
+            owner_hints.append(_large_image_owner_summary(obj, snapshot))
+    del snapshot
+    if inspect_owners:
+        sample["large_image_owner_hints"] = owner_hints
     sample.update(pillow_decoded_objects=decoded,
                   pillow_logical_pixel_bytes=pixel_bytes,
                   pillow_large_objects=large)
@@ -1060,7 +1145,7 @@ def _exercise_production_endurance(app, pump, module, root, pages, hashes, minut
         high = _exercise_high_resolution(app, pump, directory / "high", cycle_id=cycle_id)
         _endurance_phase_sample(app, cycle_id, "high-resolution")
         print(f"[production-endurance] cycle={cycle_id} phase=large-project-crop", flush=True)
-        large = _exercise_large_project(app, pump, directory / "large")
+        large = _exercise_large_project(app, pump, directory / "large", cycle_id=cycle_id)
         _endurance_phase_sample(app, cycle_id, "large-project-crop")
         print(f"[production-endurance] cycle={cycle_id} phase=thousand-page-index", flush=True)
         index = _exercise_thousand_page_index(app, pump, directory / "index")
