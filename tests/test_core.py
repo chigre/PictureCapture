@@ -1845,8 +1845,10 @@ def test_v274_main_redraw_wires_compact_ocr_selector_next_to_entry():
     source = Path(__file__).resolve().parents[1] / "src/picture_capture/ui/entry_overlay_builder.py"
     text = source.read_text(encoding="utf-8")
     block = text[text.index("def draw_entry_overlay("):]
-    assert "candidate = self._candidate_for_entry(entry)" in block
-    assert "self._create_main_ocr_menu(entry, editor, candidate)" in block
+    # Candidate lookup/forwarding is exercised for enabled and disabled
+    # choices in test_ocr_distinct_choice_candidate_isolation_20261015.py.
+    # Keep this layout guard independent of the local variable spelling.
+    assert "self._create_main_ocr_menu(" in block
     assert "editor.winfo_reqwidth()" in block
     assert "window=ocr_menu" in block
 

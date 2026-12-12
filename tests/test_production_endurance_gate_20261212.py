@@ -44,7 +44,13 @@ def test_short_memory_diagnostic_is_separate_from_endurance_gate():
     endurance = inspect.getsource(smoke["_exercise_production_endurance"])
     assert "_exercise_high_resolution(" in diagnostic
     assert "_endurance_phase_sample(" in diagnostic
-    assert "app._load_project(root)" in diagnostic
+    settle = inspect.getsource(smoke["_settle_control_project"])
+    assert "_settle_control_project(" in diagnostic
+    assert "_settle_control_project(" in endurance
+    assert "app._load_project(root)" in settle
+    assert "read_pdic(pdic_path(pages[0]))" in settle
+    assert "sha256(page.read_bytes())" in settle
+    assert "app.review_window is None" in settle
     assert "_endurance_memory_report(" not in diagnostic
     assert "_endurance_memory_report(" in endurance
     assert "minutes * 60" in endurance
@@ -193,3 +199,48 @@ def test_high_resolution_diagnostics_separate_fixture_open_and_navigation():
     for name in markers:
         assert '"' + name + '"' in probe
     assert "gc.collect(" not in probe and "malloc_trim(" not in probe
+
+
+@pytest.mark.parametrize("label", ["diagnostic", "endurance"])
+def test_shared_control_settle_preserves_disk_and_live_checks(tmp_path, monkeypatch, label):
+    import hashlib
+    from types import SimpleNamespace
+    from picture_capture.io import formats
+    smoke = runpy.run_path(str(ROOT / "scripts/gui_installed_wheel_smoke.py"))
+    settle = smoke["_settle_control_project"]
+    page = tmp_path / "scan.png"
+    page.write_bytes(b"synthetic scan")
+    hashes = [hashlib.sha256(page.read_bytes()).hexdigest()]
+    expected = SimpleNamespace(word="edited-installed-wheel")
+    monkeypatch.setattr(formats, "pdic_path", lambda path: path.with_suffix(".PDIC"))
+    monkeypatch.setattr(formats, "read_pdic", lambda path: [expected])
+    calls = []
+    app = SimpleNamespace(current_page=None, image=object(), entries=[expected],
+                          _page_meta_job=None, _batch_active=False,
+                          _batch_finishing=False, _batch_reload_required_page=None,
+                          review_window=None, _ui_worker_key_active=lambda key: False)
+    def load(root):
+        calls.append(root)
+        app.current_page = page
+    app._load_project = load
+    def pump(predicate, description):
+        assert predicate(), description
+        calls.append(description)
+    settle(app, pump, tmp_path, [page], hashes, label=label)
+    assert calls == [tmp_path, f"{label} return to control project",
+                     f"{label} settled control project"]
+    page.write_bytes(b"changed")
+    with pytest.raises(AssertionError):
+        settle(app, pump, tmp_path, [page], hashes, label=label)
+
+
+def test_short_diagnostics_compare_both_workloads_without_changing_endurance():
+    import yaml
+    workflow = yaml.safe_load((ROOT / ".github/workflows/navigation-memory-diagnostic.yml").read_text())
+    job = workflow["jobs"]["linux-memory-diagnostic"]
+    variants = job["strategy"]["matrix"]["include"]
+    assert {v["argument"] for v in variants} == {"--high-resolution-cycles", "--mixed-diagnostic-cycles"}
+    assert job["strategy"]["fail-fast"] is False
+    assert "--endurance-minutes" not in str(job)
+    gate = (ROOT / ".github/workflows/production-endurance.yml").read_text()
+    assert "--endurance-minutes 120" in gate

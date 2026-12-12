@@ -127,8 +127,20 @@ requests. A trusted maintainer must provide a compatible GPU machine.
 ## Short navigation memory diagnostic
 
 The separate [Navigation memory diagnostic](../.github/workflows/navigation-memory-diagnostic.yml)
-workflow runs the same installed-wheel harness with eight high-resolution
-cycles and preserves its log. It is an attribution experiment, not the formal
-120-minute acceptance gate. It does not replace or cancel that gate. Use its
-fixture/open/sequential/burst RSS and allocator checkpoints to compare revisions.
-No allocator trimming or forced GC is introduced.
+workflow runs the same installed-wheel harness in two independent Linux
+jobs: eight high-resolution cycles and eight complete mixed cycles. The
+first high-resolution-only diagnostic at `6efb390`
+([run 48971443767](https://github.com/chigre/PictureCapture/actions/runs/48971443767/job/150622984747))
+completed, but settled RSS rose from 298,917,888 to 386,736,128 bytes and
+native nonfree estimate from approximately 67 to 84 MiB. Completion is
+not evidence of memory stability. Its workload differs from the original
+two-hour mixed run; do not compare their growth rates as a repair percentage.
+
+Both short jobs preserve source/PDIC checks and use the same control-project
+settling routine as the formal gate. Record native allocator checkpoints
+after current OCR, review, large crop, index and batch OCR as well as
+fixture/open/sequential/burst navigation. Compare the workloads at the
+same revision to isolate which operation groups add persistent allocation.
+These are attribution experiments, not substitutes for the 120-minute
+acceptance gate. They do not replace or cancel that gate. No allocator
+trimming or forced GC is introduced.

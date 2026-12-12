@@ -61,7 +61,8 @@ def test_main_menu_guard_and_drawing_checkbox_semantics_are_separate():
     assert 'paddle_show_candidate_checkboxes' not in ui
 
 
-def test_disabled_main_ocr_menu_does_not_evaluate_candidate_lookup():
+@pytest.mark.parametrize("enabled", [False, True])
+def test_main_ocr_menu_candidate_lookup_is_conditional_and_forwards_exact_objects(enabled):
     import ast
     from picture_capture.ui import entry_overlay_builder as owner
     tree = ast.parse(Path(owner.__file__).read_text(encoding="utf-8"))
@@ -71,13 +72,27 @@ def test_disabled_main_ocr_menu_does_not_evaluate_candidate_lookup():
                       if isinstance(node, ast.Assign)
                       and any(isinstance(t, ast.Name) and t.id == "ocr_menu"
                               for t in node.targets))
+    entry, editor, candidate, menu = object(), object(), object(), object()
+    calls = []
+
     class App:
         def _main_ocr_review_option_enabled(self, name):
-            return False
-        def _candidate_for_entry(self, entry):
-            raise AssertionError("disabled menu must not scan candidates")
-    assert eval(compile(ast.Expression(expression), "<menu>", "eval"),
-                {"self": App(), "entry": object(), "editor": object()}) is None
+            calls.append(("option", name))
+            return enabled
+        def _candidate_for_entry(self, actual_entry):
+            calls.append(("lookup", actual_entry))
+            return candidate
+        def _create_main_ocr_menu(self, actual_entry, actual_editor, actual_candidate):
+            calls.append(("menu", actual_entry, actual_editor, actual_candidate))
+            return menu
+
+    result = eval(compile(ast.Expression(expression), "<menu>", "eval"),
+                  {"self": App(), "entry": entry, "editor": editor})
+    expected = [("option", "review_main_show_ocr_choices")]
+    if enabled:
+        expected += [("lookup", entry), ("menu", entry, editor, candidate)]
+    assert calls == expected
+    assert result is (menu if enabled else None)
 
 
 def test_candidate_streaming_min_preserves_id_ties_and_missing_coordinates():

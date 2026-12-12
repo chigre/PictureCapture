@@ -1215,13 +1215,34 @@ def _endurance_phase_sample(app, cycle_id: int, phase: str) -> None:
                  "large-after-batch-crop-before-verify", "large-after-pixel-verification",
                  "diagnostic-start", "diagnostic-settled",
                  "high-resolution-fixtures", "high-resolution-open",
-                 "high-resolution-sequential", "high-resolution-navigation"}:
+                 "high-resolution-sequential", "high-resolution-navigation",
+                 "high-resolution-current-ocr", "high-resolution-review",
+                 "high-resolution", "large-project-crop", "thousand-page-index",
+                 "batch-native-ocr"}:
         sample.update(_native_malloc_snapshot())
     for key, command in (("tk_images", ("image", "names")),
                          ("tcl_commands", ("info", "commands")),
                          ("tk_pending_after", ("after", "info"))):
         sample[key] = len(app.tk.splitlist(app.tk.call(*command)))
     print("[production-endurance-phase] " + json.dumps(sample, sort_keys=True), flush=True)
+
+
+def _settle_control_project(app, pump, root, pages, hashes, *, label: str) -> None:
+    """Shared control-project integrity and settled ownership assertions."""
+    import hashlib
+    from picture_capture.io.formats import pdic_path, read_pdic
+
+    app._load_project(root)
+    pump(lambda: app.current_page == pages[0] and app.image is not None,
+         f"{label} return to control project")
+    pump(lambda: not app._ui_worker_key_active("page-load")
+         and not app._ui_worker_key_active("project-load")
+         and app._page_meta_job is None, f"{label} settled control project")
+    assert [entry.word for entry in app.entries] == ["edited-installed-wheel"]
+    assert [entry.word for entry in read_pdic(pdic_path(pages[0]))] == ["edited-installed-wheel"]
+    assert [hashlib.sha256(page.read_bytes()).hexdigest() for page in pages] == hashes
+    assert not app._batch_active and not app._batch_finishing
+    assert app._batch_reload_required_page is None and app.review_window is None
 
 
 def _exercise_high_resolution_diagnostic(app, pump, root, pages, hashes, cycles: int) -> dict:
@@ -1231,26 +1252,14 @@ def _exercise_high_resolution_diagnostic(app, pump, root, pages, hashes, cycles:
     process. Use the existing full-fidelity fixture and freshness assertions.
     Do not force GC, trim arenas, restart the UI or replace the two-hour gate.
     """
-    import hashlib
     import shutil
-    from picture_capture.io.formats import pdic_path, read_pdic
 
     samples = []
     for cycle in range(1, cycles + 1):
         directory = Path.cwd() / f"high-resolution-diagnostic-{cycle:04d}"
         _endurance_phase_sample(app, cycle, "diagnostic-start")
         high = _exercise_high_resolution(app, pump, directory, cycle_id=cycle)
-        app._load_project(root)
-        pump(lambda: app.current_page == pages[0] and app.image is not None,
-             "diagnostic return to control project")
-        pump(lambda: not app._ui_worker_key_active("page-load")
-             and not app._ui_worker_key_active("project-load")
-             and app._page_meta_job is None, "diagnostic settled control project")
-        assert [entry.word for entry in app.entries] == ["edited-installed-wheel"]
-        assert [entry.word for entry in read_pdic(pdic_path(pages[0]))] == ["edited-installed-wheel"]
-        assert [hashlib.sha256(page.read_bytes()).hexdigest() for page in pages] == hashes
-        assert not app._batch_active and not app._batch_finishing
-        assert app._batch_reload_required_page is None and app.review_window is None
+        _settle_control_project(app, pump, root, pages, hashes, label="diagnostic")
         shutil.rmtree(directory)
         _endurance_phase_sample(app, cycle, "diagnostic-settled")
         rss, peak = _process_memory_bytes()
@@ -1269,10 +1278,8 @@ def _exercise_high_resolution_diagnostic(app, pump, root, pages, hashes, cycles:
 def _exercise_production_endurance(app, pump, module, root, pages, hashes, minutes: float,
                                    *, diagnostic_cycles: int = 0) -> dict:
     """Keep one installed-wheel Tk process alive under repeated real workloads."""
-    import hashlib
     import multiprocessing
     import shutil
-    from picture_capture.io.formats import pdic_path, read_pdic
 
     started = time.monotonic()
     cycles = []
@@ -1297,17 +1304,7 @@ def _exercise_production_endurance(app, pump, module, root, pages, hashes, minut
         ocr = _exercise_batch_native_ocr(app, pump, directory / "ocr", module)
         _endurance_phase_sample(app, cycle_id, "batch-native-ocr")
         print(f"[production-endurance] cycle={cycle_id} phase=settle-and-verify", flush=True)
-        app._load_project(root)
-        pump(lambda: app.current_page == pages[0] and app.image is not None,
-             "endurance return to control project")
-        pump(lambda: not app._ui_worker_key_active("page-load")
-             and not app._ui_worker_key_active("project-load")
-             and app._page_meta_job is None, "endurance settled control project")
-        assert [entry.word for entry in app.entries] == ["edited-installed-wheel"]
-        assert [entry.word for entry in read_pdic(pdic_path(pages[0]))] == ["edited-installed-wheel"]
-        assert [hashlib.sha256(page.read_bytes()).hexdigest() for page in pages] == hashes
-        assert not app._batch_active and not app._batch_finishing
-        assert app._batch_reload_required_page is None and app.review_window is None
+        _settle_control_project(app, pump, root, pages, hashes, label="endurance")
         assert not multiprocessing.active_children(), "orphan crop worker after completed batch"
         # Only remove synthetic data after switching away; no user project
         # is ever selected or removed by this isolated temporary runtime.
