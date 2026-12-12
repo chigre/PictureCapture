@@ -287,3 +287,30 @@ def test_batch_worker_uses_confirmed_image_paths_not_mutable_project_list(tmp_pa
     live["process_existing_pdic_page"] = lambda page, *args, **kwargs: captured.append(page) or 1
     assert worker(0, 1, 1) == 1
     assert captured == [original]
+
+
+def test_real_batch_inventory_uses_validated_count_without_entry_objects(tmp_path, monkeypatch):
+    from picture_capture.io import formats
+
+    app = FakeApp(tmp_path)
+    deps, _, live = make_deps(app)
+    live["read_pdic"] = formats.read_pdic
+    app.project.images[0].with_suffix(".PDIC").write_text("word#1#2", encoding="utf-8")
+    monkeypatch.setattr(formats, "Entry", lambda **kw: (_ for _ in ()).throw(
+        AssertionError("preflight allocated an Entry")))
+    run_existing_pdic_batch(app, dependencies=deps)
+    assert app.batch is not None
+    assert app.events[-1][2] == [0]
+
+
+def test_real_batch_inventory_rejects_late_invalid_record_before_confirmation(tmp_path):
+    import pytest
+    from picture_capture.io import formats
+
+    app = FakeApp(tmp_path)
+    deps, calls, live = make_deps(app)
+    live["read_pdic"] = formats.read_pdic
+    app.project.images[0].with_suffix(".PDIC").write_text("word#1#2\ninvalid", encoding="utf-8")
+    with pytest.raises(ValueError, match="第 2 行"):
+        run_existing_pdic_batch(app, dependencies=deps)
+    assert not calls and app.batch is None
