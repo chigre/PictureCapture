@@ -925,6 +925,8 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
     ) + 1
     for child in self.rows.winfo_children():
         child.destroy()
+    from .review_trace_lifecycle import release_review_row_traces
+    release_review_row_traces(self)
     self.vars.clear(); self.row_entries.clear(); self.editors.clear(); self.editor_frames.clear(); self.simplified_vars.clear(); self.simplified_editors.clear(); self.simplified_search_buttons.clear(); self.simplified_actual_values.clear(); self.simplified_manual_flags.clear(); self.simplified_auto_refresh_flags.clear(); self.editor_crop_widths.clear(); self.thumbnails.clear()
     if getattr(self, "_active_crop_page_stem", None) != current_stem:
         self._active_crop_fixed_size = None
@@ -1181,6 +1183,8 @@ def _clear_review_workspace(self, deps: ReviewWorkspaceDeps, message: str = "") 
     ttk = deps.ttk
     for child in self.rows.winfo_children():
         child.destroy()
+    from .review_trace_lifecycle import release_review_row_traces
+    release_review_row_traces(self)
     self.vars.clear()
     self.row_entries.clear()
     self.editors.clear()

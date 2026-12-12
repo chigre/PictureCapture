@@ -1440,6 +1440,8 @@ def _render_filter_batch(
     themed_display_image = deps.themed_display_image
     for child in self.rows.winfo_children():
         child.destroy()
+    from .review_trace_lifecycle import release_review_row_traces
+    release_review_row_traces(self)
     self.filter_vars = []
     self.filter_editors = []
     self.filter_thumbnails = []

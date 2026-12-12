@@ -204,3 +204,74 @@ def test_g3_native_tk_smoke_waits_do_not_depend_on_transient_app_status():
         assert "status_var" not in ast.unparse(predicate.body), (
             f"unstable main status in G3 Tk await at line {predicate.lineno}"
         )
+
+
+
+def test_discarded_review_rows_release_captured_project_and_keep_shared_variable():
+    import gc
+    import tkinter as tk
+    import weakref
+
+    from picture_capture.ui.review_trace_lifecycle import release_review_row_traces
+
+    class Owner:
+        pass
+
+    try:
+        interpreter = tk.Tcl()
+    except tk.TclError as exc:
+        pytest.skip(f"Tcl unavailable: {exc}")
+    review = Owner()
+    shared = tk.StringVar(master=interpreter)
+    shared_calls = []
+    shared.trace_add("write", lambda *_: shared_calls.append(shared.get()))
+    review.focused_page_range_var = shared
+    for name in ("vars", "simplified_vars", "filter_vars"):
+        variable = tk.StringVar(master=interpreter)
+        project = Owner()
+        ref = weakref.ref(project)
+        variable.trace_add("write", lambda *_, retained=project, var=variable: retained)
+        setattr(review, name, [variable])
+        del project
+        gc.collect()
+        assert ref() is not None
+        release_review_row_traces(review)
+        gc.collect()
+        assert ref() is None
+        assert not variable.trace_info()
+        variable.set("discarded")
+    shared.set("kept")
+    assert shared_calls == ["kept"]
+    for mode, callback in shared.trace_info():
+        shared.trace_remove(mode, callback)
+
+
+def test_closed_review_window_traces_release_owner():
+    import gc
+    import tkinter as tk
+    import weakref
+
+    from picture_capture.ui.review_trace_lifecycle import release_review_window_traces
+
+    class Owner:
+        pass
+
+    try:
+        interpreter = tk.Tcl()
+    except tk.TclError as exc:
+        pytest.skip(f"Tcl unavailable: {exc}")
+    review = Owner()
+    variable = tk.StringVar(master=interpreter)
+    review._review_owned_trace_vars = (variable,)
+    calls = []
+    variable.trace_add("write", lambda *_, owner=review: calls.append(owner is not None))
+    variable.set("live")
+    assert calls == [True]
+    ref = weakref.ref(review)
+    release_review_window_traces(review)
+    release_review_window_traces(review)
+    del review
+    gc.collect()
+    assert ref() is None
+    variable.set("closed")
+    assert calls == [True]
