@@ -33,3 +33,21 @@ def test_endurance_rejects_invalid_rss_measurement(invalid):
     data[4] = invalid
     with pytest.raises(RuntimeError, match="RSS measurements"):
         memory_report(data)
+
+
+
+def test_short_memory_diagnostic_is_separate_from_endurance_gate():
+    import inspect
+
+    smoke = runpy.run_path(str(ROOT / "scripts/gui_installed_wheel_smoke.py"))
+    diagnostic = inspect.getsource(smoke["_exercise_high_resolution_diagnostic"])
+    endurance = inspect.getsource(smoke["_exercise_production_endurance"])
+    assert "_exercise_high_resolution(" in diagnostic
+    assert "_endurance_phase_sample(" in diagnostic
+    assert "app._load_project(root)" in diagnostic
+    assert "_endurance_memory_report(" not in diagnostic
+    assert "_endurance_memory_report(" in endurance
+    assert "minutes * 60" in endurance
+    workflow = (ROOT / ".github/workflows/production-endurance.yml").read_text()
+    assert "--endurance-minutes 120" in workflow
+    assert "--high-resolution-cycles" not in workflow

@@ -1176,7 +1176,7 @@ def load_page(
             next_entries = read_pdic(pdic_path(target_page))
             next_polygons = read_ppp(self._ppp_read_path(target_page))
     except (OSError, RuntimeError, ValueError):
-        if not use_preloaded and isinstance(next_image, Image.Image):
+        if not use_preloaded and next_image is not None and isinstance(next_image, Image.Image):
             next_image.close()
         if self.current_index >= 0:
             self._set_page_list_selection(self.current_index, ensure_visible=True)

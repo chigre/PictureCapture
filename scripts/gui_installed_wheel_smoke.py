@@ -973,6 +973,48 @@ def _endurance_phase_sample(app, cycle_id: int, phase: str) -> None:
     print("[production-endurance-phase] " + json.dumps(sample, sort_keys=True), flush=True)
 
 
+def _exercise_high_resolution_diagnostic(app, pump, root, pages, hashes, cycles: int) -> dict:
+    """Quick attribution run in the real installed app, not a release gate.
+
+    Repeat only the suspect high-resolution operation group in one persistent
+    process. Use the existing full-fidelity fixture and freshness assertions.
+    Do not force GC, trim arenas, restart the UI or replace the two-hour gate.
+    """
+    import hashlib
+    import shutil
+    from picture_capture.io.formats import pdic_path, read_pdic
+
+    samples = []
+    for cycle in range(1, cycles + 1):
+        directory = Path.cwd() / f"high-resolution-diagnostic-{cycle:04d}"
+        _endurance_phase_sample(app, cycle, "diagnostic-start")
+        high = _exercise_high_resolution(app, pump, directory, cycle_id=cycle)
+        app._load_project(root)
+        pump(lambda: app.current_page == pages[0] and app.image is not None,
+             "diagnostic return to control project")
+        pump(lambda: not app._ui_worker_key_active("page-load")
+             and not app._ui_worker_key_active("project-load")
+             and app._page_meta_job is None, "diagnostic settled control project")
+        assert [entry.word for entry in app.entries] == ["edited-installed-wheel"]
+        assert [entry.word for entry in read_pdic(pdic_path(pages[0]))] == ["edited-installed-wheel"]
+        assert [hashlib.sha256(page.read_bytes()).hexdigest() for page in pages] == hashes
+        assert not app._batch_active and not app._batch_finishing
+        assert app._batch_reload_required_page is None and app.review_window is None
+        shutil.rmtree(directory)
+        _endurance_phase_sample(app, cycle, "diagnostic-settled")
+        rss, peak = _process_memory_bytes()
+        if rss <= 0 or peak <= 0:
+            raise RuntimeError("high-resolution diagnostic RSS measurement failed")
+        sample = {"cycle": cycle, "rss_bytes": rss, "peak_rss_bytes": peak,
+                  "navigation_count": high["navigation_count"],
+                  "navigation_p50_seconds": high["navigation_p50_seconds"]}
+        samples.append(sample)
+        print("[high-resolution-diagnostic-cycle] " + json.dumps(sample, sort_keys=True), flush=True)
+    return {"cycles": samples, "rss_first_bytes": samples[0]["rss_bytes"],
+            "rss_last_bytes": samples[-1]["rss_bytes"],
+            "rss_delta_bytes": samples[-1]["rss_bytes"] - samples[0]["rss_bytes"]}
+
+
 def _exercise_production_endurance(app, pump, module, root, pages, hashes, minutes: float) -> dict:
     """Keep one installed-wheel Tk process alive under repeated real workloads."""
     import hashlib
@@ -1044,7 +1086,8 @@ def _exercise_production_endurance(app, pump, module, root, pages, hashes, minut
     }
 
 
-def _run_installed(target: Path, *, gui_only: bool = False, endurance_minutes: float = 0) -> None:
+def _run_installed(target: Path, *, gui_only: bool = False, endurance_minutes: float = 0,
+                   high_resolution_cycles: int = 0) -> None:
     import hashlib
     import shutil
     from tkinter import TclError
@@ -1150,6 +1193,7 @@ def _run_installed(target: Path, *, gui_only: bool = False, endurance_minutes: f
     thousand_page_index = None
     batch_native_ocr = None
     endurance = None
+    high_resolution_diagnostic = None
     try:
         app.report_callback_exception = callback_failed
         sys.unraisablehook = unraisable_failed
@@ -1194,6 +1238,11 @@ def _run_installed(target: Path, *, gui_only: bool = False, endurance_minutes: f
                 pump(lambda: app.current_page == pages[0] and app.image is not None,
                      "return from high-resolution project")
                 assert [entry.word for entry in app.entries] == ["edited-installed-wheel"]
+            if high_resolution_cycles:
+                high_resolution_diagnostic = _exercise_high_resolution_diagnostic(
+                    app, pump, root, pages, hashes, high_resolution_cycles,
+                )
+                print("[high-resolution-diagnostic] " + json.dumps(high_resolution_diagnostic, sort_keys=True), flush=True)
             if endurance_minutes:
                 endurance = _exercise_production_endurance(
                     app, pump, module, root, pages, hashes, endurance_minutes,
@@ -1237,6 +1286,7 @@ def _run_installed(target: Path, *, gui_only: bool = False, endurance_minutes: f
         "thousand_page_index": thousand_page_index,
         "batch_native_ocr": batch_native_ocr,
         "production_endurance": endurance,
+        "high_resolution_diagnostic": high_resolution_diagnostic,
     }, sort_keys=True), flush=True)
 
 
@@ -1247,13 +1297,20 @@ def main() -> int:
     parser.add_argument("--installed", type=Path)
     parser.add_argument("--gui-only", action="store_true")
     parser.add_argument("--endurance-minutes", type=float, default=0)
+    parser.add_argument("--high-resolution-cycles", type=int, default=0,
+                        help="short high-resolution memory attribution run (not endurance acceptance)")
     args = parser.parse_args()
     if not math.isfinite(args.endurance_minutes) or not 0 <= args.endurance_minutes <= 240:
         parser.error("endurance minutes must be between 0 and 240")
     if args.gui_only and args.endurance_minutes:
         parser.error("endurance requires native OCR; cannot combine with --gui-only")
+    if not 0 <= args.high_resolution_cycles <= 32:
+        parser.error("high-resolution cycles must be between 0 and 32")
+    if args.high_resolution_cycles and (args.gui_only or args.endurance_minutes):
+        parser.error("high-resolution diagnostic requires native OCR and a separate run from endurance")
     if args.installed is not None:
-        _run_installed(args.installed, gui_only=args.gui_only, endurance_minutes=args.endurance_minutes)
+        _run_installed(args.installed, gui_only=args.gui_only, endurance_minutes=args.endurance_minutes,
+                       high_resolution_cycles=args.high_resolution_cycles)
         return 0
     gui_only = args.gui_only
     repo = Path(__file__).resolve().parents[1]
@@ -1281,8 +1338,11 @@ def main() -> int:
             command.append("--gui-only")
         if args.endurance_minutes:
             command.extend(("--endurance-minutes", str(args.endurance_minutes)))
+        if args.high_resolution_cycles:
+            command.extend(("--high-resolution-cycles", str(args.high_resolution_cycles)))
         subprocess.run(command, cwd=directory, env=env, check=True,
-                       timeout=780 + args.endurance_minutes * 60 + (600 if args.endurance_minutes else 0))
+                       timeout=780 + args.endurance_minutes * 60 + (600 if args.endurance_minutes else 0)
+                       + args.high_resolution_cycles * 60)
     return 0
 
 
