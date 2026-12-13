@@ -32,9 +32,9 @@ def decode_text_bytes(data: bytes) -> tuple[str, str]:
         return data.decode("utf-16"), "utf-16"
     if data.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
         return data.decode("utf-32"), "utf-32"
-    if data:
-        even_nulls = data[0::2].count(0) / max(1, len(data[0::2]))
-        odd_nulls = data[1::2].count(0) / max(1, len(data[1::2]))
+    if b"\x00" in data:
+        even_nulls = data[0::2].count(0) / max(1, (len(data) + 1) // 2)
+        odd_nulls = data[1::2].count(0) / max(1, len(data) // 2)
         if max(even_nulls, odd_nulls) > 0.35:
             encoding = "utf-16-be" if even_nulls > odd_nulls else "utf-16-le"
             return data.decode(encoding), encoding
@@ -82,9 +82,9 @@ def detect_text_file_encoding(
         return "utf-16"
     if data.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
         return "utf-32"
-    if data:
-        even_nulls = data[0::2].count(0) / max(1, len(data[0::2]))
-        odd_nulls = data[1::2].count(0) / max(1, len(data[1::2]))
+    if b"\x00" in data:
+        even_nulls = data[0::2].count(0) / max(1, (len(data) + 1) // 2)
+        odd_nulls = data[1::2].count(0) / max(1, len(data) // 2)
         if max(even_nulls, odd_nulls) > 0.35:
             return "utf-16-be" if even_nulls > odd_nulls else "utf-16-le"
 
