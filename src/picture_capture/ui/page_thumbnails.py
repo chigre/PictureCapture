@@ -461,8 +461,13 @@ class PageThumbnailController:
             self._schedule_poll()
             return
         names = self._cache_names_for_project()
-        for index in self._candidate_indices(project):
-            if self._tasks.active >= 2:
+        candidates = iter(self._candidate_indices(project))
+        # Check capacity before advancing the generator: its next candidate
+        # may require enumerating and rebuilding the entire warm queue.
+        while self._tasks.active < 2:
+            try:
+                index = next(candidates)
+            except StopIteration:
                 break
             key = self._view_key(index)
             if key is None:

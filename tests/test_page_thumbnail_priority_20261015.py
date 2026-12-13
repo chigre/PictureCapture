@@ -316,3 +316,37 @@ def test_fully_warmed_project_reconsiders_visible_pages_without_rebuilding(monke
 
     monkeypatch.setattr(preview, "_rebuild_warm_order", unexpected)
     assert list(preview._candidate_indices(project)) == [8000, 8002, 8001]
+
+def test_dispatch_does_not_pull_background_candidate_after_visible_slots_fill(tmp_path, monkeypatch):
+    app = _FakeApp(tmp_path, 4)
+    app.current_index = 0
+    preview = _controller(app, range(4))
+    preview._visible_order = ["0", "1"]
+
+    def unnecessary_rebuild(_project):
+        raise AssertionError("both worker slots are already reserved")
+
+    monkeypatch.setattr(preview, "_rebuild_warm_order", unnecessary_rebuild)
+    preview._dispatch_jobs()
+    assert preview._tasks.calls == [0, 1]
+    assert preview._tasks.active == 2
+    assert preview._warm_priority_key is None
+
+
+def test_dispatch_with_one_free_slot_does_not_pull_extra_candidate(tmp_path, monkeypatch):
+    app = _FakeApp(tmp_path, 4)
+    app.current_index = 0
+    preview = _controller(app, range(4))
+    preview._visible_order = ["0", "1"]
+    names = preview._cache_names_for_project()
+    token = (preview._generation, preview._view_key(0))
+    ticket = preview._tasks.submit(0, token, app.project.root, app.project.images[0], names)
+    preview._worker_pending[0] = (ticket, token)
+
+    def unnecessary_rebuild(_project):
+        raise AssertionError("no remaining capacity")
+
+    monkeypatch.setattr(preview, "_rebuild_warm_order", unnecessary_rebuild)
+    preview._dispatch_jobs()
+    assert preview._tasks.calls == [0, 1]
+    assert preview._tasks.active == 2
