@@ -5342,7 +5342,9 @@ def test_v21110_backup_pdic_is_background_and_streaming():
     assert "self._export_controller_for_call().backup_pdic()" in wrapper
     assert 'app._start_batch_task(' in body
     assert 'temp.open("w", encoding="utf-8", newline="\\n")' in body
-    assert 'source.read_text(encoding="utf-8-sig").splitlines()' in body
+    # The backup must read one source page at a time via the same decoder
+    # used by PDIC open and restore, including legacy text encodings.
+    assert 'read_text_detected(source)[0].splitlines()' in body
     assert 'stream.write("\\n".join(page_lines))' in body
     assert '_finish_text_export(' in body
     assert 'lines: list[str]' not in body
