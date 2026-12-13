@@ -613,3 +613,84 @@ def test_section_geometry_only_when_new_bounds_needed(tmp_path, current, count):
             assert effects == [(0, {"force": True})]
     finally:
         image.close()
+
+
+@pytest.mark.parametrize("fault", [None, "settings", "template", "geometry", "write"])
+@pytest.mark.parametrize("alias", [False, True])
+def test_section_noncurrent_pixels_released_before_publication(tmp_path, fault, alias):
+    from PIL import Image, ImageOps
+
+    page = tmp_path / "page.png"
+    with Image.new("RGB", (150, 160), "white") as source:
+        source.save(page)
+    owned = []
+    writes = []
+    loads = []
+    settings = SimpleNamespace(layout_transform="identity")
+
+    def fail(stage):
+        if fault == stage:
+            raise RuntimeError(stage)
+
+    def normalize(opened):
+        result = ImageOps.exif_transpose(opened).convert("RGB")
+        owned.append(result)
+        return result
+
+    def effective(*args):
+        fail("settings")
+        return settings
+
+    def template(image, *args):
+        fail("template")
+        if alias:
+            return image
+        result = image.copy()
+        owned.append(result)
+        return result
+
+    def geometry(image, *args):
+        assert image.getpixel((0, 0)) == (255, 255, 255)
+        fail("geometry")
+        return SimpleNamespace(top=10, bottom=140)
+
+    def assert_closed():
+        assert owned
+        for image in owned:
+            with pytest.raises(ValueError):
+                image.getpixel((0, 0))
+
+    def write(path, sections, **kwargs):
+        assert_closed()
+        fail("write")
+        writes.append((path, list(sections), kwargs))
+
+    with Image.new("RGB", (10, 10), "white") as active:
+        view = SimpleNamespace(
+            project=SimpleNamespace(images=[page]), current_index=-1,
+            current_page=None, image=active, settings=settings,
+            _request_page_load=lambda index, **kw: loads.append((index, kw)),
+        )
+        deps = SimpleNamespace(
+            Image=Image, read_page_sections=lambda _: [],
+            write_page_sections=write, PageSection=lambda a, b: (a, b),
+            LayoutTransform=lambda kind: SimpleNamespace(kind=kind, canonical_size=lambda s: s),
+            normalize_page_rgb=normalize, effective_page_settings=effective,
+            page_template_analysis_image=template, derive_geometry=geometry,
+        )
+        try:
+            if fault:
+                with pytest.raises(RuntimeError, match=fault):
+                    page_index._set_page_section_count(view, deps, 0, 3)
+                assert not writes and not loads
+            else:
+                page_index._set_page_section_count(view, deps, 0, 3)
+                assert writes == [(page, [(10, 53), (53, 97), (97, 140)],
+                                   dict(canonical_width=150, canonical_height=160,
+                                        layout_transform="identity"))]
+                assert loads == [(0, {"force": True})]
+            assert_closed()
+            assert active.getpixel((0, 0)) == (255, 255, 255)
+        finally:
+            for image in owned:
+                image.close()

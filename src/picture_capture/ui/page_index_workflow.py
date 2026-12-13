@@ -368,17 +368,25 @@ def _set_page_section_count(self, deps: PageIndexDeps, index: int, count: int) -
     needs_geometry = count > 0 and len(existing) != count
 
     if index == self.current_index and self.current_page == page and self.image is not None:
-        image = self.image
+        image_size = self.image.size
         if needs_geometry:
             geometry = self._get_cached_display_geometry()
-        effective_settings = effective_page_settings(self.settings, image.size, index)
+        effective_settings = effective_page_settings(self.settings, image_size, index)
     else:
         with Image.open(page) as opened:
             image = normalize_page_rgb(opened)
-        effective_settings = effective_page_settings(self.settings, image.size, index)
-        if needs_geometry:
-            analysis_image = page_template_analysis_image(image, effective_settings, index)
-            geometry = derive_geometry(analysis_image, effective_settings)
+        try:
+            image_size = image.size
+            effective_settings = effective_page_settings(self.settings, image_size, index)
+            if needs_geometry:
+                analysis_image = page_template_analysis_image(image, effective_settings, index)
+                try:
+                    geometry = derive_geometry(analysis_image, effective_settings)
+                finally:
+                    if analysis_image is not image:
+                        analysis_image.close()
+        finally:
+            image.close()
 
     if count == 0:
         sections: list[PageSection] = []
@@ -398,7 +406,7 @@ def _set_page_section_count(self, deps: PageIndexDeps, index: int, count: int) -
     transform = LayoutTransform(
         str(getattr(effective_settings, "layout_transform", "identity") or "identity")
     )
-    canonical_width, canonical_height = transform.canonical_size(image.size)
+    canonical_width, canonical_height = transform.canonical_size(image_size)
     write_page_sections(
         page, sections,
         canonical_width=canonical_width,
