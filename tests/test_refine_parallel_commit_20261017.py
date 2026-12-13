@@ -272,3 +272,22 @@ def test_wrong_page_identity_refuses_commit(prepared_page):
     computed = parallel.refine_page_job(str(page), AppSettings(ordinary_auto_layout=False), 7)
     assert parallel.commit_refined_page_result(8, computed)["skipped"] == 1
     assert pdic.read_bytes() == original
+
+@pytest.mark.parametrize("size", [0, 1, 1048575, 1048576, 1048577, 3145747])
+def test_refinement_source_fingerprints_stream_every_byte(tmp_path, monkeypatch, size):
+    import hashlib
+    path = tmp_path / "source.bin"
+    raw = (b"abc123" * ((size + 5) // 6))[:size]
+    path.write_bytes(raw)
+    expected = hashlib.sha256(raw).hexdigest()
+    missing = tmp_path / "missing.bin"
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("fingerprint must not read whole file")
+
+    monkeypatch.setattr(Path, "read_bytes", forbidden)
+    assert parallel._fingerprints((path, missing, path)) == (
+        (str(path), expected), (str(missing), None), (str(path), expected),
+    )
+    with pytest.raises(OSError):
+        parallel._fingerprints((tmp_path,))
