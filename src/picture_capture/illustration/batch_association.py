@@ -26,7 +26,11 @@ from ..preprocess.analysis_image import normalize_page_rgb
 def _file_ticket(path: Path) -> tuple[int, int, str]:
     """Optimistic source guard: reject changed inputs before replacing PPP."""
     stat = path.stat()
-    return (int(stat.st_size), int(stat.st_mtime_ns), sha256(path.read_bytes()).hexdigest())
+    digest = sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return (int(stat.st_size), int(stat.st_mtime_ns), digest.hexdigest())
 
 
 def associate_existing_ppp_page(

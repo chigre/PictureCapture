@@ -425,3 +425,17 @@ def test_batch_association_releases_owned_pixels(tmp_path, monkeypatch, alias, f
     finally:
         for image in owned:
             image.close()
+
+@pytest.mark.parametrize("size", [0, 1048575, 1048576, 1048577])
+def test_ppp_ticket_streams_full_content(tmp_path, monkeypatch, size):
+    from hashlib import sha256
+    path = tmp_path / "source.ppp"
+    raw = (b"abc123" * ((size + 5) // 6))[:size]
+    path.write_bytes(raw)
+    stat = path.stat()
+    def forbidden(*args, **kwargs):
+        raise AssertionError("ticket must not read whole file")
+    monkeypatch.setattr(Path, "read_bytes", forbidden)
+    assert service._file_ticket(path) == (stat.st_size, stat.st_mtime_ns, sha256(raw).hexdigest())
+    with pytest.raises(FileNotFoundError):
+        service._file_ticket(tmp_path / "missing.ppp")
