@@ -90,6 +90,10 @@ def _finish_close_review(self, deps: ReviewPageDeps) -> None:
         self._network_poll_job = None
     self._network_pending_serials.clear()
     with self._prefetch_lock:
+        # A closed window must not retain an old project through its last
+        # prefetch target. In-flight workers keep their captured project and
+        # reservation until their normal cleanup boundary.
+        self._prefetch_anchor = (None, -1)
         for payload in self._prefetched_pages.values():
             _release_prefetch_pixels(payload)
         self._prefetched_pages.clear()
