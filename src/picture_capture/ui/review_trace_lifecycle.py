@@ -95,3 +95,20 @@ def dispose_closed_review_resources(review) -> None:
         values = state.get(name)
         if values is not None:
             values.clear()
+    # destroy() removes Tcl commands and the children mappings, but Python
+    # child.master still points back to its window. Drop only private widget
+    # references after successful close; never touch the parent or shared Tk.
+    for name, value in tuple(state.items()):
+        if not isinstance(value, tk.BaseWidget) or value is review:
+            continue
+        owner = value.master
+        while isinstance(owner, tk.BaseWidget) and owner is not review:
+            owner = owner.master
+        if owner is review:
+            state.pop(name)
+    # These row widget containers are created exclusively by the Review UI.
+    for name in ("editors", "editor_frames", "simplified_editors",
+                 "simplified_search_buttons", "ocr_result_buttons", "filter_editors"):
+        values = state.get(name)
+        if values is not None:
+            values.clear()
