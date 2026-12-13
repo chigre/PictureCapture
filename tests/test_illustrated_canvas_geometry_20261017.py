@@ -145,3 +145,20 @@ def test_main_canvas_hook_and_bindtag_are_isolated_from_normal_page():
     assert "write_entries(self.root,self.page" in source
     assert "write_guides(self.root,self.page" in source
     assert "self.undo_stack" in source and "self.redo_stack" in source
+
+@pytest.mark.parametrize("size", [0, 1048575, 1048576, 1048577])
+def test_illustrated_guide_ticket_streams_complete_bytes(tmp_path, monkeypatch, size):
+    from hashlib import sha256
+    page = tmp_path / "source.png"
+    target = guide_path(tmp_path, page)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    raw = (b"abc123" * ((size + 5) // 6))[:size]
+    target.write_bytes(raw)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("ticket must not use a whole-file read")
+
+    monkeypatch.setattr(Path, "read_bytes", forbidden)
+    assert guide_ticket(tmp_path, page) == sha256(raw).hexdigest()
+    target.unlink()
+    assert guide_ticket(tmp_path, page) is None
