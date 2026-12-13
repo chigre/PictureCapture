@@ -58,6 +58,67 @@ class PicDicBuildCancelled(RuntimeError):
     """Raised when a cooperative PicDic build stop is requested."""
 
 
+def _publication_identity(path: Path):
+    try:
+        stat = path.lstat()
+    except FileNotFoundError:
+        return None
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+
+def _verified_move(source: Path, target: Path, expected) -> None:
+    if expected is None or _publication_identity(source) != expected or _publication_identity(target) is not None:
+        raise RuntimeError(f"PicDic publication source or destination changed: {source.name}")
+    os.replace(source, target)
+    if _publication_identity(source) is not None or _publication_identity(target) != expected:
+        raise RuntimeError(f"PicDic publication move could not be verified: {target.name}")
+
+
+def _publish_picdic_pair(pairs) -> None:
+    """Verify moves and restore only the previous files owned by this build."""
+    records = [(stage, target, backup, _publication_identity(stage),
+                _publication_identity(target)) for stage, target, backup in pairs]
+    try:
+        for stage, target, backup, new, old in records:
+            if old is not None:
+                _verified_move(target, backup, old)
+        for stage, target, backup, new, old in records:
+            _verified_move(stage, target, new)
+        # Confirm both destinations before deleting either old backup.
+        for stage, target, backup, new, old in records:
+            if (_publication_identity(stage) is not None
+                    or _publication_identity(target) != new
+                    or _publication_identity(backup) != old):
+                raise RuntimeError("PicDic pair could not be verified")
+    except Exception as publication_error:
+        rollback_errors = []
+        for stage, target, backup, new, old in reversed(records):
+            try:
+                current = _publication_identity(target)
+                saved = _publication_identity(backup)
+                if current is not None and current == new and _publication_identity(stage) is None:
+                    target.unlink()
+                    current = _publication_identity(target)
+                if current is None and old is not None and saved == old:
+                    _verified_move(backup, target, old)
+                if (_publication_identity(target) != old
+                        or _publication_identity(backup) is not None):
+                    raise RuntimeError(f"PicDic rollback could not be verified: {target.name}")
+            except Exception as rollback_error:
+                rollback_errors.append(rollback_error)
+        if rollback_errors:
+            failure = RuntimeError("PicDic publication failed and rollback is unconfirmed; inspect output and backup files")
+            failure.publication_error = publication_error
+            failure.rollback_errors = tuple(rollback_errors)
+            raise failure from publication_error
+        raise
+    for stage, target, backup, new, old in records:
+        if old is not None:
+            if _publication_identity(backup) != old:
+                raise RuntimeError(f"PicDic backup changed after publication: {backup.name}")
+            backup.unlink()
+
+
 def build_picdic_package(
     root: Path, ocr_language: str = "eng", *, should_stop: Callable[[], bool] | None = None,
 ) -> tuple[Path, Path, int, int]:
@@ -138,8 +199,6 @@ def build_picdic_package(
     backup_dsl = dsl_path.with_name(f".{dsl_path.name}.{token}.bak")
     backup_zip = zip_path.with_name(f".{zip_path.name}.{token}.bak")
     unique_files = list(used_files)
-    had_dsl = dsl_path.exists()
-    had_zip = zip_path.exists()
     try:
         check_stop()
         temp_dsl.write_text("\n".join(lines), encoding="utf-8-sig")
@@ -148,36 +207,12 @@ def build_picdic_package(
                 check_stop()
                 archive.write(used_files[filename], arcname=filename)
         check_stop()
-
-        # Preserve the previous complete pair until both new files have been
-        # published. A failure during the second replace rolls the pair back.
-        if had_dsl:
-            os.replace(dsl_path, backup_dsl)
-        if had_zip:
-            os.replace(zip_path, backup_zip)
-        try:
-            os.replace(temp_dsl, dsl_path)
-            os.replace(temp_zip, zip_path)
-        except Exception:
-            dsl_path.unlink(missing_ok=True)
-            zip_path.unlink(missing_ok=True)
-            if had_dsl and backup_dsl.exists():
-                os.replace(backup_dsl, dsl_path)
-            if had_zip and backup_zip.exists():
-                os.replace(backup_zip, zip_path)
-            raise
-        backup_dsl.unlink(missing_ok=True)
-        backup_zip.unlink(missing_ok=True)
-    except Exception:
+        _publish_picdic_pair((
+            (temp_dsl, dsl_path, backup_dsl),
+            (temp_zip, zip_path, backup_zip),
+        ))
+    finally:
         temp_dsl.unlink(missing_ok=True)
         temp_zip.unlink(missing_ok=True)
-        # Also recover if the exception happened while creating backups.
-        if had_dsl and backup_dsl.exists() and not dsl_path.exists():
-            os.replace(backup_dsl, dsl_path)
-        if had_zip and backup_zip.exists() and not zip_path.exists():
-            os.replace(backup_zip, zip_path)
-        backup_dsl.unlink(missing_ok=True)
-        backup_zip.unlink(missing_ok=True)
-        raise
 
     return dsl_path, zip_path, len(entries), len(unique_files)
