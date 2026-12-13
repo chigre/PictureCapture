@@ -36,8 +36,14 @@ def run_paddle_raw(
 
     active = engine or self.get_paddle_engine()
     try:
+        normalized = normalize_page_rgb(image)
+        try:
+            pixels = np.asarray(normalized)
+        finally:
+            if normalized is not image and type(normalized) is _PillowImage.Image:
+                normalized.close()
         results = list(active.predict(
-            np.asarray(normalize_page_rgb(image)),
+            pixels,
             use_doc_orientation_classify=False,
             use_doc_unwarping=False,
             use_textline_orientation=bool(
