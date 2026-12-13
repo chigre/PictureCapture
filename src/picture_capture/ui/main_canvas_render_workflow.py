@@ -493,7 +493,8 @@ def _draw_review_entry_highlight(self, deps: MainCanvasRenderDeps, geometry=None
         try:
             if (photo.width(), photo.height()) != size:
                 photo = None
-        except tk.TclError:
+        except (AttributeError, tk.TclError):
+            # A photo without readable dimensions cannot be safely reused.
             photo = None
     if photo is None:
         overlay = Image.new("RGBA", size, (255, 238, 128, 92))

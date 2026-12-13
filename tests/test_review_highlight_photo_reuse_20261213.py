@@ -92,3 +92,11 @@ def test_stale_native_photo_is_recreated():
     owner._review_entry_highlight_photo = SimpleNamespace(width=stale)
     _draw_review_entry_highlight(owner, deps)
     assert owner._review_entry_highlight_photo is photos[0]
+
+
+def test_photo_without_dimensions_is_recreated():
+    owner, deps, photos, drawn, _deleted, _raised, _size = fixture()
+    owner._review_entry_highlight_photo = object()
+    _draw_review_entry_highlight(owner, deps)
+    assert owner._review_entry_highlight_photo is photos[0]
+    assert drawn[-1][1]["image"] is photos[0]
