@@ -75,6 +75,8 @@ def parse_merged_pdic_text(
     matched = 0
     unmatched = 0
     nonblank = 0
+    last_token: str | None = None
+    page: str | None = None
     for line_no, raw in enumerate(text.splitlines(), 1):
         if not raw.strip():
             continue
@@ -89,7 +91,13 @@ def parse_merged_pdic_text(
             y = int(float(fields[2]))
         except (TypeError, ValueError) as exc:
             raise ValueError(f"整体 PDIC 第 {line_no} 行坐标无效") from exc
-        page = resolve_page_token(fields[5], page_stems, lookup)
+        # A merged export normally contains long runs of the same page.
+        # Reuse only the preceding exact token (including a resolved miss),
+        # after validating every record's coordinates and field count.
+        token = fields[5]
+        if token != last_token:
+            page = resolve_page_token(token, page_stems, lookup)
+            last_token = token
         if page is None:
             unmatched += 1
             continue
