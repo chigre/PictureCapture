@@ -132,3 +132,37 @@ def test_delegated_dependency_arguments_are_real_dicts_not_nested_sets():
         assert isinstance(value, ast.Dict), node.name
         inspected.add(node.name)
     assert inspected == expected
+
+def test_column_path_iterates_adjacent_points_without_changing_interpolation():
+    import random
+
+    def previous(points, y):
+        if not points:
+            return 0
+        if y <= points[0][0]:
+            return points[0][1]
+        if y >= points[-1][0]:
+            return points[-1][1]
+        for (y0, x0), (y1, x1) in zip(points, points[1:]):
+            if y0 <= y <= y1:
+                if y1 == y0:
+                    return x0
+                ratio = (y - y0) / (y1 - y0)
+                return round(x0 + ratio * (x1 - x0))
+        return points[-1][1]
+
+    rng = random.Random(39)
+    for _ in range(150):
+        points = [(rng.randrange(-60, 60), rng.randrange(-100, 100))
+                  for _ in range(rng.randrange(30))]
+        if rng.random() < 0.5:
+            points.sort()
+        path = core.ColumnPath(points)
+        for y in range(-70, 71, 3):
+            assert path.x_at(y) == previous(points, y)
+
+    points = [(0, 10), (20, 30)]
+    path = core.ColumnPath(points)
+    assert path.x_at(10) == 20
+    points[1] = (20, 50)
+    assert path.x_at(10) == 30  # No stale auxiliary index.
