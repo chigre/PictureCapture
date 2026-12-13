@@ -553,3 +553,63 @@ def test_bookmark_jump_stops_at_nearest_project_page(current, direction, bookmar
         ["当前页之前没有书签" if direction < 0 else "当前页之后没有书签"]
         if expected is None and current >= 0 else []
     )
+
+
+@pytest.mark.parametrize("current", [True, False])
+@pytest.mark.parametrize("count", [0, 2, 3])
+def test_section_geometry_only_when_new_bounds_needed(tmp_path, current, count):
+    from PIL import Image, ImageOps
+
+    page = tmp_path / "page.png"
+    exif = Image.Exif()
+    exif[274] = 6
+    with Image.new("RGB", (150, 160), "white") as source:
+        source.save(page, exif=exif)
+    original = [(10, 75), (75, 140)]
+    calls, writes, effects = [], [], []
+
+    def geometry(*args):
+        calls.append("geometry")
+        return SimpleNamespace(top=10, bottom=140)
+
+    def template(image, *args):
+        calls.append("template")
+        return image
+
+    with Image.open(page) as opened:
+        image = ImageOps.exif_transpose(opened).convert("RGB")
+    try:
+        settings = SimpleNamespace(layout_transform="rotate90")
+        view = SimpleNamespace(
+            project=SimpleNamespace(images=[page]), current_index=0 if current else -1,
+            current_page=page if current else None, image=image, settings=settings,
+            _get_cached_display_geometry=geometry,
+            _sort_entries_reading_order=lambda: effects.append("sort"),
+            _set_section_editing=lambda active: effects.append(("edit", active)),
+            redraw=lambda: effects.append("redraw"),
+            status_var=SimpleNamespace(set=effects.append),
+            _request_page_load=lambda index, **kw: effects.append((index, kw)),
+        )
+        deps = SimpleNamespace(
+            Image=Image, read_page_sections=lambda _: original,
+            write_page_sections=lambda path, sections, **kw: writes.append((path, list(sections), kw)),
+            PageSection=lambda top, bottom: (top, bottom),
+            LayoutTransform=lambda kind: SimpleNamespace(kind=kind, canonical_size=lambda size: size[::-1]),
+            normalize_page_rgb=lambda opened: ImageOps.exif_transpose(opened).convert("RGB"),
+            page_template_analysis_image=template, derive_geometry=geometry,
+            effective_page_settings=lambda *args: settings,
+        )
+        page_index._set_page_section_count(view, deps, 0, count)
+        assert calls == ((["geometry"] if current else ["template", "geometry"]) if count == 3 else [])
+        expected = [] if count == 0 else original if count == 2 else [(10, 53), (53, 97), (97, 140)]
+        assert writes == [(page, expected, dict(canonical_width=150, canonical_height=160,
+                                                layout_transform="rotate90"))]
+        assert image.getpixel((0, 0)) == (255, 255, 255)
+        if current:
+            assert view.page_sections == expected
+            assert effects[:3] == ["sort", ("edit", count > 0), "redraw"]
+        else:
+            assert view._pending_section_editor_index == (0 if count else None)
+            assert effects == [(0, {"force": True})]
+    finally:
+        image.close()

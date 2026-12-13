@@ -365,17 +365,20 @@ def _set_page_section_count(self, deps: PageIndexDeps, index: int, count: int) -
     count = max(0, min(10, int(count)))
     page = self.project.images[index]
     existing = read_page_sections(page)
+    needs_geometry = count > 0 and len(existing) != count
 
     if index == self.current_index and self.current_page == page and self.image is not None:
         image = self.image
-        geometry = self._get_cached_display_geometry()
+        if needs_geometry:
+            geometry = self._get_cached_display_geometry()
         effective_settings = effective_page_settings(self.settings, image.size, index)
     else:
         with Image.open(page) as opened:
             image = normalize_page_rgb(opened)
         effective_settings = effective_page_settings(self.settings, image.size, index)
-        analysis_image = page_template_analysis_image(image, effective_settings, index)
-        geometry = derive_geometry(analysis_image, effective_settings)
+        if needs_geometry:
+            analysis_image = page_template_analysis_image(image, effective_settings, index)
+            geometry = derive_geometry(analysis_image, effective_settings)
 
     if count == 0:
         sections: list[PageSection] = []
