@@ -372,3 +372,41 @@ The empty OCR-choice row now reuses its four existing disabled buttons
 only when actual options and empty commands agree. Changed or populated
 choices retain the prior reconstruction path. This removes a verified
 source of widget churn, not a proven cause of the remaining RSS growth.
+
+
+### Cross-run settled trend analysis (2026-12-13)
+
+Reanalysis of the six completed runs in the preceding table: 603 complete
+cycles, 15,678 phase samples, all labelled mallinfo2. Fit a separate ordinary
+least-squares slope to each run's settled samples from cycle 10 onward.
+Review lifecycle deltas compare the pre-review and post-close checkpoints
+within each selected cycle. Units below are MiB per cycle.
+
+| Revision | RSS slope | Native nonfree slope | Native free slope | Mean review lifecycle nonfree delta |
+| --- | ---: | ---: | ---: | ---: |
+| 4a37244 | 0.7786 | 0.3421 | 0.1372 | 0.1532 |
+| a6ce9c8 | 0.6481 | 0.3311 | 0.1931 | 0.2359 |
+| d5d9dab | 1.1540 | 0.3455 | 0.6105 | 0.2379 |
+| d35d6c5 | 1.3843 | 0.3024 | -0.1327 | 0.2355 |
+| aaafcae | 1.0450 | 0.3289 | 0.4642 | 0.2390 |
+| d34eb1d | 1.3083 | 0.3249 | 0.4457 | 0.2169 |
+
+Nonfree trends overlap between passes and failures, while RSS trends
+differ. The native free slope is negative in one failing run, so free
+space cannot simply be equated to resident memory. These estimates support
+further investigation of review lifecycle allocations and allocator
+retention, but do not identify allocation ownership or establish causation.
+The original gate compares medians of cycles 3–5 and the last three cycles,
+with a budget of max(128 MiB, 25% of baseline); neither the slopes nor
+first-to-last RSS changes substitute for that gate.
+
+For repeatable offline analysis of one complete mixed phase log:
+
+```sh
+python scripts/analyze_endurance_log.py production-endurance.log --start-cycle 10
+```
+
+The tool rejects inconsistent phase sequences, incomplete selected runs,
+invalid metrics and mixed allocator measurement methods. It reports
+diagnostic estimates only, not acceptance, and does not run or modify
+the workload. Use separate reports for separate revisions and methods.
