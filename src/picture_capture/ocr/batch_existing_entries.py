@@ -173,6 +173,13 @@ def process_existing_pdic_page(
         # retain the established image-hash checkpoints and their timing.
         verify_section_source()
         geometry = deps["derive_geometry"](analysis_image, effective_settings)
+        # Geometry is independent of the private analysis pixels. OCR reads
+        # the normalized source image, which must stay live until recognition.
+        if analysis_image is not image:
+            close = getattr(analysis_image, "close", None)
+            analysis_image = image
+            if callable(close):
+                close()
         entries = deps["sort_entries_reading_order"](entries, geometry, sections)
         if Counter((entry.x, entry.y) for entry in entries) != source_marker_coordinates:
             raise RuntimeError(

@@ -258,3 +258,56 @@ def test_batch_normalizer_failure_releases_retained_decoder(tmp_path):
     assert len(decoders) == 1
     with pytest.raises(ValueError):
         decoders[0].getpixel((0, 0))
+
+
+@pytest.mark.parametrize("alias", [False, True])
+@pytest.mark.parametrize("failure", [False, True])
+def test_batch_template_pixels_released_before_recognition(tmp_path, alias, failure):
+    page = tmp_path / "001.png"
+    with Image.new("RGB", (80, 120), "white") as fixture:
+        fixture.save(page)
+    deps = _test_deps(tmp_path, [], fail_ocr=failure)
+    source = []
+    templates = []
+    normalize = deps["normalize_page_rgb"]
+    recognize = deps["ocr_entries"]
+
+    def normalized(opened):
+        image = normalize(opened)
+        source.append(image)
+        return image
+
+    def template(image, *_args):
+        result = image if alias else image.copy()
+        templates.append(result)
+        return result
+
+    def ocr(image, *args, **kwargs):
+        assert image is source[0]
+        assert image.getpixel((0, 0)) == (255, 255, 255)
+        if alias:
+            assert templates[0] is image
+        else:
+            with pytest.raises(ValueError):
+                templates[0].getpixel((0, 0))
+        return recognize(image, *args, **kwargs)
+
+    deps.update(normalize_page_rgb=normalized,
+                page_template_analysis_image=template, ocr_entries=ocr)
+    try:
+        if failure:
+            with pytest.raises(RuntimeError, match="injected OCR failure"):
+                process_existing_pdic_page(
+                    page, 1, tmp_path, object(), [], ("001", "@", "002"), deps=deps)
+            assert not (tmp_path / "qt" / "001.OCRed").exists()
+            assert not page.with_suffix(".PDIC").exists()
+        else:
+            assert process_existing_pdic_page(
+                page, 1, tmp_path, object(), [], ("001", "@", "002"), deps=deps) == 2
+        assert len(source) == len(templates) == 1
+        for image in source + templates:
+            with pytest.raises(ValueError):
+                image.getpixel((0, 0))
+    finally:
+        for image in source + templates:
+            image.close()
