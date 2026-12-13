@@ -16,6 +16,7 @@ The resulting manifest records the exported page scope so a user can export a
 small selected range and send only that reproducible experiment package.
 """
 
+from bisect import bisect_left, bisect_right
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable
@@ -128,13 +129,38 @@ def compare_automatic_and_final(
     unchanged_tolerance = max(2, round(max(1.0, float(line_height)) * 0.08))
 
     candidates: list[tuple[int, int, int]] = []
-    for ai, auto in enumerate(automatic):
+    # Exported rows use ordinary dicts with integer coordinates. Index only
+    # those rows; keep the permissive historical conversion/error behavior
+    # for callers supplying other representations.
+    if (type(automatic) is list and type(final) is list
+            and all(type(row) is dict and type(row.get("column")) is int
+                    and type(row.get("source_y")) is int
+                    for rows in (automatic, final) for row in rows)):
+        by_column: dict[int, list[tuple[int, int]]] = {}
         for fi, truth in enumerate(final):
-            if int(auto.get("column", -1)) != int(truth.get("column", -2)):
+            by_column.setdefault(truth["column"], []).append((truth["source_y"], fi))
+        for rows in by_column.values():
+            rows.sort()
+        for ai, auto in enumerate(automatic):
+            rows = by_column.get(auto["column"])
+            if not rows:
                 continue
-            delta = abs(int(auto["source_y"]) - int(truth["source_y"]))
-            if delta <= match_tolerance:
-                candidates.append((delta, ai, fi))
+            y = auto["source_y"]
+            start = bisect_left(rows, (y - match_tolerance, -1))
+            stop = bisect_right(rows, (y + match_tolerance, len(final)))
+            for pos in range(start, stop):
+                fy, fi = rows[pos]
+                candidates.append((abs(y - fy), ai, fi))
+    else:
+        for ai, auto in enumerate(automatic):
+            for fi, truth in enumerate(final):
+                if int(auto.get("column", -1)) != int(truth.get("column", -2)):
+                    continue
+                delta = abs(int(auto["source_y"]) - int(truth["source_y"]))
+                if delta <= match_tolerance:
+                    candidates.append((delta, ai, fi))
+    # Preserve the original global (distance, automatic index, final index)
+    # ordering, including deterministic ties and one-to-one greedy matching.
     candidates.sort()
 
     matched_auto: set[int] = set()
