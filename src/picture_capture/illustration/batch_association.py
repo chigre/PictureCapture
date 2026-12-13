@@ -94,15 +94,19 @@ def associate_existing_ppp_page(
     try:
         effective = effective_page_settings(settings, image.size, int(page_index))
         display = page_template_analysis_image(image, effective, int(page_index))
-        geometry = derive_geometry(display, effective)
-        sections = read_page_sections(page)
-        new_labels = illustration_labels(
-            regions, page.stem, geometry, sections,
-            entries=entries, associate=True,
-            previous_entry_ref=previous_ref,
-        )
+        try:
+            geometry = derive_geometry(display, effective)
+        finally:
+            if display is not image:
+                display.close()
     finally:
         image.close()
+    sections = read_page_sections(page)
+    new_labels = illustration_labels(
+        regions, page.stem, geometry, sections,
+        entries=entries, associate=True,
+        previous_entry_ref=previous_ref,
+    )
 
     # Create new objects: the loaded source list is never modified in place.
     proposed = [
