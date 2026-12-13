@@ -8,6 +8,8 @@ Paddle import occurs here; source-pixel boxes and engine failures are unchanged.
 from __future__ import annotations
 from typing import Any, TYPE_CHECKING
 
+from PIL import Image as _PillowImage
+
 from .tesseract_subprocess import encode_tesseract_png
 
 if TYPE_CHECKING:
@@ -69,7 +71,11 @@ def run_paddle_records(
             max_long_side=getattr(self.settings, "paddle_max_input_side", 2800),
             mode=getattr(self.settings, "paddle_preprocessing", "original"),
         )
-        results = self.run_paddle_raw(prepared, engine=engine)
+        try:
+            results = self.run_paddle_raw(prepared, engine=engine)
+        finally:
+            if prepared is not image and isinstance(prepared, _PillowImage.Image):
+                prepared.close()
         records: tuple[OcrChannelRecord, ...] = ()
         if results:
             records = normalize_paddle_result(results[0])
