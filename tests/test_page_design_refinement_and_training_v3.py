@@ -241,3 +241,44 @@ def test_training_diff_index_keeps_inclusive_bounds_and_original_index_ties():
     assert diff["moved"][1]["final"] is final[1]
     assert diff["added"] == [final[2]]
     assert diff["deleted"] == [automatic[2]]
+
+def test_ordinary_training_recompute_releases_pixels(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from PIL import Image
+    import pytest
+    from picture_capture.training import export_v3
+    from picture_capture.models import AppSettings
+
+    page = tmp_path / "page.png"
+    with Image.new("RGB", (40, 60), "white") as source:
+        source.save(page)
+    owned = []
+    normalize = export_v3.normalize_page_rgb
+
+    def capture(opened):
+        image = normalize(opened)
+        owned.append(image)
+        return image
+
+    monkeypatch.setattr(export_v3, "normalize_page_rgb", capture)
+    monkeypatch.setattr(export_v3, "read_page_sections", lambda _: [])
+    def detect(image, settings, **kwargs):
+        assert image.getpixel((0, 0)) == (255, 255, 255)
+        assert settings.detection_method == "left_edge"
+        return [], SimpleNamespace()
+    monkeypatch.setattr(export_v3, "detect_entries", detect)
+    try:
+        assert export_v3._ordinary_recompute(page, AppSettings(), 0)[0] == []
+        with pytest.raises(ValueError):
+            owned[-1].getpixel((0, 0))
+
+        def fail(*args, **kwargs):
+            raise RuntimeError("synthetic detection failure")
+        monkeypatch.setattr(export_v3, "detect_entries", fail)
+        with pytest.raises(RuntimeError, match="synthetic detection failure"):
+            export_v3._ordinary_recompute(page, AppSettings(), 0)
+        with pytest.raises(ValueError):
+            owned[-1].getpixel((0, 0))
+    finally:
+        for image in owned:
+            image.close()

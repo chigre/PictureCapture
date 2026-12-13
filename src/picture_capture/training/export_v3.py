@@ -211,12 +211,15 @@ def _ordinary_recompute(
     ordinary.detection_method = "left_edge"
     with Image.open(page) as opened:
         image = normalize_page_rgb(opened)
-    return detect_entries(
-        image,
-        ordinary,
-        profile_page_index=page_index,
-        page_sections=read_page_sections(page),
-    )
+    try:
+        return detect_entries(
+            image,
+            ordinary,
+            profile_page_index=page_index,
+            page_sections=read_page_sections(page),
+        )
+    finally:
+        image.close()
 
 
 def _write_baseline_pdic(
@@ -258,10 +261,17 @@ def build_export_training_page(
 
         with Image.open(page) as opened:
             image = normalize_page_rgb(opened)
+        try:
             effective = effective_page_settings(settings, image.size, page_index)
             analysis = page_template_analysis_image(image, effective, page_index)
-            geometry = derive_geometry(analysis, effective)
-            image_width = image.width
+            try:
+                geometry = derive_geometry(analysis, effective)
+                image_width = image.width
+            finally:
+                if analysis is not image:
+                    analysis.close()
+        finally:
+            image.close()
 
         final_rows = list(annotation.get("ground_truth_lines") or [])
         captured = load_automatic_baseline(formats.pdic_path(page))
@@ -303,13 +313,17 @@ def build_export_training_page(
         page_design = None
         try:
             with Image.open(page) as opened:
+                image = normalize_page_rgb(opened)
+            try:
                 result = detect_entries_from_page_design(
-                    normalize_page_rgb(opened), settings,
+                    image, settings,
                     page_index=page_index,
                     page_sections=read_page_sections(page),
                     ops=explicit_physical_layout_ops(),
                 )
-            page_design = layout_diagnostics(result.layout)
+                page_design = layout_diagnostics(result.layout)
+            finally:
+                image.close()
         except Exception as exc:
             page_design = {"available": False, "error": f"{type(exc).__name__}: {exc}"}
 
