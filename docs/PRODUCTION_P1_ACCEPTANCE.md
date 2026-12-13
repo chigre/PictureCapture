@@ -410,3 +410,42 @@ The tool rejects inconsistent phase sequences, incomplete selected runs,
 invalid metrics and mixed allocator measurement methods. It reports
 diagnostic estimates only, not acceptance, and does not run or modify
 the workload. Use separate reports for separate revisions and methods.
+
+
+### Completed subsequent endurance runs and persistent-thread observation
+
+| Revision | Cycles | Sustained RSS growth (bytes) | Result | Run |
+| --- | ---: | ---: | --- | --- |
+| 9e7428b | 98 | 301,219,840 | fail | [49038184487](https://github.com/chigre/PictureCapture/actions/runs/49038184487/job/150837942587) |
+| 815520e | 82 | 34,607,104 | pass | [49040130105](https://github.com/chigre/PictureCapture/actions/runs/49040130105/job/150844282589) |
+| 93644ff | 115 | 165,588,992 | fail | [49041448995](https://github.com/chigre/PictureCapture/actions/runs/49041448995/job/150848577645) |
+| f08a22e | 97 | 128,303,104 | pass | [49041830980](https://github.com/chigre/PictureCapture/actions/runs/49041830980/job/150849837720) |
+| 60bd33d | 97 | 170,967,040 | fail | [49043557105](https://github.com/chigre/PictureCapture/actions/runs/49043557105/job/150855403910) |
+| 42d88e0 | 98 | 219,529,216 | fail | [49044519226](https://github.com/chigre/PictureCapture/actions/runs/49044519226/job/150858554978) |
+
+All six completed the duration; their budget was 134,217,728 bytes.
+Seven of 14 completed post-ruler-reuse runs passed. The gate remains
+inconsistently satisfied. These six logs contain 587 complete cycles
+and 15,262 phase rows; native nonfree slopes from cycle 10 range from
+0.3319 to 0.3476 MiB/cycle, regardless of acceptance.
+
+In the five runs with aggregate malloc_info, the two passing runs
+retained 13 arenas and one Python thread at every settled sample.
+All three failing runs transitioned from 13 to 14 arenas at the
+high-resolution-navigation checkpoint (93644ff cycle 41, 60bd33d
+cycle 6, 42d88e0 cycle 16), with two Python threads and adjacent free
+space increases of 42,505,937, 42,512,801 and 72,725,818 bytes,
+respectively. Their two-thread settled state persisted thereafter.
+The thread count first remained elevated before the arena transition.
+This association across independent runs does not establish causation,
+the identity of the thread, or allocation ownership. The earlier
+mallinfo2-only run cannot report arena count. Thread counts represent
+Python threading, not all native threads.
+
+The phase sampler now records bounded non-main Python thread names,
+native IDs, daemon status, and module/function stacks when more than
+one Python thread is observed. It does not record frame locals or
+source paths, retain frame objects, join/cancel workers, force garbage
+collection, or alter the production workload or acceptance rule.
+Use this diagnostic to identify persistent workers or blocked
+finalizers before changing concurrency or allocation policy.

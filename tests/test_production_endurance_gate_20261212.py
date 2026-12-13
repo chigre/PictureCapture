@@ -472,3 +472,35 @@ def test_review_navigation_probe_distinguishes_review_from_parent_and_restores_m
         diagnose(app, fail, targets, probe=lambda: total[0], review=review)
     assert app.redraw is parent_redraw
     assert review.render_rows is render_rows and review.change_page is change_page
+
+
+def test_endurance_thread_hints_show_blocked_worker_without_locals():
+    import threading
+
+    hints_fn = runpy.run_path(str(ROOT / "scripts/gui_installed_wheel_smoke.py"))["_endurance_thread_hints"]
+    ready = threading.Event()
+    release = threading.Event()
+
+    def blocked_worker():
+        private_text = "NEVER_INCLUDE_LOCAL_CONTENT"
+        ready.set()
+        release.wait(5)
+        assert private_text
+
+    worker = threading.Thread(target=blocked_worker, name="PictureCapture-page-load-probe", daemon=True)
+    worker.start()
+    try:
+        assert ready.wait(2)
+        hints = hints_fn()
+        hint = next(item for item in hints if item["name"] == worker.name)
+        assert hint["native_id"] == worker.native_id
+        assert hint["daemon"] is True
+        assert any(item["function"] == "blocked_worker" for item in hint["stack"])
+        assert "NEVER_INCLUDE_LOCAL_CONTENT" not in repr(hints)
+        assert all(set(item) == {"module", "function"} for item in hint["stack"])
+        assert len(hints) <= 16 and all(len(item["stack"]) <= 12 for item in hints)
+    finally:
+        release.set()
+        worker.join(2)
+    assert not worker.is_alive()
+    assert all(item["name"] != worker.name for item in hints_fn())

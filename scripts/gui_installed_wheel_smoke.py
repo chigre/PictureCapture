@@ -1337,6 +1337,32 @@ def _native_malloc_snapshot() -> dict:
                 "native_malloc_error": type(exc).__name__}
 
 
+def _endurance_thread_hints() -> list[dict]:
+    """Bounded Python thread stacks, without locals, paths or retained frames."""
+    import sys
+    import threading
+
+    frames = sys._current_frames()
+    hints = []
+    try:
+        for thread in threading.enumerate():
+            if thread is threading.main_thread():
+                continue
+            if len(hints) >= 16:
+                break
+            frame = frames.get(thread.ident)
+            stack = []
+            while frame is not None and len(stack) < 12:
+                stack.append({"module": frame.f_globals.get("__name__", ""),
+                              "function": frame.f_code.co_name})
+                frame = frame.f_back
+            hints.append({"name": thread.name, "native_id": thread.native_id,
+                          "daemon": thread.daemon, "stack": stack})
+    finally:
+        frames.clear()
+    return hints
+
+
 def _endurance_phase_sample(app, cycle_id: int, phase: str) -> None:
     """Attribute growth without forcing GC or altering the production workload."""
     import gc
@@ -1346,6 +1372,8 @@ def _endurance_phase_sample(app, cycle_id: int, phase: str) -> None:
     rss, peak = _process_memory_bytes()
     sample = {"cycle": cycle_id, "phase": phase, "rss_bytes": rss,
               "peak_rss_bytes": peak, "threads": threading.active_count()}
+    if sample["threads"] > 1:
+        sample["python_thread_hints"] = _endurance_thread_hints()
     # Track live decoded Pillow objects without invoking collection, trimming
     # arenas or altering any production cache. These are logical pixel sizes,
     # not actual native allocation/RSS accounting.
