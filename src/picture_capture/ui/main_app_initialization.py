@@ -242,7 +242,7 @@ def initialize_main_app(self, *, deps) -> None:
     # the first fill so correcting a mismatch range never requires choosing
     # or reparsing the same 190k-word source again.
     self._word_fill_source_path: Path | None = None
-    self._word_fill_source_signature: tuple[str, int, int] | None = None
+    self._word_fill_source_signature: tuple[str, tuple[int, ...]] | None = None
     self._word_fill_source_mapping: dict[str, list[str]] | None = None
     # v2.9.10: remember which project pages were explicitly represented in
     # the selected TXT. An empty list and a completely absent page are not

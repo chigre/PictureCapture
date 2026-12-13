@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import ast
+import os
+
+import pytest
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -266,3 +269,76 @@ def test_headword_controller_wiring_preserves_app_compatibility_methods() -> Non
     assert "from .headword import HeadwordController" in controllers
     assert '"HeadwordController"' in controllers
     assert "class HeadwordController" in controller
+
+def _replace_headword_file_same_stamp(source):
+    original = source.stat()
+    replacement = source.with_suffix(".replacement")
+    replacement.write_bytes(b"001\tbeta!\n")
+    assert replacement.stat().st_size == original.st_size
+    os.utime(replacement, ns=(original.st_atime_ns, original.st_mtime_ns))
+    os.replace(replacement, source)
+    assert source.stat().st_mtime_ns == original.st_mtime_ns
+
+
+def test_reselect_same_size_and_mtime_replacement_invalidates_cached_mapping(tmp_path, monkeypatch):
+    source = tmp_path / "words.txt"
+    source.write_bytes(b"001\talpha\n")
+    app = _SelectionApp(tmp_path)
+    controller = _controller(app)
+    app._word_fill_source_path = source
+    app._word_fill_source_signature = controller._file_signature(source)
+    app._word_fill_source_mapping = {"001": ["alpha"]}
+    app._word_fill_source_present_pages = {"001"}
+    _replace_headword_file_same_stamp(source)
+    monkeypatch.setattr(headword_module.filedialog, "askopenfilename", lambda **_: str(source))
+    controller.select_existing_headwords_file()
+    assert app._word_fill_source_mapping is None
+    assert app._word_fill_source_present_pages is None
+
+
+@pytest.mark.parametrize("cached,change", [
+    (True, "before_worker"), (False, "before_worker"), (False, "during_read"),
+    (True, "removed"), (False, "removed"),
+])
+def test_headword_source_drift_stops_before_any_page_read_or_write(tmp_path, monkeypatch, cached, change):
+    source = tmp_path / "words.txt"
+    source.write_bytes(b"001\talpha\n")
+    page = tmp_path / "001.png"
+    app = _FillApp(tmp_path, page, source)
+    if cached:
+        app._word_fill_source_mapping = {"001": ["alpha"]}
+        app._word_fill_source_present_pages = {"001"}
+
+    def prohibited(*args, **kwargs):
+        pytest.fail("unverified headword source must not touch the PDIC")
+
+    monkeypatch.setattr(headword_module, "read_pdic", prohibited)
+    monkeypatch.setattr(headword_module, "write_pdic", prohibited)
+    real_read = headword_module.read_text_detected
+
+    def read(path):
+        result = real_read(path)
+        if change == "during_read":
+            _replace_headword_file_same_stamp(source)
+        return result
+
+    monkeypatch.setattr(headword_module, "read_text_detected", read)
+    from picture_capture.proofreading.page_word_mapping import _parse_words_of_pages_text
+    controller = HeadwordController(
+        app, parse_words_of_pages_text=_parse_words_of_pages_text,
+        fill_page_entries=prohibited,
+    )
+    controller.fill_existing_headwords()
+    assert app.batch is not None
+    if change == "before_worker":
+        _replace_headword_file_same_stamp(source)
+    elif change == "removed":
+        source.unlink()
+    _, _, worker, _, _ = app.batch
+    if change == "removed":
+        with pytest.raises(OSError):
+            worker(0, 1, 1)
+    else:
+        with pytest.raises(RuntimeError, match="词条文件.*已变化"):
+            worker(0, 1, 1)
+    assert not page.with_suffix(".pdic").exists()

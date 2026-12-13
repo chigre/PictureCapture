@@ -19,6 +19,7 @@ from ...io.formats import pdic_path, read_pdic, write_pdic
 from ...persistence.page_sections import read_page_sections
 from ...processing import derive_nominal_geometry, sort_entries_reading_order
 from ...text.encoding import read_text_detected
+from ...runtime.source_file_stamp import source_file_stamp
 
 
 class HeadwordController:
@@ -36,9 +37,10 @@ class HeadwordController:
         self._fill_page_entries = fill_page_entries
 
     @staticmethod
-    def _file_signature(path: Path) -> tuple[str, int, int]:
-        stat = path.stat()
-        return (str(path.resolve()), int(stat.st_mtime_ns), int(stat.st_size))
+    def _file_signature(path: Path) -> tuple[str, tuple[int, ...]]:
+        resolved = path.resolve()
+        with resolved.open("rb") as stream:
+            return str(resolved), source_file_stamp(stream)
 
     def select_existing_headwords_file(self) -> None:
         """Choose the page-aware TXT used by subsequent fill operations."""
@@ -146,19 +148,28 @@ class HeadwordController:
         mapping_holder = {
             "value": app._word_fill_source_mapping,
             "present": app._word_fill_source_present_pages,
+            "validated": False,
         }
 
         def ensure_mapping() -> tuple[dict[str, list[str]], set[str]]:
             mapping = mapping_holder["value"]
             present = mapping_holder["present"]
-            if mapping is None or present is None:
-                text_data, _detected_encoding = read_text_detected(txt_path)
-                present = set()
-                mapping = self._parse_words_of_pages_text(
-                    text_data, page_stems, present_pages=present,
-                )
-                mapping_holder["value"] = mapping
-                mapping_holder["present"] = present
+            if not mapping_holder["validated"]:
+                if self._file_signature(txt_path) != current_signature:
+                    raise RuntimeError("词条文件已变化，请重新执行填充。")
+                if mapping is None or present is None:
+                    text_data, _detected_encoding = read_text_detected(txt_path)
+                    present = set()
+                    mapping = self._parse_words_of_pages_text(
+                        text_data, page_stems, present_pages=present,
+                    )
+                    if self._file_signature(txt_path) != current_signature:
+                        raise RuntimeError("词条文件在读取期间已变化，请重新执行填充。")
+                    mapping_holder["value"] = mapping
+                    mapping_holder["present"] = present
+                # Pin one verified mapping for the complete batch, including
+                # later pages. A new batch must verify its source again.
+                mapping_holder["validated"] = True
             return mapping, present
 
         def worker(index: int, _position: int, _total: int):
