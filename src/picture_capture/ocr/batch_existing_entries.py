@@ -319,6 +319,7 @@ def process_existing_pdic_page(
             "（文字、数量、顺序、原图像素坐标或页面关联）；"
             "未单独回滚 OCRed，请人工核查两份文件"
         )
+    del persisted, expected_records, actual_records
     # The parser's returned records alone are not a stable file snapshot:
     # a concurrent writer can replace or remove PDIC while parsing. Compare
     # full bytes on both sides of that potentially slow operation. PDIC has
@@ -336,6 +337,7 @@ def process_existing_pdic_page(
             "保留磁盘上的最新 PDIC 和 OCRed，未执行单侧回滚；"
             "请人工核查两份文件"
         )
+    del pdic_before_reopen
     # read_pdic ignores percentage columns (used by downstream PicDic) and
     # accepts extra fields. Check the same captured PDIC version's full rows
     # against write_pdic's canonical eight-field serialization as well.
@@ -363,6 +365,8 @@ def process_existing_pdic_page(
             "保留磁盘上的最新 OCRed 与 PDIC，未执行单侧回滚；"
             "请人工核查两份文件"
         )
+
+    del final_ocred_bytes
 
     # Parsing/validating a large persisted PDIC can outlast an external
     # SECTION edit or source-image replacement. The publisher checked page
@@ -393,6 +397,7 @@ def process_existing_pdic_page(
             "页面来源最终核验期间 PDIC 被其他操作修改；"
             "保留磁盘上的最新 PDIC 和 OCRed，未执行单侧回滚"
         )
+    del last_pdic_bytes, pdic_after_reopen
     try:
         last_ocred_bytes = ocred_file.read_bytes()
     except OSError as error:

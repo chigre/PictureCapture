@@ -311,3 +311,55 @@ def test_batch_template_pixels_released_before_recognition(tmp_path, alias, fail
     finally:
         for image in source + templates:
             image.close()
+
+def test_post_commit_discards_checked_snapshots_before_final_source_hash(tmp_path, monkeypatch):
+    from picture_capture.ocr import batch_existing_entries as worker
+    from collections import Counter
+
+    page = tmp_path / "001.png"
+    with Image.new("RGB", (80, 120), "white") as fixture:
+        fixture.save(page)
+    deps = _test_deps(tmp_path, [])
+    post_commit = False
+    live = Counter()
+    observed = []
+    read_bytes = Path.read_bytes
+    publish = worker.publish_existing_pdic_ocr
+    source_hash = worker._source_image_sha256
+
+    class Snapshot(bytes):
+        def __new__(cls, value, kind):
+            obj = super().__new__(cls, value)
+            obj.kind = kind
+            live[kind] += 1
+            return obj
+
+        def __del__(self):
+            live[self.kind] -= 1
+
+    def observed_read(path):
+        raw = read_bytes(path)
+        kind = path.suffix.casefold()
+        if post_commit and kind in (".pdic", ".ocred"):
+            return Snapshot(raw, kind)
+        return raw
+
+    def observed_publish(*args, **kwargs):
+        nonlocal post_commit
+        publish(*args, **kwargs)
+        post_commit = True
+
+    def observed_hash(path):
+        if post_commit:
+            # Exactly one PDIC comparison baseline is still needed after
+            # this hash. The already checked OCRed copy is not.
+            observed.append((live[".pdic"], live[".ocred"]))
+        return source_hash(path)
+
+    monkeypatch.setattr(Path, "read_bytes", observed_read)
+    monkeypatch.setattr(worker, "publish_existing_pdic_ocr", observed_publish)
+    monkeypatch.setattr(worker, "_source_image_sha256", observed_hash)
+    assert process_existing_pdic_page(
+        page, 1, tmp_path, object(), [], ("001", "@", "002"), deps=deps) == 2
+    assert observed == [(1, 0)]
+    assert not any(live.values())
