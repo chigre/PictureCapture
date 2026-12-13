@@ -133,3 +133,52 @@ def test_round22_single_function_owner_no_hidden_runtime_globals():
     ]
     assert not any(isinstance(n, (ast.Assign, ast.AnnAssign)) for n in tree.body)
     assert callable(lemma_parser.looks_like_marker_noise_lemma)
+
+@pytest.mark.parametrize("positions", [
+    [5] * 10, [-8] * 10, [30] * 10,
+    [2] * 4 + [6] * 6, [5, 6] * 5,
+    [-30, -30, -5, -5, 0, 5, 18, 18, 50, 50],
+])
+@pytest.mark.parametrize("source_layout", ["rgb", "rgba", "strided", "int16"])
+def test_column_sampling_run_copy_preserves_scalar_clipping(positions, source_layout):
+    image = _page()
+    original = np.asarray(image)
+    source = original
+    if source_layout == "rgba":
+        source = np.dstack((original, np.zeros(original.shape[:2], dtype=np.uint8)))
+    elif source_layout == "strided":
+        source = original[:, ::-1, :]
+    elif source_layout == "int16":
+        source = original.astype(np.int16)
+    geo = _geometry()
+    geo.top, geo.bottom = 0, 10
+    seen = []
+
+    def sample(column, y):
+        assert column == 0
+        seen.append(y)
+        return positions[y]
+
+    geo.x_at = sample
+    settings = AppSettings()
+    settings.paddle_band_left_margin = 2
+    expected = np.full((10, 24, 3), 255, dtype=np.uint8)
+    for y, x in enumerate(positions):
+        for dest in range(24):
+            sx = x - 2 + dest
+            if 0 <= sx < image.width:
+                expected[y, dest] = source[y, sx, :3]
+
+    band = None
+    try:
+        band, top, left = core.unwrap_column_band(
+            image, geo, 0, settings, source_width=24, source_rgb=source,
+        )
+        assert (top, left) == (0, 2)
+        assert seen == list(range(10))
+        np.testing.assert_array_equal(np.asarray(band), expected)
+        np.testing.assert_array_equal(np.asarray(image), original)
+    finally:
+        if band is not None:
+            band.close()
+        image.close()

@@ -4,6 +4,7 @@ Historical core passes active normalization, PIL and NumPy dependencies.
 No source coordinate mapping or sidecar schema is changed.
 """
 from __future__ import annotations
+from itertools import groupby
 from typing import Any, TYPE_CHECKING
 from PIL import Image
 if TYPE_CHECKING:
@@ -87,13 +88,35 @@ def unwrap_column_band_impl(
         )
         return normalize_page_rgb(image).crop(source_box), top, left_margin
     band = np.full((max(1, bottom - top), band_width, 3), 255, dtype=np.uint8)
-    for band_y, source_y in enumerate(range(top, bottom)):
-        source_x = geometry.x_at(column, source_y) - left_margin
+    if (type(source) is np.ndarray and source.dtype == np.uint8
+            and source.shape == (image.height, image.width, 3)):
+        positions = [geometry.x_at(column, y) - left_margin for y in range(top, bottom)]
+        # Coalesce repeated left edges only when there are enough consecutive
+        # equal positions to pay for grouping. Never resample the geometry.
+        changes = sum(a != b for a, b in zip(positions, positions[1:]))
+        if positions and changes * 3 < len(positions):
+            row_start = top
+            for source_x, run in groupby(positions):
+                row_end = row_start + sum(1 for _ in run)
+                src_left = max(0, source_x)
+                src_right = min(image.width, source_x + band_width)
+                if src_right > src_left:
+                    dst_left = src_left - source_x
+                    dst_right = dst_left + (src_right - src_left)
+                    band[row_start - top:row_end - top, dst_left:dst_right] = source[
+                        row_start:row_end, src_left:src_right,
+                    ]
+                row_start = row_end
+            return Image.fromarray(band, "RGB"), top, left_margin
+        left_edges = iter(positions)
+    else:
+        left_edges = (geometry.x_at(column, y) - left_margin for y in range(top, bottom))
+    for band_y, source_x in enumerate(left_edges):
         src_left = max(0, source_x)
         src_right = min(image.width, source_x + band_width)
         if src_right <= src_left:
             continue
         dst_left = src_left - source_x
         dst_right = dst_left + (src_right - src_left)
-        band[band_y, dst_left:dst_right] = source[source_y, src_left:src_right]
+        band[band_y, dst_left:dst_right] = source[top + band_y, src_left:src_right]
     return Image.fromarray(band, "RGB"), top, left_margin
