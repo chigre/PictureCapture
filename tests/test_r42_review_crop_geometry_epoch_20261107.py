@@ -20,7 +20,7 @@ class Text:
     def get(self):
         return "synthetic"
 
-def _launch(tmp_path):
+def _launch(tmp_path, *, zoom=1.0, normalize=None):
     page = tmp_path / "page.png"
     Image.new("RGB", (12, 12), "red").save(page)
     row = Entry()
@@ -36,7 +36,7 @@ def _launch(tmp_path):
     )
     review = SimpleNamespace(
         parent=parent, vars=[Text()], row_entries=[row], active_index=0,
-        _filter_rows_active=False, review_zoom_auto=False, review_zoom=1.0,
+        _filter_rows_active=False, review_zoom_auto=False, review_zoom=zoom,
         _prefetch_closed=False, _review_render_worker_key="geometry-worker",
         _bound_row_entries=lambda: [row], _review_image_area_width=lambda: 700,
         winfo_exists=lambda: True,
@@ -50,7 +50,7 @@ def _launch(tmp_path):
         _review_crop_context=lambda *a: (None, None),
         _review_line_box=lambda *a, **kw: (0, 0, 12, 12),
         sync_review_entry_classification=lambda *_: None,
-        normalize_page_rgb=lambda opened: opened.convert("RGB"),
+        normalize_page_rgb=normalize or (lambda opened: opened.convert("RGB")),
         review_auto_fit_zoom=lambda *a: 1.0, replace=replace,
     )
     flow._request_render_rows(review, deps, focus_index=0)
@@ -91,3 +91,54 @@ def test_identical_crop_geometry_is_accepted(tmp_path):
     deliver()
     assert len(rendered) == 1
     assert not retried
+
+def test_review_crop_releases_full_page_before_scaling(tmp_path, monkeypatch):
+    import pytest
+
+    sources = []
+    crops = []
+    resize = Image.Image.resize
+    crop = Image.Image.crop
+    def normalize(opened):
+        result = opened.convert("RGB")
+        sources.append(result)
+        return result
+
+    def observed_crop(image, *args, **kwargs):
+        result = crop(image, *args, **kwargs)
+        crops.append(result)
+        return result
+
+    def observed_resize(image, *args, **kwargs):
+        with pytest.raises(ValueError):
+            sources[-1].getpixel((0, 0))
+        return resize(image, *args, **kwargs)
+
+    monkeypatch.setattr(Image.Image, "crop", observed_crop)
+    monkeypatch.setattr(Image.Image, "resize", observed_resize)
+    _, _, rendered, retried, deliver = _launch(tmp_path, zoom=2.0, normalize=normalize)
+    deliver()
+    assert not retried
+    assert len(rendered) == 1
+    result = rendered[0]["preloaded_crops"][0]
+    try:
+        assert result.size == (24, 24)
+        assert result.getpixel((0, 0)) == (255, 0, 0)
+        with pytest.raises(ValueError):
+            sources[-1].getpixel((0, 0))
+        with pytest.raises(ValueError):
+            crops[-1].getpixel((0, 0))
+    finally:
+        result.close()
+
+    def failed_resize(image, *args, **kwargs):
+        with pytest.raises(ValueError):
+            sources[-1].getpixel((0, 0))
+        raise RuntimeError("injected resize failure")
+
+    monkeypatch.setattr(Image.Image, "resize", failed_resize)
+    with pytest.raises(RuntimeError, match="injected resize failure"):
+        _launch(tmp_path, zoom=2.0, normalize=normalize)
+    for image in sources + crops:
+        with pytest.raises(ValueError):
+            image.getpixel((0, 0))

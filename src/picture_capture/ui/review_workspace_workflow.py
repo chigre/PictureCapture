@@ -687,26 +687,29 @@ def _request_render_rows(
         crops: list[Image.Image] = []
         transferred = False
         try:
-            review_settings, geometry = _review_crop_context(
-                image, settings, viewer_width, page_index,
-            )
-            # Every editor row uses the visible text length, not obsolete
-            # regular/oversized classification or OCR-detected glyph height.
-            for index, entry in enumerate(ordered_snapshot):
-                next_entry = (
-                    ordered_snapshot[index + 1]
-                    if index + 1 < len(ordered_snapshot) else None
+            try:
+                review_settings, geometry = _review_crop_context(
+                    image, settings, viewer_width, page_index,
                 )
-                box = _review_line_box(
-                    entry, geometry, image, review_settings, next_entry,
-                    editor_text=editor_texts[index],
-                )
-                crop = image.crop(box)
-                crops.append(crop)
-                if crop.mode != "RGB":
-                    converted = crop.convert("RGB")
-                    crop.close()
-                    crops[-1] = converted
+                # Every editor row uses the visible text length, not obsolete
+                # regular/oversized classification or OCR-detected glyph height.
+                for index, entry in enumerate(ordered_snapshot):
+                    next_entry = (
+                        ordered_snapshot[index + 1]
+                        if index + 1 < len(ordered_snapshot) else None
+                    )
+                    box = _review_line_box(
+                        entry, geometry, image, review_settings, next_entry,
+                        editor_text=editor_texts[index],
+                    )
+                    crop = image.crop(box)
+                    crops.append(crop)
+                    if crop.mode != "RGB":
+                        converted = crop.convert("RGB")
+                        crop.close()
+                        crops[-1] = converted
+            finally:
+                image.close()
             effective_zoom = review_zoom
             if requested_auto_zoom and crops:
                 widest_crop = max(crop.width for crop in crops)
@@ -727,7 +730,6 @@ def _request_render_rows(
             transferred = True
             return crops, effective_zoom, source_digest
         finally:
-            image.close()
             if not transferred:
                 for crop in crops:
                     crop.close()
