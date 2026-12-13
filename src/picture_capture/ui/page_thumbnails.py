@@ -412,7 +412,6 @@ class PageThumbnailController:
 
     def _candidate_indices(self, project: Any) -> Iterator[int]:
         """Yield viewport priorities, then unfinished work without copying the queue."""
-        self._rebuild_warm_order(project)
         visible = list(self._visible_order)
         current_index = self._warm_priority(project)[0]
         current = str(current_index)
@@ -433,6 +432,13 @@ class PageThumbnailController:
         # whose source identity may have changed. Background-only completed
         # pages do not need to be stat'ed again on each two-worker dispatch.
         yield from top
+        # Only enumerate the full Treeview after viewport priorities are
+        # exhausted. Scrolling usually fills both worker slots before that.
+        # _warm_done contains only indices of the current project; after all
+        # pages have warmed there is no background order left to rebuild.
+        if len(self._warm_done) == len(project.images):
+            return
+        self._rebuild_warm_order(project)
         seen = set(top)
         order = self._warm_order
         while self._warm_cursor < len(order) and order[self._warm_cursor] in self._warm_done:

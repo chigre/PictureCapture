@@ -267,3 +267,52 @@ def test_full_worker_slots_do_not_rebuild_background_queue(tmp_path, monkeypatch
     scheduled = len(app.jobs)
     preview._schedule_poll()
     assert len(app.jobs) == scheduled  # never stack polling callbacks
+
+def test_viewport_candidates_defer_full_warm_order_until_needed(monkeypatch):
+    from itertools import islice
+
+    project = SimpleNamespace(images=range(10000))
+    preview = ui.PageThumbnailController.__new__(ui.PageThumbnailController)
+    preview.app = SimpleNamespace(current_index=12)
+    preview.tree = _FakeTree(range(10000))
+    preview._visible_order = ["10", "11", "12", "13"]
+    preview._warm_priority_key = None
+    preview._warm_order = []
+    preview._warm_done = set()
+    preview._warm_cursor = 0
+    calls = []
+    read_rows = preview.tree.get_children
+
+    def counted_rows(parent):
+        calls.append(parent)
+        return read_rows(parent)
+
+    monkeypatch.setattr(preview.tree, "get_children", counted_rows)
+    # Dispatch takes two worker tickets, then pulls one more candidate
+    # before noticing both slots are full.
+    assert list(islice(preview._candidate_indices(project), 3)) == [12, 13, 10]
+    assert calls == []
+    assert preview._warm_priority_key is None
+
+    # When the viewport cannot fill the queue, use the current sorted
+    # order, including an order change after the deferred first request.
+    preview.tree.rows = ("12", "42", "7", "10", "11", "13")
+    preview._visible_order = ["12"]
+    assert list(islice(preview._candidate_indices(project), 4)) == [12, 42, 7, 10]
+    assert calls == [""]
+    assert preview._warm_priority_key == preview._warm_priority(project)
+
+
+def test_fully_warmed_project_reconsiders_visible_pages_without_rebuilding(monkeypatch):
+    project = SimpleNamespace(images=range(10000))
+    preview = ui.PageThumbnailController.__new__(ui.PageThumbnailController)
+    preview.app = SimpleNamespace(current_index=8000)
+    preview._visible_order = ["8001", "8000", "8002"]
+    preview._warm_priority_key = None
+    preview._warm_done = set(range(10000))
+
+    def unexpected(*args):
+        raise AssertionError("no background work remains")
+
+    monkeypatch.setattr(preview, "_rebuild_warm_order", unexpected)
+    assert list(preview._candidate_indices(project)) == [8000, 8002, 8001]
