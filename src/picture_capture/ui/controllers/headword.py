@@ -172,7 +172,11 @@ class HeadwordController:
                 mapping_holder["validated"] = True
             return mapping, present
 
+        # Track an attempted durable write until its own success is confirmed.
+        uncertain_write_index = None
+
         def worker(index: int, _position: int, _total: int):
+            nonlocal uncertain_write_index
             mapping, present_pages = ensure_mapping()
             page = pages[index]
             entries = read_pdic(pdic_path(page))
@@ -190,7 +194,9 @@ class HeadwordController:
             # Empty pages stay empty; a page with TXT words but no lines must not
             # get a fabricated PDIC. Each completed page is its own commit point.
             if entries or pdic_path(page).exists():
+                uncertain_write_index = index
                 write_pdic(pdic_path(page), entries, width, pages_meta[index])
+                uncertain_write_index = None
             return {
                 "index": index,
                 "filled": filled,
@@ -201,10 +207,21 @@ class HeadwordController:
             }
 
         def done(completed, total_pages, stopped, results, error):
-            if error is not None:
+            if app.project is not project:
                 return
+            if error is not None and not results and uncertain_write_index is None:
+                return
+            # Guard the live canvas before status persistence: the page may
+            # already have been replaced even if its writer raised later.
+            reload_current = (
+                any(isinstance(row, dict) and row.get("index") == app.current_index
+                    for row in results)
+                or (error is not None and uncertain_write_index == app.current_index)
+            )
+            if reload_current:
+                app._batch_reload_required_page = app.current_page
             if (
-                app.project is project
+                error is None
                 and app._word_fill_source_path == txt_path
                 and app._word_fill_source_signature == current_signature
             ):
@@ -245,8 +262,15 @@ class HeadwordController:
 
             if completed_indices:
                 app._persist_word_fill_status()
-            if app.current_index in completed_indices:
-                app.load_page(app.current_index, skip_current_save=True)
+            if reload_current:
+                if app.load_page(app.current_index, skip_current_save=True) is False:
+                    return
+            if error is not None:
+                app.status_var.set(
+                    f"批量任务发生错误：已确认完成 {len(completed_indices)}/{total_pages} 页；"
+                    "请核对未确认页面，已确认结果已保留。"
+                )
+                return
 
             source_name = txt_path.name
             if stopped:

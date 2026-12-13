@@ -342,3 +342,62 @@ def test_headword_source_drift_stops_before_any_page_read_or_write(tmp_path, mon
         with pytest.raises(RuntimeError, match="词条文件.*已变化"):
             worker(0, 1, 1)
     assert not page.with_suffix(".pdic").exists()
+
+@pytest.mark.parametrize("current", [0, 1])
+@pytest.mark.parametrize("late_write_failure", [False, True])
+def test_fill_reconciles_confirmed_pages_after_later_failure(tmp_path, monkeypatch, current, late_write_failure):
+    from picture_capture.proofreading.page_word_mapping import (
+        _parse_words_of_pages_text, _fill_page_entries,
+    )
+
+    pages = [tmp_path / f"{i:03d}.png" for i in (1, 2)]
+    source = tmp_path / "words.txt"
+    source.write_text("001\talpha\n002\tbeta\n", encoding="utf-8")
+    app = _FillApp(tmp_path, pages[current], source)
+    app.project.images = pages
+    app.current_index = current
+    app.selected_page_indices = lambda: [0, 1]
+    real_writer = headword_module.write_pdic
+    for i, page in enumerate(pages):
+        with Image.new("RGB", (80, 120), "white") as image:
+            image.save(page)
+        real_writer(headword_module.pdic_path(page), [Entry(word="old", x=4, y=10)],
+                    80, (page.stem, "@", "@"))
+    monkeypatch.setattr(headword_module, "derive_nominal_geometry", lambda *_: object())
+    monkeypatch.setattr(headword_module, "read_page_sections", lambda _: [])
+    monkeypatch.setattr(headword_module, "sort_entries_reading_order", lambda rows, *_: rows)
+
+    def writer(path, entries, width, meta):
+        if path.stem == "002" and not late_write_failure:
+            raise OSError("before publication")
+        real_writer(path, entries, width, meta)
+        if path.stem == "002":
+            raise OSError("after publication")
+
+    monkeypatch.setattr(headword_module, "write_pdic", writer)
+    reloaded = []
+
+    def reload(index, *, skip_current_save):
+        assert skip_current_save
+        assert app._batch_reload_required_page == pages[index]
+        reloaded.append(headword_module.read_pdic(headword_module.pdic_path(pages[index]))[0].word)
+        app._batch_reload_required_page = None
+
+    app.load_page = reload
+    controller = HeadwordController(
+        app, parse_words_of_pages_text=_parse_words_of_pages_text, fill_page_entries=_fill_page_entries,
+    )
+    controller.fill_existing_headwords()
+    _, _, worker, done, _ = app.batch
+    first = worker(0, 1, 2)
+    with pytest.raises(OSError) as failure:
+        worker(1, 2, 2)
+    done(1, 2, True, [first], (failure.value, "worker failure"))
+    assert app._word_fill_source_mapping is None
+    assert len(app.fill_checks) == 1 and app.fill_checks[0][0][0] == 0
+    assert ("persist_fill_status",) in app.calls
+    expected = ["alpha", "beta" if late_write_failure else "old"]
+    assert reloaded == [expected[current]]
+    assert [headword_module.read_pdic(headword_module.pdic_path(p))[0].word for p in pages] == expected
+    assert "已确认完成 1/2 页" in app.status_var.values[-1]
+    assert app._batch_reload_required_page is None
