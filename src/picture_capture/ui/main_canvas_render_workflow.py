@@ -448,6 +448,7 @@ def _draw_review_entry_highlight(self, deps: MainCanvasRenderDeps, geometry=None
     _review_line_box = deps._review_line_box
     Image = deps.Image
     ImageTk = deps.ImageTk
+    photo = getattr(self, "_review_entry_highlight_photo", None)
     self._review_entry_highlight_photo = None
     try:
         self.canvas.delete("proofread-entry-highlight")
@@ -485,13 +486,19 @@ def _draw_review_entry_highlight(self, deps: MainCanvasRenderDeps, geometry=None
     y0 = int(round(top * self.view_scale))
     x1 = int(round(right * self.view_scale))
     y1 = int(round(bottom * self.view_scale))
-    overlay = Image.new(
-        "RGBA",
-        (max(1, x1 - x0), max(1, y1 - y0)),
-        (255, 238, 128, 92),
-    )
-    from .overlay_opacity import photo_from_owned_overlay
-    photo = photo_from_owned_overlay(overlay, photo_factory=ImageTk.PhotoImage)
+    size = (max(1, x1 - x0), max(1, y1 - y0))
+    # The pixels are constant RGBA; only dimensions determine the photo.
+    # Retain at most the single active highlight, never a page-sized cache.
+    if photo is not None:
+        try:
+            if (photo.width(), photo.height()) != size:
+                photo = None
+        except tk.TclError:
+            photo = None
+    if photo is None:
+        overlay = Image.new("RGBA", size, (255, 238, 128, 92))
+        from .overlay_opacity import photo_from_owned_overlay
+        photo = photo_from_owned_overlay(overlay, photo_factory=ImageTk.PhotoImage)
     item = self.canvas.create_image(
         x0, y0, anchor="nw", image=photo,
         tags=("proofread-entry-highlight",),
