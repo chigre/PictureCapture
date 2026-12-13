@@ -1363,6 +1363,44 @@ def _endurance_thread_hints() -> list[dict]:
     return hints
 
 
+def _endurance_python_owner_counts(snapshot) -> dict:
+    """Count selected GC-tracked owners without retaining instances or collecting."""
+    counts = dict(project_states=0, review_windows=0, entry_models=0,
+                  app_instances=0, tk_objects=0, tkinter_fonts=0,
+                  tkinter_variables=0, image_tk_objects=0, futures=0,
+                  thread_objects=0, queue_objects=0, picture_capture_objects=0)
+    for obj in snapshot:
+        cls = type(obj)
+        module, name = cls.__module__, cls.__name__
+        if not isinstance(module, str):
+            continue
+        if module.startswith("picture_capture."):
+            counts["picture_capture_objects"] += 1
+            if name == "ProjectState":
+                counts["project_states"] += 1
+            elif name == "ReviewWindow":
+                counts["review_windows"] += 1
+            elif name == "Entry":
+                counts["entry_models"] += 1
+            elif name == "PictureCaptureApp":
+                counts["app_instances"] += 1
+        elif module == "tkinter" or module.startswith("tkinter."):
+            counts["tk_objects"] += 1
+            if module == "tkinter.font" and name == "Font":
+                counts["tkinter_fonts"] += 1
+            if name in {"Variable", "StringVar", "IntVar", "BooleanVar", "DoubleVar"}:
+                counts["tkinter_variables"] += 1
+        elif module == "PIL.ImageTk":
+            counts["image_tk_objects"] += 1
+        elif module == "concurrent.futures._base" and name == "Future":
+            counts["futures"] += 1
+        elif module == "threading" and name == "Thread":
+            counts["thread_objects"] += 1
+        elif module == "queue" and name in {"Queue", "PriorityQueue", "LifoQueue"}:
+            counts["queue_objects"] += 1
+    return {"python_gc_tracked_objects": len(snapshot), "python_owner_counts": counts}
+
+
 def _endurance_phase_sample(app, cycle_id: int, phase: str) -> None:
     """Attribute growth without forcing GC or altering the production workload."""
     import gc
@@ -1385,6 +1423,12 @@ def _endurance_phase_sample(app, cycle_id: int, phase: str) -> None:
                               "large-after-batch-crop-before-verify",
                               "large-after-pixel-verification"}
     snapshot = gc.get_objects()
+    # Reuse the existing observation snapshot at settled owner boundaries.
+    # Counts are diagnostic only, not a replacement for the RSS gate.
+    if phase in {"settled", "diagnostic-settled", "large-review-closed"}:
+        sample.update(_endurance_python_owner_counts(snapshot))
+        sample["python_allocated_blocks"] = sys.getallocatedblocks()
+        sample["python_gc_generation_counts"] = list(gc.get_count())
     for obj in snapshot:
         if not isinstance(obj, Image.Image):
             continue
