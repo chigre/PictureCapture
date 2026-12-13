@@ -7,6 +7,7 @@ from __future__ import annotations
 from itertools import groupby
 from typing import Any, TYPE_CHECKING
 from PIL import Image
+from PIL import Image as _PillowImage
 if TYPE_CHECKING:
     import numpy as np
     from ..models import AppSettings
@@ -35,7 +36,12 @@ def unwrap_column_band_impl(
     normalize_page_rgb = normalize_rgb_fn
     Image = image_class
     if source_rgb is None:
-        source = np.asarray(normalize_page_rgb(image))
+        normalized = normalize_page_rgb(image)
+        try:
+            source = np.asarray(normalized)
+        finally:
+            if normalized is not image and type(normalized) is _PillowImage.Image:
+                normalized.close()
     else:
         source = np.asarray(source_rgb)
         if source.ndim != 3 or source.shape[2] < 3:
@@ -86,7 +92,14 @@ def unwrap_column_band_impl(
         source_box = geometry.transform.canonical_box_to_source(
             (canonical_left, top, canonical_right, bottom), image.size
         )
-        return normalize_page_rgb(image).crop(source_box), top, left_margin
+        normalized = normalize_page_rgb(image)
+        crop = None
+        try:
+            crop = normalized.crop(source_box)
+            return crop, top, left_margin
+        finally:
+            if normalized is not image and normalized is not crop and type(normalized) is _PillowImage.Image:
+                normalized.close()
     band = np.full((max(1, bottom - top), band_width, 3), 255, dtype=np.uint8)
     if (type(source) is np.ndarray and source.dtype == np.uint8
             and source.shape == (image.height, image.width, 3)):

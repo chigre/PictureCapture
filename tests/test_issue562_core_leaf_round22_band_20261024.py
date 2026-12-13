@@ -182,3 +182,68 @@ def test_column_sampling_run_copy_preserves_scalar_clipping(positions, source_la
         if band is not None:
             band.close()
         image.close()
+
+@pytest.mark.parametrize("kind", ["identity", "mirror_x"])
+@pytest.mark.parametrize("alias", [False, True])
+def test_column_sampling_releases_private_normalized_pixels(monkeypatch, kind, alias):
+    image = _page()
+    geometry = _geometry(kind=kind)
+    settings = AppSettings()
+    settings.paddle_band_left_margin = 2
+    before, expected_top, expected_margin = core.unwrap_column_band(
+        image, geometry, 0, settings, source_width=24,
+    )
+    expected = before.tobytes()
+    expected_size = before.size
+    before.close()
+    normalized = []
+
+    def prepare(arg):
+        assert arg is image
+        result = arg if alias else arg.copy()
+        normalized.append(result)
+        return result
+
+    monkeypatch.setattr(core, "normalize_page_rgb", prepare)
+    result = None
+    try:
+        result, top, margin = core.unwrap_column_band(
+            image, geometry, 0, settings, source_width=24,
+        )
+        assert (result.size, top, margin) == (expected_size, expected_top, expected_margin)
+        assert result.tobytes() == expected
+        assert len(normalized) == (1 if kind == "identity" else 2)
+        assert image.getpixel((0, 0)) == (0, 0, 0)
+        if not alias:
+            for item in normalized:
+                with pytest.raises(ValueError):
+                    item.getpixel((0, 0))
+    finally:
+        if result is not None:
+            result.close()
+        for item in normalized:
+            if item is not image:
+                item.close()
+        image.close()
+
+
+@pytest.mark.parametrize("alias", [False, True])
+def test_transformed_column_crop_failure_releases_only_private_image(monkeypatch, alias):
+    image = _page()
+    geometry = _geometry(kind="mirror_x")
+    geometry.transform.canonical_box_to_source = lambda *args: (5, 0, 1, 2)
+    normalized = image if alias else image.copy()
+    monkeypatch.setattr(core, "normalize_page_rgb", lambda _: normalized)
+    try:
+        with pytest.raises(ValueError):
+            core.unwrap_column_band(
+                image, geometry, 0, AppSettings(), source_rgb=np.asarray(image),
+            )
+        assert image.getpixel((0, 0)) == (0, 0, 0)
+        if not alias:
+            with pytest.raises(ValueError):
+                normalized.getpixel((0, 0))
+    finally:
+        if not alias:
+            normalized.close()
+        image.close()
