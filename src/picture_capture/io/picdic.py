@@ -172,6 +172,14 @@ def build_picdic_package(
     if not entries:
         detail = f"；缺失图片 {len(missing)} 张" if missing else ""
         raise RuntimeError(f"没有可用于 PicDic 的词条切图{detail}。")
+    if missing:
+        # A partial image set must not replace a previously complete dictionary.
+        # Report a bounded sample; retain the old outputs and all crop files.
+        examples = "、".join(dict.fromkeys(missing[:5]))
+        raise RuntimeError(
+            f"PicDic 制作已停止：切图清单中有 {len(missing)} 条图片引用无法解析"
+            f"（例如：{examples}）。请重新切图或检查 PWW 文件后再制作。"
+        )
 
     output_dir = qt_root(root) / "PicDic"
     output_dir.mkdir(parents=True, exist_ok=True)
