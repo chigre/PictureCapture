@@ -665,6 +665,24 @@ def _store_prefetched_page(cache: dict, page_index: int, payload: dict, anchor_i
     return page_index in cache
 
 
+def _complete_prefetch_worker(self, project, page_index, payload, owned_pixels) -> None:
+    """Keep the in-flight reservation until private pixel cleanup completes."""
+    transferred = False
+    try:
+        with self._prefetch_lock:
+            latest = self._prefetch_anchor
+            if (payload is not None and not self._prefetch_closed
+                    and latest[0] is project):
+                transferred = _store_prefetched_page(
+                    self._prefetched_pages, page_index, payload, latest[1],
+                )
+        if not transferred:
+            _release_prefetch_pixels(owned_pixels)
+    finally:
+        with self._prefetch_lock:
+            self._prefetch_inflight.discard(page_index)
+
+
 def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
     replace = deps.replace
     Image = deps.Image
@@ -726,7 +744,6 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
             payload = None
             image = analysis_image = display_image = None
             review_crops = []
-            transferred = False
             try:
                 with self._prefetch_lock:
                     if self._prefetch_closed:
@@ -843,21 +860,10 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
             except Exception:
                 payload = None
             finally:
-                with self._prefetch_lock:
-                    self._prefetch_inflight.discard(page_index)
-                    latest = self._prefetch_anchor
-                    if (payload is not None and not self._prefetch_closed
-                            and latest[0] is project):
-                        # Read only a lock-protected Tk-published snapshot,
-                        # not mutable live application state from a worker.
-                        transferred = _store_prefetched_page(
-                            self._prefetched_pages, page_index, payload, latest[1],
-                        )
-                if not transferred:
-                    _release_prefetch_pixels({
-                        "image": image, "display_image": display_image,
-                        "review_crops": review_crops,
-                    })
+                _complete_prefetch_worker(self, project, page_index, payload, {
+                    "image": image, "display_image": display_image,
+                    "review_crops": review_crops,
+                })
 
         # Optional prefetch must not disrupt the active ReviewWindow if the
         # OS cannot start another background thread. No worker ran, so its

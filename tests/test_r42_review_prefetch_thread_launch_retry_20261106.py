@@ -6,6 +6,10 @@ prefetch must not disrupt the ReviewWindow or pin an index as in-flight.
 """
 from __future__ import annotations
 
+import threading
+
+import pytest
+
 from pathlib import Path
 from threading import Lock, Thread, get_ident
 from types import SimpleNamespace
@@ -195,3 +199,81 @@ def test_prefetch_anchor_is_published_on_tk_thread_before_worker_launch():
     lifecycle._schedule_adjacent_preload(view, deps)
     assert view._prefetch_anchor == (view.parent.project, 3)
     assert len(observed) == 2  # saturated workers, but anchor still updated
+
+
+def _view(project, *, closed=False):
+    return SimpleNamespace(_prefetch_lock=threading.Lock(),
+                           _prefetch_inflight={1, 2}, _prefetch_anchor=(project, 0),
+                           _prefetch_closed=closed, _prefetched_pages={})
+
+
+def test_prefetch_reservation_covers_private_pixel_cleanup(monkeypatch):
+    project = object()
+    view = _view(project)
+    entered = threading.Event()
+    release = threading.Event()
+    errors = []
+    pixels = {"image": object()}
+
+    def close(payload):
+        assert payload is pixels
+        entered.set()
+        if not release.wait(5):
+            raise RuntimeError("cleanup timed out")
+
+    monkeypatch.setattr(lifecycle, "_release_prefetch_pixels", close, raising=False)
+
+    def run():
+        try:
+            lifecycle._complete_prefetch_worker(view, project, 1, None, pixels)
+        except BaseException as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    try:
+        assert entered.wait(2)
+        with view._prefetch_lock:
+            assert view._prefetch_inflight == {1, 2}
+            assert len(view._prefetch_inflight) >= 2
+    finally:
+        release.set()
+        worker.join(5)
+    assert not worker.is_alive()
+    assert not errors
+    assert view._prefetch_inflight == {2}
+
+
+@pytest.mark.parametrize("accepted", [True, False])
+def test_prefetch_completion_respects_pixel_ownership(monkeypatch, accepted):
+    project = object()
+    view = _view(project)
+    payload = {"image": object()}
+    releases = []
+
+    def store(cache, index, value, anchor):
+        assert (index, anchor) == (1, 0)
+        assert value is payload
+        if accepted:
+            cache[index] = value
+        return accepted
+
+    monkeypatch.setattr(lifecycle, "_store_prefetched_page", store, raising=False)
+    monkeypatch.setattr(lifecycle, "_release_prefetch_pixels", releases.append, raising=False)
+    lifecycle._complete_prefetch_worker(view, project, 1, payload, payload)
+    assert view._prefetch_inflight == {2}
+    assert view._prefetched_pages == ({1: payload} if accepted else {})
+    assert releases == ([] if accepted else [payload])
+
+
+def test_prefetch_cleanup_error_does_not_pin_reservation(monkeypatch):
+    project = object()
+    view = _view(project, closed=True)
+
+    def fail(_payload):
+        raise RuntimeError("close failed")
+
+    monkeypatch.setattr(lifecycle, "_release_prefetch_pixels", fail, raising=False)
+    with pytest.raises(RuntimeError, match="close failed"):
+        lifecycle._complete_prefetch_worker(view, project, 1, None, {})
+    assert view._prefetch_inflight == {2}
