@@ -53,21 +53,25 @@ def _verify_pdic_serialized_rows(
     coordinates. Decode the already captured post-save bytes so this check
     cannot accidentally inspect a different file version.
     """
-    actual = [
+    actual = (
         line.split("#")
         for line in decode_text_bytes(snapshot)[0].splitlines()
         if line.strip()
-    ]
-    expected: list[list[str]] = []
+    )
+    matches = True
     for entry in entries:
         x_percent = round(entry.x / image_width * 100, 2) if image_width else 0
         y_percent = round(entry.y / image_width * 100, 2) if image_width else 0
         word = entry.word.replace("\r", " ").replace("\n", " ").replace("#", "＃").strip()
-        expected.append([
+        expected = [
             word, str(entry.x), str(entry.y),
             f"{x_percent:g}", f"{y_percent:g}", *pages_info,
-        ])
-    if actual != expected:
+        ]
+        # Continue rendering expected rows after a mismatch, retaining
+        # validation errors from later entries instead of hiding them.
+        if next(actual, None) != expected:
+            matches = False
+    if next(actual, None) is not None or not matches:
         raise RuntimeError(
             "PDIC 序列化字段与本次 OCR 结果不一致"
             "（含 PicDic X/Y 比例、原图像素坐标及页面关联）；"

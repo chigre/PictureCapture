@@ -102,3 +102,33 @@ def test_batch_reopen_verifies_full_pdic_serialization(tmp_path, fault):
     assert page.read_bytes() == original_image
     assert read_page_sections(page) == [PageSection(0, 75)]
     assert not list(ocred.parent.glob(".001.OCRed.*.tmp"))
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16"])
+@pytest.mark.parametrize("fault", ["none", "extra", "missing", "reversed", "percent"])
+def test_serialized_row_comparison_keeps_all_fields_and_order(encoding, fault):
+    from picture_capture.ocr.batch_existing_entries import _verify_pdic_serialized_rows
+
+    entries = [Entry(" 中#文\n", 17, 43), Entry("café", 23, 45)]
+    rows = ["中＃文#17#43#17#43#001#@#@", "café#23#45#23#45#001#@#@"]
+    if fault == "extra":
+        rows.append("unexpected")
+    elif fault == "missing":
+        rows.pop()
+    elif fault == "reversed":
+        rows.reverse()
+    elif fault == "percent":
+        rows[1] = rows[1].replace("#23#45#001", "#23#99#001")
+    snapshot = ("\r\n \r\n".join(rows) + "\r\n").encode(encoding)
+    if fault == "none":
+        _verify_pdic_serialized_rows(snapshot, entries, 100, PAGES)
+    else:
+        with pytest.raises(RuntimeError, match="PDIC 序列化字段与本次 OCR 结果不一致"):
+            _verify_pdic_serialized_rows(snapshot, entries, 100, PAGES)
+
+
+def test_serialized_row_comparison_does_not_hide_later_invalid_entry():
+    from picture_capture.ocr.batch_existing_entries import _verify_pdic_serialized_rows
+
+    entries = [Entry("valid", 1, 2), SimpleNamespace(word=None, x=1, y=2)]
+    with pytest.raises(AttributeError):
+        _verify_pdic_serialized_rows(b"mismatch", entries, 100, PAGES)
