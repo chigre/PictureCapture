@@ -330,12 +330,16 @@ def _start_network_lookup(self, deps: ReviewLookupDeps, serial: int, word: str) 
     if self._network_poll_job is None:
         self._network_poll_job = self.after(100, self._poll_network_lookup_results)
 
+    # A network request may outlive its Review window. Capture only its
+    # independent delivery queue, not the Toplevel or its project state.
+    result_queue = self._network_result_queue
+
     def worker() -> None:
         try:
             result: LexicalLookupResult | None = lookup_word_free(word)
         except Exception:
             result = None
-        self._network_result_queue.put((serial, word, result))
+        result_queue.put((serial, word, result))
 
     threading.Thread(target=worker, name="picture-capture-network-lookup", daemon=True).start()
 
