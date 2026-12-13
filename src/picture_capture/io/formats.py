@@ -77,6 +77,20 @@ def native_text_bytes(text: str, *, encoding: str = "utf-8") -> bytes:
     """Match default text-mode newline translation for unpublished proposals."""
     return text.replace("\n", os.linesep).encode(encoding)
 
+def _file_bytes_equal(target: Path, payload: bytes) -> bool:
+    """Compare complete file bytes with bounded temporary memory."""
+    chunk_size = max(65536, min(1024 * 1024, len(payload)))
+    offset = 0
+    equal = True
+    with target.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(chunk_size), b""):
+            end = offset + len(chunk)
+            if equal and (end > len(payload) or chunk != payload[offset:end]):
+                equal = False
+            offset = end
+    return equal and offset == len(payload)
+
+
 def write_text_if_changed(path: Path, text: str, *, encoding: str = "utf-8") -> bool:
     """Skip atomic replacement when the serialized content is already identical.
 
@@ -87,7 +101,7 @@ def write_text_if_changed(path: Path, text: str, *, encoding: str = "utf-8") -> 
     # write_text_atomic uses text mode; Windows stores its LF lines as CRLF.
     payload = native_text_bytes(text, encoding=encoding)
     try:
-        if target.read_bytes() == payload:
+        if _file_bytes_equal(target, payload):
             return False
     except FileNotFoundError:
         pass
