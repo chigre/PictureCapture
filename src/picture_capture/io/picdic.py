@@ -11,6 +11,7 @@ import uuid
 
 from ..persistence.project_storage import qt_root
 from ..runtime.environment import case_insensitive_child
+from ..runtime.source_file_stamp import source_file_stamp
 
 
 _LANGUAGE_NAMES = {
@@ -120,6 +121,16 @@ def _publish_picdic_pair(pairs) -> None:
             backup.unlink()
 
 
+def _picdic_source_stamp(path: Path) -> tuple[int, ...]:
+    with path.open("rb") as stream:
+        return source_file_stamp(stream)
+
+
+def _check_picdic_source(path: Path, expected: tuple[int, ...]) -> None:
+    if _picdic_source_stamp(path) != expected:
+        raise RuntimeError(f"PicDic 来源文件已变化：{path.name}；请重新制作。")
+
+
 def build_picdic_package(
     root: Path, ocr_language: str = "eng", *, should_stop: Callable[[], bool] | None = None,
 ) -> tuple[Path, Path, int, int]:
@@ -144,9 +155,17 @@ def build_picdic_package(
     last_word = ""
     used_files: dict[str, Path] = {}
     missing: list[str] = []
+    manifest_stamps: dict[Path, tuple[int, ...]] = {}
+    crop_stamps: dict[str, tuple[int, ...]] = {}
     for manifest in manifests:
         check_stop()
-        for raw in manifest.read_text(encoding="utf-8-sig").splitlines():
+        with manifest.open("rb") as stream:
+            stamp = source_file_stamp(stream)
+            manifest_text = stream.read().decode("utf-8-sig")
+            if source_file_stamp(stream) != stamp:
+                raise RuntimeError(f"PicDic 来源文件已变化：{manifest.name}；请重新制作。")
+        manifest_stamps[manifest] = stamp
+        for raw in manifest_text.splitlines():
             check_stop()
             if not raw.strip():
                 continue
@@ -168,7 +187,11 @@ def build_picdic_package(
                 missing.append(filename)
                 continue
             entries.setdefault(word, []).append(filename)
-            used_files.setdefault(filename, image_path)
+            if filename not in used_files:
+                used_files[filename] = image_path
+                crop_stamps[filename] = _picdic_source_stamp(image_path)
+            elif used_files[filename] != image_path:
+                raise RuntimeError(f"PicDic 图片路径已变化：{filename}；请重新制作。")
 
     if not entries:
         detail = f"；缺失图片 {len(missing)} 张" if missing else ""
@@ -221,7 +244,26 @@ def build_picdic_package(
         with zipfile.ZipFile(temp_zip, "w", compression=zipfile.ZIP_STORED) as archive:
             for filename in unique_files:
                 check_stop()
-                archive.write(used_files[filename], arcname=filename)
+                image_path = used_files[filename]
+                if _manifest_crop_path(pww_dir, filename) != image_path:
+                    raise RuntimeError(f"PicDic 图片路径已变化：{filename}；请重新制作。")
+                _check_picdic_source(image_path, crop_stamps[filename])
+                archive.write(image_path, arcname=filename)
+                _check_picdic_source(image_path, crop_stamps[filename])
+        # Recheck the manifest set and all sources before publishing either
+        # output. A change after an earlier ZIP member was written is unsafe.
+        current_manifests = {path for path in pww_dir.iterdir()
+                             if path.is_file() and path.suffix.casefold() == ".pwwords"}
+        if current_manifests != set(manifest_stamps):
+            raise RuntimeError("PicDic 切图清单集合已变化；请重新制作。")
+        for manifest, stamp in manifest_stamps.items():
+            check_stop()
+            _check_picdic_source(manifest, stamp)
+        for filename, image_path in used_files.items():
+            check_stop()
+            if _manifest_crop_path(pww_dir, filename) != image_path:
+                raise RuntimeError(f"PicDic 图片路径已变化：{filename}；请重新制作。")
+            _check_picdic_source(image_path, crop_stamps[filename])
         check_stop()
         _publish_picdic_pair((
             (temp_dsl, dsl_path, backup_dsl),
