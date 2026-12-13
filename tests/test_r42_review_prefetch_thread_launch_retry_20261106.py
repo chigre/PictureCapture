@@ -174,6 +174,12 @@ def test_rapid_navigation_bounds_prefetch_jobs_and_releases_closed_window():
     assert len(callbacks) == 2
     # Real completion frees capacity; the next render can warm new neighbors.
     callbacks.pop(0)()
+    assert reads == []  # obsolete jobs now stop before reading sources
+    lifecycle._schedule_adjacent_preload(view, deps)
+    assert len(view._prefetch_inflight) == 2
+    assert len(callbacks) == 2
+    # The newly scheduled neighbor remains eligible and still attempts I/O.
+    callbacks.pop()()
     assert len(reads) == 1
     lifecycle._schedule_adjacent_preload(view, deps)
     assert len(view._prefetch_inflight) == 2
@@ -277,3 +283,104 @@ def test_prefetch_cleanup_error_does_not_pin_reservation(monkeypatch):
     with pytest.raises(RuntimeError, match="close failed"):
         lifecycle._complete_prefetch_worker(view, project, 1, None, {})
     assert view._prefetch_inflight == {2}
+
+@pytest.mark.parametrize("phase", ["before", "signature", "geometry", "first_row"])
+@pytest.mark.parametrize("move", ["far", "project", "adjacent"])
+def test_prefetch_stops_obsolete_targets_at_phase_boundaries(tmp_path, monkeypatch, phase, move):
+    from PIL import Image
+
+    view = _review(page_count=5)
+    project = view.parent.project
+    project.root = tmp_path
+    project.images = [tmp_path / f"page-{i:02d}.png" for i in range(5)]
+    page = project.images[1]
+    with Image.new("RGB", (40, 40), "white") as fixture:
+        fixture.save(page)
+    callbacks, events, owned = [], [], []
+
+    def change_at(name):
+        events.append(name)
+        if name == phase:
+            if move == "far":
+                anchor = (project, 4)
+            elif move == "project":
+                anchor = (SimpleNamespace(root=tmp_path), 0)
+            else:
+                anchor = (project, 2)
+            with view._prefetch_lock:
+                view._prefetch_anchor = anchor
+
+    def defer(*, target, **kwargs):
+        callbacks.append(target)
+        return SimpleNamespace(start=lambda: None)
+
+    def signature(*args):
+        change_at("signature")
+        return ("version",)
+
+    def stamp(*args, **kwargs):
+        change_at("stamp")
+        return ("stamp",)
+
+    def normalize(opened):
+        image = opened.convert("RGB")
+        owned.append(image)
+        change_at("normalize")
+        return image
+
+    def template(image, *args):
+        copy = image.copy()
+        owned.append(copy)
+        return copy
+
+    def derive(*args):
+        change_at("geometry")
+        return object()
+
+    def box(entry, *args):
+        change_at("first_row" if entry == 0 else "second_row")
+        return (0, entry * 10, 20, entry * 10 + 10)
+
+    view._page_prefetch_signature_for = signature
+    deps = _deps(defer)
+    deps.Image = Image
+    deps.ocr_cache_root = lambda root: root
+    deps.pdic_path = lambda image: image.with_suffix(".pdic")
+    deps.read_pdic = lambda path: [0, 1]
+    deps.normalize_page_rgb = normalize
+    deps.effective_page_settings = lambda *args: None
+    deps.page_template_analysis_image = template
+    deps.derive_geometry = derive
+    deps.read_page_sections = lambda path: []
+    deps.sort_entries_reading_order = lambda entries, *args: entries
+    deps.read_ppp = lambda path: []
+    deps._review_crop_context = lambda *args: (None, None)
+    deps._review_line_box = box
+    monkeypatch.setattr(lifecycle, "page_load_source_stamp", stamp)
+    monkeypatch.setattr(lifecycle, "read_optional_page_ocr", lambda *args, **kwargs: {})
+
+    lifecycle._schedule_adjacent_preload(view, deps)
+    assert len(callbacks) == 1 and view._prefetch_inflight == {1}
+    if phase == "before":
+        change_at("before")
+    try:
+        callbacks[0]()
+        assert not view._prefetch_inflight
+        if move == "adjacent":
+            assert set(view._prefetched_pages) == {1}
+            payload = view._prefetched_pages[1]
+            assert len(payload["review_crops"]) == 2
+            assert all(crop.getpixel((0, 0)) == (255, 255, 255)
+                       for crop in payload["review_crops"])
+            assert "second_row" in events
+        else:
+            assert not view._prefetched_pages
+            assert events[-1] == phase
+            for image in owned:
+                with pytest.raises(ValueError):
+                    image.getpixel((0, 0))
+    finally:
+        for payload in view._prefetched_pages.values():
+            lifecycle._release_prefetch_pixels(payload)
+        for image in owned:
+            image.close()

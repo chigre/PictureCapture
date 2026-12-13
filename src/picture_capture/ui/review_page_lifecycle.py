@@ -744,10 +744,18 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
             payload = None
             image = analysis_image = display_image = None
             review_crops = []
-            try:
+            def still_needed_locked():
+                latest_project, latest_anchor = self._prefetch_anchor
+                return (not self._prefetch_closed and latest_project is project
+                        and abs(page_index - latest_anchor) == 1)
+
+            def still_needed():
                 with self._prefetch_lock:
-                    if self._prefetch_closed:
-                        return
+                    return still_needed_locked()
+
+            try:
+                if not still_needed():
+                    return
                 # Hash source files off the Tk thread. Check the cache here,
                 # using the captured project rather than the live UI owner.
                 expected_signature = self._page_prefetch_signature_for(
@@ -759,11 +767,13 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
                         ppp_read_path=ppp_read_path_for_image, ocr_root=ocr_cache_root,
                     )
 
+                if not still_needed():
+                    return
                 expected_stamp = observe_sources()
                 if expected_stamp is None:
                     return
                 with self._prefetch_lock:
-                    if self._prefetch_closed:
+                    if not still_needed_locked():
                         return
                     cached = self._prefetched_pages.get(page_index)
                     if (cached is not None
@@ -778,8 +788,8 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
                     if _prefetch_pixel_bytes(opened.size) > _REVIEW_PREFETCH_PAGE_BYTES:
                         return
                     image = normalize_owned_decoder_rgb(opened, normalize_page_rgb)
-                # Closing the review while decoding must not start more work.
-                if self._prefetch_closed:
+                # Obsolete optional work must stop at the next phase boundary.
+                if not still_needed():
                     return
                 display_size = (
                     max(1, round(image.width * local_view_scale)),
@@ -801,7 +811,7 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
                     if analysis_image is not image and isinstance(analysis_image, _PillowImage.Image):
                         analysis_image.close()
                     analysis_image = None
-                if self._prefetch_closed:
+                if not still_needed():
                     return
                 sections = read_page_sections(page_path)
                 entries = sort_entries_reading_order(entries, geometry, sections)
@@ -809,11 +819,13 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
                 cache_path = ocr_cache_root(Path(local_project_root)) / f"{page_path.stem}.json"
                 ocr_payload = read_optional_page_ocr(cache_path, json_module=json)
 
+                if not still_needed():
+                    return
                 review_settings, review_geometry = _review_crop_context(
                     image, local_settings, local_viewer_width, page_index
                 )
                 for row, entry in enumerate(entries):
-                    if self._prefetch_closed:
+                    if not still_needed():
                         return
                     next_entry = entries[row + 1] if row + 1 < len(entries) else None
                     box = _review_line_box(entry, review_geometry, image, review_settings, next_entry)
@@ -839,9 +851,11 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
                         review_crops[-1] = scaled
                     pixel_bytes += crop_bytes
 
-                if self._prefetch_closed:
+                if not still_needed():
                     return
                 display_image = image.resize(display_size, Image.Resampling.LANCZOS)
+                if not still_needed():
+                    return
                 # A file rewritten while it was being prefetched is rejected
                 # rather than exposing a mixed old/new page snapshot.
                 if expected_signature == self._page_prefetch_signature_for(
