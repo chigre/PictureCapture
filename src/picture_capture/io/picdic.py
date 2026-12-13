@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+from itertools import islice
 from pathlib import Path, PureWindowsPath
 from typing import Callable
 import os
@@ -188,19 +189,6 @@ def build_picdic_package(
     zip_path = output_dir / f"{base}.dsl.files.zip"
     language = _language_name(ocr_language)
 
-    lines = [
-        f'#NAME "{base}"',
-        f'#INDEX_LANGUAGE "{language}"',
-        f'#CONTENTS_LANGUAGE "{language}"',
-        "",
-    ]
-    for word, filenames in entries.items():
-        # Backslash is the DSL escape character; protect it in user-edited lemmas.
-        lemma = word.replace("\\", "\\\\")
-        lines.append(lemma)
-        for filename in filenames:
-            lines.append(f"    [s]{filename}[/s]")
-        lines.append("")
     token = uuid.uuid4().hex
     temp_dsl = dsl_path.with_name(f".{dsl_path.name}.{token}.tmp")
     temp_zip = zip_path.with_name(f".{zip_path.name}.{token}.tmp")
@@ -209,7 +197,27 @@ def build_picdic_package(
     unique_files = list(used_files)
     try:
         check_stop()
-        temp_dsl.write_text("\n".join(lines), encoding="utf-8-sig")
+        def dsl_lines():
+            yield f'#NAME "{base}"'
+            yield f'#INDEX_LANGUAGE "{language}"'
+            yield f'#CONTENTS_LANGUAGE "{language}"'
+            yield ""
+            for word, filenames in entries.items():
+                check_stop()
+                # Preserve the exact DSL separator and escaping contract.
+                yield word.replace("\\", "\\\\")
+                for filename in filenames:
+                    yield f"    [s]{filename}[/s]"
+                yield ""
+
+        with temp_dsl.open("w", encoding="utf-8-sig") as stream:
+            lines = dsl_lines()
+            first = True
+            while chunk := list(islice(lines, 1024)):
+                if not first:
+                    stream.write("\n")
+                stream.write("\n".join(chunk))
+                first = False
         with zipfile.ZipFile(temp_zip, "w", compression=zipfile.ZIP_STORED) as archive:
             for filename in unique_files:
                 check_stop()
