@@ -778,6 +778,9 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
                     if _prefetch_pixel_bytes(opened.size) > _REVIEW_PREFETCH_PAGE_BYTES:
                         return
                     image = normalize_owned_decoder_rgb(opened, normalize_page_rgb)
+                # Closing the review while decoding must not start more work.
+                if self._prefetch_closed:
+                    return
                 display_size = (
                     max(1, round(image.width * local_view_scale)),
                     max(1, round(image.height * local_view_scale)),
@@ -798,6 +801,8 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
                     if analysis_image is not image and isinstance(analysis_image, _PillowImage.Image):
                         analysis_image.close()
                     analysis_image = None
+                if self._prefetch_closed:
+                    return
                 sections = read_page_sections(page_path)
                 entries = sort_entries_reading_order(entries, geometry, sections)
                 polygons = read_ppp(local_ppp_path)

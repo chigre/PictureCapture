@@ -216,3 +216,72 @@ def test_prefetched_page_transfer_releases_only_unadopted_pixels(scene):
     assert scene.review._review_display_crops[0].getpixel((0, 0)) == (255, 255, 255)
     with pytest.raises(ValueError):
         cached["display_image"].getpixel((0, 0))
+
+
+@pytest.mark.parametrize("cancel_at", ["decode", "geometry", "never"])
+def test_prefetch_close_during_expensive_stage_skips_later_work(scene, cancel_at):
+    from threading import Event, Thread
+
+    entered, resume = Event(), Event()
+    decoded, calls = [], []
+    original_decode = scene.deps.normalize_page_rgb
+    original_pdic = scene.deps.read_pdic
+    original_geometry = scene.deps.derive_geometry
+    original_sections = scene.deps.read_page_sections
+
+    def checkpoint(name):
+        calls.append(name)
+        if name == cancel_at:
+            entered.set()
+            if not resume.wait(5):
+                raise RuntimeError("test cancellation timed out")
+
+    def decode(image):
+        result = original_decode(image)
+        decoded.append(result)
+        checkpoint("decode")
+        return result
+
+    def pdic(path):
+        calls.append("pdic")
+        return original_pdic(path)
+
+    def geometry(*args):
+        checkpoint("geometry")
+        return original_geometry(*args)
+
+    def sections(path):
+        calls.append("sections")
+        return original_sections(path)
+
+    scene.deps.normalize_page_rgb = decode
+    scene.deps.read_pdic = pdic
+    scene.deps.derive_geometry = geometry
+    scene.deps.read_page_sections = sections
+    lifecycle._schedule_adjacent_preload(scene.review, scene.deps)
+    worker = Thread(target=scene.jobs.pop(0), daemon=True)
+    worker.start()
+    try:
+        if cancel_at != "never":
+            assert entered.wait(3)
+            scene.review._prefetch_closed = True
+    finally:
+        resume.set()
+        worker.join(5)
+    assert not worker.is_alive()
+    assert not scene.review._prefetch_inflight
+    assert len(decoded) == 1
+    if cancel_at == "never":
+        assert calls == ["decode", "pdic", "geometry", "sections"]
+        payload = scene.review._prefetched_pages.pop(1)
+        try:
+            assert payload["image"] is decoded[0]
+            assert decoded[0].getpixel((0, 0)) == (255, 255, 255)
+        finally:
+            lifecycle._release_prefetch_pixels(payload)
+    else:
+        assert not scene.review._prefetched_pages
+        with pytest.raises(ValueError):
+            decoded[0].getpixel((0, 0))
+        assert calls == (["decode"] if cancel_at == "decode"
+                         else ["decode", "pdic", "geometry"])
