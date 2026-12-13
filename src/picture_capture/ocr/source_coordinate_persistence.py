@@ -6,6 +6,8 @@ Do not alter serialized candidate keys, raw cache hashes, or source Y precedence
 from __future__ import annotations
 from typing import Any, Callable
 
+from PIL import Image
+
 
 def source_only_persistence(value: Any) -> Any:
     """Strip temporary transformed-axis fields before writing cache/debug JSON."""
@@ -48,7 +50,22 @@ def source_only_persistence(value: Any) -> Any:
 def image_cache_fingerprint(image: Any, *, normalize_rgb_fn: Callable[[Any], Any], hash_module: Any) -> str:
     """Return an exact normalized-pixel hash for raw OCR cache invalidation."""
     rgb = normalize_rgb_fn(image)
-    digest = hash_module.sha256()
-    digest.update(f"{rgb.width}x{rgb.height}|RGB|".encode("ascii"))
-    digest.update(rgb.tobytes())
-    return digest.hexdigest()
+    try:
+        digest = hash_module.sha256()
+        digest.update(f"{rgb.width}x{rgb.height}|RGB|".encode("ascii"))
+        # Stream complete RGB rows for large, ordinary Pillow images. Keep
+        # the historical whole-buffer path for other injected image types.
+        if type(rgb) is Image.Image and rgb.mode == "RGB" and rgb.width * rgb.height * 3 >= 16 * 1024 * 1024:
+            rows = max(1, (1024 * 1024) // (rgb.width * 3))
+            for y in range(0, rgb.height, rows):
+                tile = rgb.crop((0, y, rgb.width, min(y + rows, rgb.height)))
+                try:
+                    digest.update(tile.tobytes())
+                finally:
+                    tile.close()
+        else:
+            digest.update(rgb.tobytes())
+        return digest.hexdigest()
+    finally:
+        if rgb is not image and isinstance(rgb, Image.Image):
+            rgb.close()
