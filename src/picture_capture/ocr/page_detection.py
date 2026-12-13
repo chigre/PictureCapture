@@ -129,6 +129,19 @@ def _cached_paddle_records(columns, col, record_type):
     return records
 
 
+def _normalized_rgb_snapshot(image, normalize_page_rgb):
+    """Take the NumPy snapshot before releasing a private normalized page."""
+    oriented = normalize_page_rgb(image)
+    try:
+        return np.asarray(oriented)
+    finally:
+        # Ordinary Pillow images expose packed bytes to NumPy, not a view
+        # into their ImagingCore. Preserve borrowed images and injected
+        # subclasses whose array protocol may have different ownership.
+        if oriented is not image and type(oriented) is Image.Image:
+            oriented.close()
+
+
 def detect_paddle_headwords(
     deps: PageDetectionDeps, 
     image: Image.Image,
@@ -236,8 +249,7 @@ def detect_paddle_headwords(
     # peak memory substantially on high-resolution scans.  This object is local
     # to the current page/call, so zoom changes, page changes, or later parameter
     # edits can never reuse pixels from another page.
-    oriented = normalize_page_rgb(image)
-    shared_source_rgb = np.asarray(oriented)
+    shared_source_rgb = _normalized_rgb_snapshot(image, normalize_page_rgb)
 
     for col, canonical_u in enumerate(geometry.column_starts):
         band, source_top, left_margin = unwrap_column_band(
@@ -512,6 +524,9 @@ def detect_paddle_headwords(
             "ocr_y_comparison": [],
             "review_candidates": [],
         })
+
+    # Column sampling is complete; arbitration and cache writing use records only.
+    del shared_source_rgb
 
     # Alphabetical order remains a weak warning only. It is computed before OCR
     # arbitration so a suspicious engine result can contribute to review issues.
