@@ -30,6 +30,17 @@ def write_settings_json(self: Any, path: Path, *, deps: dict[str, Any]) -> None:
     # truncate an existing project configuration. A unique same-directory
     # temporary file also prevents parallel saves sharing a fixed .tmp.
     with _APP_SETTINGS_SAVE_LOCK:
+        # Match the bytes produced by the existing text-mode publisher,
+        # including Windows line endings. Never skip replacing a symlink.
+        expected = serialized.replace("\n", os.linesep).encode("utf-8")
+        try:
+            if not path.is_symlink() and path.is_file():
+                with path.open("rb") as stream:
+                    if stream.read(len(expected) + 1) == expected:
+                        return
+        except OSError:
+            # A failed optional comparison must not prevent publication.
+            pass
         temporary: Path | None = None
         try:
             with tempfile.NamedTemporaryFile(
