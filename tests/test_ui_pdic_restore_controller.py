@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+
+import pytest
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -476,3 +478,63 @@ def test_backup_restore_index_roundtrip_for_mixed_legacy_encodings(monkeypatch, 
     assert [row for page in pages for row in read_picdic_index_records(pdic_path(page))] == expected_index
     assert {page: page.read_bytes() for page in pages} == source_bytes
     assert not list(tmp_path.glob(".*.tmp"))
+
+@pytest.mark.parametrize("current", [0, 1])
+@pytest.mark.parametrize("reload_fails", [False, True])
+def test_restore_reconciles_successful_prefix_and_fences_unconfirmed_current_page(
+    monkeypatch, tmp_path, current, reload_fails,
+):
+    from PIL import Image
+    from picture_capture.io.formats import pdic_path, read_pdic, write_pdic
+
+    pages = [tmp_path / "001.png", tmp_path / "002.png"]
+    source = tmp_path / "backup.txt"
+    source.write_text("alpha#10#20#10#20#001#@#002\n"
+                      "beta#10#20#10#20#002#001#@\n", encoding="utf-8")
+    app = _RestoreApp(tmp_path, pages)
+    app.current_index = current
+    app.current_page = pages[current]
+    for page in pages:
+        with Image.new("RGB", (100, 200), "white") as image:
+            image.save(page)
+        write_pdic(pdic_path(page), [Entry(word="old", x=10, y=20)],
+                   100, (page.stem, "@", "@"))
+    _patch_restore_dialogs(monkeypatch, source)
+    monkeypatch.setattr(export_module, "derive_nominal_geometry", lambda *_: object())
+    monkeypatch.setattr(export_module, "read_page_sections", lambda _: [])
+    monkeypatch.setattr(export_module, "sort_entries_reading_order", lambda rows, *_: rows)
+    real_writer = export_module.write_pdic_atomic
+
+    def writer(path, entries, width, meta):
+        real_writer(path, entries, width, meta)
+        if path.stem == "002":
+            raise OSError("post-publication failure")
+
+    monkeypatch.setattr(export_module, "write_pdic_atomic", writer)
+    reloaded = []
+
+    def reload(index, *, skip_current_save):
+        assert skip_current_save
+        assert app._batch_reload_required_page == pages[index]
+        reloaded.append(read_pdic(pdic_path(pages[index]))[0].word)
+        if reload_fails:
+            return False
+        app._batch_reload_required_page = None
+
+    app.load_page = reload
+    ExportController(app).restore_from_pdic_backup()
+    _, _, worker, done, _ = app.batch
+    result = worker(0, 1, 2)
+    with pytest.raises(OSError) as failure:
+        worker(1, 2, 2)
+    done(1, 2, True, [result], (failure.value, "worker failure"))
+    assert ("clear_checks", (0,), True) in app.calls
+    assert ("update_row", 0) in app.calls
+    assert ("update_row", 1) not in app.calls
+    assert [read_pdic(pdic_path(page))[0].word for page in pages] == ["alpha", "beta"]
+    assert reloaded == [["alpha", "beta"][current]]
+    if reload_fails:
+        assert app._batch_reload_required_page == pages[current]
+    else:
+        assert app._batch_reload_required_page is None
+        assert "已确认完成 1/2 页" in app.status_var.values[-1]

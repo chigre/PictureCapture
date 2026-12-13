@@ -679,7 +679,11 @@ class ExportController:
                     parsed_holder["stats"] = stats
             return mapping, stats
 
+        # Track an attempted durable write until its own success is confirmed.
+        uncertain_write_index = None
+
         def worker(index: int, _position: int, _total: int):
+            nonlocal uncertain_write_index
             mapping, stats = ensure_parsed()
             page = pages[index]
             entries = [replace(entry) for entry in mapping.get(page.stem, [])]
@@ -690,7 +694,9 @@ class ExportController:
                 derive_nominal_geometry(width, height, settings_snapshot),
                 read_page_sections(page),
             )
+            uncertain_write_index = index
             write_pdic_atomic(pdic_path(page), entries, width, pages_meta[index])
+            uncertain_write_index = None
             return {
                 "index": index,
                 "records": len(entries),
@@ -701,8 +707,19 @@ class ExportController:
             }
 
         def done(completed, total_pages, stopped, results, error):
-            if error is not None:
+            if app.project is not project:
                 return
+            if error is not None and not results and uncertain_write_index is None:
+                return
+            # Guard the live canvas before status persistence: the page may
+            # already have been replaced even if its writer raised later.
+            reload_current = (
+                any(isinstance(row, dict) and row.get("index") == app.current_index
+                    for row in results)
+                or (error is not None and uncertain_write_index == app.current_index)
+            )
+            if reload_current:
+                app._batch_reload_required_page = app.current_page
             rebuilt = 0
             records = 0
             empty_pages = 0
@@ -722,12 +739,20 @@ class ExportController:
                 records += int(result.get("records", 0) or 0)
                 empty_pages += int(bool(result.get("empty")))
 
-            app._clear_word_fill_checks_for_indices(completed_indices, persist=True)
-            for index in completed_indices:
-                app._update_page_row(index)
-            app._schedule_page_cell_overlay_refresh()
-            if app.current_index in completed_indices:
-                app.load_page(app.current_index, skip_current_save=True)
+            if completed_indices or error is None:
+                app._clear_word_fill_checks_for_indices(completed_indices, persist=True)
+                for index in completed_indices:
+                    app._update_page_row(index)
+                app._schedule_page_cell_overlay_refresh()
+            if reload_current:
+                if app.load_page(app.current_index, skip_current_save=True) is False:
+                    return
+            if error is not None:
+                app.status_var.set(
+                    f"批量任务发生错误：已确认完成 {len(completed_indices)}/{total_pages} 页；"
+                    "请核对未确认页面，已确认结果已保留。"
+                )
+                return
 
             unmatched = int(stats.get("unmatched", 0) or 0)
             if stopped:
