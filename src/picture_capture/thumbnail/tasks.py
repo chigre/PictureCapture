@@ -10,7 +10,10 @@ from concurrent.futures import Future, ThreadPoolExecutor, CancelledError
 from dataclasses import dataclass
 from pathlib import Path
 from queue import Empty, Queue
+from threading import Lock
 from typing import Mapping
+
+from PIL import Image
 
 from picture_capture.thumbnail.cache import get_page_thumbnail
 
@@ -35,6 +38,7 @@ class ThumbnailTasks:
         self._futures: dict[int, Future] = {}
         self._serial = 0
         self._closed = False
+        self._completion_lock = Lock()
 
     @property
     def active(self) -> int:
@@ -63,7 +67,13 @@ class ThumbnailTasks:
             except Exception as exc:
                 result = ThumbnailResult(ticket, page_index, identity, None, str(exc))
             # Queue is thread-safe. NEVER call tkinter/after from this callback.
-            self._completed.put(result)
+            with self._completion_lock:
+                if not self._closed:
+                    self._completed.put(result)
+                    return
+            # Shutdown has no future consumer for this private worker result.
+            if isinstance(result.image, Image.Image):
+                result.image.close()
 
         future.add_done_callback(finished)
         return ticket
@@ -84,11 +94,20 @@ class ThumbnailTasks:
             future.cancel()
 
     def shutdown(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
+        with self._completion_lock:
+            if self._closed:
+                return
+            self._closed = True
+        # Do not hold the lock while cancelling: Future.cancel() can run
+        # finished() synchronously on this thread.
         self.cancel_pending()
         self._pool.shutdown(wait=False, cancel_futures=True)
+        # Completion either queued before closure or observes _closed above.
+        # Only uncollected images still belong to this task owner.
+        for result in self.collect():
+            if isinstance(result.image, Image.Image):
+                result.image.close()
+        self._futures.clear()
 
 
 __all__ = ["ThumbnailTasks", "ThumbnailResult"]
