@@ -496,31 +496,35 @@ def page_template_analysis_image(
     saved coordinates, crops and exports are untouched.
     """
     result = image.copy()
-    width, height = result.size
-    draw = ImageDraw.Draw(result)
+    try:
+        width, height = result.size
+        draw = ImageDraw.Draw(result)
 
-    if str(getattr(settings, "profile_header_mode", "auto") or "auto") == "present":
-        pct = max(0.0, min(35.0, float(getattr(settings, "profile_header_percent", 6.0))))
-        margin = max(0, min(height, round(height * pct / 100.0)))
-        if margin > 0:
-            draw.rectangle((0, 0, width, margin), fill="white")
+        if str(getattr(settings, "profile_header_mode", "auto") or "auto") == "present":
+            pct = max(0.0, min(35.0, float(getattr(settings, "profile_header_percent", 6.0))))
+            margin = max(0, min(height, round(height * pct / 100.0)))
+            if margin > 0:
+                draw.rectangle((0, 0, width, margin), fill="white")
 
-    if str(getattr(settings, "profile_footer_mode", "auto") or "auto") == "present":
-        pct = max(0.0, min(35.0, float(getattr(settings, "profile_footer_percent", 5.0))))
-        margin = max(0, min(height, round(height * pct / 100.0)))
-        if margin > 0:
-            draw.rectangle((0, max(0, height - margin), width, height), fill="white")
+        if str(getattr(settings, "profile_footer_mode", "auto") or "auto") == "present":
+            pct = max(0.0, min(35.0, float(getattr(settings, "profile_footer_percent", 5.0))))
+            margin = max(0, min(height, round(height * pct / 100.0)))
+            if margin > 0:
+                draw.rectangle((0, max(0, height - margin), width, height), fill="white")
 
-    side = excluded_source_side(settings, page_index)
-    if side is not None:
-        pct = excluded_source_side_percent(settings, page_index)
-        margin = max(0, min(width, round(width * pct / 100.0)))
-        if margin > 0:
-            if side == "left":
-                draw.rectangle((0, 0, margin, height), fill="white")
-            else:
-                draw.rectangle((max(0, width - margin), 0, width, height), fill="white")
-    return result
+        side = excluded_source_side(settings, page_index)
+        if side is not None:
+            pct = excluded_source_side_percent(settings, page_index)
+            margin = max(0, min(width, round(width * pct / 100.0)))
+            if margin > 0:
+                if side == "left":
+                    draw.rectangle((0, 0, margin, height), fill="white")
+                else:
+                    draw.rectangle((max(0, width - margin), 0, width, height), fill="white")
+        return result
+    except BaseException:
+        result.close()
+        raise
 
 
 def entry_allowed_by_page_template(

@@ -5837,3 +5837,35 @@ def test_responsive_help_wrapping_does_not_self_trigger_on_label_configure():
     assert 'label.bind("<Configure>", schedule, add="+")' not in block
     assert "_pc_wrap_cache_key" in block
     assert "_pc_wrap_width" in block
+
+
+def test_page_template_copy_released_on_failure(monkeypatch):
+    from picture_capture.profile import semantics
+    import pytest
+
+    original_draw = semantics.ImageDraw.Draw
+    owned = []
+
+    def capture(image):
+        owned.append(image)
+        return original_draw(image)
+
+    monkeypatch.setattr(semantics.ImageDraw, "Draw", capture)
+    with Image.new("RGB", (150, 160), "black") as source:
+        settings = SimpleNamespace(profile_header_mode="present",
+                                   profile_header_percent="invalid")
+        with pytest.raises(ValueError):
+            semantics.page_template_analysis_image(source, settings)
+        assert len(owned) == 1 and owned[0] is not source
+        with pytest.raises(ValueError):
+            owned[0].getpixel((0, 0))
+        assert source.getpixel((0, 0)) == (0, 0, 0)
+
+        settings.profile_header_percent = 10
+        result = semantics.page_template_analysis_image(source, settings)
+        try:
+            assert result is owned[-1] and result is not source
+            assert result.getpixel((0, 0)) == (255, 255, 255)
+            assert source.getpixel((0, 0)) == (0, 0, 0)
+        finally:
+            result.close()
