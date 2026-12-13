@@ -555,8 +555,9 @@ class ExportController:
             # Keep only one page in memory at a time. This is substantially
             # faster than per-line writes on Windows/network disks while still
             # avoiding the old project-wide list/join memory spike.
+            # Use the same decoder as open, restore and PicDic index export.
             page_lines = [
-                raw for raw in source.read_text(encoding="utf-8-sig").splitlines()
+                raw for raw in read_text_detected(source)[0].splitlines()
                 if raw.strip()
             ]
             count = len(page_lines)
