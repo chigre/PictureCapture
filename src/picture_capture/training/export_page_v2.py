@@ -64,13 +64,21 @@ def export_training_page(
     # Derive annotation geometry from the same image bytes shipped in the package.
     with Image.open(image_target) as opened:
         image = normalize_page_rgb(opened)
-        width, height = image.size
-        # Export the exact same per-page layout geometry used by detection and
-        # the main canvas. Physical Profile percentages are resolved once at
-        # this boundary; only the disposable analysis image is masked.
-        effective = effective_page_settings(settings, image.size, page_index)
-        analysis_image = page_template_analysis_image(image, effective, page_index)
-        geometry = derive_geometry(analysis_image, effective)
+        try:
+            width, height = image.size
+            # Export the exact same per-page layout geometry used by detection and
+            # the main canvas. Physical Profile percentages are resolved once at
+            # this boundary; only the disposable analysis image is masked.
+            effective = effective_page_settings(settings, image.size, page_index)
+            analysis_image = page_template_analysis_image(image, effective, page_index)
+            try:
+                geometry = derive_geometry(analysis_image, effective)
+            finally:
+                if analysis_image is not image and analysis_image is not opened:
+                    analysis_image.close()
+        finally:
+            if image is not opened:
+                image.close()
 
     pdic = pdic_path(page)
     pdic_rel = None
@@ -131,7 +139,7 @@ def export_training_page(
     cache = _read_json(copied_ocr[cache_name]) if cache_name in copied_ocr else {}
     manual_selection = _read_json(copied_ocr[manual_name]) if manual_name in copied_ocr else {}
     canonical_width, canonical_height = geometry.transform.canonical_size(
-        image.size
+        (width, height)
     )
     canonical_line_height = int(effective.character_height)
     candidates: list[dict[str, Any]] = []

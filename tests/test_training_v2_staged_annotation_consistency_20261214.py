@@ -81,3 +81,73 @@ def test_v2_annotation_reads_the_copied_snapshot(tmp_path, monkeypatch, when):
         (stage / "ocr/001.json").read_text(encoding="utf-8"))["review_candidates"]
     assert data["ocr_trace"]["manual_selection"] == json.loads(
         (stage / "ocr/001_manual_selection.json").read_text(encoding="utf-8"))
+
+@pytest.mark.parametrize("alias", [False, True])
+@pytest.mark.parametrize("failure", ["none", "settings", "mask", "geometry"])
+def test_v2_releases_private_pixels_before_sidecar_reads_and_on_failure(
+    tmp_path, monkeypatch, alias, failure,
+):
+    page = tmp_path / "001.png"
+    with Image.new("RGBA", (64, 80), (20, 40, 60, 100)) as im:
+        im.save(page)
+    pdic = tmp_path / "001.pdic"
+    pdic.write_text("alpha#2#3#10#10#001#@#@\n", encoding="utf-8")
+    owned = []
+    normalize = facade.normalize_page_rgb
+
+    def captured(opened):
+        image = normalize(opened)
+        owned.append(image)
+        return image
+
+    def effective(*args):
+        if failure == "settings":
+            raise RuntimeError("settings")
+        return SimpleNamespace(character_height=8, row_padding=1)
+
+    def mask(image, *_):
+        if failure == "mask":
+            raise RuntimeError("mask")
+        if alias:
+            return image
+        analysis = image.copy()
+        owned.append(analysis)
+        return analysis
+
+    def geometry(image, *_):
+        assert image.size == (64, 80)
+        assert image.mode == "RGB"
+        if failure == "geometry":
+            raise RuntimeError("geometry")
+        return SimpleNamespace(column_starts=[0], column_paths=[],
+            transform=SimpleNamespace(kind="identity", canonical_size=lambda size: size))
+
+    def assert_released():
+        assert owned
+        for image in owned:
+            with pytest.raises(ValueError):
+                image.getpixel((0, 0))
+
+    def pdic_path_after_geometry(_):
+        assert_released()
+        return pdic
+
+    monkeypatch.setattr(facade, "normalize_page_rgb", captured)
+    monkeypatch.setattr(facade, "effective_page_settings", effective)
+    monkeypatch.setattr(facade, "page_template_analysis_image", mask)
+    monkeypatch.setattr(facade, "derive_geometry", geometry)
+    monkeypatch.setattr(facade, "pdic_path", pdic_path_after_geometry)
+    monkeypatch.setattr(facade, "ppp_read_path_for_image", lambda _: tmp_path / "missing.ppp")
+    monkeypatch.setattr(facade, "ocr_cache_root", lambda _: tmp_path / "missing_ocr")
+    monkeypatch.setattr(facade, "column_index", lambda *_: 0)
+    monkeypatch.setattr(facade, "excluded_source_side", lambda *_: None)
+    stage = tmp_path / "stage"
+    if failure != "none":
+        with pytest.raises(RuntimeError, match=failure):
+            facade.export_training_page(page, tmp_path, AppSettings(), stage, 0)
+    else:
+        record = facade.export_training_page(page, tmp_path, AppSettings(), stage, 0)
+        data = json.loads((stage / record["annotation"]).read_text(encoding="utf-8"))
+        assert (data["image"]["width"], data["image"]["height"]) == (64, 80)
+        assert data["ground_truth_lines"][0]["word"] == "alpha"
+    assert_released()
