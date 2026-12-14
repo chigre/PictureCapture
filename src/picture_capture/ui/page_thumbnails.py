@@ -49,30 +49,41 @@ def preview_bounds(width: int) -> tuple[int, int]:
 
 
 def visible_page_iids(tree: ttk.Treeview) -> list[str]:
-    """Report the rows ACTUALLY on screen, including after far-away scrolls.
+    """Sample visible rows, skipping only confirmed interior row pixels.
 
-    The old next/bbox walker stopped at the first empty bbox. Tk/ttk returns
-    empty bboxes for rows it has not laid out after scrolling or resizing,
-    so the old walk could remain fixed to the first visible batch. Sampling
-    actual widget coordinates avoids that early-stop failure after scrolling,
-    reordering, or row-height changes. Cost depends on viewport height, not
-    on the total number of pages in the project.
+    Preserve the original 8-pixel grid and final-pixel probe. An unavailable,
+    invalid or unlaid-out bbox must not terminate discovery after scrolling.
+    Work remains bounded by viewport height, not the number of project pages.
     """
     try:
         height = max(1, int(tree.winfo_height()))
-        # 8 pixels is below the smallest supported ttk row height. Probe the
-        # final pixel too to include a partially visible bottom row.
         seen: set[str] = set()
         visible: list[str] = []
-        for y in list(range(0, height, 8)) + [height - 1]:
+        y = 0
+        bbox = getattr(tree, "bbox", None)
+        while y < height:
             iid = str(tree.identify_row(y) or "")
+            next_y = y + 8
             if iid and iid not in seen:
                 seen.add(iid)
                 visible.append(iid)
+                if bbox is not None:
+                    try:
+                        bounds = bbox(iid)
+                        if bounds:
+                            top, row_height = int(bounds[1]), int(bounds[3])
+                            bottom = top + row_height
+                            if top <= y < bottom:
+                                next_y = max(next_y, ((bottom + 7) // 8) * 8)
+                    except (tk.TclError, AttributeError, IndexError, TypeError, ValueError):
+                        pass
+            y = next_y
+        iid = str(tree.identify_row(height - 1) or "")
+        if iid and iid not in seen:
+            visible.append(iid)
         return visible
     except (tk.TclError, ValueError, TypeError):
         return []
-
 
 
 def prioritized_page_indices(

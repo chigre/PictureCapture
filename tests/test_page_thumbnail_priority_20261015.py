@@ -350,3 +350,46 @@ def test_dispatch_with_one_free_slot_does_not_pull_extra_candidate(tmp_path, mon
     preview._dispatch_jobs()
     assert preview._tasks.calls == [0, 1]
     assert preview._tasks.active == 2
+
+
+def test_visible_page_scan_preserves_sampling_and_reduces_tk_queries():
+    import tkinter as tk
+
+    class Viewport:
+        def __init__(self, row_height, offset, kind):
+            self.row_height = row_height
+            self.offset = offset
+            self.kind = kind
+            self.calls = 0
+            self.box_calls = 0
+
+        def winfo_height(self):
+            return 781
+
+        def identify_row(self, y):
+            self.calls += 1
+            return str((y - self.offset) // self.row_height) if y >= self.offset else ""
+
+        def bbox(self, iid):
+            self.box_calls += 1
+            if self.kind == "empty":
+                return ""
+            if self.kind == "error":
+                raise tk.TclError("not laid out")
+            if self.kind == "invalid":
+                return (0, 99999, 100, 1)
+            return (0, self.offset + int(iid) * self.row_height, 100, self.row_height)
+
+    for row_height in (13, 26, 88, 128):
+        for offset in (-5, 0, 7, 23):
+            for kind in ("valid", "empty", "error", "invalid"):
+                tree = Viewport(row_height, offset, kind)
+                expected = list(dict.fromkeys(
+                    iid for y in [*range(0, 781, 8), 780]
+                    if (iid := tree.identify_row(y))
+                ))
+                old_calls = tree.calls
+                tree.calls = 0
+                assert ui.visible_page_iids(tree) == expected
+                if kind == "valid" and row_height >= 26:
+                    assert tree.calls + tree.box_calls < old_calls
