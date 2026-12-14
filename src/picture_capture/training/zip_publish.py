@@ -10,6 +10,7 @@ cycle: their implementations physically live in this import-light package.
 
 from pathlib import Path
 from typing import Callable
+import json
 import uuid
 import zipfile
 
@@ -26,6 +27,70 @@ def _archive_identity(path: Path) -> tuple[int, ...] | None:
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
 
 
+def _validate_training_manifest(archive: zipfile.ZipFile, *, required: bool) -> None:
+    """Verify known dataset manifests against the actual archived members."""
+    try:
+        manifest = json.loads(archive.read("dataset_manifest.json"))
+    except KeyError:
+        if required:
+            raise ValueError("训练标记包缺少 dataset_manifest.json") from None
+        return  # The historical API also accepts generic staging directories.
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("训练标记包清单 JSON 无效") from exc
+    if not isinstance(manifest, dict) or manifest.get("format") not in (
+        "picture-capture-training-v2", "picture-capture-training-v3",
+    ):
+        return
+
+    def invalid(detail: str) -> None:
+        raise ValueError(f"训练标记包清单不完整或不一致：{detail}")
+
+    members = [item.filename for item in archive.infolist() if not item.is_dir()]
+    available = set(members)
+    if len(available) != len(members):
+        invalid("ZIP 中存在重复文件名")
+    records = manifest.get("page_records")
+    count = manifest.get("page_count")
+    if not isinstance(records, list) or type(count) is not int or count != len(records):
+        invalid("页面数量与记录不一致")
+    contexts = manifest.get("project_context_files")
+    if not isinstance(contexts, list):
+        invalid("项目上下文列表无效")
+
+    def require_member(ref) -> None:
+        if not isinstance(ref, str) or not ref or ref not in available:
+            invalid(f"缺少引用文件：{ref!s}")
+
+    for ref in contexts:
+        require_member(ref)
+    page_names: set[str] = set()
+    page_files: set[str] = set()
+    total_truth = 0
+    for record in records:
+        if not isinstance(record, dict):
+            invalid("页面记录无效")
+        page = record.get("page")
+        if not isinstance(page, str) or not page or page in page_names:
+            invalid("页面名称为空或重复")
+        page_names.add(page)
+        fields = ["image", "annotation"]
+        if "unified_layout_diagnostic_json" in record:
+            fields.append("unified_layout_diagnostic_json")
+        for field in fields:
+            ref = record.get(field)
+            require_member(ref)
+            if ref in page_files:
+                invalid(f"页面文件被重复引用：{ref}")
+            page_files.add(ref)
+        truth = record.get("ground_truth_count")
+        if type(truth) is not int or truth < 0:
+            invalid("页面标注数量无效")
+        total_truth += truth
+    declared = manifest.get("ground_truth_line_count")
+    if type(declared) is not int or declared != total_truth:
+        invalid("标注总数与页面记录不一致")
+
+
 def make_training_zip(
     staging_root: Path,
     zip_path: Path,
@@ -35,6 +100,8 @@ def make_training_zip(
     """Create the training ZIP off to the side and publish it only when complete."""
     staging_root = Path(staging_root)
     zip_path = Path(zip_path)
+    if not staging_root.is_dir():
+        raise ValueError("训练标记包 staging 目录不存在或不是目录")
     # Output inside staging can archive the previous ZIP, and a caller may
     # then recursively grow its training package on each export.
     if (zip_path.parent.resolve() / zip_path.name).is_relative_to(staging_root.resolve()):
@@ -48,6 +115,7 @@ def make_training_zip(
 
     try:
         temp_zip.unlink(missing_ok=True)
+        manifest_expected = (staging_root / "dataset_manifest.json").is_file()
         paths = sorted(staging_root.rglob("*"), key=lambda p: p.as_posix().casefold())
         check_stop()
         with zipfile.ZipFile(
@@ -57,6 +125,11 @@ def make_training_zip(
                 check_stop()
                 if path.is_file():
                     zf.write(path, arcname=path.relative_to(staging_root).as_posix())
+        check_stop()
+        # Read the finished archive, not live staging paths, before publication.
+        del zf
+        with zipfile.ZipFile(temp_zip, "r") as completed:
+            _validate_training_manifest(completed, required=manifest_expected)
         check_stop()
         expected = _archive_identity(temp_zip)
         if expected is None:
