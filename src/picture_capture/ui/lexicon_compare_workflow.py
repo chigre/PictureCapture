@@ -202,9 +202,19 @@ def import_legacy_words(self, deps: LexiconCompareDeps) -> bool:
             groups = holder["groups"] if isinstance(holder["groups"], dict) else {}
             rows = list(groups.get(page.stem, []))
             if rows:
+                target = pdic_path(page)
+                # Rich imports preserve original row text, so they bypass the
+                # ordinary PDIC writer. Honor the same pending R3 ownership.
+                marker = target.with_name(f".{target.name}.r3-inflight.json")
+                try:
+                    marker.lstat()
+                except FileNotFoundError:
+                    pass
+                else:
+                    raise RuntimeError("Unresolved R3 transaction; refusing PDIC write")
                 uncertain_write_index = index
                 write_text_atomic(
-                    pdic_path(page), "\n".join(rows) + "\n", encoding="utf-8",
+                    target, "\n".join(rows) + "\n", encoding="utf-8",
                 )
                 uncertain_write_index = None
                 changed = True

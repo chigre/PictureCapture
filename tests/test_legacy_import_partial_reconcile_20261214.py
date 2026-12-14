@@ -82,3 +82,51 @@ def test_partial_legacy_import_preserves_confirmed_disk_and_fences_canvas(
         assert not statuses
     else:
         assert "已确认写入 1 页" in statuses[-1]
+
+@pytest.mark.parametrize("marker_kind", ["absent", "file", "directory", "unreadable", "dangling"])
+def test_rich_import_respects_unresolved_pdic_transaction(tmp_path, monkeypatch, marker_kind):
+    page = tmp_path / "001.png"
+    target = page.with_suffix(".pdic")
+    target.write_bytes(b"previous authoritative bytes")
+    legacy = tmp_path / "_WordsOfPages.txt"
+    row = "new#10#20#0.1#0.2#001#@#@"
+    legacy.write_text(row + "\n", encoding="utf-8")
+    marker = target.with_name(f".{target.name}.r3-inflight.json")
+    if marker_kind == "file":
+        marker.write_bytes(b"pending")
+    elif marker_kind == "directory":
+        marker.mkdir()
+    real_lstat = Path.lstat
+
+    def lstat(path, *args, **kwargs):
+        if path == marker:
+            if marker_kind == "unreadable":
+                raise PermissionError("cannot inspect journal")
+            if marker_kind == "dangling":
+                # Exercise lstat semantics without needing Windows symlink privileges.
+                return NS(st_mode=0o120777)
+        return real_lstat(path, *args, **kwargs)
+
+    deps = NS(words_of_pages_default_path=lambda _: legacy, filedialog=NS(),
+        Path=Path, read_text_detected=read_text_detected, pdic_path=lambda _: target,
+        read_pdic=read_pdic, Image=Image, write_text_atomic=write_text_atomic,
+        write_pdic=write_pdic)
+    captured = []
+    app = NS(project=NS(root=tmp_path, images=[page]), _batch_active=False)
+
+    def start(title, items, worker, done, **kwargs):
+        captured.extend([items, worker])
+        return True
+
+    app._start_batch_task = start
+    assert import_legacy_words(app, deps)
+    items, worker = captured
+    worker(items[0], 1, len(items))
+    monkeypatch.setattr(Path, "lstat", lstat)
+    if marker_kind == "absent":
+        assert worker(items[1], 2, len(items))["changed"]
+        assert target.read_text(encoding="utf-8") == row + "\n"
+    else:
+        with pytest.raises((RuntimeError, PermissionError)):
+            worker(items[1], 2, len(items))
+        assert target.read_bytes() == b"previous authoritative bytes"
