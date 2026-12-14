@@ -599,3 +599,43 @@ def test_thumbnail_releases_full_decoder_before_resampling(tmp_path, monkeypatch
     with disk._build_thumbnail(source) as result:
         assert result.getpixel((0, 0)) == (20, 30, 40)
         assert max(result.size) == 120
+
+
+def test_cache_hit_rechecks_source_and_closes_stale_pixels(tmp_path, monkeypatch):
+    import pytest
+
+    read = disk._read_valid_thumbnail
+    for kind in ("replace", "unlink", "modify"):
+        root = tmp_path / kind
+        scan = make_scan(root / "scan.png", (255, 0, 0))
+        with disk.get_page_thumbnail(root, scan):
+            pass
+        decoded = []
+
+        def changed(*args):
+            cached = read(*args)
+            assert cached is not None
+            decoded.append(cached)
+            if kind == "replace":
+                replacement = root / "replacement.png"
+                with Image.new("RGB", (80, 80), "blue") as image:
+                    image.save(replacement)
+                replacement.replace(scan)
+            elif kind == "unlink":
+                scan.unlink()
+            else:
+                with Image.new("RGB", (100, 64), "green") as image:
+                    image.save(scan)
+            return cached
+
+        with monkeypatch.context() as scoped:
+            scoped.setattr(disk, "_read_valid_thumbnail", changed)
+            with pytest.raises(OSError):
+                disk.get_page_thumbnail(root, scan)
+        assert len(decoded) == 1
+        with pytest.raises(ValueError):
+            decoded[0].getpixel((0, 0))
+        if kind != "unlink":
+            with disk.get_page_thumbnail(root, scan) as fresh:
+                expected = (0, 0, 255) if kind == "replace" else (0, 128, 0)
+                assert fresh.getpixel((0, 0)) == expected

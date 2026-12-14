@@ -263,6 +263,7 @@ def get_page_thumbnail(
     names: Mapping[str, str] | None = None,
 ) -> Image.Image:
     """Always validate source identity, even if same-name PNG already exists."""
+    source_version = _file_version(Path(source_path).stat())
     signature = source_fingerprint(source_path)
     destination = thumbnail_cache_path(project_root, source_path, names)
 
@@ -271,7 +272,15 @@ def get_page_thumbnail(
     # be replaced at this exact destination, not silently diverted elsewhere.
     cached = _read_valid_thumbnail(destination, signature, source_path)
     if cached is not None:
-        return cached
+        try:
+            # The fingerprint and cache read must describe the same source.
+            # Check metadata again without rereading sampled source bytes.
+            if _file_version(Path(source_path).stat()) != source_version:
+                raise OSError("Source image changed during thumbnail cache read")
+            return cached
+        except BaseException:
+            cached.close()
+            raise
 
     # V1's old hash-directory metadata only checked path/stat, not source
     # image bytes. Never adopt an old thumbnail as proof of current pixels:
