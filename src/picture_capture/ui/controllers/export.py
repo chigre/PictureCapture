@@ -10,6 +10,7 @@ implementation remains in ``processing`` and project path policy remains in
 import os
 import shutil
 import threading
+import unicodedata
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -34,6 +35,33 @@ from ...training.export_composed import (
 )
 from ...text.encoding import read_text_detected
 from ...training.export_complete_dialog import show_training_export_complete
+
+
+def _training_name_conflict(pages: list[Path]) -> tuple[Path, Path] | None:
+    """Detect portable name collisions in the flat training artifact layout."""
+    owners: dict[tuple[str, str], Path] = {}
+    for page in pages:
+        stem = page.stem
+        # Reserve optional OCR names too: two selected pages must not acquire
+        # a conflicting output name if a sidecar appears during the export.
+        names = [
+            ("images", page.name), ("annotations", f"{stem}.json"),
+            ("artifacts", f"{stem}.pdic"), ("artifacts", f"{stem}.ppp"),
+            ("artifacts", f"{stem}_auto_baseline.json"),
+            ("artifacts", f"{stem}_auto_baseline.pdic"),
+            *[("ocr", f"{stem}{suffix}") for suffix in (
+                ".json", "_manual_selection.json", "_ocr_diagnostics.txt",
+                "_ocr_comparison.txt", "_issues.tsv", "_ocr_engines.tsv",
+                "_fusion.tsv",
+            )],
+        ]
+        for folder, name in names:
+            key = (folder, unicodedata.normalize("NFC", name.casefold()))
+            previous = owners.get(key)
+            if previous is not None:
+                return previous, page
+            owners[key] = page
+    return None
 
 
 def _training_scope_label(app: Any, indices: list[int]) -> str:
@@ -163,6 +191,17 @@ class ExportController:
             messagebox.showinfo(
                 "导出训练标记包",
                 "主界面当前页面范围内没有已保存的 .pdic 页面。请先人工确认并保存画线结果。",
+                parent=app,
+            )
+            return
+
+        conflict = _training_name_conflict([project.images[index] for index in indices])
+        if conflict is not None:
+            first, second = conflict
+            messagebox.showinfo(
+                "导出训练标记包",
+                f"所选页面的训练文件名冲突：{first.name} 与 {second.name}。\n"
+                "请调整页面范围或在项目中解决重名后再导出；未生成训练包。",
                 parent=app,
             )
             return
