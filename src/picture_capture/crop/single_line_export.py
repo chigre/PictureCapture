@@ -4,6 +4,7 @@ Algorithm owner invoked by the stable processing-core facade. Runtime helpers,
 models and transaction writers come from the current caller each invocation.
 """
 from __future__ import annotations
+from glob import escape as escape_glob
 from pathlib import Path
 from typing import Any, TYPE_CHECKING
 if TYPE_CHECKING:
@@ -77,7 +78,7 @@ def split_single_lines_impl(
                 )
                 staged.append(manifest_temp)
                 replacements.append((manifest_temp, manifest_target))
-            stale = list(output_dir.glob(f"{image_path.stem}_SW_*.png"))
+            stale = list(output_dir.glob(f"{escape_glob(image_path.stem)}_SW_*.png"))
             if not write_manifest:
                 stale.append(manifest_target)
             if replacements:

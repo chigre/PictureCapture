@@ -8,6 +8,7 @@ a global namespace.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from glob import escape as escape_glob
 from pathlib import Path
 from typing import TYPE_CHECKING
 import json
@@ -568,7 +569,7 @@ def split_whole_entries(
         )
         staged.append(plan_temp)
         replacements.append((plan_temp, plan_target))
-        stale = list(output_dir.glob(f"{image_path.stem}_WW_*.png"))
+        stale = list(output_dir.glob(f"{escape_glob(image_path.stem)}_WW_*.png"))
         _publish_file_transaction(replacements, stale_paths=stale)
         return ordered_records
     except Exception:
