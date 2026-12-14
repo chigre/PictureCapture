@@ -415,7 +415,10 @@ class ExportController:
         project = app.project
         settings = app.settings
 
+        uncertain_write_index = None
+
         def worker(index: int, _position: int, _total: int):
+            nonlocal uncertain_write_index
             page = project.images[index]
             target = pdic_path(page)
             entries = read_pdic(target)
@@ -431,19 +434,33 @@ class ExportController:
             after = [(e.word, int(e.x), int(e.y)) for e in ordered]
             previous = project.images[index - 1].stem if index > 0 else "@"
             following = project.images[index + 1].stem if index + 1 < len(project.images) else "@"
+            uncertain_write_index = index
             write_pdic_atomic(target, ordered, width, (page.stem, previous, following))
+            uncertain_write_index = None
             return (index, len(ordered), before != after)
 
         def done(completed: int, total: int, stopped: bool, results, error) -> None:
-            if error is not None:
+            if app.project is not project:
                 return
+            if error is not None and not results and uncertain_write_index is None:
+                return
+            reload_current = (
+                app.current_index in existing if error is None else
+                any(result and result[0] == app.current_index for result in results)
+                or uncertain_write_index == app.current_index
+            )
+            # Establish the reload fence even if a writer raised after the
+            # atomic replacement. Never save the stale canvas over that file.
+            if reload_current:
+                app._batch_reload_required_page = app.current_page
+                if app.load_page(app.current_index, skip_current_save=True) is False:
+                    return
             changed = sum(1 for result in results if result and result[2])
             records = sum(int(result[1]) for result in results if result)
-            if app.current_index in existing:
-                app.load_page(app.current_index, skip_current_save=True)
-            state = "已停止" if stopped else "完成"
+            state = "发生错误" if error is not None else ("已停止" if stopped else "完成")
             app.status_var.set(
                 f"修复排序{state}：处理 {completed}/{total} 页；实际改序 {changed} 页；{records} 条记录"
+                + ("；仅统计已确认页面，请核对未确认页面。" if error is not None else "")
             )
 
         app._start_batch_task(
