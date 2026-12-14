@@ -393,3 +393,57 @@ def test_visible_page_scan_preserves_sampling_and_reduces_tk_queries():
                 assert ui.visible_page_iids(tree) == expected
                 if kind == "valid" and row_height >= 26:
                     assert tree.calls + tree.box_calls < old_calls
+
+
+def test_thumbnail_worker_empty_exception_is_not_success(tmp_path, monkeypatch):
+    import time
+    from picture_capture.thumbnail import tasks as jobs
+
+    def fail(*args):
+        raise OSError()
+
+    monkeypatch.setattr(jobs, "get_page_thumbnail", fail)
+    pool = jobs.ThumbnailTasks(workers=1)
+    try:
+        assert pool.submit(0, ("identity",), tmp_path, tmp_path / "a.png", {}) == 1
+        deadline = time.monotonic() + 5
+        results = []
+        while not results and time.monotonic() < deadline:
+            results = pool.collect()
+            if not results:
+                time.sleep(0.005)
+        assert len(results) == 1
+        assert results[0].error == "OSError"
+        assert results[0].image is None
+        assert pool.active == 0
+    finally:
+        pool.shutdown()
+
+
+def test_failed_visible_thumbnail_stays_failed_until_identity_changes(tmp_path, monkeypatch):
+    app = _FakeApp(tmp_path, 3)
+    preview = _controller(app, range(3))
+    preview._visible_order = ["0"]
+    app._visible_page_list_iids = lambda: ["0"]
+    rows = {}
+    preview.tree.item = lambda iid, **kw: rows.setdefault(iid, {}).update(kw)
+    monkeypatch.setattr(preview, "_dispatch_jobs", lambda: None)
+    key = preview._view_key(0)
+    for error in ("", None, "bad scan"):
+        preview._worker_failures.clear()
+        preview._warm_done.clear()
+        preview._worker_pending[0] = (1, (preview._generation, key))
+        preview._tasks.pending = [ThumbnailResult(
+            1, 0, (preview._generation, key), None, error
+        )]
+        preview._collect_results()
+        assert preview._worker_pending == {}
+        assert preview._worker_failures[0] == key
+        assert rows["0"]["text"] == "×"
+        preview._render_visible()
+        assert rows["0"]["text"] == "×"
+
+    app.project.images[0].write_bytes(b"changed identity, different length")
+    assert preview._view_key(0) != key
+    preview._render_visible()
+    assert rows["0"]["text"] == "…"

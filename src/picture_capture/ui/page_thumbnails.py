@@ -384,7 +384,7 @@ class PageThumbnailController:
                     self._attached[iid] = key
                 else:
                     if self.tree.exists(iid):
-                        self.tree.item(iid, image="", text="…")
+                        self.tree.item(iid, image="", text=("×" if self._worker_failures.get(index) == key else "…"))
                     self._attached.pop(iid, None)
             self._dispatch_jobs()
         except tk.TclError:
@@ -537,7 +537,7 @@ class PageThumbnailController:
                 not self._visible_enabled() or
                 self._view_key(result.page_index) != key):
                 continue
-            if result.error:
+            if result.error is not None or result.image is None:
                 # Failed scans remain failed until source identity changes,
                 # resize/reopen, or the user explicitly re-enables thumbnails.
                 self._worker_failures[result.page_index] = key

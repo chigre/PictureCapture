@@ -65,7 +65,7 @@ class ThumbnailTasks:
             except CancelledError:
                 result = ThumbnailResult(ticket, page_index, identity, None, "cancelled")
             except Exception as exc:
-                result = ThumbnailResult(ticket, page_index, identity, None, str(exc))
+                result = ThumbnailResult(ticket, page_index, identity, None, str(exc) or type(exc).__name__)
             # Queue is thread-safe. NEVER call tkinter/after from this callback.
             with self._completion_lock:
                 if not self._closed:
