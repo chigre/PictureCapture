@@ -31,7 +31,7 @@ def _ordinary_review(*, partial: bool):
         autosave_job="scheduled",
         autosave_var=SimpleNamespace(get=lambda: True),
         _batch_active=False, _last_pdic_write_changed=False,
-        _save_normalized_ppp=lambda: calls.append("PPP") or True,
+        _save_normalized_ppp=lambda **kw: calls.append("PPP") or True,
         save_pdic=lambda **_kw: calls.append("UNSAFE-PDIC"),
         toggle_autosave=lambda: calls.append("rearm"),
     )

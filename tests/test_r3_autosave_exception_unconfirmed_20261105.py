@@ -83,7 +83,7 @@ def test_failed_review_autosave_retains_unconfirmed_truth_through_ppp(
         autosave_job="scheduled", autosave_var=SimpleNamespace(get=lambda: True),
         _batch_active=False, project=object(), current_page=Path("synthetic.bmp"),
         review_window=review, _last_pdic_write_changed=False,
-        _save_normalized_ppp=lambda: calls.append("ppp-only") or True,
+        _save_normalized_ppp=lambda **kw: calls.append("ppp-only") or True,
         save_pdic=lambda **_kw: calls.append("UNSAFE-main-pdic"),
         toggle_autosave=lambda: calls.append("rearmed"),
         status_var=SimpleNamespace(set=notes.append),
@@ -114,7 +114,7 @@ def test_uncertain_review_write_cannot_be_acknowledged_by_following_ppp_autosave
     app.autosave_var = SimpleNamespace(get=lambda: True)
     calls = []
     app.save_pdic = lambda **_kw: pytest.fail("no main-PDIC fallback while quarantined")
-    app._save_normalized_ppp = lambda: calls.append("ppp") or True
+    app._save_normalized_ppp = lambda **kw: calls.append("ppp") or True
     app.toggle_autosave = lambda: calls.append("rearmed")
     review.winfo_exists = lambda: True
     review.autosave_commit = lambda: lifecycle.autosave_commit(review, None)
@@ -143,7 +143,7 @@ def test_tk_read_failure_keeps_review_owner_until_next_autosave(monkeypatch):
     app.autosave_var = SimpleNamespace(get=lambda: True)
     app._batch_active = False
     app.save_pdic = lambda **_kw: calls.append("main")
-    app._save_normalized_ppp = lambda: calls.append("ppp") or False
+    app._save_normalized_ppp = lambda **kw: calls.append("ppp") or False
     app.toggle_autosave = lambda: calls.append("rearmed")
     review.winfo_exists = lambda: True
     review.autosave_commit = lambda: lifecycle.autosave_commit(review, None)

@@ -205,7 +205,7 @@ def _run_shared_autosave(case):
     app.current_page = app.project.images[0]
     app.review_window = case.review
     app.save_pdic = lambda **_kwargs: touches.append("main PDIC")
-    app._save_normalized_ppp = lambda: touches.append("PPP") or True
+    app._save_normalized_ppp = lambda **kw: touches.append("PPP") or True
     app.toggle_autosave = lambda: touches.append("rearm")
     main_pdic_persistence.autosave_tick(app, deps={"tk": tk})
     return touches

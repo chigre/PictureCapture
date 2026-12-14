@@ -165,7 +165,10 @@ def autosave_tick(self, *, deps: dict[str, Any]) -> None:
                     self.review_window = None
             if not review_saved:
                 self.save_pdic(silent=True)
-            polygon_changed = False if self._batch_active else self._save_normalized_ppp()
+            # A background save must never reload the older disk polygons
+            # on a write error or open a modal. Use the existing strict
+            # persistence boundary and retain the live edits for retry.
+            polygon_changed = False if self._batch_active else self._save_normalized_ppp(strict=True)
             if self._last_pdic_write_changed or polygon_changed:
                 # PPP saving does not prove the human PDIC was published.
                 # The filtered callback can still be in flight or uncertain
@@ -197,7 +200,7 @@ def autosave_tick(self, *, deps: dict[str, Any]) -> None:
         # In particular, never fall back to stale main-canvas buffers when
         # ReviewWindow's PDIC transaction failed.
         self.status_var.set(
-            "自动保存失败或未完成；文字仍保留在编辑框中，请核对校对窗口、项目来源及磁盘权限后重试。"
+            "自动保存失败或未完成；文字仍保留在编辑框中，未确认的插图编辑仍保留，请核对校对窗口、项目来源及磁盘权限后重试。"
         )
     finally:
         # Failed I/O must not silently disable the next autosave tick.

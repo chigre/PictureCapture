@@ -140,7 +140,7 @@ def test_noop_review_autosave_falls_through_to_main_pdic_writer():
         review_window=review,
         _last_pdic_write_changed=False,
         save_pdic=lambda **kw: calls.append(("pdic", kw)),
-        _save_normalized_ppp=lambda: False,
+        _save_normalized_ppp=lambda **kw: False,
         toggle_autosave=lambda: calls.append(("rearm",)),
         status_var=SimpleNamespace(set=lambda v: calls.append(("status", v))),
     )
