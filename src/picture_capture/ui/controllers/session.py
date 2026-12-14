@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -70,9 +71,24 @@ class SessionController:
                 except (OSError, UnicodeError):
                     pass
             app._session_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = app._session_path.with_suffix(".tmp")
-            tmp.write_text(rendered, encoding="utf-8")
-            tmp.replace(app._session_path)
+            # Each publisher owns its staging file. Never truncate another
+            # instance's pending save or follow a leftover fixed-name link.
+            tmp: Path | None = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    "w", encoding="utf-8", dir=app._session_path.parent,
+                    prefix=f".{app._session_path.name}.", suffix=".tmp",
+                    delete=False,
+                ) as handle:
+                    tmp = Path(handle.name)
+                    handle.write(rendered)
+                tmp.replace(app._session_path)
+            finally:
+                if tmp is not None:
+                    try:
+                        tmp.unlink(missing_ok=True)
+                    except OSError:
+                        pass
             app._last_session = state
         except OSError:
             # Session restoration is a convenience feature; never block editing

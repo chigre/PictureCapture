@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import ast
+import json
+import pytest
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -99,6 +101,7 @@ def test_session_controller_persists_current_session_state(tmp_path: Path, monke
     controller.save_state()
     assert controller.read_state()["last_page_index"] == 8
     assert app._last_session["last_page_index"] == 8
+    assert set(tmp_path.iterdir()) == {path}
     monkeypatch.setattr(Path, "replace", replace)
     controller.save_state()
     assert publications == [path, path, path, path, path]
@@ -159,3 +162,50 @@ def test_app_keeps_session_compatibility_wrappers() -> None:
     assert "def _read_session_state(" in body
     assert "def _save_session_state(" in body
     assert "def restore_last_session(" in body
+
+
+def _session_app(path, index):
+    return SimpleNamespace(
+        _session_path=path, _last_session={}, project=None,
+        current_page=None, current_index=index,
+        settings=SimpleNamespace(image_suffix=".png"),
+        view_scale=1.0, appearance_preference="dark", section_expanded={},
+    )
+
+
+def test_interleaved_session_publications_own_separate_stages(tmp_path, monkeypatch):
+    path = tmp_path / "session_state.json"
+    a, b = _session_app(path, 1), _session_app(path, 2)
+    original_replace = Path.replace
+    stages = []
+
+    def replace(source, target):
+        stages.append(source)
+        if len(stages) == 1:
+            session_controller.SessionController(b).save_state()
+        return original_replace(source, target)
+
+    monkeypatch.setattr(Path, "replace", replace)
+    session_controller.SessionController(a).save_state()
+    assert len(set(stages)) == 2
+    assert json.loads(path.read_text(encoding="utf-8"))["last_page_index"] == 1
+    assert a._last_session["last_page_index"] == 1
+    assert b._last_session["last_page_index"] == 2
+    assert set(tmp_path.iterdir()) == {path}
+
+
+@pytest.mark.parametrize("kind", ["regular", "directory"])
+def test_session_ignores_unowned_legacy_stage(tmp_path, kind):
+    path = tmp_path / "session_state.json"
+    legacy = path.with_suffix(".tmp")
+    if kind == "regular":
+        legacy.write_text("keep", encoding="utf-8")
+    else:
+        legacy.mkdir()
+    session_controller.SessionController(_session_app(path, 1)).save_state()
+    assert json.loads(path.read_text(encoding="utf-8"))["last_page_index"] == 1
+    if kind == "regular":
+        assert legacy.read_text(encoding="utf-8") == "keep"
+    else:
+        assert legacy.is_dir()
+    assert set(tmp_path.iterdir()) == {path, legacy}
