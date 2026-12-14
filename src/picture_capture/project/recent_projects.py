@@ -117,7 +117,18 @@ def _touch_recent_project_unlocked(
         row["last_page"] = str(last_page)
     if last_page_index is not None:
         row["last_page_index"] = int(last_page_index)
-    rows = [row, *remaining][:30]
+    # A recent-history limit must never evict an explicitly pinned project.
+    # Preserve the 30-row limit when possible, with one ordinary slot even
+    # if pinned projects alone fill or exceed that limit.
+    ordered = [row, *remaining]
+    ordinary_slots = max(1, 30 - sum(bool(item.get("pinned", False)) for item in ordered))
+    rows = []
+    for item in ordered:
+        if item.get("pinned", False):
+            rows.append(item)
+        elif ordinary_slots:
+            rows.append(item)
+            ordinary_slots -= 1
     save_recent_projects(rows, path)
     return rows
 
