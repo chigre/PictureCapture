@@ -27,6 +27,12 @@ def _archive_identity(path: Path) -> tuple[int, ...] | None:
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
 
 
+def _staging_file_identity(path: Path) -> tuple[int, ...]:
+    info = path.stat()
+    # Exclude atime: reading an otherwise unchanged file can update it.
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
 def _validate_training_manifest(archive: zipfile.ZipFile, *, required: bool) -> None:
     """Verify known dataset manifests against the actual archived members."""
     try:
@@ -124,7 +130,10 @@ def make_training_zip(
             for path in paths:
                 check_stop()
                 if path.is_file():
+                    before = _staging_file_identity(path)
                     zf.write(path, arcname=path.relative_to(staging_root).as_posix())
+                    if _staging_file_identity(path) != before:
+                        raise OSError(f"训练标记包源文件在归档期间发生变化：{path.name}")
         check_stop()
         # Read the finished archive, not live staging paths, before publication.
         del zf
