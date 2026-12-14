@@ -233,7 +233,7 @@ def test_changed_original_regenerates_without_history_or_opencc_gate(
     app.review_window = review
     review.winfo_exists = lambda: True
     review.autosave_commit = lambda: direct_review_save.direct_save_review(review)
-    app._save_normalized_ppp = lambda: False
+    app._save_normalized_ppp = lambda *, strict=False: False
     app.save_pdic = lambda **_kw: pytest.fail("duplicate main writer")
     rearmed = []
     app.toggle_autosave = lambda: rearmed.append(True)
@@ -462,7 +462,7 @@ def test_main_save_wrappers_preserve_page_owned_auxiliary_warnings(tmp_path, ope
     app._batch_active = False
     app.review_window = review
     review.winfo_exists = lambda: True
-    app._save_normalized_ppp = lambda: False
+    app._save_normalized_ppp = lambda *, strict=False: False
     app.save_pdic = lambda **_kw: pytest.fail("duplicate writer")
     app.toggle_autosave = lambda: None
     app.guard = lambda: True
