@@ -206,10 +206,12 @@ def _ordinary_recompute(
     page: Path,
     settings: AppSettings,
     page_index: int,
+    *,
+    image_path: Path | None = None,
 ) -> tuple[list[Entry], Any]:
     ordinary = replace(settings)
     ordinary.detection_method = "left_edge"
-    with Image.open(page) as opened:
+    with Image.open(page if image_path is None else image_path) as opened:
         image = normalize_page_rgb(opened)
     try:
         return detect_entries(
@@ -258,8 +260,10 @@ def build_export_training_page(
         page = Path(page)
         annotation_path = staging_root / str(record["annotation"])
         annotation = json.loads(annotation_path.read_text(encoding="utf-8"))
+        # Keep original page paths for sidecars, but analyze only the archived scan.
+        image_path = staging_root / str(record["image"])
 
-        with Image.open(page) as opened:
+        with Image.open(image_path) as opened:
             image = normalize_page_rgb(opened)
         try:
             effective = effective_page_settings(settings, image.size, page_index)
@@ -283,7 +287,7 @@ def build_export_training_page(
             baseline_provenance = "recomputed_at_export"
             baseline_captured_at = None
             automatic_entries, automatic_geometry = _ordinary_recompute(
-                page, settings, page_index,
+                page, settings, page_index, image_path=image_path,
             )
             automatic_rows = _entry_rows(
                 automatic_entries,
@@ -312,7 +316,7 @@ def build_export_training_page(
 
         page_design = None
         try:
-            with Image.open(page) as opened:
+            with Image.open(image_path) as opened:
                 image = normalize_page_rgb(opened)
             try:
                 result = detect_entries_from_page_design(

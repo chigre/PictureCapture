@@ -39,7 +39,7 @@ def build_export_training_page_with_understanding(
         image: Image.Image | None = None
         analysis_image: Image.Image | None = None
         try:
-            with Image.open(page) as opened:
+            with Image.open(staging_root / str(record["image"])) as opened:
                 image = normalize_page_rgb(opened)
             analysis_image, mask_stats = mask_large_illustrations_for_layout(
                 image,
