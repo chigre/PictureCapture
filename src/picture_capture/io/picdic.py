@@ -5,6 +5,7 @@ from itertools import islice
 from pathlib import Path, PureWindowsPath
 from typing import Callable
 import os
+import stat as stat_module
 import re
 import zipfile
 import uuid
@@ -65,7 +66,7 @@ def _publication_identity(path: Path):
         stat = path.lstat()
     except FileNotFoundError:
         return None
-    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_mode
 
 
 def _verified_move(source: Path, target: Path, expected) -> None:
@@ -80,6 +81,15 @@ def _publish_picdic_pair(pairs) -> None:
     """Verify moves and restore only the previous files owned by this build."""
     records = [(stage, target, backup, _publication_identity(stage),
                 _publication_identity(target)) for stage, target, backup in pairs]
+    # Refuse directories, special targets, invalid stages or occupied backups
+    # before moving either old output. Existing links may be replaced as links.
+    for stage, target, backup, new, old in records:
+        if new is None or not stat_module.S_ISREG(new[-1]):
+            raise RuntimeError(f"PicDic staging file is not a regular file: {stage.name}")
+        if old is not None and not (stat_module.S_ISREG(old[-1]) or stat_module.S_ISLNK(old[-1])):
+            raise RuntimeError(f"PicDic output is not a regular file or link: {target.name}")
+        if _publication_identity(backup) is not None:
+            raise RuntimeError(f"PicDic backup already exists: {backup.name}")
     try:
         for stage, target, backup, new, old in records:
             if old is not None:

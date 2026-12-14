@@ -80,3 +80,39 @@ def test_foreign_publication_target_is_not_deleted_and_old_backup_is_retained(tm
     backups = list(archive.parent.glob(f".{archive.name}.*.bak"))
     assert len(backups) == 1
     assert backups[0].read_bytes() == old_archive
+
+@pytest.mark.parametrize("index", [0, 1])
+@pytest.mark.parametrize("kind", ["target_dir", "stage_dir", "stage_missing",
+                                  "backup_file", "backup_dir"])
+def test_pair_preflight_refuses_invalid_paths_without_moving_either_output(tmp_path, monkeypatch, index, kind):
+    pairs = [(tmp_path / f"{i}.tmp", tmp_path / f"{i}.out", tmp_path / f"{i}.bak")
+             for i in range(2)]
+    for stage, target, backup in pairs:
+        stage.write_bytes(b"new")
+        target.write_bytes(b"old")
+    stage, target, backup = pairs[index]
+    if kind == "target_dir":
+        target.unlink()
+        target.mkdir()
+        (target / "keep").write_bytes(b"do not remove")
+    elif kind == "stage_dir":
+        stage.unlink()
+        stage.mkdir()
+    elif kind == "stage_missing":
+        stage.unlink()
+    elif kind == "backup_file":
+        backup.write_bytes(b"previous recovery copy")
+    elif kind == "backup_dir":
+        backup.mkdir()
+
+    def snapshot():
+        return {path.relative_to(tmp_path).as_posix():
+                ("directory" if path.is_dir() else path.read_bytes())
+                for path in tmp_path.rglob("*")}
+
+    before = snapshot()
+    monkeypatch.setattr(owner.os, "replace",
+                        lambda *_: pytest.fail("preflight must precede all moves"))
+    with pytest.raises(RuntimeError, match="PicDic"):
+        owner._publish_picdic_pair(pairs)
+    assert snapshot() == before
