@@ -185,7 +185,7 @@ def _read_valid_thumbnail(
             with Image.open(stream) as saved:
                 saved.load()
                 return saved.convert("RGB")
-    except (OSError, ValueError, SyntaxError):
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError, Image.DecompressionBombWarning):
         return None
 
 
@@ -254,7 +254,7 @@ def _retire_legacy_cache(project_root: Path, source_path: Path) -> None:
                 return
         old.unlink()
         old.parent.rmdir()  # Only succeeds when no other old thumbnails remain.
-    except (OSError, ValueError, SyntaxError):
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError, Image.DecompressionBombWarning):
         pass
 
 
