@@ -90,7 +90,7 @@ def _apply_page_list_display_columns(self, deps: PageIndexDeps, *, save: bool = 
 
 
 def _page_list_configured(self, deps: PageIndexDeps, _event=None) -> None:
-    """Keep visible page-list columns filling the full Treeview width."""
+    """Refresh content-sized columns and visible overlays after resizing."""
     self._fit_page_list_columns()
     self._schedule_page_cell_overlay_refresh()
 

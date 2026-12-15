@@ -99,6 +99,22 @@ jobs:
             uv run --locked python scripts/change_architecture_guard.py
           fi
 
+      # Preserve static review evidence even if a later regression fails.
+      - name: Collect repository-wide redundancy candidates (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          uv run --locked ruff check --select F401,F811,F841 --exit-zero --output-format=json src tests scripts run.py run_tests.py > redundancy-candidates.json
+          uv run --locked python scripts/audit_documentation.py --output documentation-review-candidates.json
+      - name: Preserve redundancy review candidates
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: redundancy-review-candidates
+          path: |
+            redundancy-candidates.json
+            documentation-review-candidates.json
+          if-no-files-found: error
+
       # The full suite includes all golden-fixture, provenance and B1 safety
       # cases. Do not run the same files twice in a second pytest process.
       - name: Verify Tcl initialization before regression
@@ -155,21 +171,6 @@ jobs:
 
       - name: Check undefined names
         run: uv run --locked ruff check --select F821 src tests scripts run.py run_tests.py
-
-      - name: Collect repository-wide redundancy candidates (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          uv run --locked ruff check --select F401,F811,F841 --exit-zero --output-format=json src tests scripts run.py run_tests.py > redundancy-candidates.json
-          uv run --locked python scripts/audit_documentation.py --output documentation-review-candidates.json
-      - name: Preserve redundancy review candidates
-        if: runner.os == 'Linux'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: redundancy-review-candidates
-          path: |
-            redundancy-candidates.json
-            documentation-review-candidates.json
-          if-no-files-found: error
 
       - name: Build wheel
         run: uv run --locked --no-sync python scripts/build_locked_wheel.py

@@ -17,6 +17,8 @@ CI, release and both installed-wheel diagnostic workflows now derive the project
 
 All checkout steps in the nine checked-in workflows explicitly set `persist-credentials: false`. The CI classifier retains full history for local comparisons; no read-only test, scanner or build step requires authenticated Git writes. Publishing jobs keep their separate token and explicit write scope. The workflow regression checks this property for every checkout step. This reduces token exposure after checkout, not the initial checkout token scope or all runner risks.
 
+The three OS jobs at [101618b](https://github.com/chigre/PictureCapture/actions/runs/49597415441) failed the same three source-string assertions after unused bindings were removed. The GUI cold-start call and content-sized column behavior were retained. The updated tests inspect executable initialization order and actual width/cache behavior rather than require an unused local variable or discarded viewport measurement. The static redundancy inventory is generated before pytest so later failures cannot hide it. No risk-tier or required platform gate was reduced.
+
 ## Historical evidence (retained in Git)
 
 The [complete 2026-12-12 security and quality report, with the subsequent 2026-12-15 reconciliation](https://github.com/chigre/PictureCapture/blob/92269d4750fcad4a58ce7ff0bc89f4cb920ba0cb/docs/SECURITY_QUALITY_RECONCILIATION_20261212.md) preserves the original advisory IDs, dependency floors, historical Dependabot failure, CodeQL run, PNG normalization benchmark, publication-recovery tests and prior issue status. Those are evidence for their exact revisions, not current tasks or installation instructions.

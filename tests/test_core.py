@@ -8220,7 +8220,7 @@ def test_page_list_context_menu_matches_visible_column_order():
     assert 'menu.add_checkbutton(label="●", variable=bookmark_var, state="disabled")' in block
     assert 'menu.add_checkbutton(label="页面", variable=page_var, state="disabled")' in block
 
-def test_page_list_fills_width_adaptively_and_fill_status_is_opt_in_by_default():
+def test_page_list_sizes_columns_by_content_and_fill_status_is_opt_in_by_default():
     root = Path(__file__).resolve().parents[1] / "src/picture_capture"
     app_owner = (root / "app.py").read_text(encoding="utf-8")
     assert "_main_workspace_build.build_ui(" in app_owner
@@ -8229,7 +8229,7 @@ def test_page_list_fills_width_adaptively_and_fill_status_is_opt_in_by_default()
     models=(root / "profile/settings_model.py").read_text(encoding="utf-8")
     block=PAGE_INDEX_SOURCE.split("def _fit_page_list_columns(",1)[1].split("\ndef _hide_page_list_section_heading_hint(",1)[0]
     assert 'self.page_list.bind("<Configure>", self._page_list_configured)' in text
-    assert 'self.page_list.winfo_width()' in block
+    assert 'width_key = (names, body_font.actual(), float(self.tk.call("tk", "scaling")))' in block
     assert 'header_font.measure(label)' in block
     assert 'body_font.measure(name)' in block
     assert 'self.page_list.column(column, width=width, anchor="center", stretch=False)' in block

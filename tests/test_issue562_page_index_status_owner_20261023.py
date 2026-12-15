@@ -694,3 +694,59 @@ def test_section_noncurrent_pixels_released_before_publication(tmp_path, fault, 
         finally:
             for image in owned:
                 image.close()
+
+
+def test_page_columns_are_content_sized_and_cache_tracks_actual_inputs():
+    import tkinter as tk
+
+    measurements = []
+    widths = {}
+    refreshes = []
+    body = SimpleNamespace(size=10)
+    body.actual = lambda: {"size": body.size}
+    def measure(name):
+        measurements.append(name)
+        return len(name) * body.size
+    body.measure = measure
+    header = SimpleNamespace(measure=lambda text: len(text) * 8)
+    font = SimpleNamespace(nametofont=lambda name: body if name == "TkDefaultFont" else header)
+    tree = SimpleNamespace(
+        cget=lambda key: ("page", "section") if key == "displaycolumns" else (),
+        column=lambda column, **options: widths.update({column: options}),
+        viewport_width=100,
+    )
+    interpreter = SimpleNamespace(scaling=1.0)
+    interpreter.splitlist = lambda values: values
+    interpreter.call = lambda *args: interpreter.scaling
+    view = SimpleNamespace(
+        project=SimpleNamespace(images=[Path("short.png"), Path("long-page-name.png")]),
+        page_list=tree, tk=interpreter,
+        _page_list_heading_labels={"page": "Page", "section": "Section"},
+        _schedule_page_cell_overlay_refresh=lambda: refreshes.append(True),
+    )
+    deps = SimpleNamespace(tk=tk, font=font)
+    page_index._fit_page_list_columns(view, deps)
+    assert measurements == ["short", "long-page-name"]
+    expected = {"page": {"width": 150, "anchor": "center", "stretch": False},
+                "section": {"width": 62, "anchor": "center", "stretch": False}}
+    assert widths == expected
+    assert sum(column["width"] for column in widths.values()) > tree.viewport_width
+
+    # A sidebar resize must neither stretch/squeeze content widths nor
+    # remeasure every page name. Horizontal scrolling remains possible.
+    tree.viewport_width = 1000
+    page_index._fit_page_list_columns(view, deps)
+    assert widths == expected
+    assert len(measurements) == 2
+
+    view.project.images = [Path("new-even-longer-page-name.png")]
+    page_index._fit_page_list_columns(view, deps)
+    assert measurements[-1] == "new-even-longer-page-name"
+    assert widths["page"]["width"] == len("new-even-longer-page-name") * 10 + 10
+    body.size = 12
+    page_index._fit_page_list_columns(view, deps)
+    assert widths["page"]["width"] == len("new-even-longer-page-name") * 12 + 10
+    interpreter.scaling = 1.5
+    page_index._fit_page_list_columns(view, deps)
+    assert len(measurements) == 5
+    assert len(refreshes) == 5
