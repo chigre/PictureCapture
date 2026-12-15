@@ -275,15 +275,21 @@ def _close_smoke_review(app, pump, review, description: str) -> None:
     assert app.page_range_spec_var is shared, "review replaced shared page range"
 
 
-def _navigation_method_diagnostic(app, navigate, indices, *, probe, review=None):
+def _navigation_method_diagnostic(app, navigate, indices, *, probe=None, review=None, clock=None):
     """Bounded test-only attribution, with nested methods reported separately.
 
     Allocator deltas are inclusive and can overlap; never sum them as leak
-    estimates. The wrapper retains no image data, arguments or results.
+    estimates. Timing-only runs avoid native allocator sampling overhead.
+    The wrapper retains no image data, arguments or results.
     """
     from contextlib import ExitStack
     from functools import wraps
     from unittest.mock import patch
+
+    if probe is not None and clock is not None:
+        raise ValueError("Use separate timing and allocator diagnostics")
+    if probe is None:
+        probe = lambda: None
 
     names = (
         "load_page", "redraw", "_get_cached_display_geometry",
@@ -306,12 +312,20 @@ def _navigation_method_diagnostic(app, navigate, indices, *, probe, review=None)
             "calls": 0, "measured_calls": 0, "inclusive_delta_bytes": 0,
             "positive_delta_bytes": 0, "negative_delta_bytes": 0,
         }
+        if clock is not None:
+            stats["inclusive_elapsed_ns"] = 0
+            stats["max_elapsed_ns"] = 0
         @wraps(original)
         def measured(*args, **kwargs):
             before = probe()
+            started = clock() if clock is not None else None
             try:
                 return original(*args, **kwargs)
             finally:
+                if clock is not None:
+                    elapsed = clock() - started
+                    stats["inclusive_elapsed_ns"] += elapsed
+                    stats["max_elapsed_ns"] = max(stats["max_elapsed_ns"], elapsed)
                 after = probe()
                 stats["calls"] += 1
                 if before is not None and after is not None:
@@ -344,13 +358,17 @@ def _navigation_method_diagnostic(app, navigate, indices, *, probe, review=None)
             ):
                 instrument(review, name, f"review.{name}")
         before = probe()
+        started = clock() if clock is not None else None
         for index in indices:
             navigate(index)
+        total_elapsed = clock() - started if clock is not None else None
         after = probe()
     return {
         "navigation_count": len(indices),
         "total_delta_bytes": after - before if before is not None and after is not None else None,
         "methods": rows,
+        "total_elapsed_ns": total_elapsed,
+        "method_timings": "inclusive, overlapping; timing-only diagnostic" if clock is not None else None,
         "method_deltas": "inclusive, overlapping; process-wide allocator estimates",
     }
 
@@ -380,7 +398,7 @@ def _navigation_native_probe():
 
 
 def _exercise_large_project(app, pump, directory: Path, *, cycle_id=None,
-                            navigation_diagnostic=False) -> dict:
+                            navigation_diagnostic=False, navigation_timing_diagnostic=False) -> dict:
     """128 distinct scans, 1,024 markers, full traversal and repeated browsing."""
     import hashlib
     from contextlib import closing
@@ -495,8 +513,18 @@ def _exercise_large_project(app, pump, directory: Path, *, cycle_id=None,
     round_metrics = []
     for round_index in range(3):
         start = len(timings)
-        for index in repeated:
-            navigate(index)
+        if navigation_timing_diagnostic and round_index == 2:
+            # Same final repeated traversal in early and late short cycles.
+            # Do not sample the native allocator while measuring wall time.
+            report = _navigation_method_diagnostic(
+                app, navigate, repeated, clock=time.perf_counter_ns,
+            )
+            report["cycle"] = cycle_id
+            report["round"] = round_index + 1
+            print("[navigation-timing-diagnostic] " + json.dumps(report, sort_keys=True), flush=True)
+        else:
+            for index in repeated:
+                navigate(index)
         round_metrics.append({
             "round": round_index + 1,
             "navigation_p50_seconds": round(statistics.median(timings[start:]), 4),
@@ -1551,6 +1579,7 @@ def _exercise_production_endurance(app, pump, module, root, pages, hashes, minut
         large = _exercise_large_project(
             app, pump, directory / "large", cycle_id=cycle_id,
             navigation_diagnostic=bool(diagnostic_cycles and cycle_id == 2),
+            navigation_timing_diagnostic=bool(diagnostic_cycles and cycle_id in (1, diagnostic_cycles)),
         )
         _endurance_phase_sample(app, cycle_id, "large-project-crop")
         print(f"[production-endurance] cycle={cycle_id} phase=thousand-page-index", flush=True)
