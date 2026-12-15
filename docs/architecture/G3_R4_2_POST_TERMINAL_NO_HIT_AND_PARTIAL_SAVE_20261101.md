@@ -5,7 +5,7 @@
 **Branch:** `refactor/562-retire-root-image-utils-20261024`  
 **Source/test HEAD:** `fd4f46b717de23c96014661ae28cedef51434788`  
 **Main:** `ec20989ea8c026cca5337293e67850b6b6df30f2` (unchanged)  
-**PR:** [#663 — Draft / Open / Unmerged](https://github.com/chigre/Picture_Capture/pull/663)
+**PR:** [#663 — Draft / Open / Unmerged](https://github.com/chigre/PictureCapture/pull/663)
 
 ## Scope
 
@@ -20,10 +20,10 @@ All new cases use disposable synthetic fixtures and injected workers/writers. No
 
 ### Failure-first and intermediate regression
 
-- Test commit [`35bbeed90f943c50854e0b8a12ea4b8db5fa3f25`](https://github.com/chigre/Picture_Capture/commit/35bbeed90f943c50854e0b8a12ea4b8db5fa3f25) added a regression where a previously no-hit page changes after scan completion and while a crop payload is pending.
-- [CI #41295513470](https://github.com/chigre/Picture_Capture/actions/runs/41295513470) failed on all six regression jobs; the Ubuntu Python 3.13 log records the intended crop-publication failure (1 failed, 5,286 passed, 3 skipped). The no-hit page's SECTION source could change while the old crop payload was still eligible to complete.
-- Source commit [`fa430d854e11255a4d0e7dfce1406036f47d00ea`](https://github.com/chigre/Picture_Capture/commit/fa430d854e11255a4d0e7dfce1406036f47d00ea) added epoch invalidation and checks around cache/payload application. A subsequent performance-oriented relocation in [`af77de193984d27e3725c0ddd1b6dd8e19a35a0b`](https://github.com/chigre/Picture_Capture/commit/af77de193984d27e3725c0ddd1b6dd8e19a35a0b) moved checks away from repeated repaint/prefetch work, but [CI #41295775912](https://github.com/chigre/Picture_Capture/actions/runs/41295775912) exposed three post-terminal PDIC/OCR/SECTION drift failures. This intermediate failure was not treated as success.
-- Minimal correction [`194df65fd8f9e6e3a77bb8071380d8897609341d`](https://github.com/chigre/Picture_Capture/commit/194df65fd8f9e6e3a77bb8071380d8897609341d) restored validation at the actual batch-publication boundary.
+- Test commit [`35bbeed90f943c50854e0b8a12ea4b8db5fa3f25`](https://github.com/chigre/PictureCapture/commit/35bbeed90f943c50854e0b8a12ea4b8db5fa3f25) added a regression where a previously no-hit page changes after scan completion and while a crop payload is pending.
+- [CI #41295513470](https://github.com/chigre/PictureCapture/actions/runs/41295513470) failed on all six regression jobs; the Ubuntu Python 3.13 log records the intended crop-publication failure (1 failed, 5,286 passed, 3 skipped). The no-hit page's SECTION source could change while the old crop payload was still eligible to complete.
+- Source commit [`fa430d854e11255a4d0e7dfce1406036f47d00ea`](https://github.com/chigre/PictureCapture/commit/fa430d854e11255a4d0e7dfce1406036f47d00ea) added epoch invalidation and checks around cache/payload application. A subsequent performance-oriented relocation in [`af77de193984d27e3725c0ddd1b6dd8e19a35a0b`](https://github.com/chigre/PictureCapture/commit/af77de193984d27e3725c0ddd1b6dd8e19a35a0b) moved checks away from repeated repaint/prefetch work, but [CI #41295775912](https://github.com/chigre/PictureCapture/actions/runs/41295775912) exposed three post-terminal PDIC/OCR/SECTION drift failures. This intermediate failure was not treated as success.
+- Minimal correction [`194df65fd8f9e6e3a77bb8071380d8897609341d`](https://github.com/chigre/PictureCapture/commit/194df65fd8f9e6e3a77bb8071380d8897609341d) restored validation at the actual batch-publication boundary.
 
 ### Current behavior
 
@@ -37,10 +37,10 @@ All new cases use disposable synthetic fixtures and injected workers/writers. No
 
 ### Failure-first and correction history
 
-- Test commit [`684693053aa2b958226ab44b674d2c1acdf5e861`](https://github.com/chigre/Picture_Capture/commit/684693053aa2b958226ab44b674d2c1acdf5e861) added a synthetic two-page partial-publication regression. [CI #41296691853](https://github.com/chigre/Picture_Capture/actions/runs/41296691853) failed as expected: the first page's returned write and the second page's failure left the original batch state inconsistent with the test's intended contract.
-- An initial source change in [`63a93fa0a1d931f4b8bc5a73ea6a6e82114e12b4`](https://github.com/chigre/Picture_Capture/commit/63a93fa0a1d931f4b8bc5a73ea6a6e82114e12b4) attempted page-level reconciliation. Further review rejected treating the multi-page operation as a transaction and strengthened the test to require conservative batch-level uncertainty.
-- Test update [`e1d376df89e622ffe081ea27c2960dd600dcd9cc`](https://github.com/chigre/Picture_Capture/commit/e1d376df89e622ffe081ea27c2960dd600dcd9cc) was intentionally RED at [CI #41297732941](https://github.com/chigre/Picture_Capture/actions/runs/41297732941). The run recorded 28 failures across the six regression jobs, including an unbound `recovered` value in successful-save reconciliation, a legacy synthetic owner without `filtered_targets`, and stale save-failure wording assertions. These failures were inspected and fixed; they were not waived.
-- Final minimal source correction is [`fd4f46b717de23c96014661ae28cedef51434788`](https://github.com/chigre/Picture_Capture/commit/fd4f46b717de23c96014661ae28cedef51434788): successful completion now computes the recovery result before using it; reconciliation tolerates legacy helper doubles without a `filtered_targets` attribute; and the failed/uncertain path retains the entire batch snapshot, marks the batch pages uncertain, disables close-after-save, cancels debounce auto-retry, and emits a generic redacted failure message.
+- Test commit [`684693053aa2b958226ab44b674d2c1acdf5e861`](https://github.com/chigre/PictureCapture/commit/684693053aa2b958226ab44b674d2c1acdf5e861) added a synthetic two-page partial-publication regression. [CI #41296691853](https://github.com/chigre/PictureCapture/actions/runs/41296691853) failed as expected: the first page's returned write and the second page's failure left the original batch state inconsistent with the test's intended contract.
+- An initial source change in [`63a93fa0a1d931f4b8bc5a73ea6a6e82114e12b4`](https://github.com/chigre/PictureCapture/commit/63a93fa0a1d931f4b8bc5a73ea6a6e82114e12b4) attempted page-level reconciliation. Further review rejected treating the multi-page operation as a transaction and strengthened the test to require conservative batch-level uncertainty.
+- Test update [`e1d376df89e622ffe081ea27c2960dd600dcd9cc`](https://github.com/chigre/PictureCapture/commit/e1d376df89e622ffe081ea27c2960dd600dcd9cc) was intentionally RED at [CI #41297732941](https://github.com/chigre/PictureCapture/actions/runs/41297732941). The run recorded 28 failures across the six regression jobs, including an unbound `recovered` value in successful-save reconciliation, a legacy synthetic owner without `filtered_targets`, and stale save-failure wording assertions. These failures were inspected and fixed; they were not waived.
+- Final minimal source correction is [`fd4f46b717de23c96014661ae28cedef51434788`](https://github.com/chigre/PictureCapture/commit/fd4f46b717de23c96014661ae28cedef51434788): successful completion now computes the recovery result before using it; reconciliation tolerates legacy helper doubles without a `filtered_targets` attribute; and the failed/uncertain path retains the entire batch snapshot, marks the batch pages uncertain, disables close-after-save, cancels debounce auto-retry, and emits a generic redacted failure message.
 
 ### Current safety contract
 
@@ -55,9 +55,9 @@ All new cases use disposable synthetic fixtures and injected workers/writers. No
 
 At source/test HEAD `fd4f46b717de23c96014661ae28cedef51434788`:
 
-- [CI #41298152181](https://github.com/chigre/Picture_Capture/actions/runs/41298152181): **SUCCESS**, all six Windows/macOS/Ubuntu × Python 3.10/3.13 regression jobs; Risk-tier and Risk-tier CI gate **SUCCESS**.
-- [OCR Platform Smoke #41298152176](https://github.com/chigre/Picture_Capture/actions/runs/41298152176): **SUCCESS, 3/3**.
-- [PR CodeQL #41298149721](https://github.com/chigre/Picture_Capture/actions/runs/41298149721): Analyze Python and Actions **2/2 SUCCESS**.
+- [CI #41298152181](https://github.com/chigre/PictureCapture/actions/runs/41298152181): **SUCCESS**, all six Windows/macOS/Ubuntu × Python 3.10/3.13 regression jobs; Risk-tier and Risk-tier CI gate **SUCCESS**.
+- [OCR Platform Smoke #41298152176](https://github.com/chigre/PictureCapture/actions/runs/41298152176): **SUCCESS, 3/3**.
+- [PR CodeQL #41298149721](https://github.com/chigre/PictureCapture/actions/runs/41298149721): Analyze Python and Actions **2/2 SUCCESS**.
 - Documentation architecture check: **SKIPPED**, not counted as PASS.
 - The full CI also reruns the R5.1/R5.2 parity suites; this remains synthetic E2 evidence only.
 

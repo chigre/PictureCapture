@@ -30,3 +30,16 @@ def test_historical_candidates_and_fenced_examples(tmp_path):
     assert report["dated_document_candidates"] == [{"path": "docs/report_20261215.md", "lines": 4}]
     assert report["old_repository_url_candidates"] == [{"path": "docs/report_20261215.md", "line": 4}]
     assert path.read_text() == source
+
+
+def test_historical_reference_candidates_include_source_and_tests(tmp_path):
+    (tmp_path / "docs").mkdir()
+    report = tmp_path / "docs/report_20261215.md"
+    report.write_text("report_20261215 is this report")
+    (tmp_path / "README.md").write_text("[history](docs/report_20261215.md)")
+    (tmp_path / "test_source.py").write_text('filename = "report_20261215.md"')
+    (tmp_path / "workflow.yml").write_text("report: report_20261215")
+    result = review(tmp_path, ["docs/report_20261215.md", "README.md", "test_source.py", "workflow.yml"])
+    assert result["historical_document_reference_candidates"] == {
+        "docs/report_20261215.md": ["README.md", "test_source.py", "workflow.yml"],
+    }

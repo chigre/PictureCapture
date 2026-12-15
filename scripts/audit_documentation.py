@@ -6,7 +6,7 @@ import json
 import posixpath
 import re
 import subprocess
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from urllib.parse import unquote
 
 INLINE_LINK = re.compile(r"\]\((?:<([^>]+)>|([^\s)]+))(?:\s+[^)]*)?\)")
@@ -17,7 +17,7 @@ OLD_REPO = "github.com/chigre/Picture_Capture/"
 
 def review_markdown(root: Path, tracked: list[str]) -> dict:
     known = set(tracked)
-    directories = {str(parent) for name in known for parent in Path(name).parents}
+    directories = {str(parent) for name in known for parent in PurePosixPath(name).parents}
     documents = sorted(name for name in known if name.lower().endswith(".md"))
     missing = []
     old_urls = []
@@ -50,12 +50,35 @@ def review_markdown(root: Path, tracked: list[str]) -> dict:
                 normalized = posixpath.normpath(posixpath.join(posixpath.dirname(name), target))
                 if normalized not in known and normalized not in directories:
                     missing.append({"path": name, "line": number, "target": normalized})
+    # A dated filename alone is not a deletion decision. Record possible
+    # references in source, tests, workflows, and documents (including
+    # non-link text, code examples, and old pinned URLs).
+    by_stem = {}
+    for row in historical:
+        by_stem.setdefault(PurePosixPath(row["path"]).stem, []).append(row["path"])
+    references = {row["path"]: [] for row in historical}
+    if by_stem:
+        pattern = re.compile("|".join(re.escape(stem) for stem in sorted(by_stem, key=len, reverse=True)))
+        for name in sorted(known):
+            if PurePosixPath(name).suffix.lower() not in {
+                ".md", ".py", ".json", ".toml", ".yaml", ".yml", ".txt",
+                ".rst", ".sh", ".bat", ".command", ".ini", ".cfg", ".ps1",
+            }:
+                continue
+            content = (root / name).read_text(encoding="utf-8", errors="replace")
+            seen = set()
+            for match in pattern.finditer(content):
+                for target in by_stem[match.group(0)]:
+                    if target != name and target not in seen:
+                        references[target].append(name)
+                        seen.add(target)
     return {
         "tracked_markdown_count": len(documents),
         "relative_inline_link_candidates": missing,
         "old_repository_url_candidates": old_urls,
         "dated_document_candidates": historical,
-        "limitations": "Heuristic inline Markdown links only; no anchors, reference links, remote checks, or deletion decisions.",
+        "historical_document_reference_candidates": references,
+        "limitations": "Heuristic inline Markdown links and literal filename/stem references in tracked text; no anchors, reference link resolution, remote checks, dynamic references, or deletion decisions.",
     }
 
 
