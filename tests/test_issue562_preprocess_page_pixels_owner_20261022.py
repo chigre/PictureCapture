@@ -48,7 +48,7 @@ def test_alpha_and_palette_transparency_use_white_backed_source_pixels() -> None
     indexed.putpixel((1, 0), 1)
     converted = image_utils.normalize_page_rgb(indexed)
     try:
-        assert list(converted.getdata()) == [(255, 255, 255), (255, 0, 0)]
+        assert list(converted.get_flattened_data()) == [(255, 255, 255), (255, 0, 0)]
         assert indexed.mode == "P" and indexed.getpixel((0, 0)) == 0
     finally:
         converted.close()

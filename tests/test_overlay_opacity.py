@@ -35,7 +35,7 @@ def test_true_alpha_line_overlay_uses_rgba_not_stipple_simulation():
     assert left < 10 and top < 10
     alpha = overlay.getchannel("A")
     assert alpha.getbbox() is not None
-    assert 120 <= max(alpha.getdata()) <= 160
+    assert 120 <= alpha.getextrema()[1] <= 160
 
 
 def test_headword_and_guide_one_sided_geometry_remains_unchanged():

@@ -170,7 +170,6 @@ def parse_structured_tail(
         tail[cursor:], pos_pattern, search_limit, allow_numeric_prefix=allow_numeric_prefix,
     )
     if pos_match is not None:
-        prefix_len = pos_match.start()
         # If _find_pos_cue tolerated a tiny OCR glyph noise, absorb it here.
         cursor += pos_match.end()
         pos_text = pos_match.group(0).strip()

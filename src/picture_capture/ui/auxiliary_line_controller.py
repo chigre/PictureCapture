@@ -183,7 +183,6 @@ class AuxiliaryLineController:
             # headword [X]. Its cursor is hand2 only while hovered; on leaving
             # Tk restores the normal canvas cursor automatically.
             # Keep the widget in overlay_widgets for app.redraw cleanup.
-            max_x = float(app.image.width) * scale
             max_y = float(app.image.height) * scale
             line_right = max(float(left[0]), float(right[0])) * scale
             line_y = (float(left[1]) + float(right[1])) * 0.5 * scale

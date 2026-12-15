@@ -96,13 +96,13 @@ def test_background_fast_path_preserves_original_pixel_contract(mode, transparen
     reference = crop.convert("RGBA")
     if transparent:
         expected = [(r, g, b, 0 if (r, g, b) == (255, 255, 255) else a)
-                    for r, g, b, a in reference.getdata()]
+                    for r, g, b, a in reference.get_flattened_data()]
         expected_mode = "RGBA"
     else:
         white = Image.new("RGBA", reference.size, "white")
         white.alpha_composite(reference)
         rgb = white.convert("RGB")
-        expected = list(rgb.getdata())
+        expected = list(rgb.get_flattened_data())
         rgb.close()
         white.close()
         expected_mode = "RGB"
@@ -111,7 +111,7 @@ def test_background_fast_path_preserves_original_pixel_contract(mode, transparen
     result = output.prepare_crop_background(crop, transparent=transparent)
     try:
         assert result.mode == expected_mode
-        assert list(result.getdata()) == expected
+        assert list(result.get_flattened_data()) == expected
         assert crop.tobytes() == before
         assert result is not crop
         result.putpixel((0, 0), (1, 2, 3, 4) if transparent else (1, 2, 3))
