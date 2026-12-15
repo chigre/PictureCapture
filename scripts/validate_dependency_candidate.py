@@ -7,10 +7,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
-try:
-    import tomllib
-except ModuleNotFoundError:  # Python 3.10 regression suite
-    import tomli as tomllib
+import tomllib
 
 from audit_locked_dependencies import locked_registry_pairs
 
@@ -32,7 +29,8 @@ def candidate_identity(candidate: Path, head: str) -> dict:
     count = len(locked_registry_pairs(lock))
     if (audit.get("status") != "pass" or audit.get("findings") != []
             or type(audit.get("package_versions_checked")) is not int
-            or audit["package_versions_checked"] != count):
+            or audit["package_versions_checked"] != count
+            or audit.get("lock_sha256") != hashlib.sha256(contents["uv.lock"]).hexdigest()):
         raise ValueError("Candidate has no complete passing dependency audit")
     return {"source_head": head, "package_versions_checked": count,
             "sha256": {name: hashlib.sha256(data).hexdigest()

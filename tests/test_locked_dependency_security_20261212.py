@@ -52,3 +52,27 @@ def test_repeated_page_token_is_not_clean():
 def test_osv_malformed_row_is_not_clean(invalid):
     with pytest.raises(ValueError, match="Malformed"):
         collect([("a", "1")], lambda _: {"results": [invalid]})
+
+
+@pytest.mark.parametrize("token", [False, 0, [], {}, 123])
+def test_malformed_pagination_token_is_not_clean(token):
+    with pytest.raises(ValueError, match="pagination token"):
+        collect([("a", "1")], lambda _: {"results": [{"next_page_token": token}]})
+
+
+def test_report_digest_binds_exact_lock_bytes(tmp_path, monkeypatch):
+    import hashlib
+    import json
+    import sys
+
+    lock = tmp_path / "uv.lock"
+    raw = b'[[package]]\nname = "a"\nversion = "1"\nsource = {registry = "https://pypi.org/simple"}\n'
+    lock.write_bytes(raw)
+    report = tmp_path / "report.json"
+    main = audit["main"]
+    monkeypatch.setitem(main.__globals__, "collect_findings", lambda pairs: [])
+    monkeypatch.setattr(sys, "argv", ["audit", "--lock", str(lock), "--output", str(report)])
+    assert main() == 0
+    result = json.loads(report.read_text())
+    assert result["lock_sha256"] == hashlib.sha256(raw).hexdigest()
+    assert result["package_versions_checked"] == 1

@@ -1,6 +1,17 @@
-# Security and quality reconciliation — 2026-12-12
+# Security and quality reconciliation
 
-## Current source of truth
+## Current security status (2026-12-15)
+
+The live development priorities are maintained in [CORE_QUALITY_RESUME.md](roadmaps/CORE_QUALITY_RESUME.md); the live branch and exact-head checks are authoritative. The historical narrative below is not current installation policy.
+
+- At `435cfb1041b6303ead64b9e050db38f64e8af00d`, [the actual lock audit](https://github.com/chigre/PictureCapture/actions/runs/49545103339/job/152544185242) reported 130 unique registry package/version pairs and zero OSV matches. [Candidate runtime validation](https://github.com/chigre/PictureCapture/actions/runs/49545103444) and [OCR Platform Smoke](https://github.com/chigre/PictureCapture/actions/runs/49545103396) succeeded at that revision. Standard CPython 3.13 is now the sole owner-approved baseline; former Python 3.10 support was retired with the dependency migration.
+- The audit report now records the exact lockfile SHA-256; candidate sealing checks that digest as well as the count and findings. This binds bytes to the report, not to an independently authenticated signer.
+- macOS PyInstaller installation, isolated PEP 517 build dependencies, native OCR/system packages, Actions action revisions, and native GitHub security alert lists remain separate audit surfaces. A clean OSV lock report does not cover them automatically.
+- The Linux CI redundancy artifact lists Ruff unused imports, redefinitions and unused local variables for review only. Dynamic exports, callbacks, plugin registration, and test fixtures require caller and compatibility review before deletion.
+- #562 is closed; #483 and #503 are closed as redundant at owner direction. #541 remains active. Actual GPU acceptance is deferred, and formal CPU endurance remains a separate milestone gate.
+
+
+## Historical baseline (2026-12-12; superseded)
 
 - Main: `8d85fec7397a9c8a657d81304fad50a3ae8f37a9`.
 - Draft PR #669 at `b7a9e3bf65f4c6a62afbbb9fb112f2df086a02d2`.

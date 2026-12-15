@@ -7,15 +7,13 @@ against the public PyPI advisory namespace, not certified by this query.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 from pathlib import Path
 from urllib.request import Request, urlopen
 
-try:
-    import tomllib
-except ModuleNotFoundError:  # Python 3.10 compatibility suite
-    import tomli as tomllib
+import tomllib
 
 
 def locked_registry_pairs(lock: dict) -> list[tuple[str, str]]:
@@ -71,6 +69,8 @@ def collect_findings(pairs, query=query_osv):
                         raise ValueError("Malformed OSV advisory ID")
                     findings.append((item["package"]["name"], item["version"], advisory))
                 token = result.get("next_page_token")
+                if token is not None and not isinstance(token, str):
+                    raise ValueError("Malformed OSV pagination token")
                 if token:
                     key = (item["package"]["name"], item["version"], token)
                     if key in seen_tokens or len(seen_tokens) >= 10000:
@@ -89,8 +89,9 @@ def main() -> int:
     args = parser.parse_args()
     result = {"status": "error"}
     try:
-        with args.lock.open("rb") as stream:
-            pairs = locked_registry_pairs(tomllib.load(stream))
+        lock_bytes = args.lock.read_bytes()
+        result["lock_sha256"] = hashlib.sha256(lock_bytes).hexdigest()
+        pairs = locked_registry_pairs(tomllib.loads(lock_bytes.decode("utf-8")))
         result["package_versions_checked"] = len(pairs)
         findings = collect_findings(pairs)
         result.update(status="findings" if findings else "pass", findings=findings)

@@ -1,4 +1,5 @@
 """Candidate runtime jobs must fail closed before touching their checkout."""
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -20,6 +21,7 @@ def artifact(tmp_path):
     (candidate / "uv.lock").write_text('requires-python = "==3.13.*"\n[[package]]\nname = "sample"\nversion = "1.0"\nsource = { registry = "https://pypi.org/simple" }\n')
     (candidate / "dependency-audit.json").write_text(json.dumps({
         "status": "pass", "findings": [], "package_versions_checked": 1,
+        "lock_sha256": hashlib.sha256((candidate / "uv.lock").read_bytes()).hexdigest(),
     }))
     checkout = tmp_path / "checkout"
     checkout.mkdir()
@@ -55,3 +57,23 @@ def test_invalid_candidate_never_replaces_checkout(artifact, failure):
         apply_candidate(candidate, checkout, "b" * 40 if failure == "stale" else HEAD)
     for name in ("pyproject.toml", "uv.lock"):
         assert (checkout / name).read_text() == "original"
+
+
+@pytest.mark.parametrize("change", ["same_count_version", "missing_digest", "wrong_digest"])
+def test_seal_rejects_report_for_other_lock(artifact, change):
+    candidate, checkout = artifact
+    if change == "same_count_version":
+        lock = candidate / "uv.lock"
+        lock.write_text(lock.read_text().replace('version = "1.0"', 'version = "2.0"'))
+    else:
+        report = candidate / "dependency-audit.json"
+        payload = json.loads(report.read_text())
+        if change == "missing_digest":
+            del payload["lock_sha256"]
+        else:
+            payload["lock_sha256"] = "0" * 64
+        report.write_text(json.dumps(payload))
+    with pytest.raises(ValueError, match="complete passing dependency audit"):
+        seal_candidate(candidate, HEAD)
+    assert not (candidate / "runtime-validation.json").exists()
+    assert (checkout / "uv.lock").read_text() == "original"
