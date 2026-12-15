@@ -171,7 +171,6 @@ def refresh_headword_specificity_visibility(self) -> None:
 
 def headword_example_asset(self, profile_key: str, *, deps) -> Path | None:
     HEADWORD_EXAMPLE_FILES = deps["HEADWORD_EXAMPLE_FILES"]
-    Path = deps["Path"]
     data_root = deps["data_root"]
     filename = HEADWORD_EXAMPLE_FILES.get(profile_key)
     if not filename:

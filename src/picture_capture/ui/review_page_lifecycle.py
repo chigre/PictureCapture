@@ -544,7 +544,6 @@ def _prefetch_section_content_digest(path: Path) -> bytes | None | object:
 
 
 def _page_prefetch_signature_for(cls, deps: ReviewPageDeps, project_root: Path, page: Path) -> tuple:
-    json = deps.json
     ocr_cache_root = deps.ocr_cache_root
     ppp_read_path_for_image = deps.ppp_read_path_for_image
     pdic_path = deps.pdic_path

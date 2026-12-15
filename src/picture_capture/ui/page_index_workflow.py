@@ -107,7 +107,6 @@ def _fit_page_list_columns(self, deps: PageIndexDeps) -> None:
             visible = tuple(self.tk.splitlist(self.page_list.cget("columns")))
         if not visible:
             return
-        available = max(1, int(self.page_list.winfo_width()) - 2)
     except (tk.TclError, ValueError):
         return
 
@@ -326,7 +325,6 @@ def _sort_page_list(self, deps: PageIndexDeps, column: str) -> None:
 
 def _page_list_column_at(self, deps: PageIndexDeps, x: int) -> str | None:
     """Return the logical Treeview column under a display-space X coordinate."""
-    tk = deps.tk
     token = str(self.page_list.identify_column(x) or "")
     try:
         display_index = int(token.lstrip("#")) - 1

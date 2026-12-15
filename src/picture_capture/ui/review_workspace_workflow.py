@@ -58,7 +58,6 @@ class ReviewWorkspaceDeps:
 def _build(self, deps: ReviewWorkspaceDeps) -> None:
     ttk = deps.ttk
     tk = deps.tk
-    Image = deps.Image
     font = deps.font
     preferred_font_family = deps.preferred_font_family
     AUTO_FONT_FAMILY = deps.AUTO_FONT_FAMILY
@@ -881,7 +880,6 @@ def _request_render_rows(
 
 def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Image] | None = None) -> None:
     tk = deps.tk
-    Image = deps.Image
     _entry_font_spec = deps._entry_font_spec
     _review_editor_font_size = deps._review_editor_font_size
     resolve_content_font_family = deps.resolve_content_font_family

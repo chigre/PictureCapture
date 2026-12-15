@@ -78,3 +78,14 @@ The focused-review safeguards remain in force: retain unconfirmed edits, refuse
 stale source witnesses, isolate asynchronous dispatch and terminal ownership,
 redact private error details, and never infer multi-file atomicity from callback
 success. Use the current runbooks for operational acceptance.
+
+## G3/R4.2 source attestation and failure recovery (October–November 2026)
+
+Six further historical checkpoints are archived at `d999a42ea0cca51c3a26a6ee8ae8da7f927d758b`. The [exact-head CI inventory](https://github.com/chigre/PictureCapture/actions/runs/49588310927), artifact 16903486232, found no incoming literal filename/stem references in tracked text; this does not cover external bookmarks or dynamically generated references. These preserve the original evidence and limits, not active requirements. The no-hit report explicitly identifies its later superseding report. Current source, tests, and operational runbooks are retained.
+
+- [G3_R4_2_ASYNC_SCAN_SOURCE_BINDING_20261101](https://github.com/chigre/PictureCapture/blob/d999a42ea0cca51c3a26a6ee8ae8da7f927d758b/docs/architecture/G3_R4_2_ASYNC_SCAN_SOURCE_BINDING_20261101.md)
+- [G3_R4_2_CROP_WORKER_CLOSE_REFUSAL_20261101](https://github.com/chigre/PictureCapture/blob/d999a42ea0cca51c3a26a6ee8ae8da7f927d758b/docs/architecture/G3_R4_2_CROP_WORKER_CLOSE_REFUSAL_20261101.md)
+- [G3_R4_2_DIRECT_RENDER_SOURCE_SAVE_GUARDS_20261031](https://github.com/chigre/PictureCapture/blob/d999a42ea0cca51c3a26a6ee8ae8da7f927d758b/docs/architecture/G3_R4_2_DIRECT_RENDER_SOURCE_SAVE_GUARDS_20261031.md)
+- [G3_R4_2_FOCUSED_SAVE_LAUNCH_AND_PREFLIGHT_20261101](https://github.com/chigre/PictureCapture/blob/d999a42ea0cca51c3a26a6ee8ae8da7f927d758b/docs/architecture/G3_R4_2_FOCUSED_SAVE_LAUNCH_AND_PREFLIGHT_20261101.md)
+- [G3_R4_2_NO_HIT_SCAN_EPOCH_20261101](https://github.com/chigre/PictureCapture/blob/d999a42ea0cca51c3a26a6ee8ae8da7f927d758b/docs/architecture/G3_R4_2_NO_HIT_SCAN_EPOCH_20261101.md)
+- [G3_R4_2_VISIBLE_PREFETCH_FAILURE_RECOVERY_20261031](https://github.com/chigre/PictureCapture/blob/d999a42ea0cca51c3a26a6ee8ae8da7f927d758b/docs/architecture/G3_R4_2_VISIBLE_PREFETCH_FAILURE_RECOVERY_20261031.md)

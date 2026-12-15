@@ -1060,7 +1060,6 @@ def load_page(
 ) -> bool | None:
     Image = deps.Image
     ImageTk = deps.ImageTk
-    json = deps.json
     touch_recent_project = deps.touch_recent_project
     ocr_cache_root = deps.ocr_cache_root
     pdic_path = deps.pdic_path

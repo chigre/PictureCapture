@@ -12,7 +12,6 @@ if TYPE_CHECKING:
 
 def setting_widget(self, parent: ttk.Frame, name: str, deps: dict[str, Any]) -> tk.Widget:
     ttk = deps["ttk"]
-    tk = deps["tk"]
     font = deps["font"]
     PROJECT_LANGUAGE_CODES = deps["PROJECT_LANGUAGE_CODES"]
     AUTO_FONT_FAMILY = deps["AUTO_FONT_FAMILY"]

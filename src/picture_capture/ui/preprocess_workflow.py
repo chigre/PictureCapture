@@ -384,7 +384,6 @@ def _default_preprocess_corner_quad(deps: PreprocessUiDeps, image: Image.Image) 
 def edit_preprocess_corners(self, deps: PreprocessUiDeps) -> None:
     AUTO_FONT_FAMILY = deps.AUTO_FONT_FAMILY
     tk = deps.tk
-    font = deps.font
     messagebox = deps.messagebox
     ttk = deps.ttk
     Image = deps.Image
@@ -675,7 +674,6 @@ def _set_current_preprocess_status(self, deps: PreprocessUiDeps, analysis: Prepr
 def analyze_preprocess_current(self, deps: PreprocessUiDeps, *, silent: bool = False) -> None:
     replace = deps.replace
     messagebox = deps.messagebox
-    PreprocessAnalysis = deps.PreprocessAnalysis
     analyze_preprocess_path = deps.analyze_preprocess_path
     load_manual_perspective_quad = deps.load_manual_perspective_quad
     preprocess_result_summary = deps.preprocess_result_summary
@@ -1028,7 +1026,6 @@ def show_preprocess_diagnostics(self, deps: PreprocessUiDeps) -> None:
 
 def promote_preprocessed_working_images(self, deps: PreprocessUiDeps) -> None:
     """Replace root working scans with the verified processed export set."""
-    json = deps.json
     messagebox = deps.messagebox
     pdic_path = deps.pdic_path
     promote_processed_pages = deps.promote_processed_pages

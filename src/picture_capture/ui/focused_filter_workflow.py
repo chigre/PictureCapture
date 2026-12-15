@@ -1670,7 +1670,6 @@ def _commit_filter_editor_value(self, deps: FocusedFilterDeps, index: int) -> No
 
 
 def _on_filter_key(self, deps: FocusedFilterDeps, event: tk.Event, index: int) -> None:
-    tk = deps.tk
     if not (0 <= index < len(getattr(self, "filter_vars", []))):
         return
     self._set_filter_active(index)
@@ -2086,7 +2085,7 @@ def _flush_focused_changes(self, deps: FocusedFilterDeps) -> None:
             prior_uncertain
             | ({int(index) for index in snapshot} if page_outcomes else set())
         )
-        recovered = restore_unwritten(set())
+        restore_unwritten(set())
         self._filter_close_after_save = False
         uncertain_count = len(self._filter_save_uncertain_pages)
         self.parent.status_var.set(
