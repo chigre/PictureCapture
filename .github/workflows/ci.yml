@@ -183,9 +183,7 @@ jobs:
 
       - name: Install native Tesseract for packaged runtime smoke (Linux)
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y tesseract-ocr tesseract-ocr-eng fonts-dejavu-core
+        run: python scripts/ci_install_ubuntu_packages.py tesseract-ocr tesseract-ocr-eng fonts-dejavu-core
 
       - name: Installed wheel Tk and native OCR runtime smoke (Linux)
         if: runner.os == 'Linux'
