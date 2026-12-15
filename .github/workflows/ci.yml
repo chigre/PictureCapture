@@ -23,7 +23,7 @@ jobs:
       tier: ${{ steps.tier.outputs.tier }}
       os313: ${{ steps.tier.outputs.os313 }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
       - name: Classify Git diff
@@ -50,7 +50,7 @@ jobs:
     if: needs.classify.outputs.tier == 'docs'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: python scripts/architecture_guard.py
 
   test:
@@ -62,12 +62,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
       - name: Install uv and Python 3.13
-        uses: astral-sh/setup-uv@v6
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
         with:
           version: "0.13.5" # Pin setup-uv input; bypass version-range GitHub API lookups.
           python-version: "3.13"
@@ -156,7 +156,7 @@ jobs:
           uv run --locked python scripts/audit_documentation.py --output documentation-review-candidates.json
       - name: Preserve redundancy review candidates
         if: runner.os == 'Linux'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: redundancy-review-candidates
           path: |

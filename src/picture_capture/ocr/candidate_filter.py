@@ -152,7 +152,6 @@ def filter_headword_records(
     # OCR engines may resize internally, but OCR boxes are mapped back to this
     # full-resolution band before candidate filtering.
     pixel_scale = max(0.01, float(pixel_scale)) if pixel_scale is not None else 1.0
-    runtime_width = max(1, band.width)
     row_padding = int(settings.row_padding)
     character_height = int(settings.character_height)
     row_height = max(1, character_height + row_padding)

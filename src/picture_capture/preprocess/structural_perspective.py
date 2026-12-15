@@ -125,7 +125,6 @@ def estimate_perspective_from_polygons(
     width, _height = size
     polygons = list(polygons)
     boxes, estimate = _layout(polygons, size, settings)
-    starts = tuple(int(v) for v in estimate.column_starts)
     samples = _column_left_samples(boxes, estimate, width)
 
     first_line = _robust_line(samples[0])

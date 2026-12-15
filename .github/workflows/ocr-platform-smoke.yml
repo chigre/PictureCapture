@@ -43,10 +43,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install uv and Python 3.13
-        uses: astral-sh/setup-uv@v6
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
         with:
           version: "0.13.5" # Match the full CI pin; avoid version-range API lookup.
           python-version: "3.13"
@@ -68,8 +68,8 @@ jobs:
       PICTURE_CAPTURE_PADDLE_MKLDNN: "off"
       PICTURE_CAPTURE_PADDLE_CPU_THREADS: "2"
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
         with:
           version: "0.13.5" # Match the full CI pin; avoid version-range API lookup.
           python-version: "3.13"
