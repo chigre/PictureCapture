@@ -343,6 +343,17 @@ class PageThumbnailController:
         except tk.TclError:
             self._refresh_job = None
 
+    def _trim_photo_cache(self) -> None:
+        """Keep attached images alive; bound the remainder by the cache limit."""
+        if len(self._photos) <= PHOTO_CACHE_LIMIT:
+            return
+        attached = set(self._attached.values())
+        for key in tuple(self._photos):
+            if len(self._photos) <= PHOTO_CACHE_LIMIT:
+                break
+            if key not in attached:
+                del self._photos[key]
+
     def _render_visible(self) -> None:
         """Attach already-decoded PhotoImages; enqueue misses without blocking."""
         self._refresh_job = None
@@ -386,6 +397,7 @@ class PageThumbnailController:
                     if self.tree.exists(iid):
                         self.tree.item(iid, image="", text=("×" if self._worker_failures.get(index) == key else "…"))
                     self._attached.pop(iid, None)
+            self._trim_photo_cache()
             self._dispatch_jobs()
         except tk.TclError:
             return
@@ -560,8 +572,7 @@ class PageThumbnailController:
                 self._photos.move_to_end(key)
                 self.tree.item(iid, image=photo, text="")
                 self._attached[iid] = key
-                while len(self._photos) > PHOTO_CACHE_LIMIT:
-                    self._photos.popitem(last=False)
+                self._trim_photo_cache()
             except (OSError, ValueError, tk.TclError):
                 continue
         if self._visible_enabled():
