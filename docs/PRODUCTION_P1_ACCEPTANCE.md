@@ -49,6 +49,27 @@ prints the active cycle and phase before each major operation, and flushes
 each completed cycle's metrics to the log. Preserve the complete log and
 final JSON, including failed or interrupted attempts.
 
+### Development cadence and milestone acceptance
+
+Ordinary Draft PR pushes use regular CI and short diagnostics, not a new
+two-hour run on every synchronization. During active development, select
+a stable checkpoint approximately daily and after significant changes to
+memory ownership, threading, caching or image processing. Request a full
+run by adding the `production-endurance` PR label (remove and re-add it
+for a later checkpoint), or by using workflow dispatch when available.
+A persistent label does not retrigger the long job on Draft pushes.
+Ready-for-review and subsequent non-Draft synchronizations automatically
+execute the complete long workload. Previously started runs are preserved.
+
+A skipped job, successful wrapper workflow with a skipped job, or result
+from a different head is **not** endurance acceptance. Before merging or
+releasing, verify that the actual `linux-production-120-minutes` job ran
+successfully on the final candidate, with the complete log and final JSON;
+record the PR head and checked-out revision. If the head changes, repeat
+the final acceptance. A skipped check must never be treated as satisfying
+this release policy. Existing duration, workload, RSS gate, logs and
+platform-specific acceptance requirements remain unchanged.
+
 ### First completed failure: diagnostic interpretation
 
 The 96-cycle run's settled RSS rose from 414 MiB (cycle 1) to 2,239 MiB

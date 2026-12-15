@@ -3,9 +3,7 @@ name: Production endurance
 on:
   pull_request:
     branches: [main]
-    paths:
-      - "scripts/gui_installed_wheel_smoke.py"
-      - ".github/workflows/production-endurance.yml"
+    types: [opened, reopened, synchronize, ready_for_review, labeled]
   workflow_dispatch:
 
 permissions:
@@ -19,6 +17,13 @@ concurrency:
 
 jobs:
   linux-production-120-minutes:
+    # Draft development uses regular CI. Explicit milestone requests use a
+    # label event, not a persistent label that retriggers on every push.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' &&
+       ((github.event.action == 'labeled' && github.event.label.name == 'production-endurance') ||
+        (github.event.action != 'labeled' && !github.event.pull_request.draft)))
     runs-on: ubuntu-latest
     timeout-minutes: 165
     steps:
