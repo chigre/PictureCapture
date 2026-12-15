@@ -772,7 +772,6 @@ class ReviewSessionHistory:
             # A genuine changed source is stale forever and must invalidate
             # history; only unchanged saved bytes with temporarily stale Tk
             # bindings are allowed to retry after async repaint.
-            page = getattr(review.parent, "current_page", None)
             try:
                 stale_source = (
                     not _live_source_bindings_match(review, expected)
