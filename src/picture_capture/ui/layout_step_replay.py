@@ -766,7 +766,6 @@ class LayoutStepReplayWindow:
             (x["x"], x["y"]): x for x in marker_changes
             if x["kind"] in {"added", "provenance_changed"}
         }
-        current_keys = {(x["x"], x["y"]) for x in markers}
         for marker in markers:
             x0, y0 = int(marker["x"]), int(marker["y"])
             marked = (x0, y0) in added

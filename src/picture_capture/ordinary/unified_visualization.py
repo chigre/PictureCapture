@@ -116,7 +116,6 @@ def draw_unified_candidate_overlay(
         snapshot = get_large_head_debug_snapshot(app)
         report = snapshot.get("unified_report", {})
         registry = report.get("registry", [])
-        summary = report.get("summary", {})
         if not registry:
             return
     except Exception as exc:

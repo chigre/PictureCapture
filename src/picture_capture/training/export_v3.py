@@ -441,7 +441,6 @@ def select_page_range(
     if not pages:
         return []
     ordered = list(pages)
-    names = [page.name for page in ordered]
 
     def resolve(value: str | None, default: int) -> int:
         text = str(value or "").strip()

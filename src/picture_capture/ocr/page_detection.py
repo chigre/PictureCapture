@@ -202,7 +202,6 @@ def detect_paddle_headwords(
     _FINAL_LINE_DEDUP_RATIO = deps._FINAL_LINE_DEDUP_RATIO
     filter_records = record_filter or filter_headword_records
     signature = _cache_signature(image, geometry, settings)
-    runtime_width = geometry.transform.canonical_size(image.size)[0]
     pixel_scale = 1.0
     canonical_character_height = int(settings.character_height)
     user_rules = load_headword_filter_rules(filter_rules_path)

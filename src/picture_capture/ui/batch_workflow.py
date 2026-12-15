@@ -157,7 +157,6 @@ def _start_batch_task(
     flush_deferred_save: bool = True,
 ) -> bool:
     """ start batch task."""
-    wait = deps.wait
     queue = deps.queue
     threading = deps.threading
     traceback = deps.traceback

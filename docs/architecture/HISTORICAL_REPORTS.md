@@ -50,3 +50,31 @@ revision `4f32be00b8ae93148c1cd91086975fce7e5b54b6`. These are not removed runti
 The B3 runbook and separate Windows local-evidence runbook remain available.
 Historical operator requirements in archived reports do not supersede the
 current owner-approved development scope.
+
+## G3/R4.2 focused review asynchronous failure and ownership (October 2026)
+
+Twelve superseded implementation and test-evidence reports are retained at the
+exact revision `c49e394e8536124fa5ea8eedd8d731846bd45db1`. The Linux reference inventory (artifact 16897690070,
+[CI 49573268896](https://github.com/chigre/PictureCapture/actions/runs/49573268896))
+found no incoming literal filename or stem references in tracked text for these
+reports. This is a conservative heuristic, not proof about external bookmarks
+or dynamically constructed paths. The original texts preserve red/green test
+history, limitations and references; current code and all regression tests remain.
+
+- [G3_R4_2_DIRECT_RENDER_TERMINAL_ONCE_20261031](https://github.com/chigre/PictureCapture/blob/c49e394e8536124fa5ea8eedd8d731846bd45db1/docs/architecture/G3_R4_2_DIRECT_RENDER_TERMINAL_ONCE_20261031.md)
+- [G3_R4_2_DISPATCH_FAILURE_RECOVERY_20261031](https://github.com/chigre/PictureCapture/blob/c49e394e8536124fa5ea8eedd8d731846bd45db1/docs/architecture/G3_R4_2_DISPATCH_FAILURE_RECOVERY_20261031.md)
+- [G3_R4_2_FOCUSED_SAVE_FAILURE_20261031](https://github.com/chigre/PictureCapture/blob/c49e394e8536124fa5ea8eedd8d731846bd45db1/docs/architecture/G3_R4_2_FOCUSED_SAVE_FAILURE_20261031.md)
+- [G3_R4_2_INFLIGHT_REVERSION_SOURCE_20261031](https://github.com/chigre/PictureCapture/blob/c49e394e8536124fa5ea8eedd8d731846bd45db1/docs/architecture/G3_R4_2_INFLIGHT_REVERSION_SOURCE_20261031.md)
+- [G3_R4_2_INITIAL_CROP_FAILURE_20261031](https://github.com/chigre/PictureCapture/blob/c49e394e8536124fa5ea8eedd8d731846bd45db1/docs/architecture/G3_R4_2_INITIAL_CROP_FAILURE_20261031.md)
+- [G3_R4_2_MULTI_PAGE_CONFLICT_E2_20261031](https://github.com/chigre/PictureCapture/blob/c49e394e8536124fa5ea8eedd8d731846bd45db1/docs/architecture/G3_R4_2_MULTI_PAGE_CONFLICT_E2_20261031.md)
+- [G3_R4_2_NATIVE_TK_SAVE_SOURCE_E2_20261031](https://github.com/chigre/PictureCapture/blob/c49e394e8536124fa5ea8eedd8d731846bd45db1/docs/architecture/G3_R4_2_NATIVE_TK_SAVE_SOURCE_E2_20261031.md)
+- [G3_R4_2_PREFETCH_IDENTICAL_KEY_TERMINAL_20261031](https://github.com/chigre/PictureCapture/blob/c49e394e8536124fa5ea8eedd8d731846bd45db1/docs/architecture/G3_R4_2_PREFETCH_IDENTICAL_KEY_TERMINAL_20261031.md)
+- [G3_R4_2_STREAM_FAILURE_20261031](https://github.com/chigre/PictureCapture/blob/c49e394e8536124fa5ea8eedd8d731846bd45db1/docs/architecture/G3_R4_2_STREAM_FAILURE_20261031.md)
+- [G3_R4_2_SUCCESSFUL_PREFETCH_SOURCE_ATTESTATION_20261031](https://github.com/chigre/PictureCapture/blob/c49e394e8536124fa5ea8eedd8d731846bd45db1/docs/architecture/G3_R4_2_SUCCESSFUL_PREFETCH_SOURCE_ATTESTATION_20261031.md)
+- [G3_R4_2_SYNCHRONOUS_WORKER_CALLBACK_HANDOFF_20261031](https://github.com/chigre/PictureCapture/blob/c49e394e8536124fa5ea8eedd8d731846bd45db1/docs/architecture/G3_R4_2_SYNCHRONOUS_WORKER_CALLBACK_HANDOFF_20261031.md)
+- [G3_R4_2_SYNC_CLOSE_TRIGGER_FAIL_CLOSED_20261031](https://github.com/chigre/PictureCapture/blob/c49e394e8536124fa5ea8eedd8d731846bd45db1/docs/architecture/G3_R4_2_SYNC_CLOSE_TRIGGER_FAIL_CLOSED_20261031.md)
+
+The focused-review safeguards remain in force: retain unconfirmed edits, refuse
+stale source witnesses, isolate asynchronous dispatch and terminal ownership,
+redact private error details, and never infer multi-file atomicity from callback
+success. Use the current runbooks for operational acceptance.

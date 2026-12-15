@@ -118,7 +118,6 @@ def build_headword_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
     profile_choices = ordered_headword_profiles(
         str(getattr(app.settings, "dictionary_custom_profile_name", "")),
     )
-    labels = {key: caption for caption, key in profile_choices}
     keys = {caption: key for caption, key in profile_choices}
     preset_var = tk.StringVar()
 
