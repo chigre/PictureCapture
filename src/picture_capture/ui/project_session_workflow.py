@@ -58,6 +58,20 @@ class ProjectSessionDeps:
     themed_display_image: object
 
 
+def _apply_recent_registry_changes(roots, *, change, refresh, on_error) -> None:
+    """Stop on the first failed mutation; refresh any confirmed prior changes."""
+    completed = False
+    try:
+        for root in roots:
+            change(root)
+            completed = True
+    except (OSError, ValueError, TypeError) as exc:
+        on_error(exc)
+    finally:
+        if completed:
+            refresh()
+
+
 def open_recent_project(self, deps: ProjectSessionDeps) -> None:
     """Show recent projects as a modern, information-focused card list."""
     Path = deps.Path
@@ -184,9 +198,16 @@ def open_recent_project(self, deps: ProjectSessionDeps) -> None:
         dialog.clipboard_append(str(root))
         self.status_var.set("项目路径已复制")
 
+    def change_recent(roots, change) -> None:
+        _apply_recent_registry_changes(
+            roots, change=change, refresh=refresh_recent_data,
+            on_error=lambda exc: messagebox.showerror(
+                "最近项目记录未能保存", str(exc), parent=dialog,
+            ),
+        )
+
     def remove_one(root: Path) -> None:
-        remove_recent_project(root)
-        refresh_recent_data()
+        change_recent([root], remove_recent_project)
 
     def remove_missing() -> None:
         missing = [
@@ -203,9 +224,7 @@ def open_recent_project(self, deps: ProjectSessionDeps) -> None:
             parent=dialog,
         ):
             return
-        for root in missing:
-            remove_recent_project(root)
-        refresh_recent_data()
+        change_recent(missing, remove_recent_project)
 
     cleanup_button = ttk.Button(
         tools, text="清理失效项", command=remove_missing, state="disabled"
@@ -235,7 +254,9 @@ def open_recent_project(self, deps: ProjectSessionDeps) -> None:
         menu.add_command(label="复制项目路径", command=lambda: copy_path(root))
         menu.add_command(
             label="取消置顶" if pinned else "置顶项目",
-            command=lambda: (set_recent_project_pinned(root, not pinned), refresh_recent_data()),
+            command=lambda: change_recent(
+                [root], lambda path: set_recent_project_pinned(path, not pinned),
+            ),
         )
         menu.add_separator()
         from ..project.metadata_cache import clear_cached_details
