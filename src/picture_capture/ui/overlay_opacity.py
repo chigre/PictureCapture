@@ -129,6 +129,25 @@ def render_alpha_line_overlay(
     return overlay, int(min_x), int(min_y)
 
 
+def _straight_line_photo_key(coordinates, *, color, width, opacity):
+    """Exact local raster geometry for a two-point, unsmoothed line."""
+    if len(coordinates) != 4:
+        return None
+    x0, y0, x1, y1 = coordinates
+    line_width = max(1, int(round(float(width or 1.0))))
+    pad = max(3, int(math.ceil(line_width / 2.0)) + 2)
+    left = math.floor(min(x0, x1)) - pad
+    top = math.floor(min(y0, y1)) - pad
+    size = (math.ceil(max(x0, x1)) + pad - left + 1,
+            math.ceil(max(y0, y1)) + pad - top + 1)
+    # Match the renderer's floating-point subtraction and supersampling
+    # exactly. Fractional translations need not have identical pixels.
+    shifted = ((x0 - left) * 2, (y0 - top) * 2,
+               (x1 - left) * 2, (y1 - top) * 2)
+    key = (size, shifted, line_width, color, opacity)
+    return key, left, top
+
+
 def create_alpha_canvas_line(
     owner: Any,
     coordinates: tuple[Any, ...] | list[Any],
@@ -170,14 +189,23 @@ def create_alpha_canvas_line(
     if len(flattened) < 4:
         return int(owner.canvas.create_line(*shifted, **options))
 
-    overlay, left, top = render_alpha_line_overlay(
-        flattened,
-        color=str(fill or "#000000"),
-        width=float(width or 1.0),
-        opacity=normalized,
-        smooth=bool(smooth),
+    color = str(fill or "#000000")
+    raster = None if smooth else _straight_line_photo_key(
+        flattened, color=color, width=width, opacity=normalized,
     )
-    photo = photo_from_owned_overlay(overlay, photo_factory=ImageTk.PhotoImage)
+    photo = None
+    if raster is not None:
+        key, left, top = raster
+        key = (id(owner.canvas), key)
+        index = owner.__dict__.get("_pc_alpha_line_photo_index", {})
+        photos = owner.__dict__.get("_pc_alpha_line_photos", {})
+        photo = photos.get(index.get(key))
+    if photo is None:
+        overlay, left, top = render_alpha_line_overlay(
+            flattened, color=color, width=float(width or 1.0),
+            opacity=normalized, smooth=bool(smooth),
+        )
+        photo = photo_from_owned_overlay(overlay, photo_factory=ImageTk.PhotoImage)
     image_options: dict[str, Any] = {"anchor": "nw", "image": photo}
     if tags is not None:
         image_options["tags"] = tags
@@ -186,11 +214,17 @@ def create_alpha_canvas_line(
     item = int(owner.canvas.create_image(left, top, **image_options))
     photos = owner.__dict__.setdefault("_pc_alpha_line_photos", {})
     photos[item] = photo
+    if raster is not None and (left, top) == raster[1:]:
+        # Index only live item IDs, never additional strong photo references.
+        index = owner.__dict__.setdefault("_pc_alpha_line_photo_index", {})
+        if len(index) < 128 or key in index:
+            index[key] = item
     return item
 
 
 def clear_alpha_line_photos(owner: Any) -> None:
     owner.__dict__["_pc_alpha_line_photos"] = {}
+    owner.__dict__["_pc_alpha_line_photo_index"] = {}
 
 
 def release_alpha_line_photos(owner: Any, item_ids: Iterable[int]) -> None:
@@ -199,6 +233,8 @@ def release_alpha_line_photos(owner: Any, item_ids: Iterable[int]) -> None:
         return
     for item in item_ids:
         photos.pop(item, None)
+    # Individual edits invalidate the small reuse index, not live photos.
+    owner.__dict__.pop("_pc_alpha_line_photo_index", None)
 
 
 def add_quick_opacity_control(app: Any, row: tk.Misc, *, name: str) -> None:
