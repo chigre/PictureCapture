@@ -123,6 +123,7 @@ def make_training_zip(
         temp_zip.unlink(missing_ok=True)
         manifest_expected = (staging_root / "dataset_manifest.json").is_file()
         paths = sorted(staging_root.rglob("*"), key=lambda p: p.as_posix().casefold())
+        archived_versions: list[tuple[Path, tuple[int, ...]]] = []
         check_stop()
         with zipfile.ZipFile(
             temp_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6,
@@ -134,12 +135,18 @@ def make_training_zip(
                     zf.write(path, arcname=path.relative_to(staging_root).as_posix())
                     if _staging_file_identity(path) != before:
                         raise OSError(f"训练标记包源文件在归档期间发生变化：{path.name}")
+                    archived_versions.append((path, before))
         check_stop()
         # Read the finished archive, not live staging paths, before publication.
         del zf
         with zipfile.ZipFile(temp_zip, "r") as completed:
             _validate_training_manifest(completed, required=manifest_expected)
         check_stop()
+        # A later member may take long enough for an earlier archived file
+        # to change. Recheck all archived sources before final publication.
+        for path, version in archived_versions:
+            if _staging_file_identity(path) != version:
+                raise OSError(f"训练标记包源文件在归档后发生变化：{path.name}")
         expected = _archive_identity(temp_zip)
         if expected is None:
             raise RuntimeError("训练标记包临时文件不存在")
