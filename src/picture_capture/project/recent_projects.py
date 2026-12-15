@@ -52,7 +52,15 @@ def _load_recent_projects(path: Path | None, *, include_card_cache: bool) -> lis
                         if cached is not None:
                             row["card_cache"] = {"version": 1, **cached}
                 return sorted(rows, key=lambda row: not bool(row.get("pinned", False)))
-        except (OSError, ValueError, TypeError):
+        except FileNotFoundError:
+            continue
+        except OSError:
+            # Mutation callers omit card metadata. An unreadable registry
+            # is not an empty registry and must not be overwritten.
+            if not include_card_cache:
+                raise
+            continue
+        except (ValueError, TypeError):
             continue
     return []
 
