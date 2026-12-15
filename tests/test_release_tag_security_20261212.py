@@ -25,3 +25,16 @@ def test_release_checkout_and_publish_are_tag_bound_and_separate(filename, varia
     # in a run block. In particular, a quoted expression is still interpolation.
     assert not re.search(r"run:.*\$\{\{\s*(?:env\.(?:TAG|RELEASE_TAG)|inputs\.)", source)
     assert not re.search(r"^\s+(?:zip|gh) .*\$\{\{", source, re.M)
+
+
+def test_macos_packaging_uses_audited_lock_group():
+    import tomllib
+
+    source = (ROOT / ".github/workflows/build-macos.yml").read_text(encoding="utf-8")
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+    assert "uv sync --locked --no-dev --group macos-build" in source
+    assert "uv pip install pyinstaller" not in source
+    assert "uv run --no-sync pyinstaller" in source
+    assert any(req.startswith("pyinstaller") for req in project["dependency-groups"]["macos-build"])
+    assert any(row["name"] == "pyinstaller" for row in lock["package"])

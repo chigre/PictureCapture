@@ -25,6 +25,9 @@ ocr-gpu-cu129 = ["paddleocr>=3.7,<4", "paddlepaddle-gpu==3.3.0", "chrome-lens-py
 
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.6"]
+macos-build = [
+    "pyinstaller>=6.22.3 ; sys_platform == 'darwin'",
+]
 
 [project.scripts]
 picture-capture = "picture_capture.bootstrap.application:main"

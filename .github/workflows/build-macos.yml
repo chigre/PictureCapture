@@ -41,11 +41,11 @@ jobs:
         with:
           version: "0.13.5"
           python-version: "3.13"
-      - run: uv sync --locked
+      - run: uv sync --locked --no-dev --group macos-build
       - name: Verify tagged package version
         run: |
           uv run --no-sync python -c 'import os,tomllib; from pathlib import Path; version=tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]; assert os.environ["TAG"] == "v" + version, "Tag/package version mismatch"'
-      - run: uv pip install pyinstaller
+      - run: uv pip check
       - run: |
           uv run --no-sync pyinstaller --windowed --name PictureCapture \
             --paths src --collect-all picture_capture run.py
