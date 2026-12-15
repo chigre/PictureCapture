@@ -158,9 +158,15 @@ def _pad_png(
     try:
         canvas.save(temp, format="PNG")
         os.replace(temp, path)
+    except BaseException:
+        # Preserve the primary write error if private staging cleanup fails.
+        try:
+            temp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
     finally:
         canvas.close()
-        temp.unlink(missing_ok=True)
     # Preserve the existing post-publication header read for changed files.
     with Image.open(path) as published:
         return True, published.width

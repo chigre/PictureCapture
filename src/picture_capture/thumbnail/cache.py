@@ -234,8 +234,13 @@ def _publish_cache(
             # on next access. Avoid per-thumbnail disk durability barriers
             # that can stall viewport refresh on Windows/network storage.
         os.replace(temporary, destination)
-    finally:
-        Path(temporary).unlink(missing_ok=True)
+    except BaseException:
+        # The staging name is private; cleanup must not mask the write error.
+        try:
+            Path(temporary).unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def _legacy_cache_path(project_root: Path, source_path: Path) -> Path:
