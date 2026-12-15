@@ -38,7 +38,7 @@ jobs:
           python-version: "3.13"
           enable-cache: true
       - run: uv sync --locked --group dev
-      - run: uv build --wheel
+      - run: uv run --locked --no-sync python scripts/build_locked_wheel.py
       - name: Install native OCR and Tk display fixtures
         run: |
           sudo apt-get update

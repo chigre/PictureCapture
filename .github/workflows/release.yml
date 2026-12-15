@@ -88,7 +88,7 @@ jobs:
         run: uv run --locked ruff check --select F821 src tests scripts run.py run_tests.py
 
       - name: Build wheel
-        run: uv build --wheel
+        run: uv run --locked --no-sync python scripts/build_locked_wheel.py
 
       - name: Build source and release archives
         env:

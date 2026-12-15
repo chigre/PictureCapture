@@ -14,7 +14,6 @@ if TYPE_CHECKING:
 def initialize_review_window(self: Any, parent: Any, *, deps: dict[str, Any]) -> None:
     tk = deps["tk"]
     font = deps["font"]
-    ImageTk = deps["ImageTk"]
     _review_window_dimensions = deps["_review_window_dimensions"]
     _format_layout_percent = deps["_format_layout_percent"]
     normalize_content_font_setting = deps["normalize_content_font_setting"]
@@ -22,8 +21,6 @@ def initialize_review_window(self: Any, parent: Any, *, deps: dict[str, Any]) ->
     _format_review_height_percent = deps["_format_review_height_percent"]
     _effective_review_regular_crop_height = deps["_effective_review_regular_crop_height"]
     _effective_review_single_cjk_line_height = deps["_effective_review_single_cjk_line_height"]
-    OCR_COMPARE_KEY_TO_LABEL = deps["OCR_COMPARE_KEY_TO_LABEL"]
-    WORDSLIST_LOCATOR_KEY_TO_LABEL = deps["WORDSLIST_LOCATOR_KEY_TO_LABEL"]
     LexicalLookupResult = deps["LexicalLookupResult"]
     threading = deps["threading"]
     queue = deps["queue"]

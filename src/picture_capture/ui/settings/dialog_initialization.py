@@ -15,7 +15,6 @@ if TYPE_CHECKING:
 def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None = None, *, deps: dict[str, Any]) -> None:
     tk = deps["tk"]
     ttk = deps["ttk"]
-    Image = deps["Image"]
     fit_window_to_work_area = deps["fit_window_to_work_area"]
     _build_modern_dialog_heading = deps["_build_modern_dialog_heading"]
     effective_project_profile_id = deps["effective_project_profile_id"]

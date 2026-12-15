@@ -8,15 +8,19 @@ from picture_capture.ui import page_index_workflow as owner
 
 
 class Tree:
-    def __init__(self, rows, *, native, idle=None):
+    def __init__(self, rows, *, interpreter=None, idle=None):
         self.rows = list(rows)
         self.idle = idle
         self.moves = []
-        self.native = native
-        if native:
-            self.interpreter = tk.Tcl()
-            self.tk = self.interpreter.tk
+        self.native = interpreter is not None
+        if self.native:
+            self.tk = interpreter.tk
             self.tk.createcommand(str(self), self.command)
+
+    def close(self):
+        if self.native:
+            self.tk.deletecommand(str(self))
+            del self.tk
 
     def __str__(self):
         return ".page_index"
@@ -41,9 +45,33 @@ class Tree:
         self.moves.append(value)
 
 
+@pytest.fixture(scope="module")
+def tcl_interpreter():
+    # A real, headless Tcl interpreter. Never substitute a fake or skip on an
+    # initialization error; native Tcl behavior is part of this contract.
+    return tk.Tcl()
+
+
+@pytest.fixture
+def make_tree(request):
+    trees = []
+
+    def create(rows, *, native, idle=None):
+        interpreter = request.getfixturevalue("tcl_interpreter") if native else None
+        tree = Tree(rows, interpreter=interpreter, idle=idle)
+        trees.append(tree)
+        return tree
+
+    yield create
+    # The registered bound method holds the tree alive in Tcl. Unregister it
+    # even on assertion failure, before the next test uses the interpreter.
+    for tree in reversed(trees):
+        tree.close()
+
+
 @pytest.mark.parametrize("native", [False, True])
 @pytest.mark.parametrize("fault", ["none", "reorder", "delete", "missing"])
-def test_center_uses_live_root_rows_after_idle(native, fault):
+def test_center_uses_live_root_rows_after_idle(native, fault, make_tree):
     rows = [str(i) for i in range(10)]
     if fault == "reorder":
         idle = lambda values: values.reverse()
@@ -51,7 +79,7 @@ def test_center_uses_live_root_rows_after_idle(native, fault):
         idle = lambda values: values.remove("2")
     else:
         idle = None
-    tree = Tree(rows, native=native, idle=idle)
+    tree = make_tree(rows, native=native, idle=idle)
     events = []
     view = SimpleNamespace(page_list=tree, _schedule_page_cell_overlay_refresh=lambda: events.append(True))
     owner._center_page_list_iid(view, SimpleNamespace(tk=tk), "missing" if fault == "missing" else "2")
@@ -62,9 +90,21 @@ def test_center_uses_live_root_rows_after_idle(native, fault):
         assert tree.moves == pytest.approx([expected]) and events == [True]
 
 
-def test_native_query_treats_tcl_metacharacters_as_literal_iid():
+def test_native_query_treats_tcl_metacharacters_as_literal_iid(make_tree):
     iid = "[error injected]; * {}"
-    tree = Tree(["a", "b", iid, "d", "e"], native=True)
+    tree = make_tree(["a", "b", iid, "d", "e"], native=True)
     view = SimpleNamespace(page_list=tree, _schedule_page_cell_overlay_refresh=lambda: None)
     owner._center_page_list_iid(view, SimpleNamespace(tk=tk), iid)
     assert tree.moves == pytest.approx([0.4])
+
+
+def test_native_command_can_be_reused_after_explicit_cleanup(tcl_interpreter):
+    tree = Tree(["a"], interpreter=tcl_interpreter)
+    assert tcl_interpreter.tk.call("info", "commands", str(tree))
+    tree.close()
+    assert not tcl_interpreter.tk.call("info", "commands", str(tree))
+    other = Tree(["b"], interpreter=tcl_interpreter)
+    try:
+        assert tcl_interpreter.tk.splitlist(tcl_interpreter.tk.call(str(other), "children", "")) == ("b",)
+    finally:
+        other.close()
