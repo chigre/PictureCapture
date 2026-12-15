@@ -27,6 +27,22 @@ At [77b158c](https://github.com/chigre/PictureCapture/actions/runs/49608283354),
 
 At [2e960a4](https://github.com/chigre/PictureCapture/actions/runs/49612920139), all three complete platform jobs and the required gate passed. Runner logs show the exported UV_BUILD_CONSTRAINT on Linux, Windows and macOS; each completed wheel build and installed-runtime smoke. Regression totals: Ubuntu 7385 passed/7 skipped, Windows 7386/6, macOS 7387/5. [OSV audit](https://github.com/chigre/PictureCapture/actions/runs/49612920468/job/152786878045) checked 136 package/version pairs with zero findings for the adopted lock digest; navigation diagnostics also passed. [OCR smoke](https://github.com/chigre/PictureCapture/actions/runs/49612920476) passed three jobs and cancelled macOS; [candidate validation](https://github.com/chigre/PictureCapture/actions/runs/49612920179) had five successful jobs with Apple Silicon packaging still queued when this checkpoint was prepared. Do not interpret either incomplete workflow as green. Artifact 16915146548 confirmed 389 redundancy candidates (179 production), 127 Markdown files, 66 old-URL lines and zero unresolved inline relative-link candidates. This documentation batch normalizes the remaining old GitHub URLs reported by that artifact, preserving all exact commit/run paths and retaining original files. No code or lock changes.
 
+At [3b8894f](https://github.com/chigre/PictureCapture/actions/runs/49616255978), Ubuntu 7385/7, Windows 7387/5, and macOS 7387/5 passed/skipped, including wheel and installed runtime checks. OCR, navigation and security also passed; both candidate macOS packaging jobs passed, but the candidate macOS CPU job was cancelled. Artifact 16916136434 measured 389 redundancy candidates, 127 Markdown documents, zero old repository URL lines and zero missing inline relative-link candidates.
+
+### Action runtime and download hardening
+
+All 38 external action references in nine workflows migrate to the following reviewed release commits. Each upstream tag resolved to a GitHub-verified commit, and its exact `action.yml` declares Node.js 24. The observed hosted runner version 2.338.2 meets the Node 24 minimum 2.327.1. Exact-head execution remains required.
+
+| Action | Release | Immutable SHA | References |
+| --- | --- | --- | ---: |
+| actions/checkout | [v7.0.1](https://github.com/actions/checkout/releases/tag/v7.0.1) | `3d3c42e5aac5ba805825da76410c181273ba90b1` | 14 |
+| actions/setup-python | [v7.1.0](https://github.com/actions/setup-python/releases/tag/v7.1.0) | `6d4fd22b20465ccc0f7354476588e8df7c9ca0e0` | 2 |
+| actions/upload-artifact | [v7.0.2](https://github.com/actions/upload-artifact/releases/tag/v7.0.2) | `cf430e030ddbb5b0abf93d22962f4752f3646cd9` | 8 |
+| actions/download-artifact | [v8.0.2](https://github.com/actions/download-artifact/releases/tag/v8.0.2) | `9000827ccba6bdab643e8b6fd33ac0654aef8333` | 4 |
+| astral-sh/setup-uv | [v10.4.2](https://github.com/astral-sh/setup-uv/releases/tag/v10.4.2) | `36300bab3f61b84e19f32b6bd26b7897f3c7e951` | 10 |
+
+All checkout steps retain disabled credential persistence and existing refs/history options. No unsafe pull-request-target checkout override is added. The pinned uv version remains 0.13.5; its upstream action's bundled checksum table contains the existing Linux/Windows x64 and both macOS architectures. Enable required checksum validation for downloads, opt out of the newly default Astral mirror to retain the GitHub release source, and explicitly preserve cache pruning (the new action default changed). Keep zipped artifacts with automatic extraction, and require digest mismatch errors on downloads. These controls are scoped to the actions and downloads, not a full independent audit of their dependency trees or previously cached executables. Do not interpret signed upstream commits or static validation as a completed build or release test.
+
 ## Historical evidence (retained in Git)
 
 The [complete 2026-12-12 security and quality report, with the subsequent 2026-12-15 reconciliation](https://github.com/chigre/PictureCapture/blob/92269d4750fcad4a58ce7ff0bc89f4cb920ba0cb/docs/SECURITY_QUALITY_RECONCILIATION_20261212.md) preserves the original advisory IDs, dependency floors, historical Dependabot failure, CodeQL run, PNG normalization benchmark, publication-recovery tests and prior issue status. Those are evidence for their exact revisions, not current tasks or installation instructions.
