@@ -7,6 +7,10 @@ on:
       - 'src/picture_capture/ui/**'
       - 'src/picture_capture/preprocess/**'
       - 'scripts/gui_installed_wheel_smoke.py'
+      - 'scripts/build_locked_wheel.py'
+      - 'scripts/ci_install_ubuntu_packages.py'
+      - 'pyproject.toml'
+      - 'uv.lock'
       - '.github/workflows/navigation-memory-diagnostic.yml'
   workflow_dispatch:
 

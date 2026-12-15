@@ -58,7 +58,6 @@ def review_markdown(root: Path, tracked: list[str]) -> dict:
         by_stem.setdefault(PurePosixPath(row["path"]).stem, []).append(row["path"])
     references = {row["path"]: [] for row in historical}
     if by_stem:
-        pattern = re.compile("|".join(re.escape(stem) for stem in sorted(by_stem, key=len, reverse=True)))
         for name in sorted(known):
             if PurePosixPath(name).suffix.lower() not in {
                 ".md", ".py", ".json", ".toml", ".yaml", ".yml", ".txt",
@@ -66,12 +65,13 @@ def review_markdown(root: Path, tracked: list[str]) -> dict:
             }:
                 continue
             content = (root / name).read_text(encoding="utf-8", errors="replace")
-            seen = set()
-            for match in pattern.finditer(content):
-                for target in by_stem[match.group(0)]:
-                    if target != name and target not in seen:
-                        references[target].append(name)
-                        seen.add(target)
+            # Check each unique stem independently: regex alternation can
+            # hide a shorter or overlapping literal reference.
+            for stem, targets in by_stem.items():
+                if stem in content:
+                    for target in targets:
+                        if target != name:
+                            references[target].append(name)
     return {
         "tracked_markdown_count": len(documents),
         "relative_inline_link_candidates": missing,

@@ -90,3 +90,28 @@ def test_locked_sync_workflows_export_constraint_before_install():
             assert command in "\n".join(lines[max(0, i - 4):i])
             if name == "dependency-remediation-candidate":
                 assert "validate_dependency_candidate.py apply candidate" in "\n".join(lines[max(0, i - 7):i])
+
+
+def test_filtered_workflows_include_shared_install_helpers():
+    expected = {
+        "dependency-remediation-candidate": ("pull_request",),
+        "ocr-platform-smoke": ("pull_request", "push"),
+        "navigation-memory-diagnostic": ("pull_request",),
+    }
+    for name, events in expected.items():
+        source = (ROOT / ".github/workflows" / f"{name}.yml").read_text(encoding="utf-8")
+        lines = source.splitlines()
+        for event in events:
+            start = lines.index(f"  {event}:")
+            end = next(i for i in range(start + 1, len(lines))
+                       if lines[i].strip() and not lines[i].startswith("    "))
+            block = lines[start + 1:end]
+            path_index = block.index("    paths:")
+            paths = set()
+            for line in block[path_index + 1:]:
+                if not line.startswith("      - "):
+                    break
+                paths.add(line.removeprefix("      - ").strip("'\""))
+            assert {"scripts/build_locked_wheel.py", "scripts/ci_install_ubuntu_packages.py"} <= paths, (name, event)
+            if name == "navigation-memory-diagnostic":
+                assert {"pyproject.toml", "uv.lock"} <= paths

@@ -43,3 +43,16 @@ def test_historical_reference_candidates_include_source_and_tests(tmp_path):
     assert result["historical_document_reference_candidates"] == {
         "docs/report_20261215.md": ["README.md", "test_source.py", "workflow.yml"],
     }
+
+
+def test_overlapping_historical_stems_are_all_reported_once(tmp_path):
+    names = ["docs/report_20261215.md", "docs/prefix_report_20261215_extra.md",
+             "docs/extra/report_20261215.md", "README.md"]
+    for name in names:
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("prefix_report_20261215_extra " * 2 if name == "README.md" else "history")
+    result = review(tmp_path, names)
+    assert result["historical_document_reference_candidates"] == {
+        name: ["README.md"] for name in names if name.startswith("docs/")
+    }

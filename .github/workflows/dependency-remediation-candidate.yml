@@ -7,6 +7,8 @@ on:
       - ".github/workflows/dependency-remediation-candidate.yml"
       - "scripts/validate_dependency_candidate.py"
       - "scripts/audit_locked_dependencies.py"
+      - "scripts/build_locked_wheel.py"
+      - "scripts/ci_install_ubuntu_packages.py"
       - "pyproject.toml"
       - "uv.lock"
   workflow_dispatch:
