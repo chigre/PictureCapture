@@ -6,7 +6,7 @@ Call-time dependencies preserve historical app monkeypatch hooks.
 from __future__ import annotations
 from typing import Any, TYPE_CHECKING
 if TYPE_CHECKING:
-    from PIL import Image, ImageTk
+    from PIL import ImageTk
     from ..models import AppSettings
 
 def _get_cached_display_photo(self, size: tuple[int, int], *, deps: dict[str, Any]) -> ImageTk.PhotoImage:

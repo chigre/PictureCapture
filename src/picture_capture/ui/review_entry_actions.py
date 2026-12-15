@@ -11,7 +11,6 @@ from .review_widget_options import configure_review_options
 
 if TYPE_CHECKING:
     import tkinter as tk
-    from ..models import Entry as WordEntry
 
 
 @dataclass(frozen=True)

@@ -12,7 +12,6 @@ from ..io.formats import count_pdic_entries, read_pdic as _canonical_read_pdic
 
 if TYPE_CHECKING:
     import tkinter as tk
-    from pathlib import Path
 
 @dataclass(frozen=True)
 class PageIndexDeps:

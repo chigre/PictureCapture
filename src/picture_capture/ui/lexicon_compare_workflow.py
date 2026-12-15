@@ -9,7 +9,6 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    import tkinter as tk
     from pathlib import Path
 
 @dataclass(frozen=True)

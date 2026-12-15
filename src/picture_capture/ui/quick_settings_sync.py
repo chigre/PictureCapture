@@ -5,10 +5,7 @@ thread/queue callbacks, and OCR runtime helpers are injected per invocation.
 """
 from __future__ import annotations
 from contextlib import nullcontext
-from typing import Any, TYPE_CHECKING
-if TYPE_CHECKING:
-    import tkinter as tk
-    from ..models import AppSettings
+from typing import Any
 
 
 def sync_quick_settings_impl(self, *, deps: dict[str, Any]) -> None:

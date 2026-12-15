@@ -9,8 +9,7 @@ from typing import TYPE_CHECKING
 from PIL import Image as _PillowImage
 
 if TYPE_CHECKING:
-    import tkinter as tk
-    from PIL import Image, ImageTk
+    from PIL import ImageTk
 
 
 @dataclass(frozen=True)
