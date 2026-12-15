@@ -37,9 +37,13 @@ def atomic_write_text_impl(
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temp_path, path)
-    except Exception:
+    except BaseException:
         if temp_path is not None:
-            temp_path.unlink(missing_ok=True)
+            try:
+                temp_path.unlink(missing_ok=True)
+            except OSError:
+                # Cleanup must not replace the original write failure.
+                pass
         raise
 
 
