@@ -6,6 +6,9 @@ on:
     paths:
       - ".github/workflows/dependency-remediation-candidate.yml"
       - "scripts/validate_dependency_candidate.py"
+      - "scripts/audit_locked_dependencies.py"
+      - "pyproject.toml"
+      - "uv.lock"
   workflow_dispatch:
 
 permissions:
@@ -53,15 +56,18 @@ jobs:
           text = text.replace('requires = ["setuptools>=77"]', 'requires = ["setuptools>=84.1.0"]')
           path.write_text(text, encoding="utf-8")
           PY
-          cp pyproject.toml candidate/pyproject.toml
-      - name: Resolve targeted upgrades with real registry metadata
+      - name: Resolve targeted upgrades and macOS build-tool candidate with real registry metadata
         shell: bash
         run: |
           set -euo pipefail
+          # Resolve PyInstaller and its transitive build dependencies in this
+          # isolated candidate only. Do not modify the tracked production lock.
+          uv add --group macos-build --no-sync 'pyinstaller; sys_platform == "darwin"' 2>&1 | tee candidate/packaging-resolution.log
           uv lock --upgrade-package aiohttp --upgrade-package certifi \
             --upgrade-package filelock --upgrade-package multidict \
             --upgrade-package pillow --upgrade-package setuptools 2>&1 | tee candidate/resolution.log
           uv lock --check
+          cp pyproject.toml candidate/pyproject.toml
           cp uv.lock candidate/uv.lock
           git diff -- pyproject.toml uv.lock > candidate/dependency.patch
       - name: Scan resolved candidate before considering adoption
@@ -136,3 +142,37 @@ jobs:
             uv sync --locked --dry-run --no-dev --extra "$profile"
           done
           # Dry-run verifies locked selection, not installation or CUDA hardware.
+
+  macos-build-candidate:
+    name: Audited macOS packaging candidate (${{ matrix.os }})
+    needs: resolve
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.5"
+          python-version: "3.13"
+          enable-cache: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: dependency-remediation-python313
+          path: candidate
+      - name: Apply exact audited lock
+        run: python scripts/validate_dependency_candidate.py apply candidate
+      - name: Install locked build tools (no OCR extras)
+        run: uv sync --locked --no-dev --group macos-build
+      - name: Check installed environment
+        run: uv pip check
+      - name: Build candidate app without publication
+        run: |
+          uv run --no-sync pyinstaller --version
+          uv run --no-sync pyinstaller --windowed --name PictureCapture --paths src --collect-all picture_capture run.py
+          test -x dist/PictureCapture.app/Contents/MacOS/PictureCapture

@@ -153,12 +153,15 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           uv run --locked ruff check --select F401,F811,F841 --exit-zero --output-format=json src tests scripts run.py run_tests.py > redundancy-candidates.json
+          uv run --locked python scripts/audit_documentation.py --output documentation-review-candidates.json
       - name: Preserve redundancy review candidates
         if: runner.os == 'Linux'
         uses: actions/upload-artifact@v4
         with:
           name: redundancy-review-candidates
-          path: redundancy-candidates.json
+          path: |
+            redundancy-candidates.json
+            documentation-review-candidates.json
           if-no-files-found: error
 
       - name: Build wheel

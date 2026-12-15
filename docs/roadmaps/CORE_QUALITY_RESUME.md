@@ -8,6 +8,7 @@ are historical archive pointers, not a live task queue.
 
 ## Current scope
 
+- Priority: dependency/security review, semantic redundancy, and documentation consolidation before new features. Review the Linux CI redundancy artifact and [security reconciliation](../SECURITY_QUALITY_RECONCILIATION_20261212.md). Treat static candidates as leads, not deletion authority. Verify external package metadata through the real resolver; audit the resolved lock and validate packaging before adoption.
 - [#541](https://github.com/chigre/PictureCapture/issues/541): measured runtime efficiency (CPU, startup, page navigation, OCR, crop, memory and file IO); eliminate duplicate computation and unused code.
 - Consolidate redundant historical documentation into current user, architecture and maintenance guides. Retain references to historical Git revisions rather than new round-by-round documents.
 - Address verified dependency/security and quality findings; retain existing compatibility and data safeguards until an explicit change is agreed.

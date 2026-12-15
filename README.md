@@ -2,7 +2,7 @@
 
 Picture Capture 是一个面向**扫描版词典数字化制作、OCR 词头定位、人工校对与 PicDic/PDIC 后期制作**的桌面工具。它继承 2016 年 VB.NET 版本的核心工作流，并在 Python 版本中持续扩展多 OCR、Project Profile、结构化词头识别、跨平台运行与项目数据管理。
 
-当前版本：**v2.14.1**  
+当前正式版本：**v2.14.2**  
 界面：Tkinter  
 环境管理：**uv + 项目专属 `.venv`**  
 主要平台：**Windows / Linux / macOS**
@@ -99,7 +99,7 @@ v2.14.1 是 v2.14.0 之后的维护与工作流增强版本，重点收拢 2026-
 
 # 获取正式版本
 
-普通用户请从 GitHub 的 [Releases 页面](https://github.com/chigre/Picture_Capture/releases/latest) 下载最新正式版本的 **Release ZIP**，完整解压后再安装和运行。
+普通用户请从 GitHub 的 [Releases 页面](https://github.com/chigre/PictureCapture/releases/latest) 下载最新正式版本的 **Release ZIP**，完整解压后再安装和运行。
 
 **不要使用 GitHub 自动生成的 “Source code” ZIP 代替正式 Release ZIP。** 自动生成的源码包主要供开发使用；正式 Release ZIP 才包含项目规定的发布目录结构和平台入口。
 
@@ -298,19 +298,19 @@ uv run picture-capture-cli "D:\Dictionary" autodraw --page page001.tif
 安装开发依赖：
 
 ```bash
-uv sync --group dev
+uv sync --locked --group dev
 ```
 
 运行测试：
 
 ```bash
-uv run pytest
+uv run --locked pytest
 ```
 
 代码检查：
 
 ```bash
-uv run ruff check .
+uv run --locked ruff check .
 ```
 
 CI 当前覆盖 Windows、Ubuntu、macOS，并包含真实 Tk GUI construction smoke。OCR Platform Smoke 另外验证三平台 CPU OCR profile 的安装与 runtime。
