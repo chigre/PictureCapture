@@ -95,7 +95,12 @@ def save_recent_projects(rows: list[dict[str, object]], path: Path | None = None
                 time.sleep(0.025 * (attempt + 1))
     finally:
         if temp is not None:
-            temp.unlink(missing_ok=True)
+            try:
+                temp.unlink(missing_ok=True)
+            except OSError:
+                # Cleanup is best effort. Do not hide the actual save error
+                # or report a failure after successful atomic publication.
+                pass
 
 
 def _touch_recent_project_unlocked(
