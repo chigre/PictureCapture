@@ -4,7 +4,7 @@
 **Repository:** `chigre/Picture_Capture`  
 **Production branch:** `refactor/562-retire-root-image-utils-20261024`  
 **Source/test HEAD:** `4458faa953fccc1bb247e3209dba400139c10a68`  
-**PR:** [#663 — Draft / Open / Unmerged](https://github.com/chigre/Picture_Capture/pull/663)
+**PR:** [#663 — Draft / Open / Unmerged](https://github.com/chigre/PictureCapture/pull/663)
 
 ## Scope
 
@@ -14,9 +14,9 @@ This packet changes only volatile in-memory source attestation and synthetic reg
 
 ## Failure-first evidence
 
-Test-only commit [`36e917d`](https://github.com/chigre/Picture_Capture/commit/36e917d27e98615413ad770c138cdba2f294ede4) added `tests/test_g3_r4_scan_source_consistency_20261101.py`.
+Test-only commit [`36e917d`](https://github.com/chigre/PictureCapture/commit/36e917d27e98615413ad770c138cdba2f294ede4) added `tests/test_g3_r4_scan_source_consistency_20261101.py`.
 
-The exact test-first run [CI #41286614069](https://github.com/chigre/Picture_Capture/actions/runs/41286614069) completed FAILURE. All six platform/Python regression jobs exposed the four intended assertions:
+The exact test-first run [CI #41286614069](https://github.com/chigre/PictureCapture/actions/runs/41286614069) completed FAILURE. All six platform/Python regression jobs exposed the four intended assertions:
 - PDIC changes during page scan were not rejected.
 - OCR-cache changes during page scan were not rejected.
 - SECTION changes during page scan were not rejected.
@@ -45,10 +45,10 @@ The intermediate source HEAD exposed a fixture/compatibility issue: older stream
 
 At source/test HEAD `4458faa953fccc1bb247e3209dba400139c10a68`:
 
-- [CI #41287049195](https://github.com/chigre/Picture_Capture/actions/runs/41287049195): **SUCCESS, 6/6** Windows/macOS/Ubuntu × Python 3.10/3.13.
+- [CI #41287049195](https://github.com/chigre/PictureCapture/actions/runs/41287049195): **SUCCESS, 6/6** Windows/macOS/Ubuntu × Python 3.10/3.13.
 - Risk-tier: **SUCCESS**; Risk-tier CI gate job `124791254146`: **SUCCESS**.
-- [OCR Platform Smoke #41287049231](https://github.com/chigre/Picture_Capture/actions/runs/41287049231): **SUCCESS, 3/3**.
-- [CodeQL #41287046391](https://github.com/chigre/Picture_Capture/actions/runs/41287046391): Analyze Python and Actions **2/2 SUCCESS**.
+- [OCR Platform Smoke #41287049231](https://github.com/chigre/PictureCapture/actions/runs/41287049231): **SUCCESS, 3/3**.
+- [CodeQL #41287046391](https://github.com/chigre/PictureCapture/actions/runs/41287046391): Analyze Python and Actions **2/2 SUCCESS**.
 - Python 3.13: Ubuntu **5,280 passed / 3 skipped**; macOS **5,281 / 2**; Windows **5,281 / 2**.
 - Python 3.10: Ubuntu **5,280 / 3**; macOS **5,281 / 2**; Windows **5,281 / 2**.
 - Documentation architecture check: **SKIPPED**, not counted as PASS. The docs checkpoint must receive its own exact-HEAD gate run.

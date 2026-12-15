@@ -8,7 +8,7 @@ Existing PDIC, Profile and SECTION formats are never modified.
 from __future__ import annotations
 
 from itertools import groupby
-from typing import Any, Mapping
+from typing import Any
 
 
 def _triple(value: object) -> tuple[str, int, int] | None:

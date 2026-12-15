@@ -8,15 +8,15 @@ The focused human-edit queue has strict page/XY type validation, and the downstr
 
 ## Fail-first and valid controls
 
-[`dbda31eb`](https://github.com/chigre/Picture_Capture/commit/dbda31ebbd3f8bda4362ee09946c0de3c0ab5d23): new synthetic-only 8×8 BMP + eight-field PDIC test file. Six invalid XY cache-key cases; ten malformed/off-range target page/XY worker cases; one valid integer snapshot+worker geometry positive control. [RED CI #41631995853](https://github.com/chigre/Picture_Capture/actions/runs/41631995853): all six Windows/macOS/Ubuntu × Python3.10/3.13 jobs completed **FAILURE** with exactly sixteen intended new assertions in each. Ubuntu3.13 16 failed/5512 passed/3 skipped; Windows3.10 16 failed/5513 passed/2 skipped. Risk-tier CI gate FAILURE on RED remains recorded.
+[`dbda31eb`](https://github.com/chigre/PictureCapture/commit/dbda31ebbd3f8bda4362ee09946c0de3c0ab5d23): new synthetic-only 8×8 BMP + eight-field PDIC test file. Six invalid XY cache-key cases; ten malformed/off-range target page/XY worker cases; one valid integer snapshot+worker geometry positive control. [RED CI #41631995853](https://github.com/chigre/PictureCapture/actions/runs/41631995853): all six Windows/macOS/Ubuntu × Python3.10/3.13 jobs completed **FAILURE** with exactly sixteen intended new assertions in each. Ubuntu3.13 16 failed/5512 passed/3 skipped; Windows3.10 16 failed/5513 passed/2 skipped. Risk-tier CI gate FAILURE on RED remains recorded.
 
 ## Minimal correction, exact-head verified
 
-[`929d65d5`](https://github.com/chigre/Picture_Capture/commit/929d65d5beb0d32795bb5ac4cd3bd90e488f1dd0) edits only `src/picture_capture/ui/focused_filter_workflow.py` (+26/-17), using existing strict integer `_source_page_index` and `_exact_page_coordinate`. Validate the cache signature and source witness inside the existing fail-closed `try`; the worker validates page bounds/identity and source XY before image cache access, then compares entries to verified values. No pixel cropping algorithm/zoom, PDIC writer, serialized format, worker launch, experimental default, or source-marker coordinate changes.
+[`929d65d5`](https://github.com/chigre/PictureCapture/commit/929d65d5beb0d32795bb5ac4cd3bd90e488f1dd0) edits only `src/picture_capture/ui/focused_filter_workflow.py` (+26/-17), using existing strict integer `_source_page_index` and `_exact_page_coordinate`. Validate the cache signature and source witness inside the existing fail-closed `try`; the worker validates page bounds/identity and source XY before image cache access, then compares entries to verified values. No pixel cropping algorithm/zoom, PDIC writer, serialized format, worker launch, experimental default, or source-marker coordinate changes.
 
-- [CI #41632643807](https://github.com/chigre/Picture_Capture/actions/runs/41632643807): all six OS/Python matrix jobs **SUCCESS**, Risk tier and gate **SUCCESS**; macOS Python3.13 5529 passed/2 skipped.
-- [OCR #41632643864](https://github.com/chigre/Picture_Capture/actions/runs/41632643864): three platforms **SUCCESS**.
-- [CodeQL #41632639670](https://github.com/chigre/Picture_Capture/actions/runs/41632639670): Python and Actions **SUCCESS**.
+- [CI #41632643807](https://github.com/chigre/PictureCapture/actions/runs/41632643807): all six OS/Python matrix jobs **SUCCESS**, Risk tier and gate **SUCCESS**; macOS Python3.13 5529 passed/2 skipped.
+- [OCR #41632643864](https://github.com/chigre/PictureCapture/actions/runs/41632643864): three platforms **SUCCESS**.
+- [CodeQL #41632639670](https://github.com/chigre/PictureCapture/actions/runs/41632639670): Python and Actions **SUCCESS**.
 - Documentation architecture check **SKIPPED, not a PASS**. Final docs checkpoint must pass its own exact-head checks.
 
 ## Safety and acceptance boundaries
