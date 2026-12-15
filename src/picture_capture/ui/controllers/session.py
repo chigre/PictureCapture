@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import stat
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -66,8 +67,12 @@ class SessionController:
             # an external replacement, deletion or legacy restore must heal.
             if getattr(app, "_last_session", None) == state:
                 try:
-                    if app._session_path.read_text(encoding="utf-8") == rendered:
-                        return
+                    # Only inspect regular files. A symlink or special file
+                    # must not turn a convenience save into an unbounded read.
+                    if stat.S_ISREG(app._session_path.lstat().st_mode):
+                        with app._session_path.open("r", encoding="utf-8") as stream:
+                            if stream.read(len(rendered) + 1) == rendered:
+                                return
                 except (OSError, UnicodeError):
                     pass
             app._session_path.parent.mkdir(parents=True, exist_ok=True)
