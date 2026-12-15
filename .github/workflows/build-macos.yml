@@ -41,6 +41,8 @@ jobs:
         with:
           version: "0.13.5"
           python-version: "3.13"
+      - name: Bind installation build dependencies to locked setuptools
+        run: uv run --no-project --python 3.13 python scripts/build_locked_wheel.py --github-env
       - run: uv sync --locked --no-dev --group macos-build
       - name: Verify tagged package version
         run: |

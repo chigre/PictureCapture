@@ -52,3 +52,41 @@ def test_all_explicit_workflow_wheel_builds_use_wrapper():
         source = (ROOT / ".github/workflows" / f"{name}.yml").read_text(encoding="utf-8")
         assert "python scripts/build_locked_wheel.py" in source
         assert "run: uv build --wheel" not in source
+
+
+def test_github_constraint_exports_fresh_file_with_exact_hash(tmp_path):
+    project, lock = inputs()
+    expected = constraint(project, lock)
+    runner_temp = tmp_path / "runner temp"
+    runner_temp.mkdir()
+    github_env = tmp_path / "github.env"
+    github_env.write_text("OTHER=value\n", encoding="utf-8")
+    export = module["write_github_constraint"]
+    first = export(expected, runner_temp, github_env)
+    second = export(expected, runner_temp, github_env)
+    assert first != second
+    assert first.parent == second.parent == runner_temp.resolve()
+    assert first.read_text(encoding="utf-8") == second.read_text(encoding="utf-8") == expected
+    assert github_env.read_text(encoding="utf-8").splitlines() == [
+        "OTHER=value", f"UV_BUILD_CONSTRAINT={first}", f"UV_BUILD_CONSTRAINT={second}",
+    ]
+
+
+def test_locked_sync_workflows_export_constraint_before_install():
+    for name, count in {
+        "ci": 1, "release": 1, "navigation-memory-diagnostic": 1,
+        "production-endurance": 1, "build-macos": 1, "ocr-platform-smoke": 2,
+        "dependency-remediation-candidate": 2,
+    }.items():
+        source = (ROOT / ".github/workflows" / f"{name}.yml").read_text(encoding="utf-8")
+        command = "python scripts/build_locked_wheel.py --github-env"
+        assert source.count(command) == count
+        # Every real install follows the export in its own step; the candidate
+        # uses its downloaded/audited lock, not the development branch lock.
+        lines = source.splitlines()
+        installs = [i for i, line in enumerate(lines) if "run: uv sync --locked" in line]
+        assert len(installs) == count
+        for i in installs:
+            assert command in "\n".join(lines[max(0, i - 4):i])
+            if name == "dependency-remediation-candidate":
+                assert "validate_dependency_candidate.py apply candidate" in "\n".join(lines[max(0, i - 7):i])

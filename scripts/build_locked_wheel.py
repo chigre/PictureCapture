@@ -1,6 +1,8 @@
 """Build the project wheel with a hash-bound isolated setuptools backend."""
 from __future__ import annotations
 
+import argparse
+import os
 import re
 import subprocess
 import tempfile
@@ -42,10 +44,32 @@ def build_constraint(project: dict, lock: dict) -> str:
     return f"setuptools=={version} --hash={digest}\n"
 
 
+def write_github_constraint(constraint: str, runner_temp: Path, github_env: Path) -> Path:
+    """Keep a fresh constraint file available to subsequent steps in one job."""
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", prefix="pc-build-constraints-",
+        suffix=".txt", dir=runner_temp.resolve(), delete=False,
+    ) as handle:
+        path = Path(handle.name)
+        handle.write(constraint)
+    if "\n" in str(path) or "\r" in str(path):
+        path.unlink()
+        raise ValueError("Invalid runner constraint path")
+    with github_env.open("a", encoding="utf-8") as handle:
+        handle.write(f"UV_BUILD_CONSTRAINT={path}\n")
+    return path
+
+
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--github-env", action="store_true", help="Export the locked build constraint for later CI steps")
+    args = parser.parse_args()
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
     constraint = build_constraint(project, lock)
+    if args.github_env:
+        write_github_constraint(constraint, Path(os.environ["RUNNER_TEMP"]), Path(os.environ["GITHUB_ENV"]))
+        return
     with tempfile.TemporaryDirectory(prefix="pc-build-constraints-") as temp:
         path = Path(temp) / "build-constraints.txt"
         path.write_text(constraint, encoding="utf-8")

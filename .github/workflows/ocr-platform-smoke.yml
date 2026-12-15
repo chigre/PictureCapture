@@ -54,6 +54,8 @@ jobs:
           python-version: "3.13"
           enable-cache: true
 
+      - name: Bind installation build dependencies to locked setuptools
+        run: uv run --no-project --python 3.13 python scripts/build_locked_wheel.py --github-env
       - name: Install CPU OCR profile
         run: uv sync --locked --no-dev --extra ocr-cpu
 
@@ -78,6 +80,8 @@ jobs:
           version: "0.13.5" # Match the full CI pin; avoid version-range API lookup.
           python-version: "3.13"
           enable-cache: true
+      - name: Bind installation build dependencies to locked setuptools
+        run: uv run --no-project --python 3.13 python scripts/build_locked_wheel.py --github-env
       - name: Install CPU OCR profile
         run: uv sync --locked --no-dev --extra ocr-cpu
       - name: Install synthetic test font
