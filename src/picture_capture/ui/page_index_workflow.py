@@ -564,19 +564,30 @@ def _center_page_list_iid(self, deps: PageIndexDeps, iid: str) -> None:
     """Place one page row as close as possible to the vertical viewport center."""
     tk = deps.tk
     try:
-        children = tuple(self.page_list.get_children(""))
-        if not children or iid not in children:
+        tree = self.page_list
+        tree.update_idletasks()
+        # Query the live order after idle callbacks, which can sort or rebuild
+        # the page index. Keep the potentially large child list inside Tcl.
+        try:
+            result = tree.tk.call(
+                "apply", (("widget", "iid"),
+                          "set rows [$widget children {}]; list [llength $rows] [lsearch -exact $rows $iid]"),
+                str(tree), iid,
+            )
+            count, position = map(int, tree.tk.splitlist(result))
+        except (AttributeError, ValueError, tk.TclError):
+            children = tuple(tree.get_children(""))
+            count, position = len(children), children.index(iid)
+        if count <= 0 or position < 0:
             return
-        self.page_list.update_idletasks()
-        first, last = self.page_list.yview()
+        first, last = tree.yview()
         visible_fraction = max(0.0, min(1.0, float(last) - float(first)))
         if visible_fraction <= 0.0:
             return
-        position = children.index(iid)
-        row_center = (position + 0.5) / len(children)
+        row_center = (position + 0.5) / count
         target = row_center - visible_fraction / 2.0
         max_start = max(0.0, 1.0 - visible_fraction)
-        self.page_list.yview_moveto(max(0.0, min(max_start, target)))
+        tree.yview_moveto(max(0.0, min(max_start, target)))
         self._schedule_page_cell_overlay_refresh()
     except (AttributeError, ValueError, tk.TclError):
         return
