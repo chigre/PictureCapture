@@ -115,6 +115,13 @@ def recover_journal(journal: Path, *, allowed_root: Path | None = None) -> None:
     if allowed_root is not None:
         _validate_persisted_recovery(journal, originals, staged, boundary)
     if pending:
+        # Validate all original states before changing any file. Missing
+        # originals and unexpected backups are not a completed rollback.
+        for target, backup, existed in originals:
+            if existed and not backup.exists() and not target.exists():
+                raise ValueError(f"Publication original and backup are missing: {target}")
+            if not existed and backup.exists():
+                raise ValueError(f"Unexpected publication backup: {backup}")
         # Roll back a transaction that never received the durable commit marker.
         for target, backup, existed in reversed(originals):
             if backup.exists():
