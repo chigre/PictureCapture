@@ -64,7 +64,9 @@ class ThumbnailTasks:
                 result = ThumbnailResult(ticket, page_index, identity, image)
             except CancelledError:
                 result = ThumbnailResult(ticket, page_index, identity, None, "cancelled")
-            except Exception as exc:
+            except BaseException as exc:
+                # Future.result can re-raise a worker interruption. Always
+                # publish a terminal result so its bounded slot is released.
                 result = ThumbnailResult(ticket, page_index, identity, None, str(exc) or type(exc).__name__)
             # Queue is thread-safe. NEVER call tkinter/after from this callback.
             with self._completion_lock:
