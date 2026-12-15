@@ -371,6 +371,20 @@ _CLASSIC_COLOR_OPTIONS = (
 )
 
 
+def _configure_appearance_options(widget: tk.Misc, options: dict) -> None:
+    """Batch one widget's colors, retaining per-option error isolation."""
+    if not options:
+        return
+    try:
+        widget.configure(**options)
+    except tk.TclError:
+        for option, value in options.items():
+            try:
+                widget.configure(**{option: value})
+            except tk.TclError:
+                pass
+
+
 def apply_classic_widget_appearance(root: tk.Misc, mode: object) -> None:
     """Theme classic Tk descendants while leaving ttk widgets to ttk.Style.
 
@@ -393,11 +407,7 @@ def apply_classic_widget_appearance(root: tk.Misc, mode: object) -> None:
         original = getattr(widget, "_pc_light_theme_options", None)
         if normalized == "light":
             if isinstance(original, dict):
-                for option, value in original.items():
-                    try:
-                        widget.configure(**{option: value})
-                    except tk.TclError:
-                        pass
+                _configure_appearance_options(widget, original)
                 try:
                     delattr(widget, "_pc_light_theme_options")
                 except AttributeError:
@@ -433,16 +443,15 @@ def apply_classic_widget_appearance(root: tk.Misc, mode: object) -> None:
                 pass
 
         widget_class = str(widget.winfo_class() or "")
+        updates = {}
         for option, value in original.items():
             themed = _dark_option_value(
                 widget, option, value, widget_class=widget_class, palette=palette,
             )
             if themed is None:
                 continue
-            try:
-                widget.configure(**{option: themed})
-            except tk.TclError:
-                pass
+            updates[option] = themed
+        _configure_appearance_options(widget, updates)
 
 
 def apply_native_titlebar_appearance(window: tk.Misc, mode: object) -> None:
