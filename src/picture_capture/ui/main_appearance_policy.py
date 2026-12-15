@@ -6,7 +6,6 @@ style functions into these pure-owner UI methods on each invocation.
 from __future__ import annotations
 from typing import Any
 import tkinter as tk
-from tkinter import ttk
 
 
 def configure_global_appearance(self, *, deps: dict[str, Any]) -> None:

@@ -25,7 +25,7 @@ from picture_capture.persistence.page_sections import (
     PageSection, build_reading_lanes, read_page_sections, write_page_sections,
 )
 from picture_capture.persistence.project_storage import ensure_project_storage, page_sections_path_for_image
-from picture_capture.processing import Geometry, ColumnPath, sort_entries_reading_order, sort_entries_column_y
+from picture_capture.processing import sort_entries_reading_order, sort_entries_column_y
 from picture_capture.layout.detection import (
     _detect_persistent_vertical_rule,
     _projection_layout_estimate,

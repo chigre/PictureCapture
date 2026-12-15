@@ -6,7 +6,6 @@ maintain patch seams and the composed v3 export contract.
 """
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 

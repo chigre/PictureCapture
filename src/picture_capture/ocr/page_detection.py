@@ -10,7 +10,7 @@ a cyclic core import. GUI and native engines remain lazy.
 """
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TYPE_CHECKING
 import json
