@@ -612,3 +612,56 @@ def test_interrupted_first_pdic_creation_restores_absence(tmp_path, monkeypatch,
         direct_review_save.direct_save_review(review)
     assert not pdic.exists() and sidecar.read_bytes() == old_sidecar
     assert row.word == "原詞" and review.vars[0].get() == "新詞"
+
+
+def test_active_deferred_candidate_rejects_external_pdic_before_review_save(tmp_path):
+    page, sidecar, row, review = case(tmp_path)
+    app = review.parent
+    path = pdic_path(page)
+    manual = tmp_path / "manual.json"
+    app._pending_manual_override_path = manual
+    payload = {"page": page.stem, "version": 1, "overrides": {}}
+    app._pending_manual_override_payload = payload
+    app._pending_manual_override_origin = (manual.resolve(), None)
+    snapshot = (page, [row], 100, app.pages_tuple(), 0)
+    origin = (page, path.read_bytes())
+    app._deferred_save_snapshot = snapshot
+    app._deferred_save_pdic_origin = origin
+    write_pdic(path, [Entry("external edit", 10, 20)], 100, app.pages_tuple())
+    foreign = path.read_bytes()
+    simplified_before = sidecar.read_bytes()
+
+    with pytest.raises(RuntimeError, match="PDIC 来源"):
+        direct_review_save.direct_save_review(review)
+    assert path.read_bytes() == foreign and sidecar.read_bytes() == simplified_before
+    assert not manual.exists()
+    assert row.word == "原詞" and review.vars[0].get() == "新詞"
+    assert review.simplified_vars[0].get() == "新简体"
+    assert app._deferred_save_snapshot is snapshot
+    assert app._deferred_save_pdic_origin is origin
+    assert app._pending_manual_override_payload is payload
+
+
+def test_active_deferred_candidate_with_unchanged_pdic_allows_review_save(tmp_path):
+    from picture_capture.ui import review_selection_workflow
+
+    page, sidecar, row, review = case(tmp_path)
+    app = review.parent
+    path = pdic_path(page)
+    manual = tmp_path / "manual.json"
+    app._pending_manual_override_path = manual
+    app._pending_manual_override_payload = {
+        "page": page.stem, "version": 1, "overrides": {},
+    }
+    app._pending_manual_override_origin = (manual.resolve(), None)
+    app._deferred_save_snapshot = (page, [row], 100, app.pages_tuple(), 0)
+    app._deferred_save_pdic_origin = (page, path.read_bytes())
+    app._flush_pending_manual_override = lambda: review_selection_workflow._flush_pending_manual_override(
+        app, SimpleNamespace(json=__import__("json")),
+    )
+
+    assert direct_review_save.direct_save_review(review)
+    assert read_pdic(path)[0].word == "新詞"
+    assert read_records(sidecar)["10,20"]["text"] == "新简体"
+    assert manual.is_file() and app._pending_manual_override_payload is None
+    assert app._deferred_save_snapshot is None

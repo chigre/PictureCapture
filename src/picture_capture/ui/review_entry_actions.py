@@ -146,6 +146,18 @@ def delete_review_entry(self, deps: ReviewEntryDeps, index: int) -> str:
         return "break"
     if not self.parent._claim_page_for_manual_edit():
         return "break"
+    # The main editor may still contain text that has not reached the Review
+    # variables. Reuse the save bridge before either deletion writer rereads or
+    # redraws the surviving rows.
+    from tkinter import TclError
+    from ..proofreading.main_editor_sync import bridge_main_canvas_text_into_review
+    try:
+        bridge_main_canvas_text_into_review(self)
+    except (TclError, OSError, RuntimeError, ValueError):
+        self.parent.status_var.set(
+            "词条删除未完成；两边的输入仍保留，请核对词条后重试。"
+        )
+        return "break"
     if str(getattr(row_entries[int(index)], "candidate_id", "") or ""):
         # Candidate deletion publishes disk before mutating Tk/Entry.
         from .review_candidate_delete_actions import delete_owned_review_candidate

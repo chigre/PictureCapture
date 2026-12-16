@@ -164,12 +164,19 @@ def direct_save_review(review: Any, *, delete_entry=None) -> bool:
         raise RuntimeError("存在未完成的文件写入恢复标记")
     # Ordinary edits do not require historical authority. A separately queued
     # candidate choice, however, still owns its original page and source.
+    old_pdic = _bytes_or_absent(path)
     if manual_selection_pending(app):
         from ..ui.review_selection_workflow import verify_pending_manual_source
         verify_pending_manual_source(app, page.stem)
-    # Only current bytes needed for this write; never require a render-time
-    # pin, matching historical source_word, or an OCR/history fingerprint.
-    old_pdic = _bytes_or_absent(path)
+        # If this save consumes a queued checkbox snapshot, honor its original
+        # PDIC bytes just as the timer path does. Ordinary text saves do not
+        # use any historical pin, nor does a manual-only publication retry.
+        snapshot = app.__dict__.get("_deferred_save_snapshot")
+        if snapshot is not None and (
+            not isinstance(snapshot, tuple) or not snapshot or snapshot[0] != page
+            or app.__dict__.get("_deferred_save_pdic_origin") != (page, old_pdic)
+        ):
+            raise RuntimeError("延迟校对的 PDIC 来源已改变或无法确认；人工输入仍保留")
     old_sidecar = _bytes_or_absent(sidecar)
     try:
         records = parse_records_bytes(old_sidecar)

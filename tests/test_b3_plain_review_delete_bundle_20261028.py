@@ -183,3 +183,34 @@ def test_stale_page_source_refusal_preserves_cache_and_disk(tmp_path):
     assert simplified_review_path_for_image(page).read_bytes() == sidecar
     assert app.entries == rows
     assert "删除未完成" in messages[-1]
+
+
+def test_delete_preserves_both_independent_edits_when_another_row_conflicts(tmp_path):
+    page, rows, app, view, deps, messages = setup(tmp_path)
+    initial = pdic_path(page).read_bytes()
+    sidecar = simplified_review_path_for_image(page)
+    initial_simplified = sidecar.read_bytes()
+    editor = Var("main first")
+    app.entry_editor_bindings = [(editor, rows[0])]
+    view.vars[0].set("review first")
+
+    assert entry_owner.delete_review_entry(view, deps, 1) == "break"
+    assert app.entries == rows and [row.word for row in rows] == ["first", "second"]
+    assert editor.get() == "main first" and view.vars[0].get() == "review first"
+    assert pdic_path(page).read_bytes() == initial
+    assert sidecar.read_bytes() == initial_simplified
+    assert "输入仍保留" in messages[-1]
+
+
+def test_delete_commits_independent_main_edit_on_remaining_row(tmp_path):
+    page, rows, app, view, deps, messages = setup(tmp_path)
+    app.entry_editor_bindings = [(Var("main first"), rows[0])]
+    view.simplified_vars[0].set("new manual simplified")
+
+    assert entry_owner.delete_review_entry(view, deps, 1) == "break"
+    assert app.entries == [rows[0]] and view.vars[0].get() == "main first"
+    assert [r.word for r in read_pdic(pdic_path(page))] == ["main first"]
+    saved = read_records(simplified_review_path_for_image(page))
+    assert saved["10,20"]["source_word"] == "main first"
+    assert saved["10,20"]["text"] == "new manual simplified"
+    assert "30,40" not in saved
