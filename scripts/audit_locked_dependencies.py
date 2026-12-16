@@ -16,18 +16,36 @@ from urllib.request import Request, urlopen
 import tomllib
 
 
+# Match the reviewed indexes in pyproject.toml. OSV's PyPI namespace is
+# not a provenance check for arbitrary private or substituted registries.
+PYPI_REGISTRY = "https://pypi.org/simple"
+PADDLE_REGISTRIES = {
+    "https://www.paddlepaddle.org.cn/packages/stable/cpu/": "paddlepaddle",
+    "https://www.paddlepaddle.org.cn/packages/stable/cu118/": "paddlepaddle-gpu",
+    "https://www.paddlepaddle.org.cn/packages/stable/cu126/": "paddlepaddle-gpu",
+    "https://www.paddlepaddle.org.cn/packages/stable/cu129/": "paddlepaddle-gpu",
+}
+
+
 def locked_registry_pairs(lock: dict) -> list[tuple[str, str]]:
     pairs = set()
     for row in lock["package"]:
-        source = row["source"]
-        if "registry" not in source:
-            if not any(key in source for key in ("editable", "virtual", "directory")):
-                raise ValueError(f"Non-registry dependency needs separate audit: {row['name']}")
-            continue
-        name = re.sub(r"[-_.]+", "-", row["name"]).lower()
+        raw_name = row["name"]
         version = row["version"]
-        if not name or not isinstance(version, str) or not version:
+        if (not isinstance(raw_name, str)
+                or not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?", raw_name)
+                or not isinstance(version, str) or not version.strip()):
             raise ValueError("Invalid lockfile package identity")
+        name = re.sub(r"[-_.]+", "-", raw_name).lower()
+        source = row["source"]
+        if name == "picture-capture-restored" and source == {"editable": "."}:
+            continue
+        if not isinstance(source, dict) or set(source) != {"registry"}:
+            raise ValueError(f"Non-registry or mixed source needs separate audit: {name}")
+        registry = source["registry"]
+        if (not isinstance(registry, str)
+                or (registry != PYPI_REGISTRY and PADDLE_REGISTRIES.get(registry) != name)):
+            raise ValueError(f"Unreviewed registry for {name}")
         pairs.add((name, version))
     if not pairs:
         raise ValueError("No registry dependencies found")
