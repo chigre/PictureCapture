@@ -124,17 +124,29 @@ def save_pdic(self, silent: bool = False, sync_editors: bool = True, *, deps: di
     if not silent: self.status_var.set(f"已保存 {pdic_path(self.current_page).name}" if changed else "内容无变化，无需保存")
 
 def _sync_entry_editor_texts(self, *, deps: dict[str, Any]) -> None:
-    """Commit editor values to the exact Entry objects they were created for."""
+    """Stage every active editor before changing any Entry object."""
     tk = deps["tk"]
+    from ..proofreading.main_editor_sync import _editor_destroyed
+
     active_ids = {id(entry) for entry in self.entries}
-    for editor, entry in self.entry_editor_bindings:
-        if id(entry) not in active_ids:
+    staged = {}
+    for editor, entry in tuple(self.entry_editor_bindings):
+        if id(entry) not in active_ids or _editor_destroyed(editor):
             continue
         try:
-            entry.word = editor.get().strip()
-        except tk.TclError:
-            # A redraw may already have destroyed the old widget.
+            text = editor.get().strip()
+        except (tk.TclError, RuntimeError, ValueError) as exc:
+            if _editor_destroyed(editor):
+                continue
+            raise RuntimeError("主界面编辑框暂不可读取；文字仍保留，请重试保存") from exc
+        if text == entry.word:
             continue
+        previous = staged.get(id(entry))
+        if previous is not None and previous[1] != text:
+            raise RuntimeError("主界面同一词条存在不同人工输入；文字仍保留，请核对后保存")
+        staged[id(entry)] = (entry, text)
+    for entry, text in staged.values():
+        entry.word = text
 
 def toggle_autosave(self, *, deps: dict[str, Any]) -> None:
     if self.autosave_job:
