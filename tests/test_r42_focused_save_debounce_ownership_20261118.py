@@ -293,3 +293,36 @@ def test_main_page_navigation_only_flushes_a_confirmed_pending_queue(focused_sav
         assert case.review._filter_pending_changes[0][(3, 4)]["new_word"] == "first"
         assert case.word.get() == "first"
         assert "核对" in case.status.get()
+
+
+@pytest.mark.parametrize("residual", [False, True])
+@pytest.mark.parametrize("pending", [False, True])
+@pytest.mark.parametrize("close", [False, True])
+def test_terminal_success_keeps_other_pages_uncertain(focused_save, residual, pending, close):
+    """A successful retry on one page cannot settle another page's write."""
+    case = focused_save
+    case.word.set("first")
+    case.fire_next_timer()
+    worker, done = case.dispatches[0]
+    if pending:
+        case.word.set("latest")
+    case.review._filter_save_uncertain_pages = {0, 1} if residual else {0}
+    case.review._filter_close_after_save = close
+    closed = []
+    case.review._finish_close_review = lambda: closed.append(True)
+    done(worker())
+    assert case.pdic.read_bytes() == _pdic_bytes("first")
+    assert case.target["original_word"] == "first"
+    assert case.review._filter_save_uncertain_pages == ({1} if residual else set())
+    assert ("仍有页面写入未确认" in case.status.get()) is residual
+    if residual:
+        assert not closed and not case.timers
+        assert not case.review._filter_close_after_save
+    elif pending:
+        assert not closed and len(case.timers) == 1
+        assert case.timers[case.review._filter_save_job][0] == 1
+    else:
+        assert bool(closed) is close and not case.timers
+    if pending:
+        assert case.review._filter_pending_changes[0][(3, 4)]["new_word"] == "latest"
+        assert case.word.get() == "latest"

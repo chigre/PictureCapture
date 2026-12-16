@@ -4,6 +4,8 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from picture_capture.ui.review_page_sync import (
     save_review_before_page_change, refresh_review_after_page_change,
 )
@@ -168,3 +170,39 @@ def test_double_page_selection_only_commits_final_new_page():
     controller = PageController(app)
     assert controller.change_page(1, async_allowed=False)
     assert selected == [1]
+
+
+@pytest.mark.parametrize("stage", ["prior", "after"])
+@pytest.mark.parametrize("fault", ["running", "pending", "uncertain", "launch"])
+def test_post_navigation_refresh_preserves_unsettled_focused_rows(stage, fault):
+    app = make_app()
+    review = app.review_window
+    review._filter_rows_active = True
+    app.status_var = SimpleNamespace(set=lambda value: review.events.append(("status", value)))
+    old_crops = review._review_display_crops
+    old_size = review._active_crop_fixed_size
+    name, value = {
+        "running": ("_filter_save_running", True),
+        "pending": ("_filter_pending_changes", {0: {(1, 2): "human"}}),
+        "uncertain": ("_filter_save_uncertain_pages", {0}),
+        "launch": ("_filter_save_launch_failed", True),
+    }[fault]
+
+    def flush():
+        review.calls.append(("filter-flush",))
+        if stage == "after":
+            setattr(review, name, value)
+
+    review._flush_focused_changes_now = flush
+    if stage == "prior":
+        setattr(review, name, value)
+    app.current_page = Path("002.png")
+    refresh_review_after_page_change(app)
+    assert review.calls == ([] if stage == "prior" else [("filter-flush",)])
+    assert review._filter_rows_active and review.active_index == 7
+    assert review._review_display_crops is old_crops
+    assert review._active_crop_fixed_size == old_size
+    assert review._active_crop_page_stem == "001"
+    assert getattr(review, name) == value
+    assert len(review.events) == 1
+    assert review.events[0][0] == "status" and "未确认" in review.events[0][1]

@@ -94,7 +94,14 @@ def refresh_review_after_page_change(app: Any, preloaded: dict | None = None) ->
     if review is None or getattr(app, "current_page", None) is None:
         return
     if getattr(review, "_filter_rows_active", False):
+        # Refresh is not an explicit retry or permission to destroy edits.
+        if focused_review_save_pending(review):
+            app.status_var.set("筛选校对仍有未确认修改；保留校对编辑框，请完成保存后刷新。")
+            return
         review._flush_focused_changes_now()
+        if focused_review_save_pending(review):
+            app.status_var.set("筛选校对仍有未确认修改；保留校对编辑框，请完成保存后刷新。")
+            return
     review.active_index = 0
     review._active_crop_fixed_size = None
     review._active_crop_page_stem = None

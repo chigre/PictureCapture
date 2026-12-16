@@ -2046,12 +2046,19 @@ def _flush_focused_changes(self, deps: FocusedFilterDeps) -> None:
             set(getattr(self, "_filter_save_uncertain_pages", set()))
             - settled_pages
         )
+        unresolved = bool(self._filter_save_uncertain_pages
+                          or getattr(self, "_filter_save_launch_failed", False))
+        if unresolved:
+            self._filter_close_after_save = False
         self.parent.status_var.set(
             f"筛选校对已保存 {len(saved)} 条修改"
             + (f"；{len(conflicts)} 条冲突" if conflicts else "")
             + ("；尚有未确认修改，请核对后重试" if recovered else "")
             + ("；主窗口存在较新编辑，未覆盖" if canvas_conflicts else "")
+            + ("；仍有页面写入未确认，请核对后显式重试" if unresolved else "")
         )
+        if unresolved:
+            return
         if self._filter_pending_changes and not conflicts and not recovered and not canvas_conflicts:
             # Newer edits after a successful write can be serialized next.
             self._filter_save_job = self.after(1, self._flush_focused_changes)
