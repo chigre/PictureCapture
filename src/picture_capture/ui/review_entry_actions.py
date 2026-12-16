@@ -195,6 +195,8 @@ def delete_review_entry(self, deps: ReviewEntryDeps, index: int) -> str:
     except (OSError, ValueError, RuntimeError, IndexError):
         self.parent.status_var.set("普通词条删除未完成，请重试。")
         return "break"
+    from .review_structural_redraw import remember_committed_membership
+    remember_committed_membership(self)
     invalidate_review_history(self)
     self.parent.clear_review_entry_highlight()
     capture_failed = False

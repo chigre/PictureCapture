@@ -112,3 +112,42 @@ def test_preview_after_confirmed_save(case):
     row.word='第一步'; r._review_render_original_words={id(row):row.word}
     r.vars[0].set('第二步')
     assert w.get()=='第二步'
+
+@pytest.mark.parametrize("vertical", [False, True])
+def test_main_edit_preview_before_focusout(case, vertical):
+    from picture_capture.ui.widgets.vertical_word import VerticalWordText
+    root, app, review, row, editor = case
+    if vertical:
+        editor = VerticalWordText(root)
+        editor.insert(0, row.word)
+        app.entry_editor_bindings = [(editor, row)]
+    root.deiconify()
+    editor.pack()
+    sync.bind_main_word_preview(app, editor, row)
+    editor.focus_force()
+    root.update()
+    for text in ("第一次", "再次", row.word):
+        set_text(editor, text)
+        root.update()
+        assert review.vars[0].get() == text
+        assert row.word == "原词"
+    review.vars[0].set("校对独立修改")
+    root.update()
+    assert editor.get() == "校对独立修改"
+    set_text(editor, "主窗独立修改")
+    root.update()
+    assert review.vars[0].get() == "校对独立修改"
+    assert editor.get() == "主窗独立修改"
+
+
+def test_editor_cannot_publish_after_rebind(case):
+    root, app, review, row, editor = case
+    root.deiconify()
+    editor.pack()
+    sync.bind_main_word_preview(app, editor, row)
+    editor.focus_force()
+    root.update()
+    set_text(editor, "过期")
+    app.entry_editor_bindings = []
+    root.update()
+    assert review.vars[0].get() == row.word

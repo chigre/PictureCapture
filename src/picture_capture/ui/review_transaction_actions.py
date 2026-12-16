@@ -50,6 +50,8 @@ def _do(review: Any, *, redo: bool) -> str:
         return "break"
     # Shared WordEntry objects are already updated after atomic PDIC replace.
     # Never let stale main-canvas editor buffers overwrite this restored PDIC.
+    from .review_structural_redraw import remember_committed_membership
+    remember_committed_membership(review)
     reconcile_main_editors_after_review(review.parent, review._bound_row_entries())
     review.parent._sort_entries_reading_order()
     review.parent.redraw()

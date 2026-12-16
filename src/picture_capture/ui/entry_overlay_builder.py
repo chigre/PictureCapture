@@ -190,6 +190,9 @@ def draw_entry_overlay(
     self.overlay_widgets.append(editor)
     record["widgets"].append(editor)
     self.entry_editor_bindings.append((editor, entry))
+    if not processing_readonly:
+        from ..proofreading.main_editor_sync import bind_main_word_preview
+        bind_main_word_preview(self, editor, entry)
     editor_req_width = max(1, editor.winfo_reqwidth())
     editor_req_height = max(1, editor.winfo_reqheight())
     editor_anchor = "nw"

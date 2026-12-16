@@ -901,12 +901,17 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
         return
     pending_original_words = {}
     if self._rendered_page_stem and self._rendered_page_stem == current_stem:
+        from .review_structural_redraw import committed_baseline
+        committed = committed_baseline(self)
+        if committed is None and "_committed_redraw" in vars(self):
+            self.parent.status_var.set("删除或撤销后输入已变化；已保留现有编辑框，请核对后重试。")
+            return
         from ..proofreading.review_pending_text import capture_pending_review_words
         try:
             pending_original_words = capture_pending_review_words(
                 getattr(self, "row_entries", ()),
                 getattr(self, "vars", ()),
-                getattr(self, "_review_render_original_words", {}),
+                committed if committed is not None else getattr(self, "_review_render_original_words", {}),
                 getattr(self.parent, "entries", ()),
             )
         except RuntimeError:
@@ -919,7 +924,7 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
         # redraw has no provable row owner. Continuing below would destroy the
         # human text buffers despite that failed provenance check.
         # Initial/legacy views with no simplified editors may still render.
-        if getattr(self, "simplified_vars", ()):
+        if committed is None and getattr(self, "simplified_vars", ()):
             from .review_simplified_workflow import _owned_rendered_simplified_rows
             if _owned_rendered_simplified_rows(self) is None:
                 self.parent.status_var.set(
@@ -927,7 +932,9 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
                     "人工文字仍保留，请核对后重试。"
                 )
                 return
-        self._capture_simplified_edits(self._rendered_page_stem)
+        if committed is None:
+            self._capture_simplified_edits(self._rendered_page_stem)
+    vars(self).pop("_committed_redraw", None)
     # Pending height-switch jobs belong to the outgoing rendered rows.
     for job in getattr(self, "_review_crop_height_jobs", {}).values():
         try:

@@ -124,6 +124,17 @@ def on_close(self, *, deps: dict[str, Any]) -> None:
         except tk.TclError:
             pass
         self._ui_worker_poll_job = None
+    # The page index and viewport may queue display-only callbacks while
+    # saving. Cancel them only after the close is no longer reversible.
+    for name in ("_page_meta_job", "_page_list_sort_job",
+                 "_page_overlay_refresh_job", "_workspace_width_fit_job"):
+        job = getattr(self, name, None)
+        if job is not None:
+            try:
+                self.after_cancel(job)
+            except tk.TclError:
+                pass
+            setattr(self, name, None)
     self.destroy()
 
 

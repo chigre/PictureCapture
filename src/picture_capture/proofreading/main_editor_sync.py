@@ -153,6 +153,8 @@ def bind_review_word_preview(review: Any, index: int) -> None:
     def on_change(*_args):
         # A real Review write, even of identical text, takes ownership.
         var._pc_main_stage = None
+        if getattr(var, "_pc_preview_source", None) is not None:
+            return
         if (getattr(review, "_filter_rows_active", False)
                 or getattr(review, "_rendered_page_stem", None) != page.stem
                 or getattr(app, "current_page", None) != page
@@ -460,3 +462,81 @@ def commit_proofread_entries(review: Any) -> None:
                 review._simplified_dirty_pages.add(stem)
     reconcile_main_editors_after_review(review.parent, bound)
 
+
+def bind_main_word_preview(app, editor, entry) -> None:
+    """Coalesce native edits into one row preview; leave disk ownership to Review."""
+    if not isinstance(editor, (tk.Entry, tk.Text)):
+        return
+    project = getattr(app, "project", None)
+    page = getattr(app, "current_page", None)
+    if project is None or page is None:
+        return
+    pending = None
+
+    def publish(review, rows, variables, index, var, prior):
+        nonlocal pending
+        pending = None
+        if (getattr(app, "review_window", None) is not review or review.parent is not app
+                or getattr(app, "_batch_active", False)
+                or app.project is not project or app.current_page != page
+                or getattr(review, "_filter_rows_active", False)
+                or getattr(review, "_rendered_page_stem", "") != page.stem
+                or _editor_destroyed(review) or _editor_destroyed(editor)
+                or review.row_entries is not rows or review.vars is not variables
+                or len(rows) != len(variables) or len(rows) != len(app.entries)
+                or index >= len(rows) or rows[index] is not entry or variables[index] is not var
+                or sum(row is entry for row in app.entries) != 1
+                or [w for w, row in app.entry_editor_bindings if row is entry] != [editor]):
+            return
+        base = str(getattr(review, "_review_render_original_words", {}).get(id(entry), entry.word))
+        current = str(var.get()).strip()
+        requested = str(editor.get()).strip()
+        if (current != prior or base != str(entry.word) or requested == current
+                or requested == _verified_preview(review, editor, entry, base)
+                or (current != base.strip()
+                    and not _owns_main_stage(var, editor, entry, base, current))):
+            return
+        editor._pc_main_stage_token = getattr(editor, "_pc_main_stage_token", None) or object()
+        var._pc_preview_source = editor
+        try:
+            var.set(requested)
+        finally:
+            var._pc_preview_source = None
+        if str(var.get()).strip() == requested:
+            var._pc_main_stage = _main_stage_key(editor, entry, base, requested)
+
+    def changed(*_):
+        nonlocal pending
+        review = getattr(app, "review_window", None)
+        if (pending is not None or review is None
+                or getattr(app, "_batch_active", False) or editor.focus_get() is not editor):
+            return
+        rows = getattr(review, "row_entries", ())
+        variables = getattr(review, "vars", ())
+        matches = [i for i, row in enumerate(rows) if row is entry]
+        if len(matches) == 1 and matches[0] < len(variables):
+            index = matches[0]
+            var = variables[index]
+            pending = editor.after_idle(publish, review, rows, variables, index, var, str(var.get()).strip())
+
+    if isinstance(editor, tk.Text):
+        editor.edit_modified(False)
+
+        def modified(_event):
+            if editor.edit_modified():
+                editor.edit_modified(False)
+                changed()
+
+        editor.bind("<<Modified>>", modified, add="+")
+    else:
+        variable = tk.StringVar(editor, value=editor.get())
+        editor.configure(textvariable=variable)
+        token = variable.trace_add("write", changed)
+
+    def release(_event):
+        if pending is not None:
+            editor.after_cancel(pending)
+        if not isinstance(editor, tk.Text):
+            variable.trace_remove("write", token)
+
+    editor.bind("<Destroy>", release, add="+")

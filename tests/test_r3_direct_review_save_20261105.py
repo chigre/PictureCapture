@@ -784,3 +784,50 @@ def test_direct_save_keeps_duplicate_disk_rows_while_editing_other_key(tmp_path)
     entries = json.loads(path.read_bytes())["entries"]
     assert [item for item in entries if int(item["x"]) == 4] == duplicates
     assert read_records(path)["10,20"]["text"] == "新简体"
+
+
+@pytest.mark.parametrize("late", ["none", "simplified", "replacement", "original"])
+def test_committed_delete_repaints_only_the_exact_surviving_editors(tmp_path, late):
+    from picture_capture.ui.review_entry_actions import delete_review_entry
+    from picture_capture.ui.review_workspace_workflow import render_rows
+
+    page, sidecar, row, review = case(tmp_path)
+    app = review.parent
+    other = Entry("待删除", 30, 40)
+    app.entries.append(other)
+    review.row_entries.append(other)
+    review.vars.append(Value("修改后删除"))
+    review.simplified_vars.append(Value("√"))
+    review.simplified_actual_values.append(other.word)
+    review.simplified_manual_flags.append(False)
+    review._review_render_original_words = {id(e): e.word for e in app.entries}
+    app._claim_page_for_manual_edit = lambda: True
+    app.clear_review_entry_highlight = app.redraw = lambda: None
+    app._ordered_entries_reading_order = lambda: list(app.entries)
+    review._request_render_rows = lambda **kw: None
+    review._capture_simplified_edits = lambda *_: pytest.fail("obsolete capture")
+    class Cleared(Exception):
+        pass
+    def after_clear():
+        raise Cleared()
+    review.rows = SimpleNamespace(winfo_children=after_clear)
+    deps = SimpleNamespace(read_pdic=read_pdic, pdic_path=pdic_path, tk=None,
+                           _entry_font_spec=None, _review_editor_font_size=None,
+                           resolve_content_font_family=None, _focused_review_is_single_character=None,
+                           simplified_entry_key=None)
+    assert delete_review_entry(review, deps, 1) == "break"
+    assert app.entries == [row]
+    assert [e.word for e in read_pdic(pdic_path(page))] == ["新詞"]
+    assert read_records(sidecar)["10,20"]["text"] == "新简体"
+    if late == "replacement":
+        app.entries[:] = [Entry(row.word, row.x, row.y)]
+    if late == "simplified":
+        review.simplified_vars[0].set("刚输入")
+    if late == "original":
+        review.vars[0].set("刚输入")
+    if late in ("none", "original"):
+        with pytest.raises(Cleared):
+            render_rows(review, deps, [object()])
+    else:
+        render_rows(review, deps, [object()])
+        assert len(review.vars) == 2

@@ -1334,6 +1334,13 @@ def set_sidebar_mode(app: Any, mode: str) -> str:
         mode = "紧凑"
     if mode not in {"极简", "紧凑", "正常", "最大"}:
         return "break"
+    pending_fit = getattr(app, "_workspace_width_fit_job", None)
+    if pending_fit is not None:
+        try:
+            app.after_cancel(pending_fit)
+        except tk.TclError:
+            pass
+        app._workspace_width_fit_job = None
     app.workspace_mode = mode
     previews = app.__dict__.get("_page_thumbnails")
     if previews is not None:
@@ -1396,5 +1403,5 @@ def set_sidebar_mode(app: Any, mode: str) -> str:
         except tk.TclError:
             work_x, work_y, work_w, height = _preset_work_geometry(app)
             app.geometry(f"{work_w}x{height}+{work_x}+{work_y}")
-        app.after(120, app.fit_page_width)
+        app._workspace_width_fit_job = app.after(120, app.fit_page_width)
     return "break"
