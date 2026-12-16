@@ -29,14 +29,21 @@ def auxiliary_line_path(image_path: str | Path) -> Path:
     return folder / "AuxiliaryLines" / f"{page.stem}.json"
 
 
-def read_auxiliary_lines(image_path: str | Path, *, strict: bool = False) -> list[AuxiliaryLine]:
-    """Read crop hints tolerantly; require intact data before enabling edits."""
-    path = auxiliary_line_path(image_path)
+def _auxiliary_source(path: Path) -> bytes | None:
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
+        return path.read_bytes()
     except FileNotFoundError:
+        if path.is_symlink():
+            raise
+        return None
+
+
+def _parse_auxiliary_lines(source: bytes | None, *, strict: bool) -> list[AuxiliaryLine]:
+    if source is None:
         return []
-    except (OSError, ValueError, RecursionError):
+    try:
+        payload = json.loads(source.decode("utf-8"))
+    except (ValueError, RecursionError):
         if strict:
             raise
         return []
@@ -59,8 +66,39 @@ def read_auxiliary_lines(image_path: str | Path, *, strict: bool = False) -> lis
     return result
 
 
+def read_auxiliary_lines(image_path: str | Path, *, strict: bool = False) -> list[AuxiliaryLine]:
+    """Read crop hints tolerantly; require intact data before enabling edits."""
+    try:
+        return read_auxiliary_edit_source(image_path, strict=strict)[1]
+    except OSError:
+        if strict:
+            raise
+        return []
+
+
+def read_auxiliary_edit_source(image_path: str | Path, *, strict: bool = True):
+    source = _auxiliary_source(auxiliary_line_path(image_path))
+    return source, _parse_auxiliary_lines(source, strict=strict)
+
+
+_UNCHECKED = object()
+
+
+class AuxiliaryLineConflict(RuntimeError):
+    """The sidecar no longer matches the version presented to the editor."""
+
+
 def write_auxiliary_lines(image_path: str | Path, lines) -> Path:
     path = auxiliary_line_path(image_path)
+    _publish_auxiliary_lines(path, lines)
+    return path
+
+
+def publish_auxiliary_edit(image_path: str | Path, lines, expected: bytes | None) -> bytes:
+    return _publish_auxiliary_lines(auxiliary_line_path(image_path), lines, expected=expected)
+
+
+def _publish_auxiliary_lines(path, lines, *, expected=_UNCHECKED) -> bytes:
     payload = {
         "format": FORMAT,
         "lines": [{"x": int(line.x), "y": int(line.y)} for line in lines],
@@ -73,10 +111,14 @@ def write_auxiliary_lines(image_path: str | Path, lines) -> Path:
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
+        # Compare immediately before replace; this is not an inter-process
+        # atomic CAS, but an already observed external edit is never replaced.
+        if expected is not _UNCHECKED and _auxiliary_source(path) != expected:
+            raise AuxiliaryLineConflict("Sidecar changed since load")
         os.replace(temporary, path)
     finally:
         Path(temporary).unlink(missing_ok=True)
-    return path
+    return data
 
 
 class AuxiliaryLineEdits:
@@ -85,6 +127,14 @@ class AuxiliaryLineEdits:
     def __init__(self, lines=()):
         self.lines = list(lines)
         self._history: list[list[AuxiliaryLine]] = []
+
+    def staged(self):
+        staged = AuxiliaryLineEdits(self.lines)
+        staged._history = list(self._history)
+        return staged
+
+    def accept(self, staged):
+        self.lines, self._history = staged.lines, staged._history
 
     def snapshot(self):
         self._history.append(list(self.lines))

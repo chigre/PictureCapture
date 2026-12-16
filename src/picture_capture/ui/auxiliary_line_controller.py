@@ -1,7 +1,10 @@
 """Canvas interactions for independent, undoable auxiliary crop lines."""
 from __future__ import annotations
 
-from ..crop.auxiliary_lines import AuxiliaryLine, AuxiliaryLineEdits, read_auxiliary_lines, write_auxiliary_lines
+from ..crop.auxiliary_lines import (
+    AuxiliaryLine, AuxiliaryLineConflict, AuxiliaryLineEdits,
+    publish_auxiliary_edit, read_auxiliary_edit_source,
+)
 from ..processing import column_index_for_click
 from ..persistence.page_sections import v_is_inside_sections
 from .overlay_layout_helpers import (
@@ -14,6 +17,7 @@ class AuxiliaryLineController:
     def __init__(self, app):
         self.app = app
         self._read_failed = False
+        self._saved_bytes = None
 
     def toggle_mode(self):
         app = self.app
@@ -27,8 +31,9 @@ class AuxiliaryLineController:
 
     def load_page(self, page):
         self._read_failed = False
+        self._saved_bytes = None
         try:
-            lines = read_auxiliary_lines(page, strict=True)
+            self._saved_bytes, lines = read_auxiliary_edit_source(page)
         except (OSError, ValueError, RecursionError):
             lines = []
             self._read_failed = True
@@ -79,9 +84,23 @@ class AuxiliaryLineController:
                 distance = abs(v - av)
         return found
 
-    def _persist(self, verb):
+    def _apply_edit(self, operation, verb):
         app = self.app
-        write_auxiliary_lines(app.current_page, app._auxiliary_edits.lines)
+        edits = app._auxiliary_edits
+        staged = edits.staged()
+        if operation(staged) is False:
+            return
+        try:
+            self._saved_bytes = publish_auxiliary_edit(app.current_page, staged.lines, self._saved_bytes)
+        except AuxiliaryLineConflict:
+            app.redraw()
+            app.status_var.set("辅助线文件已被更新，本次编辑未保存；请重新加载本页后再编辑。")
+            return
+        except OSError:
+            app.redraw()
+            app.status_var.set("辅助线未保存，已恢复上次保存的状态；请检查磁盘后重试。")
+            return
+        edits.accept(staged)
         app.redraw()
         app.status_var.set(f"辅助线{verb}；独立存储，不计入 PDIC 词条")
 
@@ -89,13 +108,11 @@ class AuxiliaryLineController:
         """Shift-click always inserts, even if a nearby line could be dragged."""
         if not self._editable():
             return
-        app = self.app
         marker = self._source_line(x, y)
         if marker is None:
             app.status_var.set("辅助线不能放在 SECTION 间空白区域")
             return
-        app._auxiliary_edits.add(marker)
-        self._persist("已添加")
+        self._apply_edit(lambda edits: edits.add(marker), "已添加")
 
     def click(self, x, y):
         if not self._editable():
@@ -121,8 +138,13 @@ class AuxiliaryLineController:
 
     def delete_index(self, index: int) -> None:
         """Delete the explicitly bound auxiliary row without touching PDIC."""
-        if self._editable() and self.app._auxiliary_edits.delete(index):
-            self._persist("已删除")
+        if self._editable():
+            self._apply_edit(lambda edits: edits.delete(index), "已删除")
+
+    def _delete_rendered_line(self, edits, marker, index):
+        if (self.app._auxiliary_edits is edits and 0 <= index < len(edits.lines)
+                and edits.lines[index] is marker):
+            self.delete_index(index)
 
     def drag(self, x, y):
         app = self.app
@@ -141,8 +163,7 @@ class AuxiliaryLineController:
         app._auxiliary_drag = None
         if active is None or active[1] is None or not self._editable():
             return
-        if app._auxiliary_edits.move(active[0], active[1]):
-            self._persist("已移动")
+        self._apply_edit(lambda edits: edits.move(active[0], active[1]), "已移动")
 
     def delete_at(self, x, y):
         if not self._editable():
@@ -150,22 +171,22 @@ class AuxiliaryLineController:
         idx = self._nearest(x, y)
         if idx is None:
             return
-        if self.app._auxiliary_edits.delete(idx):
-            self._persist("已删除")
+        self._apply_edit(lambda edits: edits.delete(idx), "已删除")
 
     def undo(self, _event=None):
         app = self.app
         if not app.auxiliary_mode_var.get():
             return None
-        if self._editable() and app._auxiliary_edits.undo():
-            self._persist("已撤销")
+        if self._editable():
+            self._apply_edit(lambda edits: edits.undo(), "已撤销")
         return "break"
 
     def redraw(self):
         app = self.app
         if app.image is None:
             return
-        lines = app._auxiliary_edits.lines
+        edits = app._auxiliary_edits
+        lines = edits.lines
         app._auxiliary_delete_hitboxes = []
         if not lines:
             return
@@ -209,7 +230,8 @@ class AuxiliaryLineController:
             line_y = (float(left[1]) + float(right[1])) * 0.5 * scale
             button = create_overlay_delete_button(
                 app.canvas,
-                command=lambda index=i: self.delete_index(index),
+                command=lambda index=i, source=edits, row=lines[i]:
+                    self._delete_rendered_line(source, row, index),
                 attach_tooltip=app._attach_tooltip,
                 tooltip="点击删除该辅助线!",
                 ocr_language=app.settings.ocr_language,

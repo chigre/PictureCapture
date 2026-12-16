@@ -103,7 +103,7 @@ def test_auxiliary_delete_control_uses_headword_button_style_hover_and_tooltip(m
     )
     from picture_capture.ui import auxiliary_line_controller as mod
     monkeypatch.setattr(mod, "column_index_for_click", lambda _x, _g, _y: 1)
-    monkeypatch.setattr(mod, "write_auxiliary_lines", lambda _p, lines: saves.append(list(lines)))
+    monkeypatch.setattr(mod, "publish_auxiliary_edit", lambda _p, lines, _expected: saves.append(list(lines)))
     ctrl = AuxiliaryLineController(app)
     ctrl.redraw()
     assert len(canvas.lines) == len(canvas.windows) == 1
@@ -123,6 +123,13 @@ def test_auxiliary_delete_control_uses_headword_button_style_hover_and_tooltip(m
     assert state.lines == []
     assert saves == [[]]
     assert messages[-1].startswith("辅助线已删除")
+
+    # A stale native callback cannot act on the new row at the same index.
+    replacement = AuxiliaryLine(620, 110)
+    app._auxiliary_edits = AuxiliaryLineEdits([replacement])
+    button.options["command"]()
+    assert app._auxiliary_edits.lines == [replacement]
+    assert saves == [[]]
 
 
 def test_display_menu_moves_groups_and_removes_denoise_selector():
