@@ -375,11 +375,16 @@ def _safe_review_save_failure(error: Exception) -> str:
     """Privacy-safe, ACTIONABLE error code; never interpolate user paths/text."""
     if isinstance(error, TclError):
         return "校对编辑框暂不可读取，请核对当前行后重试"
+    message = str(error)
+    recovery_error = "R3-RECOVERY：检测到未完成写入的恢复标记，请保留输入并核对当前页"
+    if message.startswith(("校对恢复标记", "校对文件部分写入")) and "恢复标记" in message:
+        return recovery_error
+    if isinstance(error, TimeoutError) and message.startswith("校对文件正在写入或恢复"):
+        return "R3-BUSY：校对文件正在写入或恢复，两边的输入仍保留，请稍后重试"
     if isinstance(error, OSError):
         return "R3-IO：文件写入或磁盘权限失败，请检查目标目录与磁盘空间"
-    message = str(error)
     if "恢复标记" in message or "recovery" in message or "inflight" in message:
-        return "R3-RECOVERY：检测到未完成写入的恢复标记，需先核对来源"
+        return recovery_error
     if "来源" in message or "归属" in message or "source" in message:
         return "当前页面或编辑框发生变化，请核对后重试"
     if "简体" in message or "未确认" in message or "输入" in message:

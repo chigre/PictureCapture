@@ -470,9 +470,10 @@ def canvas_left_release(self, deps: CanvasPointerDeps, _event: tk.Event) -> str 
     if self.current_page is not None:
         try:
             self._sync_polygon_label_texts()
-            if self._illustration_controller_for_call().persist_current(redraw=True):
+            if self._illustration_controller_for_call().persist_current(redraw=True, strict=True):
                 self.status_var.set("PPP轮廓已调整并保存")
         except Exception as exc:
+            self.status_var.set("PPP轮廓保存未确认，当前编辑仍保留，请检查文件后重试。")
             self.show_error("保存PPP轮廓失败", exc)
     return "break"
 

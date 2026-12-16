@@ -665,3 +665,71 @@ def test_active_deferred_candidate_with_unchanged_pdic_allows_review_save(tmp_pa
     assert read_records(sidecar)["10,20"]["text"] == "新简体"
     assert manual.is_file() and app._pending_manual_override_payload is None
     assert app._deferred_save_snapshot is None
+
+
+@pytest.mark.parametrize("stop_after", [1, 2])
+def test_direct_pair_recovers_after_real_process_exit(tmp_path, stop_after):
+    import subprocess
+    import sys
+
+    from picture_capture.proofreading.transactions import (
+        _marker_present, _recovery_path, recover_pending_for_page,
+    )
+
+    script = """
+import os, runpy, sys
+from pathlib import Path
+from picture_capture.proofreading import direct_review_save as writer
+namespace = runpy.run_path(sys.argv[1])
+root = Path(sys.argv[2])
+page, sidecar, _, review = namespace["case"](root)
+(root / "pdic-before").write_bytes(namespace["pdic_path"](page).read_bytes())
+(root / "simplified-before").write_bytes(sidecar.read_bytes())
+publish = writer._publish
+remaining = int(sys.argv[3])
+def stop_after_target(path, data):
+    global remaining
+    publish(path, data)
+    remaining -= 1
+    if remaining == 0:
+        os._exit(73)
+writer._publish = stop_after_target
+writer.direct_save_review(review)
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(Path(__file__).resolve()),
+         str(tmp_path), str(stop_after)],
+        capture_output=True, timeout=30,
+    )
+    assert result.returncode == 73, result.stderr.decode(errors="replace")
+    page = tmp_path / "test.png"
+    sidecar = simplified_review_path_for_image(page)
+    marker = _recovery_path(page)
+    assert _marker_present(marker)
+    assert recover_pending_for_page(page)
+    assert not _marker_present(marker)
+    if stop_after == 1:
+        assert pdic_path(page).read_bytes() == (tmp_path / "pdic-before").read_bytes()
+        assert sidecar.read_bytes() == (tmp_path / "simplified-before").read_bytes()
+    else:
+        assert read_pdic(pdic_path(page))[0].word == "新詞"
+        assert read_records(sidecar)["10,20"]["text"] == "新简体"
+
+
+def test_recovery_will_not_rollback_active_direct_writer(tmp_path, monkeypatch):
+    from picture_capture.proofreading.transactions import recover_pending_for_page
+
+    page, sidecar, _, review = case(tmp_path)
+    publish = direct_review_save._publish
+    observations = []
+
+    def attempt_recovery(path, data):
+        publish(path, data)
+        if path == pdic_path(page):
+            observations.append(recover_pending_for_page(page))
+
+    monkeypatch.setattr(direct_review_save, "_publish", attempt_recovery)
+    assert direct_review_save.direct_save_review(review)
+    assert observations == [False]
+    assert read_pdic(pdic_path(page))[0].word == "新詞"
+    assert read_records(sidecar)["10,20"]["text"] == "新简体"

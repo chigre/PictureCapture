@@ -19,6 +19,7 @@ import tempfile
 from typing import Any
 
 from ..io.formats import parse_pdic_bytes, pdic_path
+from ..persistence.file_lock import exclusive_file_lock
 from ..persistence.project_storage import (
     note_page_artifact_edit,
     page_sections_read_path_for_image,
@@ -235,6 +236,12 @@ def _recovery_path(page: Path) -> Path:
     return pdic_path(page).with_name(f".{pdic_path(page).name}.r3-inflight.json")
 
 
+def _review_publication_lock(page: Path):
+    """Serialize ordinary direct publication and recovery in this PDIC directory."""
+    lock = pdic_path(page).with_name(".r3-review-publication.lock")
+    return exclusive_file_lock(lock, timeout=0, busy_message="校对文件正在写入或恢复，请稍后重试")
+
+
 def _marker_present(marker: Path) -> bool:
     """Treat even dangling symlinks as pending R3 ownership.
 
@@ -293,6 +300,15 @@ def _stage_recovery(
     page: Path, changes: list[tuple[str, bytes | None, bytes | None]],
     *, manual_path: Path | None = None, rollback_required: bool = False,
 ) -> Path:
+    return _stage_recovery_intent(
+        page, changes, manual_path=manual_path, rollback_required=rollback_required,
+    )[0]
+
+
+def _stage_recovery_intent(
+    page: Path, changes: list[tuple[str, bytes | None, bytes | None]],
+    *, manual_path: Path | None = None, rollback_required: bool = False,
+) -> tuple[Path, bytes]:
     marker = _recovery_path(page)
     if _marker_present(marker):
         raise RuntimeError("Unresolved R3 recovery marker; refusing new undo")
@@ -325,7 +341,7 @@ def _stage_recovery(
     # Never write owned page files unless the rollback intent is durable.
     if _bytes_or_absent(marker) != marker_bytes:
         raise RuntimeError("R3 recovery marker readback mismatch")
-    return marker
+    return marker, marker_bytes
 
 
 def _verified_recovery(
@@ -400,6 +416,16 @@ def recover_pending_for_page(page: Path, *, manual_path: Path | None = None) -> 
     A complete after-state wins; a mixed old/new state is rolled back to the
     before-state. Unexpected third-party modification requires manual action.
     """
+    if not _marker_present(_recovery_path(page)):
+        return True
+    try:
+        with _review_publication_lock(page):
+            return _recover_locked(page, manual_path=manual_path)
+    except TimeoutError:
+        return False
+
+
+def _recover_locked(page: Path, *, manual_path: Path | None = None) -> bool:
     pending = _verified_recovery(page, manual_path=manual_path)
     if pending is None:
         return True

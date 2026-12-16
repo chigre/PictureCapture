@@ -1,9 +1,8 @@
 """Ordinary ReviewWindow saves use current editor text, not historical authority.
 
 The sidecar's source_word is only an OpenCC refresh hint. Actual file writes
-remain atomic per file. A failed second write can restore the actual bytes
-from this attempt, as in the original direct writer. No historical snapshot,
-new recovery journal or source lease is required for ordinary Save/Next.
+remain atomic per file. Two-file writes use a transient recovery marker;
+ordinary edits still require no render-time snapshot or source lease.
 """
 from __future__ import annotations
 
@@ -18,7 +17,10 @@ from .save_notices import (
     AUXILIARY_WARNING, add_review_save_warning, flush_optional_proofreading_evidence,
     manual_selection_pending, reset_review_save_warnings, review_save_warning_suffix,
 )
-from .transactions import _bytes_or_absent, _marker_present, _publish, _recovery_path
+from .transactions import (
+    _bytes_or_absent, _marker_present, _publish, _recovery_marker_unchanged,
+    _recovery_path, _review_publication_lock, _stage_recovery_intent,
+)
 
 
 def automatic_record(review, row, original: str) -> dict:
@@ -143,6 +145,87 @@ def _finish_review_side_effects(review, chosen, rendered_entries, reconcile) -> 
     return failed
 
 
+def _publish_review_files(
+    page, path, sidecar, old_pdic, old_sidecar, new_pdic, new_sidecar, changes,
+) -> None:
+    """Publish the planned bytes while ordinary publication owns the lock."""
+    # Only conflicts DURING this write matter; there is no render-time pin.
+    if (_bytes_or_absent(path) != old_pdic
+            or _bytes_or_absent(sidecar) != old_sidecar):
+        raise OSError("校对来源在准备写盘期间改变；未保存，请核对后重试")
+    if _marker_present(_recovery_path(page)):
+        raise RuntimeError("存在未完成的文件写入恢复标记")
+    intent = None
+    if len(changes) == 2:
+        intent = _stage_recovery_intent(page, [
+            ("pdic" if dest == path else "simplified", old, new)
+            for dest, old, new in changes
+        ])
+
+    def check_journal():
+        if intent is not None and not _recovery_marker_unchanged(*intent):
+            raise OSError("校对恢复标记已变化；未确认保存")
+
+    def clear_journal():
+        if intent is not None:
+            check_journal()
+            intent[0].unlink()
+            if _marker_present(intent[0]):
+                raise OSError("校对恢复标记未能清除")
+
+    attempted = []
+    try:
+        for dest, old, new in changes:
+            check_journal()
+            if _bytes_or_absent(dest) != old:
+                raise OSError("校对来源在写盘期间改变；未保存，请核对后重试")
+            # A publisher can raise after replacing the destination; mark it
+            # attempted before calling it, but never roll back an unattempted
+            # foreign sidecar revision.
+            attempted.append((dest, old, new))
+            _publish(dest, new)
+            if _bytes_or_absent(dest) != new:
+                raise OSError("校对文件写盘后读取不一致")
+        # A later publication can overlap a foreign revision of the first
+        # file, or of a companion that did not need writing. Confirm the pair
+        # before changing live words or reporting success.
+        if changes and (_bytes_or_absent(path) != new_pdic
+                        or _bytes_or_absent(sidecar) != new_sidecar):
+            raise OSError("校对文件在最终核对期间改变；请核对后重试")
+        clear_journal()
+    except BaseException as error:
+        # Even a publisher that raises AFTER replacing a file must be
+        # rolled back. Only restore exact bytes written by THIS attempt;
+        # never overwrite a different third-party revision.
+        rollback_ok = True
+        for dest, old, new in reversed(attempted):
+            try:
+                check_journal()
+                current = _bytes_or_absent(dest)
+                if current == old:
+                    continue
+                if current == new:
+                    _publish(dest, old)
+                    if _bytes_or_absent(dest) != old:
+                        rollback_ok = False
+                else:
+                    rollback_ok = False
+            except Exception:
+                rollback_ok = False
+        if rollback_ok and intent is not None:
+            try:
+                clear_journal()
+            except OSError:
+                rollback_ok = False
+        if not rollback_ok:
+            if not isinstance(error, Exception):
+                # Keep cancellation/exit semantics even if recovery fails.
+                error.add_note("校对文件部分写入，请核对后重试保存")
+                raise
+            raise OSError("校对文件部分写入，请保留输入并核对恢复标记") from error
+        raise
+
+
 def direct_save_review(review: Any, *, delete_entry=None) -> bool:
     """Write visible current text, including ordinary single-row deletion."""
     app = review.parent
@@ -212,53 +295,13 @@ def direct_save_review(review: Any, *, delete_entry=None) -> bool:
             (sidecar, old_sidecar, new_sidecar),
         ) if old != new
     ]
-    # Only conflicts DURING this write matter; there is no render-time pin.
-    if (_bytes_or_absent(path) != old_pdic
-            or _bytes_or_absent(sidecar) != old_sidecar):
+    if changes:
+        with _review_publication_lock(page):
+            _publish_review_files(page, path, sidecar, old_pdic, old_sidecar,
+                                  new_pdic, new_sidecar, changes)
+
+    elif (_bytes_or_absent(path) != old_pdic or _bytes_or_absent(sidecar) != old_sidecar):
         raise OSError("校对来源在准备写盘期间改变；未保存，请核对后重试")
-    attempted = []
-    try:
-        for dest, old, new in changes:
-            if _bytes_or_absent(dest) != old:
-                raise OSError("校对来源在写盘期间改变；未保存，请核对后重试")
-            # A publisher can raise after replacing the destination; mark it
-            # attempted before calling it, but never roll back an unattempted
-            # foreign sidecar revision.
-            attempted.append((dest, old, new))
-            _publish(dest, new)
-            if _bytes_or_absent(dest) != new:
-                raise OSError("校对文件写盘后读取不一致")
-        # A later publication can overlap a foreign revision of the first
-        # file, or of a companion that did not need writing. Confirm the pair
-        # before changing live words or reporting success.
-        if changes and (_bytes_or_absent(path) != new_pdic
-                        or _bytes_or_absent(sidecar) != new_sidecar):
-            raise OSError("校对文件在最终核对期间改变；请核对后重试")
-    except BaseException as error:
-        # Even a publisher that raises AFTER replacing a file must be
-        # rolled back. Only restore exact bytes written by THIS attempt;
-        # never overwrite a different third-party revision.
-        rollback_ok = True
-        for dest, old, new in reversed(attempted):
-            try:
-                current = _bytes_or_absent(dest)
-                if current == old:
-                    continue
-                if current == new:
-                    _publish(dest, old)
-                    if _bytes_or_absent(dest) != old:
-                        rollback_ok = False
-                else:
-                    rollback_ok = False
-            except Exception:
-                rollback_ok = False
-        if not rollback_ok:
-            if not isinstance(error, Exception):
-                # Keep cancellation/exit semantics even if recovery fails.
-                error.add_note("校对文件部分写入，请核对后重试保存")
-                raise
-            raise OSError("校对文件部分写入，请直接重试保存") from error
-        raise
 
     # Durable files first; optional UI/evidence state cannot veto success.
     for row in live:

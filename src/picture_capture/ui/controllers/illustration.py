@@ -26,7 +26,7 @@ from ...processing import (
     append_crop_log, append_illustration_crop_log, detect_illustrations_job,
     split_illustrations_job,
 )
-from ...persistence.project_storage import qt_root
+from ...persistence.project_storage import PPPWritePathError, qt_root
 
 
 class IllustrationController:
@@ -105,6 +105,12 @@ class IllustrationController:
                 for region, label in zip(current, labels)
             ]
             changed = write_ppp(app._ppp_write_path(page), staged, page.stem)
+        except PPPWritePathError as exc:
+            # Neither file is authoritative for restoring editor state.
+            if strict:
+                raise
+            app.show_error("保存PPP插图失败", exc)
+            return False
         except Exception as exc:
             if strict:
                 # A failed write (including a post-write hook) is not a

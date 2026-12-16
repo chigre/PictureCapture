@@ -230,12 +230,35 @@ def page_sections_read_path_for_image(image_path: Path) -> Path:
     return _managed_migrated_section_path(image_path) or canonical
 
 
+class PPPWritePathError(RuntimeError):
+    """A legacy PPP target cannot be chosen without risking a user's file."""
+
+
 def ppp_write_path_for_image(image_path: Path) -> Path:
     image_path = Path(image_path)
     root = image_path.parent
     if is_managed_project(root):
         return storage_root(root) / "data" / "PPP" / f"{image_path.stem}.ppp"
-    return image_path.with_suffix(".ppp")
+    target = image_path.with_suffix(".ppp")
+    folded = target.name.casefold()
+    existing = None
+    try:
+        # Enumerate actual entries: differently cased path lookups can all
+        # refer to one file on Windows, or to distinct files on Linux.
+        with os.scandir(root) as children:
+            for child in children:
+                if child.name.casefold() != folded:
+                    continue
+                if existing is not None:
+                    raise PPPWritePathError("存在多个大小写不同的 PPP，请核对原文件；未覆盖")
+                if not child.is_file(follow_symlinks=False):
+                    raise PPPWritePathError("现有 PPP 路径不是普通文件；未覆盖")
+                existing = root / child.name
+    except FileNotFoundError:
+        # Preserve the former destination for a not-yet-created project.
+        if root.exists():
+            raise
+    return existing if existing is not None else target
 
 
 def ppp_read_path_for_image(image_path: Path) -> Path:
