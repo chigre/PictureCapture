@@ -11,10 +11,10 @@ collect = audit["collect_findings"]
 
 def test_lock_includes_all_platform_variants_but_not_local_project():
     lock = {"package": [
-        {"name": "demo_pkg", "version": "1", "source": {"registry": "https://example.test"}},
-        {"name": "demo-pkg", "version": "1", "source": {"registry": "https://other.test"}},
-        {"name": "demo-pkg", "version": "2", "source": {"registry": "https://other.test"}},
-        {"name": "local", "version": "0", "source": {"editable": "."}},
+        {"name": "demo_pkg", "version": "1", "source": {"registry": "https://pypi.org/simple"}},
+        {"name": "demo-pkg", "version": "1", "source": {"registry": "https://pypi.org/simple"}},
+        {"name": "demo-pkg", "version": "2", "source": {"registry": "https://pypi.org/simple"}},
+        {"name": "picture-capture-restored", "version": "0", "source": {"editable": "."}},
     ]}
     assert pairs(lock) == [("demo-pkg", "1"), ("demo-pkg", "2")]
 
