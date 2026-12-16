@@ -74,7 +74,18 @@ def otsu_threshold(gray: np.ndarray, *, np_module: Any = np) -> int:
         return 180
     # Most OCR bands already supply uint8 pixels. Do not allocate a
     # duplicate full-band array just to keep the existing uint8 semantics.
-    hist = np_module.bincount(gray.astype(np_module.uint8, copy=False).ravel(), minlength=256).astype(np_module.float64)
+    if (np_module is np and type(gray) is np.ndarray
+            and gray.dtype == np.uint8 and gray.flags.c_contiguous
+            and gray.size > 262144):
+        # bincount widens uint8 input to native integers internally. Bound
+        # that temporary to a chunk while preserving exact integer counts.
+        flat = gray.reshape(-1)
+        counts = np.zeros(256, dtype=np.intp)
+        for start in range(0, flat.size, 262144):
+            counts += np.bincount(flat[start:start + 262144], minlength=256)
+        hist = counts.astype(np.float64)
+    else:
+        hist = np_module.bincount(gray.astype(np_module.uint8, copy=False).ravel(), minlength=256).astype(np_module.float64)
     total = float(gray.size)
     weighted_total = float(np_module.dot(np_module.arange(256, dtype=np_module.float64), hist))
     background_weight = 0.0

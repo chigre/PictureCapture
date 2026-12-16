@@ -47,6 +47,18 @@ def adaptive_dark_mask(
     if block_size % 2 == 0:
         block_size += 1
     radius = max(1, block_size // 2)
+    # For native L images the strict comparison is exactly equivalent to
+    # gray < max(local_mean - offset, 0): gray cannot be negative.
+    # Keep both full-page buffers in uint8, and subtract only after clamping.
+    if (np_module is np and image_filter is ImageFilter
+            and type(gray_image) is Image.Image and gray_image.mode == "L"
+            and type(c_value) is int and c_value <= 255):
+        offset = max(0, c_value)
+        gray_u8 = np.asarray(gray_image, dtype=np.uint8)
+        local_u8 = np.array(gray_image.filter(ImageFilter.BoxBlur(radius)), dtype=np.uint8)
+        np.maximum(local_u8, offset, out=local_u8)
+        local_u8 -= offset
+        return gray_u8 < local_u8
     gray = np_module.asarray(gray_image, dtype=np_module.int16)
     local_mean = np_module.asarray(gray_image.filter(image_filter.BoxBlur(radius)), dtype=np_module.int16)
     offset = max(0, int(c_value))
