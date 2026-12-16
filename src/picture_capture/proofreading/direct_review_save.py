@@ -224,7 +224,7 @@ def direct_save_review(review: Any, *, delete_entry=None) -> bool:
         if changes and (_bytes_or_absent(path) != new_pdic
                         or _bytes_or_absent(sidecar) != new_sidecar):
             raise OSError("校对文件在最终核对期间改变；请核对后重试")
-    except Exception:
+    except BaseException as error:
         # Even a publisher that raises AFTER replacing a file must be
         # rolled back. Only restore exact bytes written by THIS attempt;
         # never overwrite a different third-party revision.
@@ -243,7 +243,11 @@ def direct_save_review(review: Any, *, delete_entry=None) -> bool:
             except Exception:
                 rollback_ok = False
         if not rollback_ok:
-            raise OSError("校对文件部分写入，请直接重试保存")
+            if not isinstance(error, Exception):
+                # Keep cancellation/exit semantics even if recovery fails.
+                error.add_note("校对文件部分写入，请核对后重试保存")
+                raise
+            raise OSError("校对文件部分写入，请直接重试保存") from error
         raise
 
     # Durable files first; optional UI/evidence state cannot veto success.

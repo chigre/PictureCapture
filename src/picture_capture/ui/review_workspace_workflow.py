@@ -1155,9 +1155,15 @@ def _change_review_mode(self, deps: ReviewWorkspaceDeps) -> None:
     if self.review_mode_var.get() != "single":
         self.parent.status_var.set("已选择筛选模式；设置条件后点击【筛选】才会刷新工作区。")
         return
-    self._flush_focused_changes_now()
+    # Switching modes is not consent to replay an uncertain write.
+    uncertain = bool(getattr(self, "_filter_save_uncertain_pages", None)
+                     or getattr(self, "_filter_save_launch_failed", False))
+    if not uncertain:
+        self._flush_focused_changes_now()
     if getattr(self, "_filter_rows_active", False) and (
         self._filter_save_running or self._filter_pending_changes
+        or getattr(self, "_filter_save_uncertain_pages", None)
+        or getattr(self, "_filter_save_launch_failed", False)
     ):
         # The save was scheduled asynchronously, not committed. Preserve
         # its visible editor rows and their original page/XY ownership until

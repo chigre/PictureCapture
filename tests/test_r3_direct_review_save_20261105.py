@@ -533,3 +533,82 @@ def test_pending_manual_failure_refuses_commit_and_allows_checked_retry(tmp_path
     assert app._pending_manual_override_payload is None
     assert json.loads(manual.read_text(encoding="utf-8")) == payload
     assert calls == ["evidence"]
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt, SystemExit])
+@pytest.mark.parametrize("target", ["pdic", "simplified"])
+@pytest.mark.parametrize("after", [False, True])
+def test_direct_save_interruption_rolls_back_attempted_pair(tmp_path, monkeypatch, error, target, after):
+    page, sidecar, row, review = case(tmp_path)
+    pdic = pdic_path(page)
+    before = {p: p.read_bytes() for p in (pdic, sidecar)}
+    interrupted = pdic if target == "pdic" else sidecar
+    publish = direct_review_save._publish
+
+    def inject(path, data):
+        if path == interrupted and data != before[path]:
+            if after:
+                publish(path, data)
+            raise error("synthetic interruption")
+        publish(path, data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(direct_review_save, "_publish", inject)
+        with pytest.raises(error, match="synthetic interruption"):
+            direct_review_save.direct_save_review(review)
+    assert {p: p.read_bytes() for p in before} == before
+    assert row.word == "原詞" and review.vars[0].get() == "新詞"
+    assert review.simplified_vars[0].get() == "新简体"
+    # The same live editor can immediately retry without reopening the project.
+    assert direct_review_save.direct_save_review(review)
+    assert read_pdic(pdic)[0].word == "新詞"
+    assert read_records(sidecar)["10,20"]["text"] == "新简体"
+
+
+@pytest.mark.parametrize("foreign", [False, True])
+def test_interrupted_save_retains_original_exception_on_incomplete_rollback(tmp_path, monkeypatch, foreign):
+    page, sidecar, row, review = case(tmp_path)
+    pdic = pdic_path(page)
+    old = pdic.read_bytes()
+    old_sidecar = sidecar.read_bytes()
+    publish = direct_review_save._publish
+
+    def inject(path, data):
+        if path == sidecar:
+            if foreign:
+                pdic.write_bytes(b"foreign revision")
+            raise KeyboardInterrupt("synthetic interruption")
+        if data == old:
+            raise OSError("rollback denied")
+        publish(path, data)
+
+    monkeypatch.setattr(direct_review_save, "_publish", inject)
+    with pytest.raises(KeyboardInterrupt, match="synthetic interruption") as exc:
+        direct_review_save.direct_save_review(review)
+    assert any("部分写入" in note for note in getattr(exc.value, "__notes__", ()))
+    if foreign:
+        assert pdic.read_bytes() == b"foreign revision"
+    else:
+        assert read_pdic(pdic)[0].word == "新詞"
+    assert sidecar.read_bytes() == old_sidecar
+    assert row.word == "原詞" and review.vars[0].get() == "新詞"
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt, OSError])
+def test_interrupted_first_pdic_creation_restores_absence(tmp_path, monkeypatch, error):
+    page, sidecar, row, review = case(tmp_path)
+    pdic = pdic_path(page)
+    pdic.unlink()
+    old_sidecar = sidecar.read_bytes()
+    publish = direct_review_save._publish
+
+    def inject(path, data):
+        if path == sidecar:
+            raise error("synthetic interruption")
+        publish(path, data)
+
+    monkeypatch.setattr(direct_review_save, "_publish", inject)
+    with pytest.raises(error, match="synthetic interruption"):
+        direct_review_save.direct_save_review(review)
+    assert not pdic.exists() and sidecar.read_bytes() == old_sidecar
+    assert row.word == "原詞" and review.vars[0].get() == "新詞"

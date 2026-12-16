@@ -1234,7 +1234,9 @@ def change_filter_batch(self, deps: FocusedFilterDeps, delta: int) -> None:
         )
         return
     self._flush_focused_changes_now()
-    if self._filter_save_running or self._filter_pending_changes:
+    if (self._filter_save_running or self._filter_pending_changes
+            or getattr(self, "_filter_save_uncertain_pages", None)
+            or getattr(self, "_filter_save_launch_failed", False)):
         # A background writer being scheduled does not mean the original
         # batch's human corrections have reached PDIC. Preserve its visible
         # editors on write failure/uncertainty instead of losing the source
