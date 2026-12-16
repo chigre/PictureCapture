@@ -348,6 +348,7 @@ def bridge_main_canvas_text_into_review(review: Any) -> int:
         raise RuntimeError("校对界面词条已失效；请先核对并刷新校对页面")
     by_id = {id(entry): (entry, var) for entry, var in zip(rows, vars)}
     changes = {}
+    stale_preview = False
     for editor, entry in bindings:
         if id(entry) not in active:
             continue
@@ -368,6 +369,7 @@ def bridge_main_canvas_text_into_review(review: Any) -> int:
         preview = _verified_preview(review, editor, entry, str(rendered.get(id(entry), entry.word)))
         if preview is not None and text == preview.strip() and text != review_text:
             # A delayed preview is not an independent main-window edit.
+            stale_preview = True
             continue
         if review_text not in (old, text, base):
             raise RuntimeError("主界面与校对界面同时修改同一词条且内容不同；均已保留，请选择最终文字后保存")
@@ -392,6 +394,10 @@ def bridge_main_canvas_text_into_review(review: Any) -> int:
             var.set(text)
     if model_changed and hasattr(review, "_simplified_dirty_pages"):
         review._simplified_dirty_pages.add(page.stem)
+    if stale_preview:
+        # Only after every live editor has passed conflict validation, repair
+        # stale displays even when there is no dirty word left to write.
+        restore_review_word_previews(app)
     return len(changes)
 
 def commit_proofread_entries(review: Any) -> None:

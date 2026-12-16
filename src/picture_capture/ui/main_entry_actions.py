@@ -416,7 +416,10 @@ def update_entry(self, deps: MainEntryActionsDeps, entry: WordEntry, widget: tk.
                 self.status_var.set(
                     "主窗口修改已暂存至校对窗口，尚未写入磁盘；请点击保存或等待自动保存。"
                 )
-                return
+            # A zero staged count can mean a stale Review preview was ignored,
+            # not that the main editor has permission to change the model.
+            # The ordinary ReviewWindow remains the sole paired save owner.
+            return
         entry.word = new_word
         # Manual text edits invalidate the OCR confidence for the word itself.
         entry.confidence = None
