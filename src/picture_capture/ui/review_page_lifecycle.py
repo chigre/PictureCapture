@@ -750,6 +750,7 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
             local_settings=settings_snapshot, local_review_zoom=review_zoom,
             local_view_scale=view_scale, local_viewer_width=viewer_width,
             local_review_key=review_key, local_project_root=project_root,
+            local_anchor_index=anchor_index,
         ) -> None:
             payload = None
             image = analysis_image = display_image = None
