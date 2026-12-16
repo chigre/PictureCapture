@@ -132,12 +132,12 @@ def sort_entries_column_y(
     """Stable PDIC repair order: SECTION, visual column, then V; never raw X."""
     effective = normalize_fn(page_sections, geometry.top, geometry.bottom)
     section_lookup = _section_lookup(effective, geometry, section_fn, normalize_fn)
-    return sorted(
-        entries,
-        key=lambda entry: (
-            section_lookup(geometry.source_to_canonical(int(entry.x), int(entry.y))[1]),
-            column_fn(int(entry.x), geometry, int(entry.y)),
-            geometry.source_to_canonical(int(entry.x), int(entry.y))[1],
-        ),
-    )
+
+    def key(entry: Entry) -> tuple[int, int, int]:
+        x, y = int(entry.x), int(entry.y)
+        _, v = geometry.source_to_canonical(x, y)
+        section = section_lookup(v)
+        return (section, column_fn(x, geometry, y), v)
+
+    return sorted(entries, key=key)
 

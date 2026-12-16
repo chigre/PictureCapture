@@ -3956,7 +3956,22 @@ def test_round1_blocking_ui_paths_use_background_workers():
     assert "def _start_ui_worker(" in text
     worker_owner = (source.parent / "ui/background_job_runtime.py").read_text(encoding="utf-8")
     assert "_background_job_runtime.start_ui_worker(" in text
-    assert "self._ui_worker_queue.put(event)" in worker_owner
+    # Workers deliver through the captured queue without retaining the Tk owner.
+    import ast
+
+    start = next(
+        node for node in ast.parse(worker_owner).body
+        if isinstance(node, ast.FunctionDef) and node.name == "start_ui_worker"
+    )
+    runner = next(
+        node for node in start.body
+        if isinstance(node, ast.FunctionDef) and node.name == "runner"
+    )
+    assert "delivery_queue = self._ui_worker_queue" in ast.unparse(start)
+    assert "delivery_queue.put(event)" in ast.unparse(runner)
+    assert not any(
+        isinstance(node, ast.Name) and node.id == "self" for node in ast.walk(runner)
+    )
     assert "def _poll_ui_worker_queue(" in text
 
     settings_start = text.index("class SettingsDialog")

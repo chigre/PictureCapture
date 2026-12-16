@@ -39,3 +39,47 @@ def test_section_lookup_inclusive_boundaries_and_earlier_gap_tie():
         section_index_for_v(v, sections, 0,100) for v in range(-10,111)]
     assert lookup(25) == 0
     assert lookup(40) == 2
+
+
+@pytest.mark.parametrize("orientation", ["identity", "mirror_x", "rotate_ccw90", "rotate_cw90"])
+@pytest.mark.parametrize("count", [0, 1, 1000])
+def test_repair_sort_reuses_canonical_v_without_changing_stable_order(orientation, count):
+    rng = random.Random(77)
+    entries = [Entry(str(i), rng.randrange(1000), rng.randrange(1600))
+               for i in range(count)]
+    if count > 1:
+        entries[-1] = Entry("tie", entries[0].x, entries[0].y)
+
+    calls = []
+
+    def transform(x, y):
+        calls.append((x, y))
+        return {
+            "identity": (x, y), "mirror_x": (999 - x, y),
+            "rotate_ccw90": (y, 999 - x), "rotate_cw90": (1599 - y, x),
+        }[orientation]
+
+    geometry = SimpleNamespace(
+        top=0, bottom=1600, column_starts=[0, 300, 600, 900, 1200],
+        column_widths=[280] * 5, column_paths=[],
+        source_to_canonical=transform,
+    )
+    sections = [PageSection(0, 400), PageSection(500, 900), PageSection(950, 1600)]
+    effective = owner.normalize_page_sections(sections, geometry.top, geometry.bottom)
+    lookup = owner._section_lookup(effective, geometry, owner.section_index_for_v,
+                                   owner.normalize_page_sections)
+    expected = sorted(
+        entries,
+        key=lambda entry: (
+            lookup(geometry.source_to_canonical(int(entry.x), int(entry.y))[1]),
+            owner.column_index_for_click(int(entry.x), geometry, int(entry.y)),
+            geometry.source_to_canonical(int(entry.x), int(entry.y))[1],
+        ),
+    )
+    assert len(calls) == 3 * count
+    calls.clear()
+
+    actual = owner.sort_entries_column_y(entries, geometry, sections)
+
+    assert [id(entry) for entry in actual] == [id(entry) for entry in expected]
+    assert len(calls) == 2 * count
