@@ -84,13 +84,17 @@ class IllustrationController:
             return False
         current = list(app.polygons if proposed is None else proposed)
         try:
-            previous_ref = self.previous_entry_ref() if associate else None
-            labels = illustration_labels(
-                current, page.stem, app._get_cached_display_geometry(),
-                app.page_sections,
-                entries=list(app._ordered_entries_reading_order()) if associate else (),
-                associate=associate, previous_entry_ref=previous_ref,
-            )
+            # Empty pages still publish an empty PPP (including deletion of
+            # the last polygon), but have no labels or geometry to compute.
+            labels = []
+            if current:
+                previous_ref = self.previous_entry_ref() if associate else None
+                labels = illustration_labels(
+                    current, page.stem, app._get_cached_display_geometry(),
+                    app.page_sections,
+                    entries=list(app._ordered_entries_reading_order()) if associate else (),
+                    associate=associate, previous_entry_ref=previous_ref,
+                )
             if label_overrides:
                 for index, label in label_overrides.items():
                     if not 0 <= index < len(labels):

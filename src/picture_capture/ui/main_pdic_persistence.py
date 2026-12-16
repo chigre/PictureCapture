@@ -149,6 +149,7 @@ def autosave_tick(self, *, deps: dict[str, Any]) -> None:
     self.autosave_job = None
     if not self.autosave_var.get():
         return
+    stage = "page"
     try:
         # Autosave PDIC only for editable batch pages; never autosave PPP
         # while a background batch owns the current page.
@@ -159,12 +160,15 @@ def autosave_tick(self, *, deps: dict[str, Any]) -> None:
             review = self.review_window
             review_saved = False
             if review is not None:
+                stage = "review"
                 if review.winfo_exists():
                     review_saved = bool(review.autosave_commit())
                 else:
                     self.review_window = None
             if not review_saved:
+                stage = "pdic"
                 self.save_pdic(silent=True)
+            stage = "ppp"
             # A background save must never reload the older disk polygons
             # on a write error or open a modal. Use the existing strict
             # persistence boundary and retain the live edits for retry.
@@ -199,9 +203,20 @@ def autosave_tick(self, *, deps: dict[str, Any]) -> None:
     except (OSError, RuntimeError, ValueError, tk.TclError):
         # In particular, never fall back to stale main-canvas buffers when
         # ReviewWindow's PDIC transaction failed.
-        self.status_var.set(
-            "自动保存失败或未完成；文字仍保留在编辑框中，未确认的插图编辑仍保留，请核对校对窗口、项目来源及磁盘权限后重试。"
-        )
+        if stage == "ppp":
+            review = self.review_window
+            pending = focused_review_save_pending(review) or bool(
+                getattr(review, "_r3_autosave_unconfirmed", False)
+            )
+            text_state = "校对文字尚未确认；" if pending else "文字保存步骤已完成；"
+            self.status_var.set(
+                f"{text_state}插图自动保存失败或未完成；未确认的插图编辑仍保留，请检查 PPP 后重试。"
+            )
+        else:
+            owner = "校对文字" if stage == "review" else "当前页文字"
+            self.status_var.set(
+                f"{owner}自动保存失败或未完成；输入仍保留，未执行后续插图保存，请核对编辑框与文件权限后重试。"
+            )
     finally:
         # Failed I/O must not silently disable the next autosave tick.
         self.toggle_autosave()

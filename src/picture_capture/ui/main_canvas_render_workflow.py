@@ -221,6 +221,9 @@ def redraw(self, deps: MainCanvasRenderDeps) -> None:
                     entry, index, geometry, size, overlay_scale,
                     processing_readonly=processing_readonly,
                 )
+        if not processing_readonly:
+            from ..proofreading.main_editor_sync import restore_review_word_previews
+            restore_review_word_previews(self)
 
     # v2.0: expose every OCR left-edge candidate as a right-side checkbox.
     # Rejected lemma rows can therefore be promoted manually without

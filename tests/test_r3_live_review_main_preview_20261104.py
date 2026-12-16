@@ -265,3 +265,80 @@ def test_live_main_preview_real_pdic_sidecar_save_and_foreign_race(
 
     assert page.read_bytes() == original_image
     assert not transactions._marker_present(transactions._recovery_path(page))
+
+
+def test_review_preview_continues_after_save_without_visible_main_editor():
+    app, review, row, canvas, _status = case()
+    review._review_render_original_words = {id(row): row.word}
+    main_editor_sync.bind_review_word_preview(review, 0)
+    app.entry_editor_bindings = []
+    review.vars[0].set("第一次修正")
+    # The direct writer commits and advances the live baseline while hidden.
+    row.word = "第一次修正"
+    review._review_render_original_words = {id(row): row.word}
+    canvas.value = row.word
+    app.entry_editor_bindings = [(canvas, row)]
+    review.vars[0].set("第二次修正")
+    assert canvas.get() == "第二次修正"
+    assert row.word == "第一次修正"
+
+
+def test_redraw_restores_pending_review_text_and_continues_preview():
+    app, review, row, _canvas, _status = case()
+    app.review_window = review
+    review._review_render_original_words = {id(row): row.word}
+    main_editor_sync.bind_review_word_preview(review, 0)
+    app.entry_editor_bindings = []
+    review.vars[0].set("尚未保存")
+    replacement = Editor(row.word)
+    app.entry_editor_bindings = [(replacement, row)]
+    main_editor_sync.restore_review_word_previews(app)
+    assert replacement.get() == "尚未保存"
+    assert row.word == "原词"
+    review.vars[0].set("继续修改")
+    assert replacement.get() == "继续修改"
+    assert main_editor_sync.bridge_main_canvas_text_into_review(review) == 1
+
+
+def test_rebound_review_row_recognizes_previous_matching_preview():
+    app, review, row, canvas, _status = case()
+    main_editor_sync.bind_review_word_preview(review, 0)
+    review.vars[0].set("第一步")
+    review.vars[0] = Var("第一步")
+    main_editor_sync.bind_review_word_preview(review, 0)
+    review.vars[0].set("第二步")
+    assert canvas.get() == "第二步"
+    assert row.word == "原词"
+
+
+@pytest.mark.parametrize("destroyed", [True, False])
+def test_only_destroyed_canvas_widget_can_be_skipped_during_save(destroyed):
+    import tkinter as tk
+    app, review, row, canvas, _status = case()
+
+    class DeadEditor:
+        def get(self):
+            raise tk.TclError("synthetic unavailable widget")
+        def winfo_exists(self):
+            return not destroyed
+
+    app.entry_editor_bindings = [(DeadEditor(), row), (canvas, row)]
+    main_editor_sync.bind_review_word_preview(review, 0)
+    review.vars[0].set("新词")
+    if destroyed:
+        assert canvas.get() == "新词"
+        assert main_editor_sync.bridge_main_canvas_text_into_review(review) == 1
+    else:
+        with pytest.raises(RuntimeError, match="暂不可读取"):
+            main_editor_sync.bridge_main_canvas_text_into_review(review)
+
+
+def test_redraw_restore_does_not_overwrite_independent_main_input():
+    app, review, row, canvas, _status = case(canvas_text="独立输入")
+    app.review_window = review
+    review._review_render_original_words = {id(row): row.word}
+    review.vars[0].set("校对输入")
+    main_editor_sync.restore_review_word_previews(app)
+    assert canvas.get() == "独立输入"
+    with pytest.raises(RuntimeError, match="同时修改"):
+        main_editor_sync.bridge_main_canvas_text_into_review(review)

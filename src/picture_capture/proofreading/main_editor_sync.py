@@ -14,6 +14,58 @@ from .focused_crop_source_fingerprint import _source_page_index
 from .focused_visible_owner import unique_canvas_source_entries
 
 
+def _editor_destroyed(widget) -> bool:
+    """Ignore only widgets known to have been destroyed, not unreadable live input."""
+    exists = getattr(widget, "winfo_exists", None)
+    if not callable(exists):
+        return False
+    try:
+        return not bool(exists())
+    except (tk.TclError, RuntimeError):
+        return False
+
+
+def restore_review_word_previews(app: Any) -> None:
+    """Restore pending ordinary review text after main canvas widgets are rebuilt."""
+    review = getattr(app, "review_window", None)
+    page = getattr(app, "current_page", None)
+    if (review is None or page is None
+            or getattr(review, "_filter_rows_active", False)
+            or getattr(review, "_rendered_page_stem", None) != page.stem):
+        return
+    if _editor_destroyed(review):
+        return
+    rows = tuple(getattr(review, "row_entries", ()))
+    variables = tuple(getattr(review, "vars", ()))
+    live = {id(row) for row in getattr(app, "entries", ())}
+    if len(rows) != len(variables) or len(rows) != len(live) or {id(row) for row in rows} != live:
+        return
+    baseline = getattr(review, "_review_render_original_words", {})
+    bound = {id(row): (row, var) for row, var in zip(rows, variables)}
+    editors = _main_editors_by_entry(tuple(getattr(app, "entry_editor_bindings", ())))
+    for key, (row, var) in bound.items():
+        model = str(row.word)
+        if str(baseline.get(key, model)) != model:
+            continue
+        widgets = [widget for widget in editors.get(key, ()) if not _editor_destroyed(widget)]
+        if len(widgets) != 1:
+            continue
+        widget = widgets[0]
+        try:
+            requested = str(var.get())
+            if requested == model:
+                continue
+            # Recreated editors are clean. Never overwrite an independent edit.
+            current = str(widget.get())
+            if current == model:
+                widget.delete(0, "end")
+                widget.insert(0, requested)
+            if str(widget.get()) == requested:
+                var._pc_main_preview = (model, requested)
+        except (tk.TclError, RuntimeError, ValueError):
+            continue
+
+
 def bind_review_word_preview(review: Any, index: int) -> None:
     """Mirror a ReviewWindow original-word edit into the live main Tk widget.
 
@@ -32,7 +84,8 @@ def bind_review_word_preview(review: Any, index: int) -> None:
     entry = rows[index]
     var = vars[index]
     original_word = str(entry.word)
-    last_preview: list[str | None] = [None]
+    # The value may already have been mirrored by a previous same-page render.
+    var._pc_main_preview = (original_word, str(var.get()))
 
     def on_change(*_args):
         if (getattr(review, "_filter_rows_active", False)
@@ -43,16 +96,19 @@ def bind_review_word_preview(review: Any, index: int) -> None:
         current_rows = getattr(review, "row_entries", ())
         current_vars = getattr(review, "vars", ())
         live = getattr(app, "entries", ())
+        base = str(getattr(review, "_review_render_original_words", {}).get(id(entry), original_word))
+        preview_base, preview_word = var._pc_main_preview
+        last_preview = preview_word if preview_base == base else None
         if (index >= len(current_rows) or index >= len(current_vars)
                 or current_rows[index] is not entry or current_vars[index] is not var
                 or len(current_rows) != len(live)
                 or sum(row is entry for row in live) != 1
-                or str(entry.word) not in (original_word, last_preview[0])):
+                or str(entry.word) not in (base, last_preview)):
             return
         bindings = [
             widget for widget, owner in tuple(
                 getattr(app, "entry_editor_bindings", ())
-            ) if owner is entry
+            ) if owner is entry and not _editor_destroyed(widget)
         ]
         # An absent/duplicated canvas editor is NOT permission to replace a
         # possibly newer user input or a different widget binding.
@@ -63,9 +119,9 @@ def bind_review_word_preview(review: Any, index: int) -> None:
         try:
             current = str(widget.get())
             if current == requested:
-                last_preview[0] = requested
+                var._pc_main_preview = (base, requested)
                 return
-            allowed = (str(entry.word), last_preview[0])
+            allowed = (str(entry.word), last_preview)
             if current not in allowed:
                 app.status_var.set(
                     "主界面与校对窗口存在不同的未保存文字；两份输入均保留，"
@@ -81,7 +137,7 @@ def bind_review_word_preview(review: Any, index: int) -> None:
                 "主窗口预览未能确认；校对输入仍保留且尚未保存，请核对后重试。"
             )
             return
-        last_preview[0] = requested
+        var._pc_main_preview = (base, requested)
         # This is deliberately not a save acknowledgement. Do not mask a
         # pending failure/unconfirmed status merely because the preview drew.
         prior = str(app.status_var.get())
@@ -259,6 +315,8 @@ def bridge_main_canvas_text_into_review(review: Any) -> int:
         try:
             text = str(editor.get()).strip()
         except (tk.TclError, RuntimeError) as exc:
+            if _editor_destroyed(editor):
+                continue
             raise RuntimeError("主界面编辑框暂不可读取；修改未保存，请重试") from exc
         old = str(entry.word).strip()
         base = str(rendered.get(id(entry), old)).strip()
