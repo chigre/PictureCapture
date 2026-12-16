@@ -87,7 +87,12 @@ def _iter_box_sums(
     )
     max_ry = max(radius_y for radius_y, _radius_x in normalized)
     max_rx = max(radius_x for _radius_y, radius_x in normalized)
-    source = np.asarray(mask, dtype=np.uint8)
+    # Boolean masks already have exactly the required 0/1 values.
+    # Copy directly into the int32 integral rather than allocating uint8.
+    if isinstance(mask, np.ndarray) and mask.dtype in (np.dtype(bool), np.dtype(np.uint8)):
+        source = np.asarray(mask)
+    else:
+        source = np.asarray(mask, dtype=np.uint8)
     height, width = source.shape
 
     # Build the padded integral image in one int32 allocation. The historical
@@ -136,20 +141,16 @@ def _generic_analysis_ink(
         if gray is None
         else np.asarray(gray, dtype=np.uint8)
     )
-    local_u8 = np.asarray(
+    local_u8 = np.array(
         gray_image.filter(ImageFilter.BoxBlur(5)),
         dtype=np.uint8,
     )
-    # Historical condition:
-    #   gray <= 150 or (gray <= 205 and gray + 20 <= local)
-    # For uint8, guard local >= 20 before subtracting to avoid underflow.
-    return (
-        (gray_u8 <= 150)
-        | (
-            (gray_u8 <= 205)
-            & (local_u8 >= 20)
-            & (gray_u8 <= (local_u8 - 20))
-        )
-    )
+    # gray <= 150 or (gray <= 205 and gray + 20 <= local)
+    # is exactly gray <= clamp(local - 20, 150, 205).
+    # Clamp before subtraction to avoid uint8 underflow. Reuse the private
+    # blurred buffer instead of creating several full-page boolean arrays.
+    np.clip(local_u8, 170, 225, out=local_u8)
+    local_u8 -= 20
+    return gray_u8 <= local_u8
 
 

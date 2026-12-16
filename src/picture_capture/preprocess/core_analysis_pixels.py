@@ -49,4 +49,12 @@ def adaptive_dark_mask(
     radius = max(1, block_size // 2)
     gray = np_module.asarray(gray_image, dtype=np_module.int16)
     local_mean = np_module.asarray(gray_image.filter(image_filter.BoxBlur(radius)), dtype=np_module.int16)
-    return gray < (local_mean - max(0, int(c_value)))
+    offset = max(0, int(c_value))
+    # Only the standard Pillow L / NumPy path guarantees a private int16
+    # conversion. Keep injected backends and unusual scalar semantics intact.
+    if (np_module is np and image_filter is ImageFilter
+            and type(gray_image) is Image.Image and gray_image.mode == "L"
+            and offset <= 32767 and local_mean.flags.writeable):
+        local_mean -= offset
+        return gray < local_mean
+    return gray < (local_mean - offset)
