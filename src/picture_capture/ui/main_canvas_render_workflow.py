@@ -141,6 +141,9 @@ def redraw(self, deps: MainCanvasRenderDeps) -> None:
     resolve_content_font_family = deps.resolve_content_font_family
     label_text = deps.label_text
     create_illustration_delete_control = deps.create_illustration_delete_control
+    from ..proofreading.main_editor_sync import prepare_review_canvas_redraw
+    if not prepare_review_canvas_redraw(self):
+        return
     clear_alpha_line_photos(self)
     clear_alpha_polygon_records(self)
     self._sync_polygon_label_texts()

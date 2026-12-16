@@ -25,6 +25,48 @@ def _editor_destroyed(widget) -> bool:
         return False
 
 
+def _verified_preview(review, widget, entry, base: str) -> str | None:
+    token = getattr(review, "_pc_preview_token", None)
+    stamp = getattr(widget, "_pc_review_preview", None)
+    if token is not None and stamp is not None and stamp[:3] == (token, id(entry), base):
+        return stamp[3]
+    return None
+
+
+def _mark_preview(review, widget, entry, base: str, text: str) -> None:
+    token = getattr(review, "_pc_preview_token", None)
+    if token is None:
+        token = review._pc_preview_token = object()
+    # Store no reference to ReviewWindow, Entry or Tk variable on the widget.
+    widget._pc_review_preview = (token, id(entry), base, text)
+
+
+def prepare_review_canvas_redraw(app: Any) -> bool:
+    """Stage same-page main input before destroying its editor widgets."""
+    review = getattr(app, "review_window", None)
+    page = getattr(app, "current_page", None)
+    if (review is None or page is None or getattr(review, "parent", None) is not app
+            or getattr(review, "_filter_rows_active", False)
+            or getattr(review, "_rendered_page_stem", None) != page.stem
+            or _editor_destroyed(review) or not getattr(app, "entry_editor_bindings", ())):
+        return True
+    rows = tuple(getattr(review, "row_entries", ()))
+    variables = tuple(getattr(review, "vars", ()))
+    live = tuple(getattr(app, "entries", ()))
+    # Navigation and structural edits have their own ownership boundaries.
+    if (len(rows) != len(variables) or len(rows) != len(live)
+            or len({id(row) for row in rows}) != len(rows)
+            or {id(row) for row in rows} != {id(row) for row in live}):
+        return True
+    try:
+        bridge_main_canvas_text_into_review(review)
+    except (tk.TclError, RuntimeError, ValueError):
+        review._r3_autosave_unconfirmed = True
+        app.status_var.set("主界面与校对窗口文字尚未确认；保留两边编辑框，请核对后再刷新。")
+        return False
+    return True
+
+
 def restore_review_word_previews(app: Any) -> None:
     """Restore pending ordinary review text after main canvas widgets are rebuilt."""
     review = getattr(app, "review_window", None)
@@ -53,15 +95,14 @@ def restore_review_word_previews(app: Any) -> None:
         widget = widgets[0]
         try:
             requested = str(var.get())
-            if requested == model:
-                continue
-            # Recreated editors are clean. Never overwrite an independent edit.
             current = str(widget.get())
-            if current == model:
+            prior = _verified_preview(review, widget, row, model)
+            # Only a clean editor or this exact widget's prior preview is ours.
+            if current != requested and current in (model, prior):
                 widget.delete(0, "end")
                 widget.insert(0, requested)
-            if str(widget.get()) == requested:
-                var._pc_main_preview = (model, requested)
+                if str(widget.get()) == requested:
+                    _mark_preview(review, widget, row, model, requested)
         except (tk.TclError, RuntimeError, ValueError):
             continue
 
@@ -84,8 +125,6 @@ def bind_review_word_preview(review: Any, index: int) -> None:
     entry = rows[index]
     var = vars[index]
     original_word = str(entry.word)
-    # The value may already have been mirrored by a previous same-page render.
-    var._pc_main_preview = (original_word, str(var.get()))
 
     def on_change(*_args):
         if (getattr(review, "_filter_rows_active", False)
@@ -97,13 +136,10 @@ def bind_review_word_preview(review: Any, index: int) -> None:
         current_vars = getattr(review, "vars", ())
         live = getattr(app, "entries", ())
         base = str(getattr(review, "_review_render_original_words", {}).get(id(entry), original_word))
-        preview_base, preview_word = var._pc_main_preview
-        last_preview = preview_word if preview_base == base else None
         if (index >= len(current_rows) or index >= len(current_vars)
                 or current_rows[index] is not entry or current_vars[index] is not var
                 or len(current_rows) != len(live)
-                or sum(row is entry for row in live) != 1
-                or str(entry.word) not in (base, last_preview)):
+                or sum(row is entry for row in live) != 1):
             return
         bindings = [
             widget for widget, owner in tuple(
@@ -115,11 +151,14 @@ def bind_review_word_preview(review: Any, index: int) -> None:
         if len(bindings) != 1:
             return
         widget = bindings[0]
+        last_preview = _verified_preview(review, widget, entry, base)
+        if str(entry.word) not in (base, last_preview):
+            return
         requested = str(var.get())
         try:
             current = str(widget.get())
             if current == requested:
-                var._pc_main_preview = (base, requested)
+                _mark_preview(review, widget, entry, base, requested)
                 return
             allowed = (str(entry.word), last_preview)
             if current not in allowed:
@@ -137,7 +176,7 @@ def bind_review_word_preview(review: Any, index: int) -> None:
                 "主窗口预览未能确认；校对输入仍保留且尚未保存，请核对后重试。"
             )
             return
-        var._pc_main_preview = (base, requested)
+        _mark_preview(review, widget, entry, base, requested)
         # This is deliberately not a save acknowledgement. Do not mask a
         # pending failure/unconfirmed status merely because the preview drew.
         prior = str(app.status_var.get())
@@ -326,6 +365,10 @@ def bridge_main_canvas_text_into_review(review: Any) -> int:
         if owner is None:
             raise RuntimeError("主窗口有新文字，但校对行来源尚未就绪；请核对校对页面后重试")
         review_text = str(owner[1].get()).strip()
+        preview = _verified_preview(review, editor, entry, str(rendered.get(id(entry), entry.word)))
+        if preview is not None and text == preview.strip() and text != review_text:
+            # A delayed preview is not an independent main-window edit.
+            continue
         if review_text not in (old, text, base):
             raise RuntimeError("主界面与校对界面同时修改同一词条且内容不同；均已保留，请选择最终文字后保存")
         prior = changes.get(id(entry))
