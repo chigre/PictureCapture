@@ -11,6 +11,7 @@ cycle: their implementations physically live in this import-light package.
 from pathlib import Path
 from typing import Callable
 import json
+import stat
 import uuid
 import zipfile
 
@@ -28,9 +29,32 @@ def _archive_identity(path: Path) -> tuple[int, ...] | None:
 
 
 def _staging_file_identity(path: Path) -> tuple[int, ...]:
-    info = path.stat()
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or path.is_junction():
+        raise OSError(f"训练标记包源文件不是普通文件：{path.name}")
     # Exclude atime: reading an otherwise unchanged file can update it.
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _staging_files(root: Path, check_stop: Callable[[], None]) -> list[Path]:
+    """Inventory regular files without following links or hiding scan errors."""
+    files: list[Path] = []
+    directories = [root]
+    while directories:
+        check_stop()
+        directory = directories.pop()
+        for path in directory.iterdir():
+            check_stop()
+            info = path.lstat()
+            if path.is_junction() or stat.S_ISLNK(info.st_mode):
+                raise OSError(f"训练标记包 staging 不允许链接：{path.name}")
+            if stat.S_ISDIR(info.st_mode):
+                directories.append(path)
+            elif stat.S_ISREG(info.st_mode):
+                files.append(path)
+            else:
+                raise OSError(f"训练标记包源文件不是普通文件：{path.name}")
+    return sorted(files, key=lambda p: p.as_posix().casefold())
 
 
 def _validate_training_manifest(archive: zipfile.ZipFile, *, required: bool) -> None:
@@ -122,7 +146,7 @@ def make_training_zip(
     try:
         temp_zip.unlink(missing_ok=True)
         manifest_expected = (staging_root / "dataset_manifest.json").is_file()
-        paths = sorted(staging_root.rglob("*"), key=lambda p: p.as_posix().casefold())
+        paths = _staging_files(staging_root, check_stop)
         archived_versions: list[tuple[Path, tuple[int, ...]]] = []
         check_stop()
         with zipfile.ZipFile(
@@ -130,12 +154,11 @@ def make_training_zip(
         ) as zf:
             for path in paths:
                 check_stop()
-                if path.is_file():
-                    before = _staging_file_identity(path)
-                    zf.write(path, arcname=path.relative_to(staging_root).as_posix())
-                    if _staging_file_identity(path) != before:
-                        raise OSError(f"训练标记包源文件在归档期间发生变化：{path.name}")
-                    archived_versions.append((path, before))
+                before = _staging_file_identity(path)
+                zf.write(path, arcname=path.relative_to(staging_root).as_posix())
+                if _staging_file_identity(path) != before:
+                    raise OSError(f"训练标记包源文件在归档期间发生变化：{path.name}")
+                archived_versions.append((path, before))
         check_stop()
         # Read the finished archive, not live staging paths, before publication.
         del zf
@@ -144,7 +167,10 @@ def make_training_zip(
         check_stop()
         # A later member may take long enough for an earlier archived file
         # to change. Recheck all archived sources before final publication.
+        if set(_staging_files(staging_root, check_stop)) != set(paths):
+            raise OSError("训练标记包 staging 文件列表在归档期间发生变化")
         for path, version in archived_versions:
+            check_stop()
             if _staging_file_identity(path) != version:
                 raise OSError(f"训练标记包源文件在归档后发生变化：{path.name}")
         expected = _archive_identity(temp_zip)
@@ -153,8 +179,12 @@ def make_training_zip(
         temp_zip.replace(zip_path)
         if _archive_identity(temp_zip) is not None or _archive_identity(zip_path) != expected:
             raise RuntimeError("训练标记包发布无法确认；请检查输出文件")
-    except Exception:
-        temp_zip.unlink(missing_ok=True)
+    except BaseException:
+        try:
+            temp_zip.unlink(missing_ok=True)
+        except OSError:
+            # A denied cleanup must not replace the original failure.
+            pass
         raise
     return zip_path
 
