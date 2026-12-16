@@ -72,7 +72,10 @@ def collect_findings(pairs, query=query_osv):
         ]
         seen_tokens = set()
         while pending:
-            results = query(pending)["results"]
+            response = query(pending)
+            if not isinstance(response, dict) or set(response) != {"results"}:
+                raise ValueError("Malformed OSV response")
+            results = response["results"]
             if not isinstance(results, list) or len(results) != len(pending):
                 raise ValueError("Incomplete OSV response")
             next_queries = []
