@@ -483,3 +483,25 @@ def test_auxiliary_failed_replace_keeps_saved_lines_and_undo_history(tmp_path, m
     assert read_auxiliary_lines(page) == original
     controller.undo()
     assert read_auxiliary_lines(page) == original
+
+
+def test_auxiliary_in_section_gap_warns_and_leaves_saved_sidecar_unchanged(tmp_path):
+    from picture_capture.persistence.page_sections import PageSection
+    from picture_capture.ui.auxiliary_line_controller import AuxiliaryLineController
+
+    page = tmp_path / "page.png"
+    saved = [AuxiliaryLine(10, 50)]
+    path = write_auxiliary_lines(page, saved)
+    before = path.read_bytes()
+    notices = []
+    geometry = _Geometry()
+    geometry.top, geometry.bottom = 0, 400
+    app = SimpleNamespace(current_page=page, page_sections=[PageSection(20, 110), PageSection(230, 350)],
+                          _get_cached_display_geometry=lambda: geometry,
+                          status_var=SimpleNamespace(set=notices.append))
+    controller = AuxiliaryLineController(app)
+    controller.load_page(page)
+    controller.add(15, 180)
+    assert "SECTION" in notices[-1]
+    assert app._auxiliary_edits.lines == saved
+    assert path.read_bytes() == before

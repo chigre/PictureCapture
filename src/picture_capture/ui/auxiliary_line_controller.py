@@ -110,7 +110,7 @@ class AuxiliaryLineController:
             return
         marker = self._source_line(x, y)
         if marker is None:
-            app.status_var.set("辅助线不能放在 SECTION 间空白区域")
+            self.app.status_var.set("辅助线不能放在 SECTION 间空白区域")
             return
         self._apply_edit(lambda edits: edits.add(marker), "已添加")
 
