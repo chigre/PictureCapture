@@ -474,6 +474,8 @@ def canvas_left_release(self, deps: CanvasPointerDeps, _event: tk.Event) -> str 
             if self._illustration_controller_for_call().persist_current(redraw=True, strict=True):
                 self.status_var.set("PPP轮廓已调整并保存")
         except Exception as exc:
+            if vars(self).get("_pending_ppp_page") is None:
+                self._pending_ppp_page = self.current_page
             self.status_var.set("PPP轮廓保存未确认，当前编辑仍保留，请检查文件后重试。")
             self.show_error("保存PPP轮廓失败", exc)
     return "break"
@@ -493,6 +495,10 @@ def canvas_right_click(self, deps: CanvasPointerDeps, event: tk.Event) -> None:
         return
     if self.polygon_draw_var.get():
         if not self.guard(): return
+        from .controllers.illustration import can_edit_ppp
+        if not can_edit_ppp(self):
+            self.status_var.set("当前页尚不能编辑 PPP，已保留绘制点，请稍后重试。")
+            return
         points = self.new_polygon.copy()
         self.new_polygon.clear()
         if len(points) >= 3:

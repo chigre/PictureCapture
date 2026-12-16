@@ -1106,6 +1106,13 @@ def load_page(
             self._set_page_list_selection(self.current_index, ensure_visible=True)
         return False
     try:
+        from .controllers.illustration import retry_pending_ppp
+        retry_pending_ppp(self)
+    except (OSError, RuntimeError, ValueError, TclError):
+        cancel_unsaved_page_change()
+        self.status_var.set("PPP 尚未保存，插图编辑仍保留，请检查文件后重新切页。")
+        return False
+    try:
         review_saved = save_review_before_page_change(self, index, already_saved=skip_current_save)
     except (OSError, RuntimeError, ValueError, TclError):
         return cancel_unsaved_page_change()

@@ -267,6 +267,8 @@ def _save_current_page_by_mode(self, *, sync_editors: bool = True, deps: dict[st
         self.status_var.set("后台任务运行中：当前页只读，避免覆盖处理结果。")
         return None
     retry_sections(self)
+    from .controllers.illustration import retry_pending_ppp
+    retry_pending_ppp(self)
     from ..illustration.profile import effective_page_kind
     if effective_page_kind(self.settings, self.current_page) == "illustrated":
         return None

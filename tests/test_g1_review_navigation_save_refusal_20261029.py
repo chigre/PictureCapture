@@ -371,3 +371,18 @@ def test_changed_async_source_refuses_before_live_page_commit(tmp_path, monkeypa
     assert app.current_page == first and app.current_index == 0
     assert app._pending_page_index is None and selections == [0]
     assert "无法核验" in statuses[-1]
+
+
+def test_already_saved_review_cannot_discard_failed_ppp_when_draw_mode_off():
+    app, review, statuses, selections = _app_with_refusing_review()
+    app._pending_ppp_page = app.current_page
+    app.polygon_draw_var = SimpleNamespace(get=lambda: False)
+
+    def fail(*, strict):
+        assert strict
+        raise OSError("disk full")
+    app._save_normalized_ppp = fail
+    assert project_session_workflow.load_page(app, _deps(), 1, skip_current_save=True) is False
+    assert review.attempts == 0 and selections == [0]
+    assert app.current_page == app._pending_ppp_page == Path("001.png")
+    assert "PPP" in statuses[-1]

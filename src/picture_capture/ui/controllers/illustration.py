@@ -11,7 +11,7 @@ algorithms remain outside this controller.
 
 from dataclasses import replace
 from pathlib import Path
-from tkinter import messagebox
+from tkinter import TclError, messagebox
 from typing import Any
 
 from .crop import complete_crop_widths
@@ -27,6 +27,23 @@ from ...processing import (
     split_illustrations_job,
 )
 from ...persistence.project_storage import PPPWritePathError, qt_root
+
+
+def can_edit_ppp(app) -> bool:
+    page = getattr(app, "current_page", None)
+    return (page is not None and not getattr(app, "_batch_active", False)
+            and getattr(app, "_batch_reload_required_page", None) != page
+            and vars(app).get("_pending_ppp_page") in (None, page))
+
+
+def retry_pending_ppp(app) -> None:
+    """Commit the page-owned live geometry before any navigation discards it."""
+    owner = vars(app).get("_pending_ppp_page")
+    if owner is None:
+        return
+    if owner != app.current_page:
+        raise RuntimeError("PPP 草稿与当前页不一致，已保留原稿。")
+    app._save_normalized_ppp(strict=True)
 
 
 class IllustrationController:
@@ -82,6 +99,9 @@ class IllustrationController:
                 raise RuntimeError("批量结果未确认，拒绝用旧页面覆盖 PPP")
             app.status_var.set("批量结果未确认，请重新加载当前页。")
             return False
+        owner = vars(app).get("_pending_ppp_page")
+        if owner is not None and owner != page:
+            raise RuntimeError("PPP 草稿与当前页不一致，已保留原稿。")
         current = list(app.polygons if proposed is None else proposed)
         try:
             # Empty pages still publish an empty PPP (including deletion of
@@ -116,6 +136,9 @@ class IllustrationController:
                 # A failed write (including a post-write hook) is not a
                 # successful no-op. Do not replace unsaved editor state.
                 raise RuntimeError("PPP 保存未确认") from exc
+            if owner is not None:
+                app.show_error("保存PPP插图失败", exc)
+                return False
             # The canonical PPP writer uses atomic replacement. If its
             # post-write sidecar hook failed, prefer the persisted source over
             # the prior live snapshot and report the non-atomic hook failure.
@@ -136,21 +159,28 @@ class IllustrationController:
                 pass
             app.show_error("保存PPP插图失败", exc)
             return False
+        app._pending_ppp_page = None
         for region, label in zip(current, labels):
             region.label = label
         if proposed is not None:
             app.polygons = current
-        if hasattr(app, "_update_page_row"):
-            app._update_page_row(app.current_index)
-        if redraw:
-            # Existing editor widgets hold the *old* association string.
-            # Do not let their FocusOut/redraw sync overwrite freshly
-            # persisted labels while Tk destroys and recreates editors.
-            app.__dict__["_suppress_polygon_label_sync"] = True
+        # Display work runs after publication. A dead Tk widget must not
+        # turn a committed edit into an unconfirmed draft for disk retry.
+        try:
+            if hasattr(app, "_update_page_row"):
+                app._update_page_row(app.current_index)
+            if redraw:
+                # Stale editor FocusOut must not overwrite saved labels.
+                app.__dict__["_suppress_polygon_label_sync"] = True
+                try:
+                    app.redraw()
+                finally:
+                    app.__dict__["_suppress_polygon_label_sync"] = False
+        except (OSError, RuntimeError, ValueError, TclError) as exc:
             try:
-                app.redraw()
-            finally:
-                app.__dict__["_suppress_polygon_label_sync"] = False
+                app.show_error("PPP 已保存，刷新界面失败", exc)
+            except TclError:
+                pass
         return bool(changed)
 
     def add_manual_polygon(self, points: list[tuple[int, int]]) -> bool:
@@ -160,13 +190,21 @@ class IllustrationController:
         if getattr(app, "_batch_active", False) and getattr(app, "_batch_allow_pdic_edits", False):
             app.status_var.set("插图识别期间暂不修改 PPP。")
             return False
-        if not app.current_page:
+        if not can_edit_ppp(app):
             return False
         # The generated label is the only editable identifier. No prompt for a
         # legacy arbitrary name (which could invalidate AUTO provenance).
         added = PolygonRegion("", list(points))
         before = len(app.polygons)
-        ok = self.persist_current(list(app.polygons) + [added], redraw=True)
+        try:
+            ok = self.persist_current(list(app.polygons) + [added], redraw=True, strict=True)
+        except (OSError, RuntimeError, ValueError) as exc:
+            if not any(item is added for item in app.polygons):
+                app.polygons.append(added)
+            app._pending_ppp_page = app.current_page
+            app.status_var.set("PPP 保存未确认，新增插图仍保留，请重试保存。")
+            app.show_error("保存PPP插图失败", exc)
+            return False
         # write_ppp reports False on an unchanged file, but an actual addition
         # always changes bytes unless another process changed the target.
         return ok or len(app.polygons) > before
@@ -185,7 +223,7 @@ class IllustrationController:
 
     def update_label(self, region: PolygonRegion, typed: str) -> bool:
         app = self.app
-        if not any(r is region for r in app.polygons) or app.current_page is None:
+        if not any(r is region for r in app.polygons) or not can_edit_ppp(app):
             return False
         if getattr(app, "_batch_active", False) and getattr(app, "_batch_allow_pdic_edits", False):
             return False
@@ -194,14 +232,22 @@ class IllustrationController:
             canonical = self.preview_labels()
             old = canonical[index]
             updated = user_edited_link(old, typed)
-            if updated == old and region.label == updated:
+            if (updated == old and region.label == updated
+                    and vars(app).get("_pending_ppp_page") is None):
                 return True
             # Keep original object identity: Tk label widgets and polygon
             # vertex handles refer to these exact region objects.
         except Exception as exc:
             app.show_error("插图标签无效", exc)
             return False
-        self.persist_current(label_overrides={index: updated}, redraw=False)
+        try:
+            self.persist_current(label_overrides={index: updated}, redraw=False, strict=True)
+        except (OSError, RuntimeError, ValueError) as exc:
+            region.label = updated
+            app._pending_ppp_page = app.current_page
+            app.status_var.set("PPP 保存未确认，标签修改仍保留，请重试保存。")
+            app.show_error("保存PPP标签失败", exc)
+            return False
         return app.polygons[index].label == updated
 
     def associate_current_page(self) -> None:
