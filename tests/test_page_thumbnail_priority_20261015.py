@@ -447,3 +447,44 @@ def test_failed_visible_thumbnail_stays_failed_until_identity_changes(tmp_path, 
     assert preview._view_key(0) != key
     preview._render_visible()
     assert rows["0"]["text"] == "…"
+
+
+def test_project_name_mapping_defers_path_resolution_and_is_shared(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier, get_ident
+    from picture_capture.thumbnail import cache
+
+    app = _FakeApp(tmp_path, 5)
+    app.project.images[0:2] = [tmp_path / "a.jpg", tmp_path / "A.png"]
+    paths = tuple(app.project.images)
+    expected = cache.thumbnail_name_map(paths)
+    controller = _controller(app, range(5))
+    caller = get_ident()
+    original = cache._canonical
+    accesses = []
+
+    def observe(path):
+        accesses.append((get_ident(), path))
+        return original(path)
+
+    monkeypatch.setattr(cache, "_canonical", observe)
+    names = controller._cache_names_for_project()
+    assert names is controller._cache_names_for_project()
+    assert not accesses
+    app.project = SimpleNamespace(root=tmp_path, images=[tmp_path / "other.png"])
+    assert controller._cache_names_for_project() is not names
+    gate = Barrier(2)
+
+    def lookup():
+        gate.wait(timeout=5)
+        return dict(names)
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        futures = [workers.submit(lookup) for _ in range(2)]
+        assert [future.result(timeout=5) for future in futures] == [expected, expected]
+    assert [path for _, path in accesses] == list(paths)
+    assert all(thread != caller for thread, _ in accesses)
+    for path in paths:
+        assert cache.thumbnail_cache_path(tmp_path, path, names) == cache.thumbnail_cache_path(
+            tmp_path, path, expected,
+        )

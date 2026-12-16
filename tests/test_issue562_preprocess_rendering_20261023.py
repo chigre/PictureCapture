@@ -528,3 +528,56 @@ def test_preprocess_resize_pixels_are_released_if_theme_fails():
         assert view._preprocess_photo_cache_key is None
         with pytest.raises(ValueError, match="closed"):
             captured[0].getpixel((10, 10))
+
+
+@pytest.mark.parametrize("mode", ["RGB", "RGBA", "L", "P"])
+@pytest.mark.parametrize("box", [(4, 6, 34, 56), (0, 0, 40, 60), (-9, 40, 44, 20), (1, 2, 3, 4)])
+@pytest.mark.parametrize("alpha", [1, 94, 254])
+def test_crop_overlay_rgb_fast_path_matches_historical_rgba(source, mode, box, alpha):
+    from PIL import ImageDraw
+
+    with source.convert(mode) as sample:
+        if mode == "RGBA":
+            sample.putalpha(source.getchannel("R"))
+        if mode == "P":
+            sample.info["transparency"] = 0
+        before = sample.tobytes()
+        fill, outline = (255, 225, 110, alpha), (218, 164, 24, 255 - alpha)
+        with api.normalize_page_rgb(sample) as normalized, normalized.convert("RGBA") as base:
+            w, h = base.size
+            x0, y0, x1, y1 = [max(0, min(limit, v)) for v, limit in zip(box, (w,h,w,h))]
+            with Image.new("RGBA", base.size) as layer:
+                draw = ImageDraw.Draw(layer)
+                if y0 > 0:
+                    draw.rectangle((0, 0, w, y0), fill=fill)
+                if y1 < h:
+                    draw.rectangle((0, y1, w, h), fill=fill)
+                if x0 > 0 and y1 > y0:
+                    draw.rectangle((0, y0, x0, y1), fill=fill)
+                if x1 < w and y1 > y0:
+                    draw.rectangle((x1, y0, w, y1), fill=fill)
+                draw.rectangle((x0, y0, max(x0, x1-1), max(y0, y1-1)), outline=outline, width=3)
+                with Image.alpha_composite(base, layer) as combined, combined.convert("RGB") as expected:
+                    with api.overlay_excluded_regions(sample, box, fill=fill, outline=outline) as actual:
+                        assert actual.tobytes() == expected.tobytes()
+        assert sample.tobytes() == before
+
+
+def test_opaque_overlay_does_not_allocate_full_alpha_composite(source, monkeypatch):
+    def reject_composite(*_):
+        pytest.fail("An opaque RGB page does not need a separate RGBA composite")
+    monkeypatch.setattr(Image, "alpha_composite", reject_composite)
+    with api.overlay_excluded_regions(source, (4, 6, 34, 56)) as actual:
+        assert actual.size == source.size and actual.mode == "RGB"
+
+
+@pytest.mark.parametrize("mode", ["RGB", "RGBA"])
+def test_overlay_respects_borrowed_normalizer_output(mode):
+    with Image.new(mode, (40, 60), (20, 90, 160, 150) if mode == "RGBA" else (20, 90, 160)) as image:
+        before = image.tobytes()
+        with rendering.overlay_excluded_regions(
+            image, (4, 6, 34, 56), normalizer=lambda source: source,
+        ) as result:
+            assert result is not image and result.mode == "RGB"
+            assert image.tobytes() == before
+        assert image.tobytes() == before

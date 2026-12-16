@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import tempfile
+from threading import Lock
 import unicodedata
 from typing import Iterable, Mapping
 
@@ -92,6 +93,36 @@ def thumbnail_name_map(image_paths: Iterable[Path]) -> dict[str, str]:
         result[identity] = candidate
         used.add(candidate.casefold())
     return result
+
+
+class DeferredThumbnailNames(Mapping[str, str]):
+    """One immutable project snapshot, materialized by the first worker lookup.
+
+    Path.resolve() can touch the filesystem for every project page. Snapshot
+    just the immutable Path objects on Tk; share the complete collision map
+    across the two workers, never a partially filled set of names.
+    """
+
+    def __init__(self, image_paths: Iterable[Path]):
+        self._paths = tuple(image_paths)
+        self._lock = Lock()
+        self._names: dict[str, str] | None = None
+
+    def _resolve(self) -> dict[str, str]:
+        with self._lock:
+            if self._names is None:
+                self._names = thumbnail_name_map(self._paths)
+                self._paths = ()
+            return self._names
+
+    def __getitem__(self, identity: str) -> str:
+        return self._resolve()[identity]
+
+    def __iter__(self):
+        return iter(self._resolve())
+
+    def __len__(self) -> int:
+        return len(self._resolve())
 
 
 def thumbnail_cache_path(

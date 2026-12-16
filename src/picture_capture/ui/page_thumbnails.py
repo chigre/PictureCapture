@@ -9,7 +9,7 @@ The cache is disposable, never a modification to original scans.
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import closing
 import os
 from pathlib import Path
@@ -21,7 +21,7 @@ from typing import Any
 from PIL import Image, ImageTk
 
 from picture_capture.persistence.project_storage import settings_path
-from picture_capture.thumbnail.cache import thumbnail_name_map
+from picture_capture.thumbnail.cache import DeferredThumbnailNames
 from picture_capture.thumbnail.tasks import ThumbnailTasks
 
 
@@ -135,7 +135,7 @@ class PageThumbnailController:
         self._warm_order: list[int] = []
         self._warm_done: set[int] = set()
         self._cache_project_key: tuple | None = None
-        self._cache_names: dict[str, str] = {}
+        self._cache_names: Mapping[str, str] = {}
         self._empty_view_retries = 0
         self.row = ttk.Frame(host, style="PC.Sidebar.TFrame")
         self.row.pack(fill="x", pady=(2, 3))
@@ -308,14 +308,14 @@ class PageThumbnailController:
             int(stat.st_size), int(stat.st_mtime_ns), int(stat.st_ctime_ns),
         )
 
-    def _cache_names_for_project(self) -> dict[str, str]:
+    def _cache_names_for_project(self) -> Mapping[str, str]:
         """Collision-safe filenames computed once per image-set identity."""
         project = getattr(self.app, "project", None)
         if project is None:
             return {}
         key = (str(project.root), id(project), len(project.images))
         if key != self._cache_project_key:
-            self._cache_names = thumbnail_name_map(project.images)
+            self._cache_names = DeferredThumbnailNames(project.images)
             self._cache_project_key = key
         return self._cache_names
 
