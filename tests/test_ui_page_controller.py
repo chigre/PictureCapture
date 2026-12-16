@@ -682,3 +682,17 @@ def test_async_worker_does_not_parse_unused_sections(tmp_path, monkeypatch):
         assert payload["page_load_source_stamp"] is not None
     finally:
         payload.release_unadopted()
+
+@pytest.mark.parametrize("broken", [42, "bad", {"candidate_id": "bad"}, None])
+def test_optional_ocr_reader_keeps_valid_metadata_when_candidate_collection_is_invalid(tmp_path, broken):
+    import json
+    from picture_capture.ui.page_load_payload import read_optional_page_ocr
+
+    cache = tmp_path / "ocr.json"
+    metadata = {"word": "alpha", "x": 10, "y": 20}
+    cache.write_text(json.dumps({
+        "review_candidates": broken, "final_entries": [None, metadata, 42],
+    }), encoding="utf-8")
+    result = read_optional_page_ocr(cache)
+    assert result["review_candidates"] == []
+    assert result["final_entries"] == [metadata]

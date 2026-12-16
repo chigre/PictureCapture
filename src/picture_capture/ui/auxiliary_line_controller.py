@@ -13,6 +13,7 @@ from .overlay_delete_button import create_overlay_delete_button
 class AuxiliaryLineController:
     def __init__(self, app):
         self.app = app
+        self._read_failed = False
 
     def toggle_mode(self):
         app = self.app
@@ -20,11 +21,25 @@ class AuxiliaryLineController:
             app.auxiliary_mode_var.set(False)
             app.status_var.set("请先结束 PPP/SECTION 编辑，再启用辅助线模式")
             return
+        if app.auxiliary_mode_var.get() and not self._editable():
+            app.auxiliary_mode_var.set(False)
         app.redraw()
 
     def load_page(self, page):
-        self.app._auxiliary_edits = AuxiliaryLineEdits(read_auxiliary_lines(page))
+        self._read_failed = False
+        try:
+            lines = read_auxiliary_lines(page, strict=True)
+        except (OSError, ValueError, RecursionError):
+            lines = []
+            self._read_failed = True
+        self.app._auxiliary_edits = AuxiliaryLineEdits(lines)
         self.app._auxiliary_drag = None
+
+    def _editable(self):
+        if self._read_failed:
+            self.app.status_var.set("辅助线文件未能安全读取，已保留原文件；请检查文件后重新加载本页。")
+            return False
+        return True
 
     def _source_line(self, x, y):
         app = self.app
@@ -72,6 +87,8 @@ class AuxiliaryLineController:
 
     def add(self, x, y):
         """Shift-click always inserts, even if a nearby line could be dragged."""
+        if not self._editable():
+            return
         app = self.app
         marker = self._source_line(x, y)
         if marker is None:
@@ -81,6 +98,8 @@ class AuxiliaryLineController:
         self._persist("已添加")
 
     def click(self, x, y):
+        if not self._editable():
+            return
         app = self.app
         idx = self._nearest(x, y)
         if idx is not None:
@@ -102,7 +121,7 @@ class AuxiliaryLineController:
 
     def delete_index(self, index: int) -> None:
         """Delete the explicitly bound auxiliary row without touching PDIC."""
-        if self.app._auxiliary_edits.delete(index):
+        if self._editable() and self.app._auxiliary_edits.delete(index):
             self._persist("已删除")
 
     def drag(self, x, y):
@@ -120,12 +139,14 @@ class AuxiliaryLineController:
         app = self.app
         active = app._auxiliary_drag
         app._auxiliary_drag = None
-        if active is None or active[1] is None:
+        if active is None or active[1] is None or not self._editable():
             return
         if app._auxiliary_edits.move(active[0], active[1]):
             self._persist("已移动")
 
     def delete_at(self, x, y):
+        if not self._editable():
+            return
         idx = self._nearest(x, y)
         if idx is None:
             return
@@ -136,7 +157,7 @@ class AuxiliaryLineController:
         app = self.app
         if not app.auxiliary_mode_var.get():
             return None
-        if app._auxiliary_edits.undo():
+        if self._editable() and app._auxiliary_edits.undo():
             self._persist("已撤销")
         return "break"
 

@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from tkinter import TclError
 from .controller_lifecycle import get_or_create_controller
 from .page_load_freshness import page_load_source_stamp
-from .page_load_payload import PageLoadPayload, prepare_page_display, read_optional_page_ocr
+from .page_load_payload import PageLoadPayload, ocr_mapping_rows, prepare_page_display, read_optional_page_ocr
 from .project_switch_guard import prepare_project_switch, verify_project_page_ready
 from typing import TYPE_CHECKING
 
@@ -1219,7 +1219,7 @@ def load_page(
     self._sort_entries_reading_order()
     if use_preloaded:
         ocr_payload = preloaded.get("ocr_payload") if isinstance(preloaded.get("ocr_payload"), dict) else {}
-        self.ocr_review_candidates = list(ocr_payload.get("review_candidates") or [])
+        self.ocr_review_candidates = ocr_mapping_rows(ocr_payload.get("review_candidates"))
         self._restore_entry_ocr_metadata(ocr_payload)
         self._review_controller_for_call().load_ocr_review_candidates(
             preloaded_candidates=self.ocr_review_candidates,

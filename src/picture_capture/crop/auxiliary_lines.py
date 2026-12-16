@@ -29,22 +29,33 @@ def auxiliary_line_path(image_path: str | Path) -> Path:
     return folder / "AuxiliaryLines" / f"{page.stem}.json"
 
 
-def read_auxiliary_lines(image_path: str | Path) -> list[AuxiliaryLine]:
+def read_auxiliary_lines(image_path: str | Path, *, strict: bool = False) -> list[AuxiliaryLine]:
+    """Read crop hints tolerantly; require intact data before enabling edits."""
     path = auxiliary_line_path(image_path)
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, TypeError):
+    except FileNotFoundError:
         return []
-    if not isinstance(payload, dict) or payload.get("format") != FORMAT:
+    except (OSError, ValueError, RecursionError):
+        if strict:
+            raise
+        return []
+    if (not isinstance(payload, dict) or payload.get("format") != FORMAT
+            or not isinstance(payload.get("lines"), list)):
+        if strict:
+            raise ValueError("Invalid auxiliary line document")
         return []
     result = []
-    for item in payload.get("lines", []):
+    for item in payload["lines"]:
         try:
             x, y = int(item["x"]), int(item["y"])
-            if x >= 0 and y >= 0:
-                result.append(AuxiliaryLine(x, y))
-        except (TypeError, ValueError, KeyError):
+            if x < 0 or y < 0:
+                raise ValueError("Invalid auxiliary line coordinates")
+        except (TypeError, ValueError, KeyError, OverflowError) as exc:
+            if strict:
+                raise ValueError("Invalid auxiliary line coordinates") from exc
             continue
+        result.append(AuxiliaryLine(x, y))
     return result
 
 

@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-import json
 import tkinter as tk
 from tkinter import messagebox
 from typing import Any
 
 from ...lexicon.collation import LATIN_ORDER, collation_key, display_key, profile_label
 from ...io.formats import pdic_path, read_pdic
+from ..page_load_payload import ocr_mapping_rows, read_optional_page_ocr
 
 
 class ReviewController:
@@ -31,10 +31,10 @@ class ReviewController:
             return
         try:
             if preloaded_candidates is None:
-                payload = json.loads(path.read_text(encoding="utf-8"))
-                candidates = list(payload.get("review_candidates") or [])
+                payload = read_optional_page_ocr(path)
+                candidates = payload.get("review_candidates", [])
             else:
-                candidates = list(preloaded_candidates)
+                candidates = ocr_mapping_rows(preloaded_candidates)
             from ...ocr.final_decisions import (
                 apply_final_review_annotations, load_current_final_decisions,
             )

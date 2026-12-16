@@ -12,13 +12,23 @@ import json
 from PIL import Image
 
 
+def ocr_mapping_rows(value) -> list[dict]:
+    """An optional cache contains JSON arrays of objects, not arbitrary iterables."""
+    return [row for row in value if isinstance(row, dict)] if isinstance(value, list) else []
+
+
 def read_optional_page_ocr(path, *, json_module=json) -> dict:
     """Read the optional OCR snapshot once; a malformed cache is a miss."""
     try:
         loaded = json_module.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError):
         return {}
-    return loaded if isinstance(loaded, dict) else {}
+    if not isinstance(loaded, dict):
+        return {}
+    for field in ("review_candidates", "final_entries"):
+        if field in loaded:
+            loaded[field] = ocr_mapping_rows(loaded[field])
+    return loaded
 
 
 def prepare_page_display(image, size, appearance_mode, *, theme, resampling):

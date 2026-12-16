@@ -13,6 +13,7 @@ from pathlib import Path
 
 from ..proofreading.candidate_delete import _load_unambiguous_json
 from ..proofreading.transactions import _atomic_bytes, _bytes_or_absent
+from .page_load_payload import ocr_mapping_rows, read_optional_page_ocr
 
 if TYPE_CHECKING:
     import tkinter as tk
@@ -840,25 +841,20 @@ def _restore_entry_ocr_metadata(self, deps: ReviewSelectionDeps, payload: dict |
         return
     if payload is None:
         path = ocr_cache_root(self.project.root) / f"{self.current_page.stem}.json"
-        if not path.exists():
-            return
-        try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
-        except Exception:
-            return
+        payload = read_optional_page_ocr(path, json_module=json)
     try:
-        meta = list(payload.get("final_entries") or [])
+        meta = ocr_mapping_rows(payload.get("final_entries"))
         # Review candidates may have been manually toggled after the last OCR
         # cache write; use them as metadata fallback for PDIC rows.
-        for cand in payload.get("review_candidates") or []:
-            if not isinstance(cand, dict):
-                continue
+        for cand in ocr_mapping_rows(payload.get("review_candidates")):
+            issue_types = cand.get("issue_types")
             meta.append({
                 "word": cand.get("word", ""), "x": cand.get("source_x", 0), "y": cand.get("source_y", 0),
                 "confidence": cand.get("confidence"), "ocr_source": cand.get("final_engine", ""),
                 "alphabetical_warning": cand.get("alphabetical_warning", ""),
                 "candidate_id": cand.get("candidate_id", ""), "final_engine": cand.get("final_engine", ""),
-                "issue_type": ",".join(cand.get("issue_types", []) or []), "parser_score": cand.get("score"),
+                "issue_type": ",".join(x for x in issue_types if isinstance(x, str))
+                if isinstance(issue_types, list) else "", "parser_score": cand.get("score"),
             })
     except Exception:
         return

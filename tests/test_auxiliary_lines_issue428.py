@@ -2,6 +2,8 @@
 from pathlib import Path
 from types import SimpleNamespace
 
+
+import pytest
 from picture_capture.crop.auxiliary_lines import (
     AuxiliaryLine, AuxiliaryLineEdits, auxiliary_line_path,
     read_auxiliary_lines, write_auxiliary_lines,
@@ -396,3 +398,34 @@ def test_auxiliary_preview_gaps_have_no_output_filenames_or_pdic_entries():
     preview_source = (root / "ui/main_canvas_render_workflow.py").read_text(encoding="utf-8")
     assert 'text="【辅助不切】"' in preview_source
     assert '"auxiliary-gap"' in preview_source
+
+
+@pytest.mark.parametrize("bad_lines", [42, None, {"x": 4, "y": 8}, [{"x": 4, "y": 8}, None]])
+def test_auxiliary_corruption_does_not_authorize_overwriting_manual_bytes(tmp_path, bad_lines):
+    import json
+    from types import SimpleNamespace
+
+    from picture_capture.crop.auxiliary_lines import FORMAT, auxiliary_line_path
+    from picture_capture.ui.auxiliary_line_controller import AuxiliaryLineController
+
+    page = tmp_path / "scan.png"
+    sidecar = auxiliary_line_path(page)
+    sidecar.parent.mkdir(parents=True)
+    original = json.dumps({"format": FORMAT, "lines": bad_lines}).encode()
+    sidecar.write_bytes(original)
+    notices = []
+    app = SimpleNamespace(current_page=page, status_var=SimpleNamespace(set=notices.append))
+    controller = AuxiliaryLineController(app)
+    controller.load_page(page)
+    controller._source_line = lambda x, y: AuxiliaryLine(x, y)
+    app.redraw = lambda: None
+    controller.add(12, 34)
+    assert sidecar.read_bytes() == original
+    assert app._auxiliary_edits.lines == []
+    assert notices and "辅助线" in notices[-1]
+    assert isinstance(read_auxiliary_lines(page), list)
+
+    write_auxiliary_lines(page, [AuxiliaryLine(4, 8)])
+    controller.load_page(page)
+    controller.add(12, 34)
+    assert read_auxiliary_lines(page) == [AuxiliaryLine(4, 8), AuxiliaryLine(12, 34)]
