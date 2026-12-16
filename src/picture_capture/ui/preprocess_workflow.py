@@ -1472,26 +1472,38 @@ def _get_preprocess_display_photo(
                 corrected = geometry_corrected_image(source, analysis)
             self._preprocess_corrected_image = corrected
             self._preprocess_corrected_image_key = corrected_key
-        display = self._preprocess_corrected_image.resize(
-            size, Image.Resampling.LANCZOS
-        )
+        preview_source = self._preprocess_corrected_image
     else:
         self._preprocess_corrected_image = None
         self._preprocess_corrected_image_key = None
-        display = self.image.resize(size, Image.Resampling.LANCZOS)
-    display = themed_display_image(display, self.appearance_mode)
-    if analysis is not None:
-        sx = size[0] / self._preprocess_corrected_image.width
-        sy = size[1] / self._preprocess_corrected_image.height
-        x0, y0, x1, y1 = analysis.crop_box
-        display = overlay_excluded_regions(
-            display,
-            (
-                round(x0 * sx), round(y0 * sy),
-                round(x1 * sx), round(y1 * sy),
-            ),
-        )
-    self._preprocess_photo = ImageTk.PhotoImage(display)
+        preview_source = self.image
+    # Pillow's same-size resize still allocates a full pixel copy. The
+    # theme and crop overlays are read-only, as is the copy into Tk.
+    resized = (preview_source if preview_source.size == size
+               else preview_source.resize(size, Image.Resampling.LANCZOS))
+    themed = display = resized
+    try:
+        themed = display = themed_display_image(resized, self.appearance_mode)
+        if analysis is not None:
+            sx = size[0] / preview_source.width
+            sy = size[1] / preview_source.height
+            x0, y0, x1, y1 = analysis.crop_box
+            display = overlay_excluded_regions(
+                themed,
+                (
+                    round(x0 * sx), round(y0 * sy),
+                    round(x1 * sx), round(y1 * sy),
+                ),
+            )
+        self._preprocess_photo = ImageTk.PhotoImage(display)
+    finally:
+        # Tk has copied the display pixels. Keep only the borrowed sources,
+        # even if the theme, overlay, or Tk upload raised after allocating.
+        owned = {id(image): image for image in (resized, themed, display)
+                 if image is not preview_source and image is not self.image
+                 and isinstance(image, Image.Image)}
+        for image in owned.values():
+            image.close()
     self._preprocess_photo_cache_key = key
     return self._preprocess_photo
 
