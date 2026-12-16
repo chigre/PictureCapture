@@ -311,6 +311,7 @@ def _persist_current_page_sections(self, *, deps: dict[str, Any]) -> None:
         canonical_width=canonical_width,
         canonical_height=canonical_height,
         layout_transform=transform.kind,
+        retry=vars(self).get("_section_publish_retry"),
     )
 
 

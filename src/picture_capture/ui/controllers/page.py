@@ -23,7 +23,6 @@ from ...io.formats import pdic_path, read_pdic, read_ppp
 from ...preprocess.analysis_image import normalize_page_rgb
 from ...preprocess.page_pixels import normalize_owned_decoder_rgb
 from ...preprocess.image_metadata_status import image_dpi
-from ...persistence.page_sections import read_page_sections
 from ...persistence.project_storage import ocr_cache_root, ppp_read_path_for_image
 
 
@@ -158,10 +157,7 @@ class PageController:
             if not owns_request():
                 image.close()
                 return None
-            page_sections = read_page_sections(page)
-            if not owns_request():
-                image.close()
-                return None
+            # SECTION is read at install time after source revalidation.
             cache_path = ocr_cache_root(project_root) / f"{page.stem}.json"
             ocr_payload = read_optional_page_ocr(cache_path, json_module=json)
             display_size = (
@@ -196,7 +192,6 @@ class PageController:
                 "source_dpi": source_dpi,
                 "entries": entries,
                 "polygons": polygons,
-                "page_sections": page_sections,
                 "ocr_payload": ocr_payload,
                 "display_size": display_size,
                 "display_image": display_image,

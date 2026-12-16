@@ -183,7 +183,7 @@ def test_async_page_payload_keeps_worker_theme_after_live_appearance_change(tmp_
     first, target = tmp_path / "001.png", tmp_path / "002.png"
     Image.new("RGB", (24, 32), "white").save(target)
     before = target.read_bytes()
-    for name in ("read_pdic", "read_ppp", "read_page_sections"):
+    for name in ("read_pdic", "read_ppp"):
         monkeypatch.setattr(owner, name, lambda _path: [])
     monkeypatch.setattr(owner, "ocr_cache_root", lambda root: root)
     monkeypatch.setattr(owner, "ppp_read_path_for_image", lambda path: path.with_suffix(".ppp"))
@@ -506,7 +506,7 @@ def test_page_payload_alias_is_closed_once_unless_adopted(monkeypatch):
     assert closed == [True]
 
 
-@pytest.mark.parametrize("supersede_at", ["pdic", "ppp", "sections"])
+@pytest.mark.parametrize("supersede_at", ["pdic", "ppp", "ocr"])
 def test_superseded_page_worker_skips_remaining_sidecar_reads(tmp_path, monkeypatch, supersede_at):
     from PIL import Image
     from picture_capture.ui.controllers import page as owner
@@ -537,11 +537,11 @@ def test_superseded_page_worker_skips_remaining_sidecar_reads(tmp_path, monkeypa
     monkeypatch.setattr(owner, "normalize_page_rgb", normalize)
     monkeypatch.setattr(owner, "read_pdic", read("pdic"))
     monkeypatch.setattr(owner, "read_ppp", read("ppp"))
-    monkeypatch.setattr(owner, "read_page_sections", read("sections"))
+    monkeypatch.setattr(owner, "read_optional_page_ocr", lambda *_args, **_kwargs: read("ocr")())
     monkeypatch.setattr(owner, "themed_display_image", forbidden)
     assert controller.request_page_load(1)
     assert jobs[0][1]() is None
-    expected = ["pdic", "ppp", "sections"]
+    expected = ["pdic", "ppp", "ocr"]
     assert reads == expected[:expected.index(supersede_at) + 1]
     assert len(images) == 1
     with pytest.raises(ValueError):
@@ -660,5 +660,25 @@ def test_page_worker_omits_unusable_display_but_preserves_source(tmp_path, reset
         assert payload["image"].tobytes() == pixels
         done(payload)
         assert loaded[0][1]["preloaded"] is payload
+    finally:
+        payload.release_unadopted()
+
+
+def test_async_worker_does_not_parse_unused_sections(tmp_path, monkeypatch):
+    from PIL import Image
+    from picture_capture.ui.controllers import page as owner
+
+    controller, app, jobs, _loaded, _errors, _selections = _async_navigation_scene(tmp_path)
+    target = app.project.images[1]
+    with Image.new("RGB", (24, 32), "white") as fixture:
+        fixture.save(target)
+    calls = []
+    monkeypatch.setattr(owner, "read_page_sections", lambda path: calls.append(path) or [], raising=False)
+    assert controller.request_page_load(1)
+    payload = jobs[0][1]()
+    try:
+        assert calls == []
+        assert "page_sections" not in payload
+        assert payload["page_load_source_stamp"] is not None
     finally:
         payload.release_unadopted()

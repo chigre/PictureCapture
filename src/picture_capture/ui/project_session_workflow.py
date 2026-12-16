@@ -576,7 +576,6 @@ def _load_project(
     ocr_cache_root = deps.ocr_cache_root
     pdic_path = deps.pdic_path
     ppp_read_path_for_image = deps.ppp_read_path_for_image
-    read_page_sections = deps.read_page_sections
     read_pdic = deps.read_pdic
     read_ppp = deps.read_ppp
     normalize_page_rgb = deps.normalize_page_rgb
@@ -717,7 +716,6 @@ def _load_project(
         try:
             entries = read_pdic(pdic_path(page))
             polygons = read_ppp(ppp_read_path_for_image(page))
-            page_sections = read_page_sections(page)
             cache_path = ocr_cache_root(project.root) / f"{page.stem}.json"
             ocr_payload = read_optional_page_ocr(cache_path, json_module=json)
             if target_view_scale is None:
@@ -737,7 +735,7 @@ def _load_project(
                 "page_load_source_stamp": before if before == after else None,
                 "project_root": str(project.root), "index": selected_index, "image": image,
                 "source_dpi": source_dpi,
-                "entries": entries, "polygons": polygons, "page_sections": page_sections,
+                "entries": entries, "polygons": polygons,
                 "ocr_payload": ocr_payload,
                 "display_size": display_size, "display_image": display_image,
                 "view_scale": view_scale, "appearance_mode": appearance_mode,
