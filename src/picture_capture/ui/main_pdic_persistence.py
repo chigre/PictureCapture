@@ -215,7 +215,7 @@ def autosave_tick(self, *, deps: dict[str, Any]) -> None:
         else:
             owner = "校对文字" if stage == "review" else "当前页文字"
             self.status_var.set(
-                f"{owner}自动保存失败或未完成；输入仍保留，未执行后续插图保存，请核对编辑框与文件权限后重试。"
+                f"{owner}自动保存失败或未完成；文字仍保留在编辑框中，未执行后续插图保存，请核对编辑框与文件权限后重试。"
             )
     finally:
         # Failed I/O must not silently disable the next autosave tick.
