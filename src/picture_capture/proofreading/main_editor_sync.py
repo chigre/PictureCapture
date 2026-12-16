@@ -41,6 +41,30 @@ def _mark_preview(review, widget, entry, base: str, text: str) -> None:
     widget._pc_review_preview = (token, id(entry), base, text)
 
 
+def _main_stage_key(widget, entry, base: str, text: str):
+    return (getattr(widget, "_pc_main_stage_token", None), id(entry),
+            base, str(entry.word), text)
+
+
+def _owns_main_stage(var, widget, entry, base: str, text: str) -> bool:
+    return getattr(var, "_pc_main_stage", None) == _main_stage_key(widget, entry, base, text)
+
+
+def has_staged_main_word(app, widget, entry) -> bool:
+    """Allow FocusOut to undo this widget's own staging back to the model."""
+    review = getattr(app, "review_window", None)
+    page = getattr(app, "current_page", None)
+    if (review is None or page is None or _editor_destroyed(review)
+            or getattr(review, "_filter_rows_active", False)
+            or getattr(review, "_rendered_page_stem", None) != page.stem):
+        return False
+    base = str(getattr(review, "_review_render_original_words", {}).get(id(entry), entry.word))
+    for row, var in zip(getattr(review, "row_entries", ()), getattr(review, "vars", ())):
+        if row is entry:
+            return _owns_main_stage(var, widget, entry, base, str(var.get()).strip())
+    return False
+
+
 def prepare_review_canvas_redraw(app: Any) -> bool:
     """Stage same-page main input before destroying its editor widgets."""
     review = getattr(app, "review_window", None)
@@ -127,6 +151,8 @@ def bind_review_word_preview(review: Any, index: int) -> None:
     original_word = str(entry.word)
 
     def on_change(*_args):
+        # A real Review write, even of identical text, takes ownership.
+        var._pc_main_stage = None
         if (getattr(review, "_filter_rows_active", False)
                 or getattr(review, "_rendered_page_stem", None) != page.stem
                 or getattr(app, "current_page", None) != page
@@ -359,24 +385,31 @@ def bridge_main_canvas_text_into_review(review: Any) -> int:
                 continue
             raise RuntimeError("主界面编辑框暂不可读取；修改未保存，请重试") from exc
         old = str(entry.word).strip()
-        base = str(rendered.get(id(entry), old)).strip()
-        if text in (old, base):
-            continue
+        raw_base = str(rendered.get(id(entry), entry.word))
+        base = raw_base.strip()
         owner = by_id.get(id(entry))
         if owner is None:
+            if text in (old, base):
+                continue
             raise RuntimeError("主窗口有新文字，但校对行来源尚未就绪；请核对校对页面后重试")
-        review_text = str(owner[1].get()).strip()
-        preview = _verified_preview(review, editor, entry, str(rendered.get(id(entry), entry.word)))
+        var = owner[1]
+        if text in (old, base) and getattr(var, "_pc_main_stage", None) is None:
+            continue
+        review_text = str(var.get()).strip()
+        same_main_stage = _owns_main_stage(var, editor, entry, raw_base, review_text)
+        if text in (old, base) and not same_main_stage:
+            continue
+        preview = _verified_preview(review, editor, entry, raw_base)
         if preview is not None and text == preview.strip() and text != review_text:
             # A delayed preview is not an independent main-window edit.
             stale_preview = True
             continue
-        if review_text not in (old, text, base):
+        if review_text not in (old, text, base) and not same_main_stage:
             raise RuntimeError("主界面与校对界面同时修改同一词条且内容不同；均已保留，请选择最终文字后保存")
         prior = changes.get(id(entry))
         if prior is not None and prior[1] != text:
             raise RuntimeError("主窗口同一词条有多个不同编辑框内容；请核对后保存")
-        changes[id(entry)] = (owner[1], text)
+        changes[id(entry)] = (var, text, editor, entry, raw_base)
     # Reuse the existing repaint baseline only to distinguish unchanged
     # widgets from edits made to the live model (e.g. a candidate selection).
     # It is never a disk/source proof or a reason to refuse ordinary Save.
@@ -388,10 +421,15 @@ def bridge_main_canvas_text_into_review(review: Any) -> int:
         if word != base:
             model_changed = True
             if key not in changes and str(var.get()).strip() == base:
-                changes[key] = (var, word)
-    for var, text in changes.values():
+                changes[key] = (var, word, None, entry, str(rendered.get(key, entry.word)))
+    for var, text, editor, entry, base in changes.values():
         if str(var.get()).strip() != text:
             var.set(text)
+            if (editor is not None and text not in (str(entry.word).strip(), base.strip())
+                    and str(var.get()).strip() == text):
+                if getattr(editor, "_pc_main_stage_token", None) is None:
+                    editor._pc_main_stage_token = object()
+                var._pc_main_stage = _main_stage_key(editor, entry, base, text)
     if model_changed and hasattr(review, "_simplified_dirty_pages"):
         review._simplified_dirty_pages.add(page.stem)
     if stale_preview:

@@ -365,7 +365,15 @@ def _create_main_ocr_menu(self, deps: MainEntryActionsDeps, entry: WordEntry, ed
 def update_entry(self, deps: MainEntryActionsDeps, entry: WordEntry, widget: tk.Entry | VerticalWordText) -> None:
     tk = deps.tk
     new_word = widget.get().strip()
-    if new_word != entry.word:
+    staged_revert = False
+    if new_word == entry.word and getattr(widget, "_pc_main_stage_token", None) is not None:
+        from ..proofreading.main_editor_sync import has_staged_main_word
+        try:
+            staged_revert = has_staged_main_word(self, widget, entry)
+        except (tk.TclError, RuntimeError):
+            self.status_var.set("校对窗口文字暂不可读取；两边的输入仍保留。")
+            return
+    if new_word != entry.word or staged_revert:
         if not self._claim_page_for_manual_edit():
             try:
                 widget.configure(state="normal")

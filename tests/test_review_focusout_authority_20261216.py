@@ -9,16 +9,32 @@ from picture_capture.proofreading import main_editor_sync as sync
 from picture_capture.ui.main_entry_actions import update_entry
 
 
-@pytest.fixture
-def case():
+class Buffer:
+    """Canvas editor stand-in; Review still uses real Tcl variable traces."""
+    value = ""
+
+    def get(self):
+        return self.value
+
+    def delete(self, *_args):
+        self.value = ""
+
+    def insert(self, _index, value):
+        self.value = value
+
+
+@pytest.fixture(params=["tcl", "tk"])
+def case(request):
+    gui = request.param == "tk"
     try:
-        root = tk.Tk()
+        root = tk.Tk() if gui else tk.Tcl()
     except tk.TclError as exc:
         pytest.skip(f"Tk display unavailable: {exc}")
-    root.withdraw()
+    if gui:
+        root.withdraw()
     row = SimpleNamespace(word="原词", x=10, y=20, confidence=0.9,
                           candidate_id=None, manually_selected=False)
-    widget = tk.Entry(root)
+    widget = tk.Entry(root) if gui else Buffer()
     widget.insert(0, row.word)
     page = Path("001.png")
     app = SimpleNamespace(current_page=page, entries=[row], project=object(),
@@ -36,7 +52,8 @@ def case():
     try:
         yield app, review, row, widget
     finally:
-        root.destroy()
+        if gui:
+            root.destroy()
 
 
 def delayed_preview(app, review, row, widget, current):
@@ -97,3 +114,50 @@ def test_main_editor_can_commit_when_review_is_closed(case):
     update_entry(app, SimpleNamespace(tk=tk), row, widget)
     assert row.word == "人工输入"
     assert row.confidence is None and row.manually_selected
+
+@pytest.mark.parametrize("next_word", ["第二次修改", "原词"])
+@pytest.mark.parametrize("via_focusout", [True, False])
+def test_main_can_replace_or_revert_its_own_staged_edit(case, next_word, via_focusout):
+    app, review, row, widget = case
+    widget.delete(0, "end")
+    widget.insert(0, "第一次修改")
+    update_entry(app, SimpleNamespace(tk=tk), row, widget)
+    assert review.vars[0].get() == "第一次修改"
+
+    widget.delete(0, "end")
+    widget.insert(0, next_word)
+    if via_focusout:
+        update_entry(app, SimpleNamespace(tk=tk), row, widget)
+    else:
+        sync.bridge_main_canvas_text_into_review(review)
+    assert widget.get() == review.vars[0].get() == next_word
+    assert row.word == "原词" and row.confidence == 0.9
+
+
+def test_review_write_releases_main_staging_even_when_text_is_identical(case):
+    app, review, row, widget = case
+    widget.delete(0, "end")
+    widget.insert(0, "主窗口暂存")
+    update_entry(app, SimpleNamespace(tk=tk), row, widget)
+    review.vars[0].set("主窗口暂存")
+    widget.delete(0, "end")
+    widget.insert(0, "不同主窗口输入")
+    update_entry(app, SimpleNamespace(tk=tk), row, widget)
+    assert widget.get() == "不同主窗口输入"
+    assert review.vars[0].get() == "主窗口暂存"
+    assert "冲突" in app.status_var.get()
+
+
+def test_main_editor_rebind_does_not_inherit_staging_authority(case):
+    app, review, row, widget = case
+    widget.delete(0, "end")
+    widget.insert(0, "旧主编辑框暂存")
+    update_entry(app, SimpleNamespace(tk=tk), row, widget)
+
+    replacement = Buffer()
+    replacement.insert(0, "新主编辑框内容")
+    app.entry_editor_bindings = [(replacement, row)]
+    update_entry(app, SimpleNamespace(tk=tk), row, replacement)
+    assert replacement.get() == "新主编辑框内容"
+    assert review.vars[0].get() == "旧主编辑框暂存"
+    assert "冲突" in app.status_var.get()
