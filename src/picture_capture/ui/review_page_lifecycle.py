@@ -920,6 +920,17 @@ def change_page(self, deps: ReviewPageDeps, delta: int) -> None:
     saved = self.save(redraw_main=False)
     if saved is False:
         return
+    # The parent skip flag covers all old-page saves, not just PDIC.
+    # Preserve illustration-mode edits before granting it; never touch PPP
+    # while a background task owns that file.
+    polygon_mode = getattr(self.parent, "polygon_draw_var", None)
+    try:
+        if (not getattr(self.parent, "_batch_active", False)
+                and polygon_mode is not None and polygon_mode.get()):
+            self.parent._save_current_page_by_mode(sync_editors=False)
+    except (OSError, RuntimeError, ValueError, TclError):
+        self.parent.status_var.set("校对文字保存已完成，但插图保存未确认；已取消切页，请重试。")
+        return
     preloaded = self._take_prefetched_page(target)
     try:
         self.parent.change_page(

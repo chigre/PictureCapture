@@ -233,9 +233,11 @@ def _save_current_page_files(self, *, sync_editors: bool = True, deps: dict[str,
     """
     if not self.project or not self.current_page or self.image is None:
         return None
+    if getattr(self, "_batch_active", False):
+        raise RuntimeError("批量任务运行中，暂不能保存全部页面文件")
     self.save_pdic(silent=True, sync_editors=sync_editors)
     ppp = self._ppp_write_path(self.current_page)
-    self._save_normalized_ppp()
+    self._save_normalized_ppp(strict=True)
     self._update_page_row(self.current_index)
     return pdic_path(self.current_page), ppp
 
@@ -297,7 +299,10 @@ def save_all(self) -> None:
     if not self.guard():
         return
     self.save_pdic()
-    self._save_normalized_ppp()
+    if getattr(self, "_batch_active", False):
+        self.status_var.set("文字保存步骤已完成；批量任务运行中，暂不保存 PPP。")
+        return
+    self._save_normalized_ppp(strict=True)
 
 
 def save_settings(self, *, deps: dict[str, Any]) -> None:

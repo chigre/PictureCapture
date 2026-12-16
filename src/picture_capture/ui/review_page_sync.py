@@ -32,8 +32,9 @@ def _live_review(app: Any) -> Any | None:
     try:
         if review.winfo_exists():
             return review
-    except (AttributeError, tk.TclError):
-        pass
+    except (AttributeError, tk.TclError, RuntimeError) as exc:
+        # An unreadable window is not evidence that its human text is gone.
+        raise RuntimeError("校对窗口状态暂不可确认") from exc
     app.review_window = None
     return None
 
@@ -45,7 +46,11 @@ def save_review_before_page_change(app: Any, index: int, *, already_saved: bool 
     and None when ReviewWindow explicitly refused to save. A refused save
     MUST NOT allow navigation or stale main-canvas editor synchronization.
     """
-    review = _live_review(app)
+    try:
+        review = _live_review(app)
+    except RuntimeError:
+        app.status_var.set("校对窗口状态未确认；文字仍保留，请重试切页。")
+        return None
     page = getattr(app, "current_page", None)
     if review is None or page is None:
         return False
@@ -81,7 +86,11 @@ def save_review_before_page_change(app: Any, index: int, *, already_saved: bool 
 
 def refresh_review_after_page_change(app: Any, preloaded: dict | None = None) -> None:
     """Show only the newly committed page, resetting focus, scroll and caches."""
-    review = _live_review(app)
+    try:
+        review = _live_review(app)
+    except RuntimeError:
+        app.status_var.set("校对窗口状态暂不可确认；请重试刷新校对界面。")
+        return
     if review is None or getattr(app, "current_page", None) is None:
         return
     if getattr(review, "_filter_rows_active", False):
