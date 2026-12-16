@@ -67,7 +67,13 @@ class ThumbnailTasks:
             except BaseException as exc:
                 # Future.result can re-raise a worker interruption. Always
                 # publish a terminal result so its bounded slot is released.
-                result = ThumbnailResult(ticket, page_index, identity, None, str(exc) or type(exc).__name__)
+                try:
+                    error = str(exc) or type(exc).__name__
+                except BaseException:
+                    # Exception formatting itself may fail; the terminal
+                    # result must still release the bounded worker slot.
+                    error = type(exc).__name__
+                result = ThumbnailResult(ticket, page_index, identity, None, error)
             # Queue is thread-safe. NEVER call tkinter/after from this callback.
             with self._completion_lock:
                 if not self._closed:

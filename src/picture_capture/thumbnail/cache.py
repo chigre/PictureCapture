@@ -221,18 +221,21 @@ def _publish_cache(
         prefix=".thumbnail-", suffix=".tmp", dir=str(destination.parent),
     )
     try:
-        with os.fdopen(descriptor, "wb") as stream:
-            meta = PngImagePlugin.PngInfo()
-            meta.add_text(FINGERPRINT_KEY, signature)
-            if source_path is not None:
-                for key, value in _metadata_identity(source_path).items():
-                    meta.add_text(key, value)
-            image.save(stream, format="PNG", pnginfo=meta)
-            # This file is a disposable, source-validated preview, not user
-            # data. Closing the stream before atomic replacement is enough
-            # for concurrent readers; a crash-lost/corrupt cache is rebuilt
-            # on next access. Avoid per-thumbnail disk durability barriers
-            # that can stall viewport refresh on Windows/network storage.
+        try:
+            with os.fdopen(descriptor, "wb", closefd=False) as stream:
+                meta = PngImagePlugin.PngInfo()
+                meta.add_text(FINGERPRINT_KEY, signature)
+                if source_path is not None:
+                    for key, value in _metadata_identity(source_path).items():
+                        meta.add_text(key, value)
+                image.save(stream, format="PNG", pnginfo=meta)
+                # This file is a disposable, source-validated preview, not user
+                # data. Closing the stream before atomic replacement is enough
+                # for concurrent readers; a crash-lost/corrupt cache is rebuilt
+                # on next access. Avoid per-thumbnail disk durability barriers
+                # that can stall viewport refresh on Windows/network storage.
+        finally:
+            os.close(descriptor)
         os.replace(temporary, destination)
     except BaseException:
         # The staging name is private; cleanup must not mask the write error.

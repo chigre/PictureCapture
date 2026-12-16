@@ -555,14 +555,17 @@ class PageThumbnailController:
                 self._worker_failures[result.page_index] = key
                 self._warm_done.add(result.page_index)
                 iid = str(result.page_index)
-                if iid in self._visible_order and self.tree.exists(iid):
-                    self.tree.item(iid, image="", text="×")
+                try:
+                    if iid in self._visible_order and self.tree.exists(iid):
+                        self.tree.item(iid, image="", text="×")
+                except tk.TclError:
+                    pass  # A vanished row must not discard other completions.
                 continue
             self._warm_done.add(result.page_index)
             iid = str(result.page_index)
-            if iid not in self._visible_order or not self.tree.exists(iid):
-                continue
             try:
+                if iid not in self._visible_order or not self.tree.exists(iid):
+                    continue
                 # The worker result can be borrowed elsewhere. Only the
                 # private resize copy belongs to this Tk publication path.
                 with closing(result.image.copy()) as image:
@@ -574,6 +577,15 @@ class PageThumbnailController:
                 self._attached[iid] = key
                 self._trim_photo_cache()
             except (OSError, ValueError, tk.TclError):
+                # Do not decode the same source repeatedly if publication
+                # fails. A changed identity or explicit refresh can retry.
+                self._worker_failures[result.page_index] = key
+                try:
+                    if self.tree.exists(iid):
+                        self.tree.item(iid, image="", text="×")
+                    self._attached.pop(iid, None)
+                except tk.TclError:
+                    pass
                 continue
         if self._visible_enabled():
             self._dispatch_jobs()
