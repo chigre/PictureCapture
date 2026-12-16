@@ -676,14 +676,22 @@ def _complete_prefetch_worker(self, project, page_index, payload, owned_pixels) 
             latest = self._prefetch_anchor
             if (payload is not None and not self._prefetch_closed
                     and latest[0] is project):
-                transferred = _store_prefetched_page(
-                    self._prefetched_pages, page_index, payload, latest[1],
-                )
-        if not transferred:
-            _release_prefetch_pixels(owned_pixels)
+                cache = self._prefetched_pages
+                try:
+                    transferred = _store_prefetched_page(cache, page_index, payload, latest[1])
+                except Exception:
+                    # Publication can fail after inserting the candidate.
+                    # Retract it before the UI can adopt pixels we still own.
+                    if cache.get(page_index) is payload:
+                        cache.pop(page_index)
+                    raise
     finally:
-        with self._prefetch_lock:
-            self._prefetch_inflight.discard(page_index)
+        try:
+            if not transferred:
+                _release_prefetch_pixels(owned_pixels)
+        finally:
+            with self._prefetch_lock:
+                self._prefetch_inflight.discard(page_index)
 
 
 def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
@@ -742,7 +750,6 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
             local_settings=settings_snapshot, local_review_zoom=review_zoom,
             local_view_scale=view_scale, local_viewer_width=viewer_width,
             local_review_key=review_key, local_project_root=project_root,
-            local_anchor_index=anchor_index,
         ) -> None:
             payload = None
             image = analysis_image = display_image = None

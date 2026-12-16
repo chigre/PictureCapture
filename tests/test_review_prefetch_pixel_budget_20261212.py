@@ -89,3 +89,35 @@ def test_review_close_drops_private_references_without_closing_borrowed_pixels()
     finally:
         source.close()
         borrowed.close()
+
+
+def test_prefetch_publication_failure_closes_unadopted_pixels(monkeypatch):
+    import threading
+
+    import pytest
+    from PIL import Image
+
+    project = object()
+    view = SimpleNamespace(
+        _prefetch_lock=threading.Lock(),
+        _prefetch_anchor=(project, 2),
+        _prefetch_closed=False,
+        _prefetched_pages={},
+        _prefetch_inflight={1},
+    )
+    with Image.new("RGB", (10, 10)) as image:
+        candidate = {"image": image}
+
+        def fail_during_eviction(cache, index, value, anchor):
+            assert anchor == 2
+            cache[index] = value
+            raise OSError("cache eviction interrupted")
+
+        monkeypatch.setattr(owner, "_store_prefetched_page", fail_during_eviction)
+        with pytest.raises(OSError, match="cache eviction interrupted"):
+            owner._complete_prefetch_worker(view, project, 1, candidate, candidate)
+
+        assert 1 not in view._prefetch_inflight
+        assert 1 not in view._prefetched_pages
+        with pytest.raises(ValueError, match="closed"):
+            image.getpixel((0, 0))
