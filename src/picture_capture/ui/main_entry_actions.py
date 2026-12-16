@@ -385,8 +385,9 @@ def update_entry(self, deps: MainEntryActionsDeps, entry: WordEntry, widget: tk.
         if review is not None:
             try:
                 active_review = bool(review.winfo_exists())
-            except (AttributeError, tk.TclError):
-                active_review = False
+            except (AttributeError, tk.TclError, RuntimeError):
+                self.status_var.set("校对窗口状态暂不可确认；主窗口文字仍保留，请重试保存。")
+                return
         if active_review and getattr(review, "_filter_rows_active", False):
             if (
                 getattr(review, "_filter_save_running", False)

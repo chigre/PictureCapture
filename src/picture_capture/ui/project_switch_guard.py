@@ -20,8 +20,8 @@ def prepare_project_switch(app, previous_project, *, save_previous, sources_curr
             try:
                 if review.winfo_exists():
                     return "请先关闭词条校对窗口并完成保存，再切换项目。"
-            except (TclError, AttributeError):
-                pass
+            except (TclError, AttributeError, RuntimeError):
+                return "校对窗口状态暂不可确认；已保留当前项目，请核对后重试。"
         return None
 
     reason = blocked()

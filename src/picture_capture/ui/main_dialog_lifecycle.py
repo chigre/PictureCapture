@@ -128,8 +128,9 @@ def open_review(self, *, deps: dict[str, Any]) -> None:
                 self.review_window.lift()
                 self.review_window.focus_force()
                 return
-        except tk.TclError:
-            pass
+        except (tk.TclError, RuntimeError, AttributeError):
+            self.status_var.set("校对窗口状态暂不可确认；保留现有窗口与文字，请重试打开。")
+            return
         self.review_window = None
     # Capture any text still being edited on the main canvas before the
     # review window starts using the shared Entry objects.

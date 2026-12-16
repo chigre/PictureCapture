@@ -604,8 +604,9 @@ def _load_project(
     if review_window is not None:
         try:
             review_window_open = bool(review_window.winfo_exists())
-        except (tk.TclError, AttributeError):
-            review_window_open = False
+        except (tk.TclError, AttributeError, RuntimeError):
+            self.status_var.set("校对窗口状态暂不可确认；已保留当前项目，请核对后重试。")
+            return
         if review_window_open:
             self.status_var.set(
                 "请先关闭词条校对窗口并完成保存，再切换项目。"

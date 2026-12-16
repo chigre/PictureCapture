@@ -30,9 +30,7 @@ def test_prepared_project_switch_gate_preserves_session(fault):
     if fault == "review":
         app.review_window = SimpleNamespace(winfo_exists=lambda: True)
     if fault == "destroyed":
-        def gone():
-            raise TclError("gone")
-        app.review_window = SimpleNamespace(winfo_exists=gone)
+        app.review_window = SimpleNamespace(winfo_exists=lambda: False)
 
     def save():
         events.append("save")
