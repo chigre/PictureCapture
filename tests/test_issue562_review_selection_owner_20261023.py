@@ -142,7 +142,11 @@ def test_deferred_save_replaces_pending_timer_without_writing(monkeypatch, tmp_p
                         pdic_path=lambda _page: pdic),
         sync_editors=False,
     )
-    assert cancelled == ["old"] and jobs == [(120, view._flush_deferred_page_save)]
+    assert cancelled == ["old"] and len(jobs) == 1 and jobs[0][0] == 120
+    flushed = []
+    view._flush_deferred_page_save = lambda: flushed.append(view._deferred_save_snapshot)
+    jobs[0][1]()
+    assert flushed == [view._deferred_save_snapshot]
     assert view._deferred_save_job == "new"
     assert view._deferred_save_page == page
     assert view._deferred_save_snapshot[0] == page

@@ -8,7 +8,9 @@ from typing import Any, TYPE_CHECKING
 from pathlib import Path
 
 from .review_page_sync import focused_review_save_pending
-from ..proofreading.save_notices import manual_selection_pending, review_save_warning_suffix
+from ..proofreading.save_notices import (
+    flush_optional_proofreading_evidence, manual_selection_pending, review_save_warning_suffix,
+)
 
 if TYPE_CHECKING:
     from ..models import Entry as WordEntry
@@ -116,12 +118,13 @@ def save_pdic(self, silent: bool = False, sync_editors: bool = True, *, deps: di
         # publication while this human sidecar is unverified.
         self.__dict__["_deferred_save_uncertain"] = True
         raise
-    self._flush_proofreading_candidate_evidence()
-    self._flush_proofreading_add_evidence()
+    flush_optional_proofreading_evidence(self)
     if changed:
         self._refresh_word_fill_check_from_line_count(self.current_index, len(self.entries), persist=True)
         self._update_page_row(self.current_index)
-    if not silent: self.status_var.set(f"已保存 {pdic_path(self.current_page).name}" if changed else "内容无变化，无需保存")
+    if not silent:
+        notice = f"已保存 {pdic_path(self.current_page).name}" if changed else "内容无变化，无需保存"
+        self.status_var.set(notice + review_save_warning_suffix(self))
 
 def _sync_entry_editor_texts(self, *, deps: dict[str, Any]) -> None:
     """Stage every active editor before changing any Entry object."""
@@ -312,7 +315,8 @@ def save_all(self) -> None:
         return
     self.save_pdic()
     if getattr(self, "_batch_active", False):
-        self.status_var.set("文字保存步骤已完成；批量任务运行中，暂不保存 PPP。")
+        self.status_var.set("文字保存步骤已完成；批量任务运行中，暂不保存 PPP。"
+                            + review_save_warning_suffix(self))
         return
     self._save_normalized_ppp(strict=True)
 

@@ -266,3 +266,72 @@ def test_review_undo_snapshot_refuses_uncommitted_candidate_choice(tmp_path):
     )
     assert snapshot_review(review) is None
     assert not manual.exists()
+
+
+@pytest.mark.parametrize("cancel_failure", [False, True])
+def test_failed_timer_replacement_keeps_prior_choice_and_allows_retry(tmp_path, cancel_failure):
+    from dataclasses import replace
+
+    app, deps, page, manual, refined, original, messages = _scene(tmp_path)
+    deps.replace = replace
+    deps.tk = SimpleNamespace(TclError=RuntimeError)
+    app._deferred_save_delay_ms = 100
+    jobs = {}
+    cancelled = []
+    flushed = []
+    overlays = {id(entry) for entry in app.entries}
+
+    def update_overlays(*, removed, added):
+        overlays.difference_update(id(entry) for entry in removed)
+        overlays.update(id(entry) for entry in added)
+
+    def schedule(_delay, callback):
+        job = str(len(jobs) + 1)
+        jobs[job] = callback
+        return job
+
+    app._update_entry_overlays_local = update_overlays
+    app._flush_deferred_page_save = lambda: flushed.append(app._deferred_save_snapshot)
+    app._schedule_deferred_page_save = lambda **kw: selection._schedule_deferred_page_save(
+        app, deps, **kw,
+    )
+    app.after = schedule
+    def cancel(job):
+        cancelled.append(job)
+        if cancel_failure:
+            raise RuntimeError("injected stale token cancellation failure")
+
+    app.after_cancel = cancel
+    assert selection.set_candidate_selected(app, deps, original, True)
+    before = _snapshot(app, manual)
+    before_pdic = pdic_path(page).read_bytes()
+    before_snapshot = app._deferred_save_snapshot
+    before_pending = app._pending_manual_override_payload.copy()
+    before_pin = app._deferred_save_pdic_origin
+    before_visuals = overlays.copy()
+    before_job = app._deferred_save_job
+
+    def reject(*_args):
+        raise RuntimeError("injected timer creation failure")
+
+    app.after = reject
+    assert not selection.set_candidate_selected(app, deps, refined, True)
+    assert _snapshot(app, manual) == before and overlays == before_visuals
+    assert pdic_path(page).read_bytes() == before_pdic
+    assert app._deferred_save_job == before_job and cancelled == []
+    assert app._deferred_save_snapshot is before_snapshot
+    assert app._deferred_save_pdic_origin == before_pin
+    assert app._pending_manual_override_payload == before_pending
+    assert not getattr(app, "_deferred_save_uncertain", False)
+    jobs[before_job]()
+    assert flushed == [before_snapshot]
+
+    app.after = schedule
+    assert selection.set_candidate_selected(app, deps, refined, True)
+    assert cancelled == [before_job]
+    # Even if the cancelled callback was already queued, it cannot flush
+    # the replacement early.
+    jobs[before_job]()
+    assert flushed == [before_snapshot]
+    jobs[app._deferred_save_job]()
+    assert flushed == [before_snapshot, app._deferred_save_snapshot]

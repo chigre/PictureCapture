@@ -2895,7 +2895,7 @@ class PictureCaptureApp(tk.Tk):
         return _review_selection._queue_proofreading_add_evidence(self, _review_selection_deps(), x, y)
 
 
-    def _flush_proofreading_add_evidence(self) -> None:
+    def _flush_proofreading_add_evidence(self) -> bool | None:
         return _review_selection._flush_proofreading_add_evidence(self, _review_selection_deps())
 
 
@@ -2903,7 +2903,7 @@ class PictureCaptureApp(tk.Tk):
         return _review_selection._queue_proofreading_candidate_evidence(self, _review_selection_deps(), cand, selected)
 
 
-    def _flush_proofreading_candidate_evidence(self) -> None:
+    def _flush_proofreading_candidate_evidence(self) -> bool | None:
         return _review_selection._flush_proofreading_candidate_evidence(self, _review_selection_deps())
 
 

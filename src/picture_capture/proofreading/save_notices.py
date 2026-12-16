@@ -38,3 +38,18 @@ def add_review_save_warning(app, warning: str) -> None:
 
 def review_save_warning_suffix(app) -> str:
     return "".join(" " + warning for warning in _current_warnings(app))
+
+
+def flush_optional_proofreading_evidence(app) -> bool:
+    """Attempt both post-commit journals; return True if either failed."""
+    failed = False
+    for name in ("_flush_proofreading_candidate_evidence", "_flush_proofreading_add_evidence"):
+        try:
+            callback = getattr(app, name, None)
+            if callable(callback) and callback() is False:
+                failed = True
+        except Exception:
+            failed = True
+    if failed:
+        add_review_save_warning(app, EVIDENCE_WARNING)
+    return failed

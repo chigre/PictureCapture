@@ -14,7 +14,10 @@ from typing import Any
 from ..io.formats import native_text_bytes, pdic_path, serialize_pdic_text
 from ..persistence.project_storage import simplified_review_path_for_image
 from .simplified_review import parse_records_bytes, serialize_records_text
-from .save_notices import manual_selection_pending, reset_review_save_warnings, review_save_warning_suffix
+from .save_notices import (
+    AUXILIARY_WARNING, add_review_save_warning, flush_optional_proofreading_evidence,
+    manual_selection_pending, reset_review_save_warnings, review_save_warning_suffix,
+)
 from .transactions import _bytes_or_absent, _marker_present, _publish, _recovery_path
 
 
@@ -128,8 +131,8 @@ def _finish_review_side_effects(review, chosen, rendered_entries, reconcile) -> 
             callback()
 
     if attempt(flush, "_flush_pending_manual_override") and not manual_selection_pending(app):
-        attempt(flush, "_flush_proofreading_candidate_evidence")
-        attempt(flush, "_flush_proofreading_add_evidence")
+        if flush_optional_proofreading_evidence(app):
+            failed = True
     else:
         failed = True
     if app._last_pdic_write_changed:
@@ -288,11 +291,13 @@ def direct_save_review(review: Any, *, delete_entry=None) -> bool:
     ) else None
     if app._review_opencc_pending_page is not None:
         notice = "原词已保存；OpenCC不可用的词条暂用原词，之后可重新简体化。"
+    reset_review_save_warnings(app, auxiliary_failed=False)
     auxiliary_failed = _finish_review_side_effects(
         review, chosen, [row for row in rows if row is not delete_entry],
         reconcile_main_editors_after_review,
     )
-    reset_review_save_warnings(app, auxiliary_failed=auxiliary_failed)
+    if auxiliary_failed:
+        add_review_save_warning(app, AUXILIARY_WARNING)
     notice += review_save_warning_suffix(app)
     try:
         app.status_var.set(notice)

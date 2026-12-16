@@ -384,12 +384,10 @@ def test_checkbox_and_canvas_evidence_follow_authoritative_writes():
     # Read the shared save regions once; retain both event-order contracts.
     _app, regions = _pdic_save_regions()
     for snippet, prefix in regions:
-        assert snippet.index(prefix + "_flush_pending_manual_override()") < snippet.index(
-            prefix + "_flush_proofreading_candidate_evidence()"
-        )
+        flush = snippet.index(f"flush_optional_proofreading_evidence({prefix[:-1]})")
         assert snippet.index("write_pdic(") < snippet.index(
-            prefix + "_flush_proofreading_add_evidence()"
-        )
+            prefix + "_flush_pending_manual_override()"
+        ) < flush
     assert "self._queue_proofreading_candidate_evidence(cand, selected)" in REVIEW_SELECTION_SOURCE
     assert 'state["_pending_evidence_toggle"] = False' in REVIEW_SELECTION_SOURCE
     pointer = (

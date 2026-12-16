@@ -217,7 +217,7 @@ def _queue_proofreading_add_evidence(self, deps: ReviewSelectionDeps, x: int, y:
     source = verified_ocr_preedit_fingerprints(cache, pdic_path(page))
     state["_pending_evidence_add"] = (page, old, (int(x), int(y)), source)
 
-def _flush_proofreading_add_evidence(self, deps: ReviewSelectionDeps) -> None:
+def _flush_proofreading_add_evidence(self, deps: ReviewSelectionDeps) -> bool | None:
     """Record the manual click only after a successfully saved PDIC."""
     snapshot = self.__dict__.pop("_pending_evidence_add", None)
     if not isinstance(snapshot, tuple):
@@ -241,6 +241,7 @@ def _flush_proofreading_add_evidence(self, deps: ReviewSelectionDeps) -> None:
         status = getattr(self, "status_var", None)
         if status is not None:
             status.set("词条已保存，但本地新增词条日志写入失败。")
+        return False
 
 def _queue_proofreading_candidate_evidence(self, deps: ReviewSelectionDeps, cand: dict, selected: bool) -> None:
     """Keep one pre-save checkbox snapshot; coalesced edits are ambiguous."""
@@ -308,7 +309,7 @@ def _queue_proofreading_candidate_evidence(self, deps: ReviewSelectionDeps, cand
         position_switch, source,
     )
 
-def _flush_proofreading_candidate_evidence(self, deps: ReviewSelectionDeps) -> None:
+def _flush_proofreading_candidate_evidence(self, deps: ReviewSelectionDeps) -> bool | None:
     """Only after PDIC and delayed manual-selection sidecar are both saved."""
     snapshot = self.__dict__.pop("_pending_evidence_toggle", None)
     if not isinstance(snapshot, tuple):
@@ -352,11 +353,11 @@ def _flush_proofreading_candidate_evidence(self, deps: ReviewSelectionDeps) -> N
         status = getattr(self, "status_var", None)
         if status is not None:
             status.set("候选选择已保存，但本地校对日志写入失败。")
+        return False
 
 def _schedule_deferred_page_save(self, deps: ReviewSelectionDeps, *, sync_editors: bool = True) -> None:
     """Coalesce rapid checkbox edits while preserving an exact page snapshot."""
     replace = deps.replace
-    tk = deps.tk
     project = self.__dict__.get("project")
     current_page = self.__dict__.get("current_page")
     image = self.__dict__.get("image")
@@ -389,16 +390,29 @@ def _schedule_deferred_page_save(self, deps: ReviewSelectionDeps, *, sync_editor
         self.pages_tuple(),
         int(self.current_index),
     )
+    deferred_job = self.__dict__.get("_deferred_save_job")
+    job = None
+
+    def flush_if_current():
+        if (job is not None and self.__dict__.get("_deferred_save_job") == job
+                and self.__dict__.get("_deferred_save_snapshot") is snapshot):
+            self._flush_deferred_page_save()
+
+    # A failed replacement registration must not change the previously
+    # queued owner's pin, snapshot or timer.
+    job = self.after(self._deferred_save_delay_ms, flush_if_current)
+    if not job:
+        raise RuntimeError("未能注册延迟保存")
     self._deferred_save_page = current_page
     self._deferred_save_snapshot = snapshot
     self._deferred_save_pdic_origin = source_pin
-    deferred_job = self.__dict__.get("_deferred_save_job")
+    self._deferred_save_job = job
     if deferred_job is not None:
         try:
             self.after_cancel(deferred_job)
-        except tk.TclError:
+        except Exception:
+            # A stale callback is inert even if Tk could not cancel it.
             pass
-    self._deferred_save_job = self.after(self._deferred_save_delay_ms, self._flush_deferred_page_save)
 
 _PENDING_MANUAL_KEYS = (
     "_pending_manual_override_path",
@@ -570,6 +584,7 @@ def set_candidate_selected(self, deps: ReviewSelectionDeps, cand: dict, selected
                 pass
     removed_entries: list[WordEntry] = []
     added_entries: list[WordEntry] = []
+    overlays_touched = False
     try:
         for sibling in siblings:
             sibling_entry = _owned_entry_for_candidate(self, sibling)
@@ -596,6 +611,7 @@ def set_candidate_selected(self, deps: ReviewSelectionDeps, cand: dict, selected
         target_var = self.candidate_check_vars.get(cid)
         if target_var is not None:
             target_var.set(bool(selected))
+        overlays_touched = True
         self._update_entry_overlays_local(
             removed=removed_entries, added=added_entries,
         )
@@ -616,10 +632,18 @@ def set_candidate_selected(self, deps: ReviewSelectionDeps, cand: dict, selected
                 pass
         _restore_pending_manual(self, pending_before)
         _restore_pending_evidence(self, evidence_before)
-        # A previous timer may already have been cancelled. Refuse further
-        # stale writes rather than guessing whether that callback survives.
-        self.__dict__["_deferred_save_uncertain"] = True
-        self.status_var.set(f"候选未更改：界面/延迟保存失败，请重开页面核对：{exc}")
+        view_needs_refresh = False
+        if overlays_touched:
+            try:
+                self._update_entry_overlays_local(
+                    removed=added_entries, added=removed_entries,
+                )
+            except Exception:
+                view_needs_refresh = True
+        # Only in-memory staging was attempted. The earlier timer is still
+        # owned by its original snapshot; a retry is safe without reopening.
+        hint = "请刷新界面后重试" if view_needs_refresh else "可直接重试"
+        self.status_var.set(f"候选未更改：界面/延迟保存失败，{hint}：{exc}")
         return False
     variant = str(cand.get("position_variant", "refined"))
     if selected and variant in {"original", "anchor"}:
