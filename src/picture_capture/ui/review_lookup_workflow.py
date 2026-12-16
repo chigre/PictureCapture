@@ -326,8 +326,13 @@ def _start_network_lookup(self, deps: ReviewLookupDeps, serial: int, word: str) 
     if serial != self._network_lookup_serial or not word:
         return
     self._network_pending_serials.add(serial)
-    if self._network_poll_job is None:
-        self._network_poll_job = self.after(100, self._poll_network_lookup_results)
+    try:
+        if self._network_poll_job is None:
+            self._network_poll_job = self.after(100, self._poll_network_lookup_results)
+    except Exception:
+        self._network_pending_serials.discard(serial)
+        self._apply_network_lookup_result(serial, word, None)
+        return
 
     # A network request may outlive its Review window. Capture only its
     # independent delivery queue, not the Toplevel or its project state.
@@ -336,11 +341,16 @@ def _start_network_lookup(self, deps: ReviewLookupDeps, serial: int, word: str) 
     def worker() -> None:
         try:
             result: LexicalLookupResult | None = lookup_word_free(word)
-        except Exception:
+        except BaseException:
+            # An interrupted lookup still needs a terminal queue result.
             result = None
         result_queue.put((serial, word, result))
 
-    threading.Thread(target=worker, name="picture-capture-network-lookup", daemon=True).start()
+    try:
+        threading.Thread(target=worker, name="picture-capture-network-lookup", daemon=True).start()
+    except Exception:
+        self._network_pending_serials.discard(serial)
+        self._apply_network_lookup_result(serial, word, None)
 
 
 def _poll_network_lookup_results(self, deps: ReviewLookupDeps) -> None:

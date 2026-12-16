@@ -39,13 +39,27 @@ def start_ui_worker(
     if wait_on_close:
         self._ui_worker_close_wait.add(token)
 
+    # The worker needs the delivery queue, not the Tk owner.
+    delivery_queue = self._ui_worker_queue
+
     def runner() -> None:
         try:
             result = worker()
             event = ("done", key, generation, result, None, None)
-        except Exception as exc:
-            event = ("error", key, generation, None, exc, traceback.format_exc())
-        self._ui_worker_queue.put(event)
+        except BaseException as exc:
+            # Even a worker interruption must retire its active/close-wait
+            # token through the ordinary error path. Never acknowledge success.
+            try:
+                detail = traceback.format_exc()
+                error = exc if isinstance(exc, Exception) else RuntimeError(
+                    f"Background worker interrupted: {type(exc).__name__}"
+                )
+            except BaseException:
+                # Error reporting must not prevent terminal delivery.
+                detail = None
+                error = RuntimeError("Background worker failed; traceback unavailable")
+            event = ("error", key, generation, None, error, detail)
+        delivery_queue.put(event)
 
     def rollback_reservation() -> None:
         # Restore only the prior generation displaced by this attempted
