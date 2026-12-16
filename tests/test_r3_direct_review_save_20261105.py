@@ -177,7 +177,7 @@ def test_direct_save_rejects_late_foreign_manual_sidecar_revision(
         externally_saved["bytes"] = sidecar.read_bytes()
 
     if injection == "after_record_read":
-        original_reader = direct_review_save.parse_records_bytes
+        original_reader = direct_review_save.parse_records_with_collisions
 
         def race_after_record_read(raw):
             assert raw == sidecar.read_bytes()
@@ -186,7 +186,7 @@ def test_direct_save_rejects_late_foreign_manual_sidecar_revision(
             return snapshot
 
         monkeypatch.setattr(
-            direct_review_save, "parse_records_bytes", race_after_record_read,
+            direct_review_save, "parse_records_with_collisions", race_after_record_read,
         )
     else:
         original_publisher = direct_review_save._publish
@@ -733,3 +733,54 @@ def test_recovery_will_not_rollback_active_direct_writer(tmp_path, monkeypatch):
     assert observations == [False]
     assert read_pdic(pdic_path(page))[0].word == "新詞"
     assert read_records(sidecar)["10,20"]["text"] == "新简体"
+
+
+def _shared_marker(tmp_path):
+    page, path, row, review = case(tmp_path, shown="旧简体")
+    other = Entry("同位", 10, 20)
+    review.parent.entries.append(other)
+    review.row_entries.append(other)
+    review.vars.append(Value("同位"))
+    review.simplified_vars.append(Value("√"))
+    review.simplified_manual_flags.append(False)
+    review.simplified_actual_values.append("同位")
+    return page, path, other, review
+
+
+@pytest.mark.parametrize("delete", [False, True])
+def test_shared_xy_preserves_existing_manual_text(tmp_path, delete):
+    page, path, other, review = _shared_marker(tmp_path)
+    before = path.read_bytes()
+    assert direct_review_save.direct_save_review(review, delete_entry=other if delete else None)
+    assert path.read_bytes() == before
+    assert read_pdic(pdic_path(page))[0].word == "新詞"
+
+
+@pytest.mark.parametrize("staged", [False, True])
+def test_shared_xy_refuses_only_ambiguous_new_input(tmp_path, staged):
+    page, path, other, review = _shared_marker(tmp_path)
+    before = pdic_path(page).read_bytes(), path.read_bytes()
+    review.simplified_vars[0].set("人工")
+    if staged:
+        review.simplified_actual_values[0] = "人工"
+        review._simplified_page_cache[page.stem] = {
+            "10,20": dict(read_records(path)["10,20"], source_word="新詞", text="人工")
+        }
+    with pytest.raises(RuntimeError, match="坐标"):
+        direct_review_save.direct_save_review(review)
+    assert before == (pdic_path(page).read_bytes(), path.read_bytes())
+    assert review.simplified_vars[0].get() == "人工"
+    assert page.stem in review._simplified_dirty_pages
+
+
+def test_direct_save_keeps_duplicate_disk_rows_while_editing_other_key(tmp_path):
+    import json
+    page, path, row, review = case(tmp_path)
+    payload = json.loads(path.read_bytes())
+    duplicates = [dict(payload["entries"][0], x=x, text=t) for x, t in [(4, "甲"), ("04", "乙")]]
+    payload["entries"].extend(duplicates)
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    assert direct_review_save.direct_save_review(review)
+    entries = json.loads(path.read_bytes())["entries"]
+    assert [item for item in entries if int(item["x"]) == 4] == duplicates
+    assert read_records(path)["10,20"]["text"] == "新简体"

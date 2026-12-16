@@ -3,6 +3,7 @@
 Runs on the original Tk event thread with the existing public callbacks.
 """
 from __future__ import annotations
+from .section_draft import retry_sections
 from typing import Any
 
 from .review_page_sync import focused_review_save_pending
@@ -95,6 +96,7 @@ def on_close(self, *, deps: dict[str, Any]) -> None:
 
     try:
         if self.project and self.current_page and self.image is not None:
+            retry_sections(self)
             self.save_pdic(silent=True)
             self._save_normalized_ppp(strict=True)
             self.settings.to_json(settings_path(self.project.root))

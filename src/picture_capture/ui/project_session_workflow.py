@@ -7,6 +7,7 @@ the native static tooltip helper, with runtime patchpoint-compatible delegation.
 """
 from __future__ import annotations
 
+from .section_draft import retry_sections, ready_for_transition
 from ..preprocess.page_pixels import normalize_owned_decoder_rgb
 from dataclasses import dataclass
 from tkinter import TclError
@@ -618,6 +619,7 @@ def _load_project(
         if flush:
             self._flush_deferred_page_save()
         if self.project and self.current_page and self.image is not None:
+            retry_sections(self)
             self.save_pdic(silent=True)
             self._save_normalized_ppp(strict=True)
             self.settings.to_json(settings_path(self.project.root))
@@ -1098,6 +1100,11 @@ def load_page(
         self.status_var.set("校对内容尚未成功保存，已取消切换页面；请检查当前页并重试。")
         return False
 
+    if not ready_for_transition(self):
+        self._pending_page_index = None
+        if self.current_index >= 0:
+            self._set_page_list_selection(self.current_index, ensure_visible=True)
+        return False
     try:
         review_saved = save_review_before_page_change(self, index, already_saved=skip_current_save)
     except (OSError, RuntimeError, ValueError, TclError):

@@ -4,6 +4,7 @@ Keeps original transaction quarantine, deferred snapshot and batch page ownershi
 invariants. The public app methods inject patched IO/Tk collaborators at call time.
 """
 from __future__ import annotations
+from .section_draft import retry_sections
 from typing import Any, TYPE_CHECKING
 from pathlib import Path
 
@@ -250,6 +251,7 @@ def _save_current_page_files(self, *, sync_editors: bool = True, deps: dict[str,
         return None
     if getattr(self, "_batch_active", False):
         raise RuntimeError("批量任务运行中，暂不能保存全部页面文件")
+    retry_sections(self)
     self.save_pdic(silent=True, sync_editors=sync_editors)
     ppp = self._ppp_write_path(self.current_page)
     self._save_normalized_ppp(strict=True)
@@ -264,6 +266,7 @@ def _save_current_page_by_mode(self, *, sync_editors: bool = True, deps: dict[st
     if self.__dict__.get("_batch_active", False) and not self._can_save_current_during_batch_navigation():
         self.status_var.set("后台任务运行中：当前页只读，避免覆盖处理结果。")
         return None
+    retry_sections(self)
     from ..illustration.profile import effective_page_kind
     if effective_page_kind(self.settings, self.current_page) == "illustrated":
         return None
@@ -313,6 +316,7 @@ def save_all(self) -> None:
     """Guard once, then commit PDIC before PPP; do not hide I/O failures."""
     if not self.guard():
         return
+    retry_sections(self)
     self.save_pdic()
     if getattr(self, "_batch_active", False):
         self.status_var.set("文字保存步骤已完成；批量任务运行中，暂不保存 PPP。"

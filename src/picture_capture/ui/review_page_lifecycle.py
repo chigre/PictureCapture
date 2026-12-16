@@ -4,6 +4,7 @@ No import of the heavyweight app module; original Tk callback signatures remain.
 """
 from __future__ import annotations
 
+from .section_draft import ready_for_transition
 from ..preprocess.page_pixels import normalize_owned_decoder_rgb
 
 from dataclasses import dataclass
@@ -916,6 +917,8 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
 def change_page(self, deps: ReviewPageDeps, delta: int) -> None:
     if getattr(self, "_filter_rows_active", False):
         self.change_filter_batch(delta)
+        return
+    if not ready_for_transition(self.parent):
         return
     target = self.parent.current_index + delta
     # Commit review edits without repainting the page we are about to leave.

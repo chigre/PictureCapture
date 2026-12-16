@@ -4,6 +4,7 @@ Original PictureCaptureApp Tk callbacks remain on the class; this leaf owns
 their implementation and uses only dependencies captured at call time.
 """
 from __future__ import annotations
+from .section_draft import persist_sections
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -230,7 +231,7 @@ def _restore_cursor_guides_after_section_edit(self, deps: CanvasPointerDeps) -> 
 def _finish_section_editing(self, deps: CanvasPointerDeps) -> bool:
     if not self._section_editing:
         return False
-    self._persist_current_page_sections()
+    persist_sections(self)
     self._set_section_editing(False)
     self.status_var.set(
         f"SECTION 编辑完成：当前页 {len(self.page_sections)} 个 SECTION"
@@ -448,7 +449,7 @@ def canvas_left_release(self, deps: CanvasPointerDeps, _event: tk.Event) -> str 
     if self._drag_section_boundary is not None:
         self._drag_section_boundary = None
         try:
-            self._persist_current_page_sections()
+            persist_sections(self)
             self._sort_entries_reading_order()
             gap_count = self._section_gap_entry_count()
             self.redraw()

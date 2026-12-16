@@ -6,13 +6,16 @@ ordinary edits still require no render-time snapshot or source lease.
 """
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import replace
 from tkinter import TclError
 from typing import Any
 
 from ..io.formats import native_text_bytes, pdic_path, serialize_pdic_text
 from ..persistence.project_storage import simplified_review_path_for_image
-from .simplified_review import parse_records_bytes, serialize_records_text
+from .simplified_review import (
+    entry_key, parse_records_with_collisions, serialize_records_text,
+)
 from .save_notices import (
     AUXILIARY_WARNING, add_review_save_warning, flush_optional_proofreading_evidence,
     manual_selection_pending, reset_review_save_warnings, review_save_warning_suffix,
@@ -226,6 +229,22 @@ def _publish_review_files(
         raise
 
 
+def _check_shared_edit(review, index, row, original, previous, stem):
+    """A shared cache slot cannot identify which editor staged a correction."""
+    shown = str(review.simplified_vars[index].get()).strip()
+    flags = getattr(review, "simplified_manual_flags", ())
+    values = getattr(review, "simplified_actual_values", ())
+    manual = bool(flags[index]) if index < len(flags) else False
+    actual = values[index] if index < len(values) else None
+    staged = (manual and stem in review._simplified_dirty_pages
+              and (not previous or not previous["manual"] or actual != previous["text"]))
+    if staged or has_current_simplified_edit(review, row, original, shown, actual, manual):
+        raise RuntimeError(
+            f"坐标 ({row.x}, {row.y}) 对应多条记录，无法单独保存简体；"
+            "请先复制简体修改并核对重复标记或副本，当前输入仍保留"
+        )
+
+
 def direct_save_review(review: Any, *, delete_entry=None) -> bool:
     """Write visible current text, including ordinary single-row deletion."""
     app = review.parent
@@ -265,16 +284,23 @@ def direct_save_review(review: Any, *, delete_entry=None) -> bool:
             raise RuntimeError("延迟校对的 PDIC 来源已改变或无法确认；人工输入仍保留")
     old_sidecar = _bytes_or_absent(sidecar)
     try:
-        records = parse_records_bytes(old_sidecar)
+        records, collisions = parse_records_with_collisions(old_sidecar)
     except (TypeError, ValueError, OverflowError):
-        records = {}
+        records, collisions = {}, {}
+    counts = Counter(entry_key(row.x, row.y) for row in rows)
+    shared = {key for key, count in counts.items() if count > 1} | collisions.keys()
     cached = getattr(review, "_simplified_page_cache", {}).get(page.stem, {})
+    before_records = records.copy() if shared else None
     chosen = []
     words = {}
     for index, (row, variable) in enumerate(zip(rows, originals)):
         original = str(variable.get()).strip()
-        key = f"{int(row.x)},{int(row.y)}"
+        key = entry_key(row.x, row.y)
         words[id(row)] = original
+        if key in shared:
+            if row is not delete_entry:
+                _check_shared_edit(review, index, row, original, records.get(key), page.stem)
+            continue
         if row is delete_entry:
             records.pop(key, None)
             continue
@@ -288,7 +314,9 @@ def direct_save_review(review: Any, *, delete_entry=None) -> bool:
         for row in live if row is not delete_entry
     ]
     new_pdic = native_text_bytes(serialize_pdic_text(new_entries, int(app.image.width), app.pages_tuple()))
-    new_sidecar = native_text_bytes(serialize_records_text(page.stem, records))
+    new_sidecar = old_sidecar if records == before_records else native_text_bytes(
+        serialize_records_text(page.stem, records, collisions=collisions)
+    )
     changes = [
         (dest, old, new) for dest, old, new in (
             (path, old_pdic, new_pdic),
@@ -341,6 +369,8 @@ def direct_save_review(review: Any, *, delete_entry=None) -> bool:
     )
     if auxiliary_failed:
         add_review_save_warning(app, AUXILIARY_WARNING)
+    if shared:
+        notice = "校对保存成功；重复坐标的简体记录保持原样，请核对重叠标记。"
     notice += review_save_warning_suffix(app)
     try:
         app.status_var.set(notice)

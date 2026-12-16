@@ -5,6 +5,7 @@ Dependencies bind at each call, without importing heavyweight app.py.
 """
 from __future__ import annotations
 
+from .section_draft import ready_for_transition
 from dataclasses import dataclass
 from typing import Any, TYPE_CHECKING
 from ..runtime.environment import casefold_lookup_scope
@@ -361,6 +362,8 @@ def _set_page_section_count(self, deps: PageIndexDeps, index: int, count: int) -
         return
     count = max(0, min(10, int(count)))
     page = self.project.images[index]
+    if index == self.current_index and not ready_for_transition(self):
+        return
     existing = read_page_sections(page)
     needs_geometry = count > 0 and len(existing) != count
 
