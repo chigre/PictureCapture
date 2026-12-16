@@ -465,6 +465,11 @@ def _delete_aligned_simplified_entry(self, deps: MainEntryActionsDeps, entry: Wo
         return
     stem = self.current_page.stem
     key = simplified_entry_key(entry.x, entry.y)
+    # This key still belongs to a live marker, even when the two Entry
+    # instances compare equal. Neither cache nor disk can separate them.
+    if any(other is not entry and simplified_entry_key(other.x, other.y) == key
+           for other in vars(self).get("entries", ())):
+        return
     review = getattr(self, "review_window", None)
     if review is not None and getattr(review, "_rendered_page_stem", "") == stem:
         records = review._simplified_page_records(stem)
@@ -501,9 +506,14 @@ def delete_entry(self, deps: MainEntryActionsDeps, entry: WordEntry) -> str:
     if not self._claim_page_for_manual_edit():
         return "break"
     self._sync_entry_editor_texts()
-    self._delete_aligned_simplified_entry(entry)
-    if entry in self.entries:
-        self.entries.remove(entry)
+    for index, other in enumerate(self.entries):
+        if other is entry:
+            self._delete_aligned_simplified_entry(entry)
+            del self.entries[index]
+            break
+    else:
+        # A queued callback no longer owns a marker in the visible page.
+        return "break"
     self.redraw()
     review = getattr(self, "review_window", None)
     if review is not None and getattr(review, "_rendered_page_stem", "") == (self.current_page.stem if self.current_page else ""):

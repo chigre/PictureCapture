@@ -7422,7 +7422,7 @@ def test_v21211_new_unsaved_simplified_can_still_follow_original_during_session(
     assert "0001" in review._simplified_dirty_pages
 
 
-def test_v2140_regenerate_simplified_current_page_overwrites_saved_and_manual_results(monkeypatch):
+def test_v2140_regenerate_simplified_current_page_overwrites_saved_and_manual_results(monkeypatch, tmp_path):
     from types import SimpleNamespace
     import picture_capture.app as app_module
 
@@ -7456,7 +7456,7 @@ def test_v2140_regenerate_simplified_current_page_overwrites_saved_and_manual_re
     review._persist_simplified_page = lambda stem: persisted.append(stem)
     review._refresh_cc_simplified_comparison = lambda index: None
     review.parent = SimpleNamespace(
-        current_page=SimpleNamespace(stem="0001", name="0001.png"),
+        current_page=tmp_path / "0001.png",
         entries=entries,
         _claim_page_for_manual_edit=lambda: True,
         status_var=SimpleNamespace(set=lambda value: statuses.append(value)),

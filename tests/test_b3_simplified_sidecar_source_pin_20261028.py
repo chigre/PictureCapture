@@ -141,3 +141,72 @@ def test_regenerate_healthy_commit_updates_disk_and_ui_once(tmp_path):
     assert not review._simplified_dirty_pages
     assert not tx._marker_present(tx._recovery_path(page))
     assert review.parent.status_var.get().startswith("已重新简体化")
+
+
+@pytest.mark.parametrize("opened", [True, False])
+def test_main_delete_preserves_another_identical_live_marker(tmp_path, opened):
+    from picture_capture.ui import main_entry_actions as main
+    from picture_capture.proofreading.simplified_review import entry_key
+    page, path, review, deps = scene(tmp_path)
+    deps.simplified_entry_key = entry_key
+    deps.tk = None
+    first, second = [SimpleNamespace(x=10, y=20, word="head") for _ in range(2)]
+    app = review.parent
+    app.entries = [first, second]
+    app.review_window = review if opened else None
+    app._claim_page_for_manual_edit = lambda: True
+    app._sync_entry_editor_texts = app.redraw = review.render_rows = lambda: None
+    app._delete_aligned_simplified_entry = lambda row: main._delete_aligned_simplified_entry(app, deps, row)
+    review._persist_simplified_page = lambda stem: ui._persist_simplified_page(review, deps, stem)
+    before = path.read_bytes()
+    main.delete_entry(app, deps, second)
+    assert path.read_bytes() == before
+    assert len(app.entries) == 1 and app.entries[0] is first
+    assert review._simplified_page_records(page.stem)["10,20"]["text"] == "manual original"
+
+
+def test_regenerate_keeps_raw_duplicate_group_and_does_not_claim_success(tmp_path):
+    import json
+    from picture_capture.proofreading.simplified_review import entry_key
+    page, path, review, deps = scene(tmp_path)
+    raw = json.loads(path.read_bytes())
+    raw["entries"].append(dict(raw["entries"][0], text="second manual"))
+    before = json.dumps(raw).encode()
+    path.write_bytes(before)
+    deps.simplified_entry_key = entry_key
+    deps.simplify_text = lambda word: "converted"
+    app = review.parent
+    app.entries = review.row_entries = [SimpleNamespace(x=10, y=20, word="head")]
+    app._claim_page_for_manual_edit = lambda: True
+    status = []
+    app.status_var = SimpleNamespace(set=status.append)
+    review.vars = [SimpleNamespace(get=lambda: "head")]
+    review.simplified_vars = [SimpleNamespace(get=lambda: "second manual", set=lambda _: None)]
+    review.simplified_actual_values = ["second manual"]
+    review.simplified_manual_flags = [True]
+    review.simplified_auto_refresh_flags = [True]
+    review._simplified_display_from_value = lambda original, actual, manual: actual
+    review.active_index = -1
+    review._refresh_cc_simplified_comparison = lambda _: None
+    review._persist_simplified_page = lambda stem: ui._persist_simplified_page(review, deps, stem)
+    ui.regenerate_simplified_current_page(review, deps)
+    assert path.read_bytes() == before
+    assert "重复" in status[-1]
+    assert review.simplified_actual_values == ["second manual"]
+
+
+def test_stale_main_delete_never_touches_sidecar(tmp_path):
+    from picture_capture.ui import main_entry_actions as main
+    from picture_capture.proofreading.simplified_review import entry_key
+    _, path, review, deps = scene(tmp_path)
+    deps.tk = None
+    deps.simplified_entry_key = entry_key
+    app = review.parent
+    app.entries = []
+    app.review_window = None
+    app._claim_page_for_manual_edit = lambda: True
+    app._sync_entry_editor_texts = app.redraw = lambda: None
+    app._delete_aligned_simplified_entry = lambda row: main._delete_aligned_simplified_entry(app, deps, row)
+    before = path.read_bytes()
+    main.delete_entry(app, deps, SimpleNamespace(x=10, y=20, word="head"))
+    assert path.read_bytes() == before

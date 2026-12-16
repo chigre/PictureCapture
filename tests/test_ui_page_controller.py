@@ -637,3 +637,28 @@ def test_shared_optional_ocr_reader_keeps_injected_json_loader(tmp_path):
     cache.unlink()
     assert read_optional_page_ocr(cache, json_module=loader) == {}
     assert calls == ["custom"]
+
+
+@pytest.mark.parametrize("reset,binary", [(True, False), (False, True), (True, True)])
+def test_page_worker_omits_unusable_display_but_preserves_source(tmp_path, reset, binary):
+    from PIL import Image
+
+    controller, app, jobs, loaded, _, _ = _async_navigation_scene(tmp_path)
+    app.view_scale = 0.4
+    app.binary_preview_var = SimpleNamespace(get=lambda: binary)
+    with Image.new("RGB", (140, 180), "white") as source:
+        source.putpixel((20, 41), (32, 44, 56))
+        source.save(app.project.images[1])
+        pixels = source.tobytes()
+    assert controller.request_page_load(1, reset_zoom=reset)
+    # A toggle during decode must leave the canvas free to render the live mode.
+    app.binary_preview_var.get = lambda: pytest.fail("worker touched Tk")
+    _, worker, done, _ = jobs[-1]
+    payload = worker()
+    try:
+        assert payload["display_image"] is None
+        assert payload["image"].tobytes() == pixels
+        done(payload)
+        assert loaded[0][1]["preloaded"] is payload
+    finally:
+        payload.release_unadopted()

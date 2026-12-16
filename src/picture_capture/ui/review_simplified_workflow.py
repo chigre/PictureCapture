@@ -105,6 +105,13 @@ def _capture_simplified_edits(self, deps: ReviewSimplifiedDeps, page_stem: str |
         apply_record(self, i, original, record)
 
 
+def _disk_collision_keys(page, deps):
+    from ..proofreading.simplified_review import parse_records_with_collisions
+    from ..proofreading.transactions import _bytes_or_absent
+    path = deps.simplified_review_path_for_image(page)
+    return parse_records_with_collisions(_bytes_or_absent(path))[1].keys()
+
+
 def _persist_simplified_page(self, deps: ReviewSimplifiedDeps, page_stem: str | None = None) -> None:
     stem = str(page_stem or (self.parent.current_page.stem if self.parent.current_page else ""))
     if not stem or not self.parent.project:
@@ -117,6 +124,8 @@ def _persist_simplified_page(self, deps: ReviewSimplifiedDeps, page_stem: str | 
         raise RuntimeError("存在未完成的文件写入恢复标记")
     path = deps.simplified_review_path_for_image(page)
     records = self._simplified_page_records(stem)
+    if _disk_collision_keys(page, deps):
+        raise RuntimeError("简体副本含重复坐标，请通过校对保存保留原记录。")
     deps.write_simplified_records(path, stem, records)
     self._simplified_dirty_pages.discard(stem)
 
@@ -303,14 +312,31 @@ def regenerate_simplified_current_page(self, deps: ReviewSimplifiedDeps) -> None
             or [var.get().strip() for var in self.vars] != originals):
         return
     stem = self._rendered_page_stem
+    # Regeneration may be used as a pure preview by lightweight clients.
+    collisions = set()
+    if getattr(deps, "simplified_review_path_for_image", None):
+        try:
+            collisions = _disk_collision_keys(self.parent.current_page, deps)
+        except OSError:
+            self.parent.status_var.set("简体副本读取失败，已保留当前输入，请检查文件。")
+            return
     records = self._simplified_page_records(stem)
-    self._simplified_dirty_pages.add(stem)
+    updated = 0
     for i, (row, word, value) in enumerate(zip(rows, originals, regenerated)):
+        if deps.simplified_entry_key(row.x, row.y) in collisions:
+            continue
+        self._simplified_dirty_pages.add(stem)
+        updated += 1
         record = {"x": int(row.x), "y": int(row.y), "source_word": word,
                   "text": str(value), "manual": False}
         records[deps.simplified_entry_key(row.x, row.y)] = record
         apply_record(self, i, word, record)
     self._refresh_cc_simplified_comparison(self.active_index)
+    if collisions:
+        self.parent.status_var.set(
+            f"重复坐标的简体记录保持原样；其余 {updated} 条已预览，请使用校对保存。"
+        )
+        return
     if any(str(row.word) != word for row, word in zip(rows, originals)):
         self.parent.status_var.set(f"已重新简体化 {len(rows)} 条，请保存当前原词及简体。")
         return

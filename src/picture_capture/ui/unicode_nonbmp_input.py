@@ -215,6 +215,7 @@ class _WindowsNonBmpBridge:
         self._callwndproc_callback = None
         self._last_native: tuple[str, float] | None = None
         self._closed = False
+        self._poll_job: str | None = None
         self._install_hooks()
         self._schedule_poll()
 
@@ -401,6 +402,7 @@ class _WindowsNonBmpBridge:
                 pass
 
     def _poll(self) -> None:
+        self._poll_job = None
         if self._closed:
             return
         try:
@@ -418,10 +420,10 @@ class _WindowsNonBmpBridge:
             self._schedule_poll()
 
     def _schedule_poll(self) -> None:
-        if self._closed:
+        if self._closed or self._poll_job is not None:
             return
         try:
-            self.app.after(8, self._poll)
+            self._poll_job = self.app.after(8, self._poll)
         except Exception:
             self.close()
 
@@ -429,6 +431,12 @@ class _WindowsNonBmpBridge:
         if self._closed:
             return
         self._closed = True
+        job, self._poll_job = self._poll_job, None
+        if job is not None:
+            try:
+                self.app.after_cancel(job)
+            except Exception:
+                pass
         try:
             user32 = ctypes.windll.user32
             if self._hook_getmessage:

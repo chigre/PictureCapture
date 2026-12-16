@@ -105,6 +105,10 @@ class PageController:
         project_root = project.root
         view_scale = float(app.view_scale)
         appearance_mode = app.appearance_mode
+        # load_page recomputes zoom or renders binary pixels on the UI side.
+        # Snapshot Tk here; a later toggle still uses the live canvas fallback.
+        binary_var = getattr(app, "binary_preview_var", None)
+        prepare_display = not reset_zoom and not (binary_var is not None and binary_var.get())
         token = object()
         self._page_request_token = token
         app._pending_page_index = index
@@ -167,18 +171,22 @@ class PageController:
             if not owns_request():
                 image.close()
                 return None
-            display_image = prepare_page_display(
-                image, display_size, appearance_mode, theme=themed_display_image,
-                resampling=Image.Resampling.LANCZOS,
-            )
+            display_image = None
+            if prepare_display:
+                display_image = prepare_page_display(
+                    image, display_size, appearance_mode, theme=themed_display_image,
+                    resampling=Image.Resampling.LANCZOS,
+                )
             try:
                 after = observe_sources()
                 if not owns_request():
                     image.close()
-                    display_image.close()
+                    if display_image is not None:
+                        display_image.close()
                     return None
             except BaseException:
-                display_image.close()
+                if display_image is not None:
+                    display_image.close()
                 raise
             return PageLoadPayload({
                 "page_load_source_stamp": before if before == after else None,

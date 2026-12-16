@@ -152,3 +152,20 @@ def test_app_owns_nonbmp_bridge_lifecycle_without_gui_installer():
     assert destroy_text.index("close_nonbmp_unicode_input(self)") < destroy_text.index(
         "super().destroy()"
     )
+
+
+def test_nonbmp_bridge_releases_its_own_pending_tcl_poll(monkeypatch):
+    import tkinter as tk
+
+    # Tcl has the actual Tkinter scheduling API even without a display or
+    # the Windows native hook. Keep an unrelated timer to check ownership.
+    app = tk.Tcl()
+    other = app.after(1000, lambda: None)
+    monkeypatch.setattr(nonbmp._WindowsNonBmpBridge, "_install_hooks", lambda self: None)
+    bridge = nonbmp._WindowsNonBmpBridge(app)
+    pending = set(app.tk.splitlist(app.tk.call("after", "info")))
+    assert len(pending) == 2 and other in pending
+    bridge.close()
+    bridge.close()
+    assert app.tk.splitlist(app.tk.call("after", "info")) == (other,)
+    app.after_cancel(other)
