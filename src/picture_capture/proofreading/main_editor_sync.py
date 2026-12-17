@@ -66,6 +66,20 @@ def has_staged_main_word(app, widget, entry) -> bool:
     return False
 
 
+def stage_main_only_editor_draft_for_view(app: Any) -> bool:
+    """Retain manual edits before a main-only structural or viewport repaint."""
+    # Tk's attribute fallback is not safe on a partially constructed shell.
+    state = vars(app)
+    if state.get("review_window") is not None or not state.get("entry_editor_bindings", ()):
+        return True
+    try:
+        app._sync_entry_editor_texts()
+    except RuntimeError as exc:
+        app.status_var.set(str(exc))
+        return False
+    return True
+
+
 def prepare_review_canvas_redraw(app: Any) -> bool:
     """Stage same-page main input before destroying its editor widgets."""
     review = getattr(app, "review_window", None)

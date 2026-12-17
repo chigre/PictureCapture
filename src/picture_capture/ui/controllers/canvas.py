@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 import tkinter as tk
 from tkinter import ttk
+from ...proofreading.main_editor_sync import stage_main_only_editor_draft_for_view
 
 
 _RULER_TAGS = "ruler-margin||measurement-ruler"
@@ -67,6 +68,9 @@ class CanvasController:
             "OCR词头区域预览": (False, False, False),
         }
         mode = str(app.display_mode_var.get() or "原图+标注")
+        if not stage_main_only_editor_draft_for_view(app):
+            self.sync_display_mode_from_flags()
+            return
         binary, hidden, crop_preview = states.get(mode, states["原图+标注"])
         previous_binary = bool(app.binary_preview_var.get())
         try:
@@ -321,11 +325,16 @@ class CanvasController:
     def _apply_zoom_scale(self, requested: float) -> None:
         app = self.app
         previous = app.view_scale
-        app.view_scale = min(3.0, max(0.08, requested))
+        scale = min(3.0, max(0.08, requested))
+        needs_repaint = previous != scale or getattr(app, "photo", None) is None
+        if needs_repaint and not stage_main_only_editor_draft_for_view(app):
+            app._update_view_zoom_label()
+            return
+        app.view_scale = scale
         app._update_view_zoom_label()
         # Wheel events at either zoom limit must not rebuild all annotations
         # and rulers. A missing photo still requires the normal redraw.
-        if previous != app.view_scale or getattr(app, "photo", None) is None:
+        if needs_repaint:
             app.redraw()
         app._set_idle_cursor_status()
 
@@ -335,6 +344,8 @@ class CanvasController:
             return
         app.update_idletasks()
         available = max(1, app.canvas.winfo_width())
+        if not stage_main_only_editor_draft_for_view(app):
+            return
         app.view_scale = min(3.0, max(0.08, available / app.image.width))
         app._update_view_zoom_label()
         app.redraw()
@@ -347,6 +358,8 @@ class CanvasController:
             return
         app.update_idletasks()
         available = max(1, app.canvas.winfo_height())
+        if not stage_main_only_editor_draft_for_view(app):
+            return
         app.view_scale = min(3.0, max(0.08, available / app.image.height))
         app._update_view_zoom_label()
         app.redraw()
@@ -501,6 +514,8 @@ class CanvasController:
             return
         app.update_idletasks()
         available = max(1, app.canvas.winfo_width())
+        if not stage_main_only_editor_draft_for_view(app):
+            return
         app.view_scale = min(3.0, max(0.08, available / fit_width))
         app._update_view_zoom_label()
         app.redraw()

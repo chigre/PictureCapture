@@ -409,12 +409,9 @@ def canvas_left_click(self, deps: CanvasPointerDeps, event: tk.Event) -> None:
     # receipt. A canvas click need not move focus out of the current editor.
     # Stage the draft before adding a marker; leave Review-owned edits with
     # their existing paired transaction.
-    if getattr(self, "review_window", None) is None and getattr(self, "entry_editor_bindings", ()):
-        try:
-            self._sync_entry_editor_texts()
-        except RuntimeError as exc:
-            self.status_var.set(str(exc))
-            return
+    from ..proofreading.main_editor_sync import stage_main_only_editor_draft_for_view
+    if not stage_main_only_editor_draft_for_view(self):
+        return
     # Only an actual canvas click may initiate a manual-add evidence event.
     queue_add = getattr(self, "_queue_proofreading_add_evidence", None)
     if callable(queue_add):

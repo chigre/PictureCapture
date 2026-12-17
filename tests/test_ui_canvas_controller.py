@@ -3,6 +3,7 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 from types import SimpleNamespace
+import pytest
 
 from picture_capture.ui.controllers.canvas import CanvasController
 
@@ -575,3 +576,64 @@ def test_percentage_rulers_reuse_same_geometry_and_restore_stacking():
     assert len(canvas.live) == 887
     discard_percentage_rulers(app)
     assert not canvas.live
+
+
+@pytest.mark.parametrize("op", ["zoom", "fit_page_width", "fit_page_height", "fit_single_column_width"])
+@pytest.mark.parametrize("cannot_read", [False, True])
+def test_view_scale_repaint_stages_draft_before_mutation(op, cannot_read):
+    app = _App()
+    app.settings.column_width = 150
+    app.settings.gutter = 5
+    app.entry_editor_bindings = [(object(), app.entries[0])]
+    app.review_window = None
+    prior = app.view_scale
+    actions = []
+
+    def stage():
+        assert app.view_scale == prior
+        actions.append("stage")
+        if cannot_read:
+            raise RuntimeError("input preserved")
+
+    app._sync_entry_editor_texts = stage
+    app.redraw = lambda: actions.append("redraw")
+    ctrl = CanvasController(app)
+    getattr(ctrl, op)(1.15) if op == "zoom" else getattr(ctrl, op)()
+    if cannot_read:
+        assert actions == ["stage"]
+        assert app.view_scale == prior
+        assert app.status_var.get() == "input preserved"
+    else:
+        assert actions == ["stage", "redraw"]
+        assert app.view_scale != prior
+
+
+def test_review_keeps_text_ownership_during_zoom():
+    app = _App()
+    app.entry_editor_bindings = [(object(), app.entries[0])]
+    app.review_window = object()
+    app._sync_entry_editor_texts = lambda: pytest.fail("Review owns the current editors")
+    CanvasController(app).zoom(1.15)
+    assert app.redraw_calls == 1
+
+
+@pytest.mark.parametrize("cannot_read", [False, True])
+def test_display_menu_preserves_drafts_or_leaves_previous_mode(cannot_read):
+    app = _App()
+    app.review_window = None
+    app.entry_editor_bindings = [(object(), app.entries[0])]
+    app.display_mode_var.set("仅原图")
+    actions = []
+
+    def stage():
+        assert not app.hide_var.get()
+        actions.append("stage")
+        if cannot_read:
+            raise RuntimeError("input preserved")
+
+    app._sync_entry_editor_texts = stage
+    app.redraw = lambda: actions.append("redraw")
+    CanvasController(app).apply_display_mode()
+    assert actions == (["stage"] if cannot_read else ["stage", "redraw"])
+    assert app.hide_var.get() is not cannot_read
+    assert app.display_mode_var.get() == ("原图+标注" if cannot_read else "仅原图")
