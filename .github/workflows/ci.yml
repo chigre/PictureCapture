@@ -121,13 +121,19 @@ jobs:
             documentation-review-candidates.json
           if-no-files-found: error
 
-      # The full suite includes all golden-fixture, provenance and B1 safety
-      # cases. Do not run the same files twice in a second pytest process.
+      # Every platform runs the full suite, with each test executed once.
       - name: Verify Tcl initialization before regression
         run: uv run --locked python -c "import tkinter as tk; t = tk.Tcl(); print('Tcl', t.eval('info patchlevel'))"
 
       - name: Run pytest
+        if: runner.os != 'Windows'
         run: uv run --locked pytest
+
+      # Fresh processes contain Windows Tcl state accumulation. All three
+      # shards must pass and their test IDs must cover the full suite once.
+      - name: Run pytest (Windows, process-isolated)
+        if: runner.os == 'Windows'
+        run: uv run --locked python scripts/ci_pytest_shards.py
 
       - name: GUI construction smoke (Linux)
         if: runner.os == 'Linux'

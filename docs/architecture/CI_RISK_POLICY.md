@@ -27,6 +27,11 @@ function bodies or dataclass semantics is not eligible for fast CI.
   run identities; no cross-PR or cross-workflow cancellation.
 - Tagged `v*` release pushes and manual workflow dispatch trigger full CI.
 - All high-risk PRs trigger full CI **before merge**.
+- Windows runs the full regression suite in three fresh, sequential pytest
+  processes. Each test module stays together; all shards must pass, and the
+  complete set of collected test IDs must start exactly once. This contains
+  intermittent Tcl failures seen only in an existing test process without
+  retrying, skipping or changing Tcl setup. macOS/Linux keep their normal run.
 - Existing release/macOS app and dedicated CPU OCR dependency workflows remain.
 - CI cannot replace human real-page Tk review, native CUDA model ownership,
   physical Y accuracy, or PDIC/PPP/SECTION/Profile format and parent-writer checks.
