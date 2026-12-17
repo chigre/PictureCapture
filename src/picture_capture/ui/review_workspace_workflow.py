@@ -15,7 +15,7 @@ from pathlib import Path
 from tkinter import TclError
 from typing import TYPE_CHECKING
 
-from ..proofreading.direct_review_save import automatic_record
+from ..proofreading.direct_review_save import automatic_record, matches_simplified_source
 from ..runtime.source_file_stamp import source_file_digest, source_file_stamp
 
 if TYPE_CHECKING:
@@ -1087,7 +1087,7 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
         saved_simplified = simplified_records.get(simplified_key)
         original = var.get().strip()
         # A stale source is a request to regenerate, never a disabled row.
-        regenerate = saved_simplified is None or saved_simplified.get("source_word") != original
+        regenerate = not matches_simplified_source(saved_simplified, original, str(entry.word))
         if regenerate:
             saved_simplified = automatic_record(self, entry, original)
             simplified_records[simplified_key] = saved_simplified

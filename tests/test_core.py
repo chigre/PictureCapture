@@ -7342,13 +7342,18 @@ def test_v21210_cc_simplified_comparison_detects_match_and_mismatch(monkeypatch)
 
 
 def test_v21211_saved_automatic_simplified_record_is_reused_for_the_same_original():
+    from picture_capture.proofreading.direct_review_save import matches_simplified_source
+
     text = REVIEW_WORKSPACE_SOURCE
     start = text.index("        saved_simplified = simplified_records.get(simplified_key)")
     end = text.index("        simplified_var = tk.StringVar(", start)
     body = text[start:end]
-    assert 'regenerate = saved_simplified is None or saved_simplified.get("source_word") != original' in body
+    assert "regenerate = not matches_simplified_source(saved_simplified, original, str(entry.word))" in body
     assert "if regenerate:" in body
     assert 'simplified_actual = str(saved_simplified.get("text", ""))' in body
+    automatic = {"source_word": "C＃例", "text": "简体", "manual": False}
+    assert matches_simplified_source(automatic, "C＃例", "C＃例")
+    assert not matches_simplified_source(automatic, "新的原词", "新的原词")
 
 
 def test_v21211_persisted_automatic_simplified_is_frozen_against_original_refresh(monkeypatch):

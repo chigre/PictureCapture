@@ -8,7 +8,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from ..proofreading.direct_review_save import apply_record, current_record, has_current_simplified_edit
+from ..proofreading.direct_review_save import (
+    apply_record, current_record, has_current_simplified_edit, matches_simplified_source,
+)
 
 if TYPE_CHECKING:
     import tkinter as tk
@@ -279,7 +281,7 @@ def _refresh_owned_simplified_row(self, deps, index, row, stem, records) -> None
     former = records.get(key)
     # A stale source requests conversion, but a paste/IME edit that has not
     # dispatched its key callback still belongs to the current editor.
-    if former is None or former.get("source_word") != original:
+    if not matches_simplified_source(former, original, str(row.word)):
         record = current_record(self, index, row, original, former, former)
         records[key] = record
         apply_record(self, index, original, record)

@@ -11,7 +11,7 @@ from dataclasses import replace
 from tkinter import TclError
 from typing import Any
 
-from ..io.formats import native_text_bytes, pdic_path, serialize_pdic_text
+from ..io.formats import canonical_pdic_word, native_text_bytes, pdic_path, serialize_pdic_text
 from ..persistence.project_storage import simplified_review_path_for_image
 from .simplified_review import (
     entry_key, parse_records_with_collisions, serialize_records_text,
@@ -59,7 +59,21 @@ def has_current_simplified_edit(review, row, original: str, shown: str, actual, 
             or shown != str(display(base, actual, manual)).strip())
 
 
-def current_record(review, index: int, row, original: str, previous, staged) -> dict:
+def matches_simplified_source(record, original: str, model_word: str) -> bool:
+    """Recover an old manual source only against the canonical live display."""
+    if not isinstance(record, dict):
+        return False
+    source = record.get("source_word")
+    return source == original or (
+        original == model_word and bool(record.get("manual"))
+        and isinstance(source, str) and bool(source)
+        and canonical_pdic_word(source) == original
+    )
+
+
+def current_record(
+    review, index: int, row, original: str, previous, staged, *, persisted_original=None,
+) -> dict:
     """Prefer newly entered simplified text; otherwise refresh changed words."""
     shown = str(review.simplified_vars[index].get()).strip()
     flags = getattr(review, "simplified_manual_flags", ())
@@ -70,24 +84,27 @@ def current_record(review, index: int, row, original: str, previous, staged) -> 
     # A check-mark rendered before an actual main-model edit is still an
     # automatic placeholder, not a newly entered manual correction.
     base = str(rendered.get(id(row), row.word)).strip()
+    persisted = original if persisted_original is None else persisted_original
     text = original if shown == "√" else shown
     # A paste/IME change can reach Save without any key callback.
     if has_current_simplified_edit(review, row, original, shown, actual, manual):
-        return {"x": int(row.x), "y": int(row.y), "source_word": original,
-                "text": text, "manual": True}
+        return {"x": int(row.x), "y": int(row.y), "source_word": persisted,
+                "text": persisted if shown == "√" else text, "manual": True}
     # A conversion/manual edit already staged for this exact live original
     # needs no second OpenCC call.
-    if (isinstance(staged, dict) and staged.get("source_word") == original
-            and staged.get("text") == text and bool(staged.get("manual")) == manual):
-        return dict(staged)
-    if (original != str(row.word) or original != base or previous is None
-            or previous.get("source_word") != original):
-        return automatic_record(review, row, original)
-    return {"x": int(row.x), "y": int(row.y), "source_word": original,
-            "text": original if actual is None else text, "manual": manual}
+    model_word = str(row.word)
+    if (matches_simplified_source(staged, original, model_word)
+            and staged.get("text") == text and bool(staged.get("manual")) == manual
+            and (manual or persisted == original)):
+        return dict(staged, source_word=persisted)
+    if (original != model_word or original != base or (not manual and persisted != original)
+            or not matches_simplified_source(previous, original, model_word)):
+        return automatic_record(review, row, persisted)
+    return {"x": int(row.x), "y": int(row.y), "source_word": persisted,
+            "text": persisted if actual is None or shown == "√" else text, "manual": manual}
 
 
-def apply_record(review, index: int, original: str, record: dict) -> None:
+def apply_record(review, index: int, original: str, record: dict, *, update_display=True) -> None:
     """Keep current editor metadata in sync with the value just chosen."""
     actual = record["text"]
     manual = record["manual"]
@@ -106,13 +123,17 @@ def apply_record(review, index: int, original: str, record: dict) -> None:
         refresh[index] = True
     elif isinstance(refresh, list) and index == len(refresh):
         refresh.append(True)
+    if not update_display:
+        return
     display = review._simplified_display_from_value(original, actual, manual)
     variable = review.simplified_vars[index]
     if str(variable.get()) != str(display):
         variable.set(display)
 
 
-def _finish_review_side_effects(review, chosen, rendered_entries, reconcile) -> bool:
+def _finish_review_side_effects(
+    review, chosen, rendered_entries, reconcile, *, canonical_editors=(), simplified_before=(),
+) -> bool:
     """Keep independent post-commit updates running; evidence needs manual publication."""
     app = review.parent
     failed = False
@@ -126,8 +147,34 @@ def _finish_review_side_effects(review, chosen, rendered_entries, reconcile) -> 
             failed = True
             return False
 
+    def update_original(variable, before, word):
+        # Commit the rendered spelling without producing a second preview.
+        # Do not consume a new edit delivered during the publication.
+        if str(variable.get()).strip() != before:
+            return
+        preview_source = getattr(variable, "_pc_preview_source", None)
+        variable._pc_preview_source = review
+        try:
+            variable.set(word)
+        finally:
+            variable._pc_preview_source = preview_source
+
+    def update_simplified(index, original, record):
+        if simplified_before and (
+            str(review.simplified_vars[index].get()) != simplified_before[index]
+            or str(review.vars[index].get()).strip() != original
+        ):
+            # Compare the next edit with what we actually committed, not the
+            # old simplified value the user may now intentionally restore.
+            review._simplified_dirty_pages.add(app.current_page.stem)
+            apply_record(review, index, original, record, update_display=False)
+        else:
+            apply_record(review, index, original, record)
+
+    for variable, before, word in canonical_editors:
+        attempt(update_original, variable, before, word)
     for index, original, record in chosen:
-        attempt(apply_record, review, index, original, record)
+        attempt(update_simplified, index, original, record)
     attempt(reconcile, app, rendered_entries)
 
     def flush(name):
@@ -302,12 +349,17 @@ def direct_save_review(review: Any, *, delete_entry=None) -> bool:
     shared = {key for key, count in counts.items() if count > 1} | collisions.keys()
     cached = getattr(review, "_simplified_page_cache", {}).get(page.stem, {})
     before_records = records.copy() if shared else None
+    simplified_before = tuple(str(variable.get()) for variable in review.simplified_vars)
     chosen = []
+    canonical_editors = []
     words = {}
     for index, (row, variable) in enumerate(zip(rows, originals)):
         original = str(variable.get()).strip()
         key = entry_key(row.x, row.y)
-        words[id(row)] = original
+        word = canonical_pdic_word(original)
+        words[id(row)] = word
+        if word != original and row is not delete_entry:
+            canonical_editors.append((variable, original, word))
         if key in shared:
             if row is not delete_entry:
                 _check_shared_edit(review, index, row, original, records.get(key), page.stem)
@@ -315,9 +367,12 @@ def direct_save_review(review: Any, *, delete_entry=None) -> bool:
         if row is delete_entry:
             records.pop(key, None)
             continue
-        record = current_record(review, index, row, original, records.get(key), cached.get(key))
+        record = current_record(
+            review, index, row, original, records.get(key), cached.get(key),
+            persisted_original=word,
+        )
         records[key] = record
-        chosen.append((index, original, record))
+        chosen.append((index, word, record))
     # The serializer reads Entry fields only. Copy only changed rows, and
     # leave all live model words untouched until publication succeeds.
     new_entries = [
@@ -377,6 +432,7 @@ def direct_save_review(review: Any, *, delete_entry=None) -> bool:
     auxiliary_failed = _finish_review_side_effects(
         review, chosen, [row for row in rows if row is not delete_entry],
         reconcile_main_editors_after_review,
+        canonical_editors=canonical_editors, simplified_before=simplified_before,
     )
     if auxiliary_failed:
         add_review_save_warning(app, AUXILIARY_WARNING)

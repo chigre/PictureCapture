@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from time import perf_counter
 from typing import TYPE_CHECKING
 
+from ..io.formats import canonical_pdic_word
 from ..proofreading.review_timing import ReviewTimingSession
 from ..proofreading.focused_pdic_updates import _exact_page_coordinate
 from ..proofreading.focused_visible_owner import unique_focused_visible_targets
@@ -1706,10 +1707,7 @@ def _queue_focused_change(self, deps: FocusedFilterDeps, target: dict, value: st
             status.set("筛选校对词条页码或原图 XY 坐标无效，拒绝保存此修改。")
         return
     original = str(target.get("original_word") or "")
-    clean = (
-        str(value or "").replace("\r", " ").replace("\n", " ")
-        .replace("#", "＃").strip()
-    )
+    clean = canonical_pdic_word(str(value or ""))
     target["current_word"] = clean
     if clean == original:
         page_changes = self._filter_pending_changes.get(page_index)
@@ -1892,11 +1890,7 @@ def _flush_focused_changes(self, deps: FocusedFilterDeps) -> None:
             if saved_word is None or "current_word" not in target:
                 continue
             page_index, x, y = point
-            current_word = (
-                str(target["current_word"] or "")
-                .replace("\r", " ").replace("\n", " ")
-                .replace("#", "＃").strip()
-            )
+            current_word = canonical_pdic_word(str(target["current_word"] or ""))
             row_key = (x, y)
             queued = self._filter_pending_changes.get(page_index, {}).get(row_key)
             if queued is not None:

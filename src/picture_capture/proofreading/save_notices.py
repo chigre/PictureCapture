@@ -53,3 +53,20 @@ def flush_optional_proofreading_evidence(app) -> bool:
     if failed:
         add_review_save_warning(app, EVIDENCE_WARNING)
     return failed
+
+
+def refresh_saved_page_status(app, index: int, *, line_count: int | None = None) -> bool:
+    """Keep optional display/cache failures separate from a confirmed page save."""
+    failed = False
+    if line_count is not None:
+        try:
+            app._refresh_word_fill_check_from_line_count(index, line_count, persist=True)
+        except Exception:
+            failed = True
+    try:
+        app._update_page_row(index)
+    except Exception:
+        failed = True
+    if failed:
+        add_review_save_warning(app, AUXILIARY_WARNING)
+    return failed

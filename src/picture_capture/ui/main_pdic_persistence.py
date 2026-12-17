@@ -10,7 +10,8 @@ from pathlib import Path
 
 from .review_page_sync import focused_review_save_pending
 from ..proofreading.save_notices import (
-    flush_optional_proofreading_evidence, manual_selection_pending, review_save_warning_suffix,
+    flush_optional_proofreading_evidence, manual_selection_pending, refresh_saved_page_status,
+    review_save_warning_suffix,
 )
 
 if TYPE_CHECKING:
@@ -121,8 +122,7 @@ def save_pdic(self, silent: bool = False, sync_editors: bool = True, *, deps: di
         raise
     flush_optional_proofreading_evidence(self)
     if changed:
-        self._refresh_word_fill_check_from_line_count(self.current_index, len(self.entries), persist=True)
-        self._update_page_row(self.current_index)
+        refresh_saved_page_status(self, self.current_index, line_count=len(self.entries))
     if not silent:
         notice = f"已保存 {pdic_path(self.current_page).name}" if changed else "内容无变化，无需保存"
         self.status_var.set(notice + review_save_warning_suffix(self))
@@ -255,7 +255,7 @@ def _save_current_page_files(self, *, sync_editors: bool = True, deps: dict[str,
     self.save_pdic(silent=True, sync_editors=sync_editors)
     ppp = self._ppp_write_path(self.current_page)
     self._save_normalized_ppp(strict=True)
-    self._update_page_row(self.current_index)
+    refresh_saved_page_status(self, self.current_index)
     return pdic_path(self.current_page), ppp
 
 def _save_current_page_by_mode(self, *, sync_editors: bool = True, deps: dict[str, Any]) -> Path | None:
@@ -275,7 +275,7 @@ def _save_current_page_by_mode(self, *, sync_editors: bool = True, deps: dict[st
     if self.polygon_draw_var.get() and not getattr(self, "_batch_allow_pdic_edits", False):
         target = self._ppp_write_path(self.current_page)
         self._save_normalized_ppp(strict=True)
-        self._update_page_row(self.current_index)
+        refresh_saved_page_status(self, self.current_index)
         return target
     self.save_pdic(silent=True, sync_editors=sync_editors)
     return pdic_path(self.current_page)

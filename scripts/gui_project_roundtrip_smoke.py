@@ -36,7 +36,7 @@ from picture_capture.persistence.page_sections import (
 )
 from picture_capture.persistence.project_storage import page_sections_path_for_image
 from picture_capture.proofreading.section import section_snapshot_for_source_point
-from picture_capture.proofreading.simplified_review import entry_key, read_records
+from picture_capture.proofreading.simplified_review import entry_key, read_records, write_records
 
 
 def _assert(condition: bool, message: str) -> None:
@@ -844,15 +844,19 @@ def main() -> int:
                     seconds=10, description="review rows after backup",
                 )
                 i = current_review_row()
-                explicit_word, explicit_text = "synthetic-proofread-save", "显式保存"
-                review.vars[i].set(explicit_word)
+                explicit_word, explicit_text = "synthetic＃proofread save", "显式保存"
+                review.vars[i].set("synthetic#proofread\u2028save")
                 review.simplified_vars[i].set(explicit_text)
                 _assert(review.save() is True, "ordinary explicit review Save refused")
                 assert_review_disk(explicit_word, explicit_text)
+                _assert(review.vars[i].get() == explicit_word
+                        and review.row_entries[i].word == explicit_word,
+                        "ordinary review still displays the pre-serialized headword")
 
                 i = current_review_row()
-                next_word, next_text = "synthetic-proofread-next", "翻页保存"
-                review.vars[i].set(next_word)
+                next_input = "synthetic-proofread#next"
+                next_word, next_text = "synthetic-proofread＃next", "翻页保存"
+                review.vars[i].set(next_input)
                 review.simplified_vars[i].set(next_text)
                 review.change_page(1)
                 _pump_until(
@@ -863,6 +867,12 @@ def main() -> int:
                 )
                 assert_review_disk(next_word, next_text)
                 _assert(not app.entries, "ordinary Next leaked first-page markers")
+                # Recreate the old writer's source hint against the genuine
+                # canonical PDIC bytes, before the page/sidecar are reopened.
+                saved_path = simplified_review_path_for_image(first)
+                old_records = read_records(saved_path)
+                old_records[entry_key(*xy)]["source_word"] = next_input
+                write_records(saved_path, first.stem, old_records)
                 review.change_page(-1)
                 _pump_until(
                     app, lambda: app.current_page == first
@@ -874,6 +884,7 @@ def main() -> int:
                 _assert(review.vars[i].get() == next_word
                         and review.simplified_vars[i].get() == next_text,
                         "ordinary review reopen did not display saved current text")
+                _assert(review.save() is True, "ordinary resave of legacy correction refused")
                 assert_review_disk(next_word, next_text)
 
                 # The canvas must not redraw stale Review rows or bypass its

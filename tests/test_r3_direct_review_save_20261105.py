@@ -106,6 +106,78 @@ def test_simplified_only_edit_saves_exact_displayed_text(tmp_path):
     assert read_pdic(pdic_path(page))[0].word == "原詞"
 
 
+@pytest.mark.parametrize(("typed", "durable"), [
+    ("C#教程", "C＃教程"),
+    ("甲\r\n乙", "甲  乙"),
+    ("甲\u2028乙#丙\u2029丁", "甲 乙＃丙 丁"),
+])
+def test_ordinary_save_keeps_original_and_manual_simplified_bound(tmp_path, typed, durable):
+    page, sidecar, row, review = case(
+        tmp_path, original=typed, shown="本次#人工\u2028修正",
+    )
+    assert direct_review_save.direct_save_review(review)
+    assert read_pdic(pdic_path(page))[0].word == row.word == review.vars[0].get() == durable
+    assert read_records(sidecar)["10,20"] == {
+        "x": 10, "y": 20, "source_word": durable,
+        "text": "本次#人工\u2028修正", "manual": True,
+    }
+    persisted = pdic_path(page).read_bytes(), sidecar.read_bytes()
+    assert direct_review_save.direct_save_review(review)
+    assert (pdic_path(page).read_bytes(), sidecar.read_bytes()) == persisted
+
+
+@pytest.mark.parametrize(("source", "display", "expected_text", "expected_manual"), [
+    ("C#教程", "C＃教程", "人工保留", True),
+    ("甲\n乙", "甲 乙", "人工保留", True),
+    ("C#教程", "C＃进阶教程", "C＃进阶教程", False),
+    ("C＃教程", "C#教程", "C＃教程", False),
+])
+def test_legacy_source_recovers_manual_only_for_actual_canonical_original(
+    tmp_path, source, display, expected_text, expected_manual,
+):
+    old = "C＃教程" if display == "C#教程" else display
+    page, sidecar, row, review = case(
+        tmp_path, old=old, original=display, shown="人工保留", actual="人工保留",
+        source_word=source,
+    )
+    review._review_render_original_words = {id(row): old}
+    review._simplified_page_cache[page.stem] = read_records(sidecar)
+    review._simplified_page_records = lambda stem: review._simplified_page_cache[stem]
+    deps = SimpleNamespace(simplified_entry_key=lambda x, y: f"{x},{y}")
+    review_simplified_workflow._refresh_simplified_for_index(review, deps, 0)
+    assert direct_review_save.direct_save_review(review)
+    saved = read_records(sidecar)["10,20"]
+    assert saved["source_word"] == old
+    assert saved["text"] == expected_text
+    assert saved["manual"] is expected_manual
+
+
+def test_save_does_not_replace_newer_edits_with_the_canonicalized_snapshot(tmp_path, monkeypatch):
+    page, sidecar, row, review = case(
+        tmp_path, original="C#教程", shown="保存的简体",
+    )
+    real_publish = direct_review_save._publish
+
+    def publish_with_new_input(path, payload):
+        real_publish(path, payload)
+        if path == sidecar:
+            review.vars[0].set("新的#原词")
+            review.simplified_vars[0].set("旧简体")  # Explicitly restore the earlier value.
+
+    monkeypatch.setattr(direct_review_save, "_publish", publish_with_new_input)
+    assert direct_review_save.direct_save_review(review)
+    assert read_pdic(pdic_path(page))[0].word == row.word == "C＃教程"
+    assert read_records(sidecar)["10,20"]["text"] == "保存的简体"
+    assert review.vars[0].get() == "新的#原词"
+    assert review.simplified_vars[0].get() == "旧简体"
+    assert page.stem in review._simplified_dirty_pages
+
+    monkeypatch.setattr(direct_review_save, "_publish", real_publish)
+    assert direct_review_save.direct_save_review(review)
+    assert read_pdic(pdic_path(page))[0].word == "新的＃原词"
+    assert read_records(sidecar)["10,20"]["text"] == "旧简体"
+
+
 def test_failed_second_file_write_rolls_back_and_preserves_textboxes(
     tmp_path, monkeypatch,
 ):

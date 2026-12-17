@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import os
+import re
 import tempfile
 
 from ..models import Entry, PolygonRegion
@@ -163,6 +164,20 @@ def _parse_pdic_text(path: Path, text: str) -> list[Entry]:
     return entries
 
 
+# Match every str.splitlines() separator; CRLF remains two spaces as before.
+# Tabs are not record boundaries and remain permitted inside a PDIC headword.
+_PDIC_WORD_BREAKS = "\r\n\v\f\x1c\x1d\x1e\x85\u2028\u2029"
+_PDIC_WORD_TRANSLATION = str.maketrans({**dict.fromkeys(_PDIC_WORD_BREAKS, " "), "#": "＃"})
+_PDIC_WORD_UNSAFE = re.compile(f"[#{_PDIC_WORD_BREAKS}]")
+
+
+def canonical_pdic_word(word: str) -> str:
+    """Return the editable headword that will survive a PDIC round trip."""
+    if _PDIC_WORD_UNSAFE.search(word):
+        word = word.translate(_PDIC_WORD_TRANSLATION)
+    return word.strip()
+
+
 def serialize_pdic_text(entries: list[Entry], image_width: int, pages: tuple[str, str, str]) -> str:
     """Serialize PDIC without touching disk; the caller owns publication."""
     current, previous, following = pages
@@ -170,7 +185,7 @@ def serialize_pdic_text(entries: list[Entry], image_width: int, pages: tuple[str
     for entry in entries:
         x_percent = round(entry.x / image_width * 100, 2) if image_width else 0
         y_percent = round(entry.y / image_width * 100, 2) if image_width else 0
-        word = entry.word.replace("\r", " ").replace("\n", " ").replace("#", "＃").strip()
+        word = canonical_pdic_word(entry.word)
         records.append(
             f"{word}#{entry.x}#{entry.y}#{x_percent:g}#{y_percent:g}#"
             f"{current}#{previous}#{following}"
