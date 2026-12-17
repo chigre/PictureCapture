@@ -85,8 +85,6 @@ def _iter_box_sums(
         (max(0, int(radius_y)), max(0, int(radius_x)))
         for radius_y, radius_x in radii
     )
-    max_ry = max(radius_y for radius_y, _radius_x in normalized)
-    max_rx = max(radius_x for _radius_y, radius_x in normalized)
     # Boolean masks already have exactly the required 0/1 values.
     # Copy directly into the int32 integral rather than allocating uint8.
     if isinstance(mask, np.ndarray) and mask.dtype in (np.dtype(bool), np.dtype(np.uint8)):
@@ -94,6 +92,14 @@ def _iter_box_sums(
     else:
         source = np.asarray(mask, dtype=np.uint8)
     height, width = source.shape
+    # A window cannot reach more than the entire image. Bound zero padding
+    # even when the requested radius is far larger than a small crop.
+    max_ry = max(ry for ry, _ in normalized)
+    max_rx = max(rx for _, rx in normalized)
+    if max_ry >= height or max_rx >= width:
+        max_ry = min(max_ry, max(0, height - 1))
+        max_rx = min(max_rx, max(0, width - 1))
+        normalized = tuple((min(ry, max_ry), min(rx, max_rx)) for ry, rx in normalized)
 
     # Build the padded integral image in one int32 allocation. The historical
     # version allocated one full-page array per cumulative-sum pass and copied
