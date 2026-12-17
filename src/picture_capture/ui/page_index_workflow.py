@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from .section_draft import ready_for_transition
 from dataclasses import dataclass
+from time import monotonic
 from typing import Any, TYPE_CHECKING
 from ..runtime.environment import casefold_lookup_scope
 from ..io.formats import count_pdic_entries, read_pdic as _canonical_read_pdic
@@ -795,20 +796,27 @@ def _update_page_row(self, deps: PageIndexDeps, index: int) -> None:
 def _refresh_page_metadata_step(self, deps: PageIndexDeps, generation: int, start: int) -> None:
     if generation != self._page_meta_generation or not self.project:
         return
-    batch = 8
-    stop = min(len(self.project.images), start + batch)
+    # Metadata reads can be slow on large or network-backed projects. A
+    # row-count limit alone still lets consecutive callbacks consume all Tk
+    # time before mouse input, Review jobs or idle geometry can be serviced.
+    deadline = monotonic() + 0.006
+    limit = min(len(self.project.images), start + 8)
+    next_index = start
     state = self.__dict__.get("_page_meta_directory_index")
     if start == 0 or state is None or state[0] != generation:
         state = (generation, {})
         self._page_meta_directory_index = state
     try:
         with casefold_lookup_scope(state[1]):
-            for index in range(start, stop):
-                if generation != self._page_meta_generation:
+            while next_index < limit and generation == self._page_meta_generation:
+                self._update_page_row(next_index)
+                next_index += 1
+                if monotonic() >= deadline:
                     break
-                self._update_page_row(index)
-        if generation == self._page_meta_generation and stop < len(self.project.images):
-            self._page_meta_job = self.after(1, lambda g=generation, s=stop: self._refresh_page_metadata_step(g, s))
+        if generation == self._page_meta_generation and next_index < len(self.project.images):
+            self._page_meta_job = self.after(
+                12, lambda g=generation, s=next_index: self._refresh_page_metadata_step(g, s),
+            )
             return
         if generation == self._page_meta_generation:
             self._page_meta_job = None

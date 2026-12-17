@@ -153,6 +153,7 @@ def test_page_metadata_scan_releases_scope_and_reuses_inventory(tmp_path, monkey
     from types import SimpleNamespace
     from picture_capture.ui import page_index_workflow as workflow
 
+    monkeypatch.setattr(workflow, "monotonic", lambda: 0.0)
     for i in range(19):
         (tmp_path / f"page{i}.png").touch()
     original = os.scandir
@@ -188,3 +189,38 @@ def test_page_metadata_scan_releases_scope_and_reuses_inventory(tmp_path, monkey
         view._refresh_page_metadata_step(7, 0)
     assert "_page_meta_directory_index" not in view.__dict__
     assert environment._directory_lookup_cache.get() is None
+
+
+def test_page_metadata_scan_yields_after_a_slow_row_without_losing_progress(monkeypatch):
+    from types import SimpleNamespace
+
+    from picture_capture.ui import page_index_workflow as workflow
+
+    now = 0.0
+    rows, queue = [], []
+
+    def read_row(index):
+        nonlocal now
+        rows.append(index)
+        now += 0.009
+
+    monkeypatch.setattr(workflow, "monotonic", lambda: now, raising=False)
+    view = SimpleNamespace(
+        project=SimpleNamespace(images=[1, 2, 3]),
+        _page_meta_generation=1,
+        _page_meta_job=None,
+        _update_page_row=read_row,
+        after=lambda delay, callback: queue.append((delay, callback)) or "job",
+    )
+    view._refresh_page_metadata_step = lambda g, s: workflow._refresh_page_metadata_step(view, None, g, s)
+
+    view._refresh_page_metadata_step(1, 0)
+    assert rows == [0]
+    delay, resume = queue.pop(0)
+    assert delay >= 8
+    resume()
+    assert rows == [0, 1]
+    queue.pop(0)[1]()
+    assert rows == [0, 1, 2]
+    assert not queue and view._page_meta_job is None
+    assert "_page_meta_directory_index" not in vars(view)

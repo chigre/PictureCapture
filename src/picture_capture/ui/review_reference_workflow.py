@@ -4,6 +4,7 @@ ReviewWindow delegates without importing the heavyweight GUI shell.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -54,8 +55,10 @@ def _change_wordslist_locator_mode(self, deps: ReviewReferenceDeps, _event: tk.E
     self.refresh_wordslist_display()
 
 
+_UNFILTERED_LOOKUP_KEY = re.compile(r"[a-zA-Z0-9\u4e00-\u9fff]+").fullmatch
+
+
 def _wordslist_lookup_key(deps: ReviewReferenceDeps, word: str) -> str:
-    unicodedata = deps.unicodedata
     """Cheap lookup key for the auxiliary list, not for dictionary order validation.
 
     Full collation_key() intentionally supports custom alphabets and multi-letter
@@ -63,7 +66,12 @@ def _wordslist_lookup_key(deps: ReviewReferenceDeps, word: str) -> str:
     merely positioning the review helper near an OCR word. Exact spelling lookup
     is attempted first; this folded key is only the fallback.
     """
+    unicodedata = deps.unicodedata
     text = unicodedata.normalize("NFKD", (word or "").casefold().strip())
+    # These ASCII and CJK characters are all alphanumeric with combining
+    # class zero. Keep the general filter for every other script and symbol.
+    if _UNFILTERED_LOOKUP_KEY(text):
+        return text
     return "".join(ch for ch in text if not unicodedata.combining(ch) and ch.isalnum())
 
 

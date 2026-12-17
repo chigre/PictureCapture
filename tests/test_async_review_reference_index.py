@@ -67,3 +67,18 @@ def test_folded_sort_keeps_duplicate_tie_order_and_original_list():
     assert ordered_keys == [keys[i] for i in ordered_indices]
     assert exact["語"] == 0 and occurrences["語"] == [0, 4]
     assert len(words) == 6
+
+
+def test_reference_fast_key_matches_legacy_normalization_for_supported_and_other_scripts():
+    def old_key(word):
+        text = unicodedata.normalize("NFKD", word.casefold().strip())
+        return "".join(ch for ch in text if not unicodedata.combining(ch) and ch.isalnum())
+
+    common_cjk = "".join(chr(value) for value in range(0x4E00, 0xA000))
+    samples = (
+        common_cjk, " 字典詞000000詞 ", " ABC123 ", "臺Ｗｏｒｄ０９",
+        "  Á-b.or ", "Straße", "啁𠯩", "Γειά", "مرحَبًا", "がな",
+        "한글", "ऋषि", "k\u0301_文", "_ · ", "",
+    )
+    deps = SimpleNamespace(unicodedata=unicodedata)
+    assert all(owner._wordslist_lookup_key(deps, word) == old_key(word) for word in samples)
