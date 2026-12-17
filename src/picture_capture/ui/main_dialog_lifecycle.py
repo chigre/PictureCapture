@@ -139,11 +139,13 @@ def open_review(self, *, deps: dict[str, Any]) -> None:
     # Keep the established behavior: proofreading starts with both main
     # canvas OCR aids disabled, even though their controls now live in the
     # main Auxiliary Options section.
-    settings_changed = False
+    settings_changed = bool(
+        getattr(self.settings, "review_main_show_ocr_choices", False)
+        or getattr(self.settings, "review_main_show_ocr_background", False)
+    )
+    self.settings.review_main_show_ocr_choices = False
+    self.settings.review_main_show_ocr_background = False
     for name in ("review_main_show_ocr_choices", "review_main_show_ocr_background"):
-        if getattr(self.settings, name, False):
-            settings_changed = True
-        setattr(self.settings, name, False)
         variable = getattr(self, "quick_bool_vars", {}).get(name)
         if variable is not None and variable.get():
             variable.set(False)
