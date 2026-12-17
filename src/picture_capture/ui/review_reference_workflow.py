@@ -5,6 +5,7 @@ ReviewWindow delegates without importing the heavyweight GUI shell.
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -66,8 +67,11 @@ def _wordslist_lookup_key(deps: ReviewReferenceDeps, word: str) -> str:
     merely positioning the review helper near an OCR word. Exact spelling lookup
     is attempted first; this folded key is only the fallback.
     """
-    unicodedata = deps.unicodedata
-    text = unicodedata.normalize("NFKD", (word or "").casefold().strip())
+    return _fold_reference_key(deps.unicodedata, (word or "").casefold().strip())
+
+
+def _fold_reference_key(unicodedata, key: str) -> str:
+    text = unicodedata.normalize("NFKD", key)
     # These ASCII and CJK characters are all alphanumeric with combining
     # class zero. Keep the general filter for every other script and symbol.
     if _UNFILTERED_LOOKUP_KEY(text):
@@ -77,13 +81,21 @@ def _wordslist_lookup_key(deps: ReviewReferenceDeps, word: str) -> str:
 
 def _build_reference_indices(reference_words, deps: ReviewReferenceDeps):
     """Pure indexing work; do not read or write Tk from the worker."""
-    keys = [_wordslist_lookup_key(deps, word) for word in reference_words]
+    keys = []
     exact = {}
     positions = {}
+    unicodedata = deps.unicodedata
     for i, word in enumerate(reference_words):
         key = word.strip().casefold()
-        exact.setdefault(key, i)
-        positions.setdefault(key, []).append(i)
+        occurrences = positions.get(key)
+        if occurrences is None:
+            exact[key] = i
+            positions[key] = [i]
+            # casefold neither introduces nor removes surrounding whitespace.
+            keys.append(_fold_reference_key(unicodedata, key))
+        else:
+            keys.append(keys[occurrences[0]])
+            occurrences.append(i)
     # Keep the lightweight folded order. Chinese pinyin stays on-demand.
     if keys and all(keys[i - 1] <= keys[i] for i in range(1, len(keys))):
         sorted_keys = keys
@@ -289,7 +301,15 @@ def _exact_reference_position(self, deps: ReviewReferenceDeps, word: str, near: 
         return None
     if near is None:
         return positions[0]
-    return min(positions, key=lambda value: abs(value - near))
+    # Occurrences are appended in original list order. Inspect the two
+    # neighbors of the insertion point and retain the earlier row on ties.
+    index = bisect_left(positions, near)
+    if index == 0:
+        return positions[0]
+    if index == len(positions):
+        return positions[-1]
+    before, after = positions[index - 1], positions[index]
+    return before if near - before <= after - near else after
 
 
 def _previous_page_reference_target(self, deps: ReviewReferenceDeps, active_index: int) -> int | None:
