@@ -397,6 +397,8 @@ def _safe_review_save_failure(error: Exception) -> str:
         return recovery_error
     if isinstance(error, TimeoutError) and message.startswith("校对文件正在写入或恢复"):
         return "R3-BUSY：校对文件正在写入或恢复，两边的输入仍保留，请稍后重试"
+    if isinstance(error, UnicodeError):
+        return "R3-TEXT：编辑框内有无法写入的损坏字符，请全选该词并粘贴完整文字后重试"
     if isinstance(error, ReviewEditorTextConflict):
         return "R3-CONFLICT：主界面与校对窗口有不同的未保存文字，请核对两边后重试"
     if isinstance(error, ReviewSaveSourceChanged):

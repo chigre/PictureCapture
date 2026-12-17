@@ -6,6 +6,8 @@ No imports from the heavyweight app module or native OCR engines.
 """
 from __future__ import annotations
 
+from .widgets.headword_delete import bind_headword_keyboard
+
 from ..preprocess.page_pixels import normalize_owned_decoder_rgb
 
 from dataclasses import dataclass
@@ -1130,7 +1132,7 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
             simplified_search_button.configure(state="disabled")
         editor.bind("<FocusIn>", lambda _e, i=index: self.set_active(i))
         editor.bind("<KeyPress-grave>", lambda _e, i=index: self.delete_review_entry(i))
-        editor.bind("<KeyPress>", self.parent._entry_keypress_batch_guard)
+        bind_headword_keyboard(editor, self.parent._entry_keypress_batch_guard)
         editor.bind("<<Paste>>", lambda _e: None if self.parent._claim_page_for_manual_edit() else "break")
         editor.bind("<<Cut>>", lambda _e: None if self.parent._claim_page_for_manual_edit() else "break")
         editor.bind("<KeyRelease>", lambda e, i=index: self.on_key(e, i))
@@ -1139,7 +1141,7 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
         editor.bind("<Down>", lambda _e, i=index: self.focus_index(i + 1))
         simplified_editor.bind("<FocusIn>", lambda _e, i=index: self._focus_simplified_editor(i))
         simplified_editor.bind("<KeyPress-grave>", lambda _e, i=index: self.delete_review_entry(i))
-        simplified_editor.bind("<KeyPress>", self.parent._entry_keypress_batch_guard)
+        bind_headword_keyboard(simplified_editor, self.parent._entry_keypress_batch_guard)
         simplified_editor.bind("<<Paste>>", lambda _e, i=index: self._claim_simplified_clipboard_edit(i))
         simplified_editor.bind("<<Cut>>", lambda _e, i=index: self._claim_simplified_clipboard_edit(i))
         simplified_editor.bind("<KeyRelease>", lambda e, i=index: self.on_simplified_key(e, i))

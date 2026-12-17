@@ -24,6 +24,7 @@ from .overlay_opacity import create_alpha_canvas_line
 from ..proofreading.text_helpers import _entry_font_spec
 from .compat import resolve_content_font_family
 from .overlay_delete_button import create_overlay_delete_button, fixed_overlay_control_font
+from .widgets.headword_delete import bind_headword_keyboard
 from .widgets.vertical_word import VerticalWordText
 
 
@@ -172,7 +173,7 @@ def draw_entry_overlay(
         else:
             editor.configure(state="disabled", disabledforeground="#555555")
     editor.bind("<FocusOut>", lambda _e, e=entry, w=editor: self.update_entry(e, w))
-    editor.bind("<KeyPress>", self._entry_keypress_batch_guard)
+    bind_headword_keyboard(editor, self._entry_keypress_batch_guard)
     editor.bind("<<Paste>>", lambda _e: None if self._claim_page_for_manual_edit() else "break")
     editor.bind("<<Cut>>", lambda _e: None if self._claim_page_for_manual_edit() else "break")
     editor.bind(
@@ -184,8 +185,7 @@ def draw_entry_overlay(
     editor.bind("<Shift-Tab>", lambda e: self.focus_previous(e.widget))
     editor.bind("<Down>", lambda e: self.focus_next(e.widget))
     editor.bind("<Up>", lambda e: self.focus_previous(e.widget))
-    # Tk Entry keeps its native <Delete> binding: remove a character/selection,
-    # never the entire PDIC entry or its separator. [X] owns entry deletion.
+    # Delete edits a character/selection only; [X] owns marker removal.
     editor.bind("<KeyPress-grave>", lambda _e, e=entry: self.delete_entry(e))
     self.overlay_widgets.append(editor)
     record["widgets"].append(editor)

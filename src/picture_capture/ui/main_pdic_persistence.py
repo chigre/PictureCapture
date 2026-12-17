@@ -229,7 +229,9 @@ def autosave_tick(self, *, deps: dict[str, Any]) -> None:
             self.status_var.set(
                 f"{text_state}插图自动保存失败或未完成；未确认的插图编辑仍保留，请检查 PPP 后重试。"
             )
-        elif stage == "review" and isinstance(error, (ReviewSaveSourceChanged, ReviewEditorTextConflict)):
+        elif stage == "review" and isinstance(
+            error, (ReviewSaveSourceChanged, ReviewEditorTextConflict, UnicodeError),
+        ):
             from .review_page_lifecycle import _safe_review_save_failure
             self.status_var.set(
                 f"校对文字自动保存未完成：{_safe_review_save_failure(error)}；"
