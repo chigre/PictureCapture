@@ -1,8 +1,13 @@
 """Dynamic global-appearance reconfiguration for the main Tk application."""
 from __future__ import annotations
 
+from ..proofreading.main_editor_sync import stage_main_only_editor_draft_for_view
 
-def apply_resolved_appearance(self, mode: object, *, deps) -> None:
+
+def apply_resolved_appearance(self, mode: object, *, deps) -> bool:
+    # Theme changes (including OS-driven ones) recreate the main editors.
+    if not stage_main_only_editor_draft_for_view(self):
+        return False
     normalize_appearance_mode = deps["normalize_appearance_mode"]
     appearance_palette = deps["appearance_palette"]
     tk = deps["tk"]
@@ -80,3 +85,4 @@ def apply_resolved_appearance(self, mode: object, *, deps) -> None:
     self._schedule_page_cell_overlay_refresh()
     if self.image is not None:
         self.redraw()
+    return True

@@ -221,3 +221,53 @@ def test_delayed_quick_repaint_refuses_unreadable_editor_before_settings_mutatio
     assert quick.apply_quick_settings(app, silent_errors=True, persist=True, deps=deps) is False
     assert notices and "文字仍保留" in notices[0]
     assert a.word == "甲"
+
+
+@pytest.mark.parametrize("cannot_read", [False, True])
+def test_resolved_appearance_stages_before_theme_mutation(tmp_path, cannot_read, monkeypatch):
+    from picture_capture.ui import appearance_resolution, simple_page_controls, workspace_tools
+
+    draft = "主題草稿啁𠯩"
+    app, a, b = case(tmp_path, lambda a, b: [(Editor(draft, error=tk.TclError if cannot_read else None), a)])
+    app.appearance_mode = "light"
+    app._sync_entry_editor_texts = lambda: sync(app)
+    actions = []
+    app.status_var = SimpleNamespace(set=lambda text: actions.append(("status", text)))
+    app._configure_global_appearance = lambda: actions.append(("theme", a.word))
+    app._configure_main_workspace_styles = lambda: None
+    app._apply_current_appearance = lambda root: None
+    app._schedule_page_cell_overlay_refresh = lambda: None
+    app.image = object()
+    app.redraw = lambda: actions.append(("redraw", a.word))
+    monkeypatch.setattr(workspace_tools, "refresh_macaron_action_buttons", lambda root: None)
+    monkeypatch.setattr(workspace_tools, "refresh_compact_header_buttons", lambda root: None)
+    monkeypatch.setattr(simple_page_controls, "refresh_compact_range_appearance", lambda root: None)
+    result = appearance_resolution.apply_resolved_appearance(
+        app, "dark", deps={"normalize_appearance_mode": str, "appearance_palette": lambda _: {}, "tk": tk},
+    )
+    assert pdic_path(app.current_page).read_bytes() == b"before"
+    if cannot_read:
+        assert result is False and app.appearance_mode == "light"
+        assert a.word == "甲" and len(actions) == 1 and actions[0][0] == "status"
+    else:
+        assert result is True and app.appearance_mode == "dark"
+        assert actions == [("theme", draft), ("redraw", draft)]
+
+
+def test_failed_explicit_theme_selection_restores_preference_label_without_persisting():
+    from picture_capture.ui.main_appearance_policy import set_appearance_mode
+
+    labels = {"system": "System", "light": "Light", "dark": "Dark"}
+    state = ["Dark"]  # the UI selector changed before invoking its callback
+    calls = []
+    app = SimpleNamespace(
+        appearance_preference="system",
+        appearance_mode="light",
+        appearance_mode_var=SimpleNamespace(get=lambda: state[0], set=lambda value: state.__setitem__(0, value)),
+        _apply_resolved_appearance=lambda mode: False,
+        _cancel_system_appearance_poll=lambda: calls.append("cancel"),
+        _schedule_system_appearance_poll=lambda **_: calls.append("schedule"),
+        _save_session_state=lambda: calls.append("persist"),
+    )
+    set_appearance_mode(app, "dark", deps={"normalize_appearance_preference": str, "APPEARANCE_MODE_LABELS": labels})
+    assert app.appearance_preference == "system" and state == ["System"] and not calls

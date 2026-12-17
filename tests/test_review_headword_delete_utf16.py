@@ -29,7 +29,11 @@ def test_native_key_removes_complete_supplementary_character(vertical, key, befo
     # Use a fresh interpreter: unrelated test modules and teardown of old Tk
     # roots can change process-wide Tcl state before a native key is sent.
     script = r"""
+import faulthandler
 import sys
+# Keep the existing 30-second parent timeout; show the native call where
+# an intermittent runner stall occurs rather than hiding it with a retry.
+faulthandler.dump_traceback_later(20, exit=False)
 import tkinter as tk
 from picture_capture.ui.widgets.headword_delete import bind_headword_keyboard
 from picture_capture.ui.widgets.vertical_word import VerticalWordText
@@ -58,9 +62,16 @@ try:
     assert widget.get() == "詞尾", ascii(widget.get())
 finally:
     root.destroy()
+    faulthandler.cancel_dump_traceback_later()
 """
-    result = subprocess.run(
-        [sys.executable, "-c", script, str(vertical), key, str(before_pair)],
-        capture_output=True, text=True, timeout=30,
-    )
+    try:
+        result = subprocess.run(
+            [sys.executable, "-c", script, str(vertical), key, str(before_pair)],
+            capture_output=True, text=True, timeout=30,
+        )
+    except subprocess.TimeoutExpired as exc:
+        # TimeoutExpired carries bytes even with text=True. Preserve the
+        # traceback in pytest output and still fail the original contract.
+        detail = (exc.stderr or b"").decode("utf-8", errors="replace")
+        pytest.fail(f"Native Tk key test exceeded 30 seconds:\n{detail}", pytrace=False)
     assert result.returncode == 0, result.stdout + result.stderr

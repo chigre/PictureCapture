@@ -1920,7 +1920,7 @@ class PictureCaptureApp(tk.Tk):
         """Stable main-window Tk callback, physically implemented under ui/."""
         return _main_appearance_policy.set_appearance_mode(self, mode,persist=persist, deps={"normalize_appearance_preference": normalize_appearance_preference, "APPEARANCE_MODE_LABELS": APPEARANCE_MODE_LABELS})
 
-    def _apply_resolved_appearance(self, mode: object) -> None:
+    def _apply_resolved_appearance(self, mode: object) -> bool:
         """Historical public appearance entrypoint with live UI dependencies."""
         return _appearance_resolution.apply_resolved_appearance(
             self, mode, deps={
