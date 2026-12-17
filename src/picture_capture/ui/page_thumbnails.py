@@ -127,6 +127,7 @@ class PageThumbnailController:
         self._worker_pending: dict[int, tuple[int, tuple]] = {}
         self._worker_failures: dict[int, tuple] = {}
         self._poll_job: str | None = None
+        self._poll_background = False
         self._visible_order: list[str] = []
         self._warm_job: str | None = None
         self._warm_cursor = 0
@@ -494,6 +495,7 @@ class PageThumbnailController:
             return
         names = self._cache_names_for_project()
         candidates = iter(self._candidate_indices(project))
+        submitted_visible = False
         # Check capacity before advancing the generator: its next candidate
         # may require enumerating and rebuilding the entire warm queue.
         while self._tasks.active < 2:
@@ -529,20 +531,34 @@ class PageThumbnailController:
             )
             if ticket is not None:
                 self._worker_pending[index] = (ticket, token)
-        self._schedule_poll()
+                submitted_visible |= iid in self._visible_order
+        self._schedule_poll(first_visible=submitted_visible)
 
-    def _schedule_poll(self) -> None:
-        if self._poll_job is not None or not self._tasks.active:
+    def _schedule_poll(self, *, first_visible: bool = False) -> None:
+        if not self._tasks.active:
             return
-        # A visible miss is latency-sensitive; cache-only work can retain the
-        # slower polling cadence. Workers still never call Tk, and only one
-        # callback and two outstanding jobs are allowed.
         visible_pending = any(
             str(index) in self._visible_order for index in self._worker_pending
         )
-        delay = 20 if visible_pending else 50
+        if self._poll_job is not None:
+            if not visible_pending or not self._poll_background:
+                return
+            # Scrolling can make in-flight background work visible. Replace
+            # the slow timer rather than leave a second callback queued.
+            try:
+                self.app.after_cancel(self._poll_job)
+            except tk.TclError:
+                return
+            self._poll_job = None
+            first_visible = True
+
+        # Warm hits often finish before the first regular poll. Probe once
+        # soon after a visible submission; a slow worker falls back to 20 ms.
+        # Background work retains its original cadence and no worker calls Tk.
+        delay = (4 if first_visible else 20) if visible_pending else 50
         try:
             self._poll_job = self.app.after(delay, self._collect_results)
+            self._poll_background = not visible_pending
         except tk.TclError:
             self._poll_job = None
 

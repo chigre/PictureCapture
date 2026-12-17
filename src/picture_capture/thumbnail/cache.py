@@ -46,11 +46,15 @@ def _canonical(source_path: Path) -> str:
     return str(Path(source_path).resolve())
 
 
+def _canonical_hash(identity: str) -> str:
+    return hashlib.sha256(identity.encode("utf-8", "surrogatepass")).hexdigest()
+
+
 def _path_hash(source_path: Path) -> str:
-    return hashlib.sha256(_canonical(source_path).encode("utf-8", "surrogatepass")).hexdigest()
+    return _canonical_hash(_canonical(source_path))
 
 
-def _safe_stem(source_path: Path) -> str:
+def _safe_stem(source_path: Path, *, digest: str | None = None) -> str:
     """Keep ordinary names exactly, sanitizing only non-portable edge cases."""
     name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", Path(source_path).stem)
     name = unicodedata.normalize("NFC", name).rstrip(" .")
@@ -63,7 +67,7 @@ def _safe_stem(source_path: Path) -> str:
     # consume four bytes each on Linux/macOS.
     encoded = name.encode("utf-8", "surrogatepass")
     if len(encoded) > 180:
-        name = encoded[:166].decode("utf-8", "ignore") + "__" + _path_hash(source_path)[:12]
+        name = encoded[:166].decode("utf-8", "ignore") + "__" + (digest or _path_hash(source_path))[:12]
     return name
 
 
@@ -85,7 +89,7 @@ def thumbnail_name_map(image_paths: Iterable[Path]) -> dict[str, str]:
         if identity in result:
             continue
         stem = stems[identity]
-        digest = hashlib.sha256(identity.encode("utf-8", "surrogatepass")).hexdigest()
+        digest = _canonical_hash(identity)
         candidate = stem + "__" + digest[:12] + ".png"
         sequence = 0
         while candidate.casefold() in used:
@@ -150,13 +154,20 @@ def thumbnail_cache_path(
     project_root: Path, source_path: Path, names: Mapping[str, str] | None = None,
 ) -> Path:
     identity = _canonical(source_path)
+    return _bound_cache_path(project_root, Path(source_path), names, identity)
+
+
+def _bound_cache_path(
+    project_root: Path, source_path: Path, names: Mapping[str, str] | None,
+    identity: str, *, digest: str | None = None,
+) -> Path:
     filename = names.get(identity) if names is not None else None
-    return thumbnail_cache_dir(project_root) / (filename or (_safe_stem(source_path) + ".png"))
+    return thumbnail_cache_dir(project_root) / (filename or (_safe_stem(source_path, digest=digest) + ".png"))
 
 
-def _metadata_identity(source_path: Path) -> dict[str, str]:
+def _metadata_identity(source_path: Path, *, digest: str | None = None) -> dict[str, str]:
     return {
-        SOURCE_KEY: _path_hash(source_path),
+        SOURCE_KEY: digest or _path_hash(source_path),
         SOURCE_FILENAME_KEY: Path(source_path).name,
     }
 
@@ -184,8 +195,12 @@ def source_fingerprint(source_path: Path) -> str:
     ordinary in-place edits even if size/mtime are preserved, without hashing
     every huge scan on each reopen. This is a *sample*, not a full-file hash.
     """
-    path = Path(source_path).resolve()
-    before = path.stat()
+    return _fingerprint_resolved(Path(source_path).resolve())
+
+
+def _fingerprint_resolved(path: Path, before: os.stat_result | None = None) -> str:
+    if before is None:
+        before = path.stat()
     h = hashlib.sha256()
     identity = [
         CACHE_VERSION, str(path), int(before.st_dev), int(before.st_ino),
@@ -216,7 +231,7 @@ def source_fingerprint(source_path: Path) -> str:
 
 
 def _read_valid_thumbnail(
-    cache_path: Path, fingerprint: str, source_path: Path | None = None,
+    cache_path: Path, fingerprint: str, metadata: Mapping[str, str] | None = None,
 ) -> Image.Image | None:
     try:
         # Verify and decode the same open file. Reopening the pathname
@@ -226,10 +241,9 @@ def _read_valid_thumbnail(
             with Image.open(stream) as probe:
                 if probe.format != "PNG" or probe.info.get(FINGERPRINT_KEY) != fingerprint:
                     return None
-                if source_path is not None:
-                    for key, value in _metadata_identity(source_path).items():
-                        if probe.info.get(key) != value:
-                            return None
+                if metadata is not None and any(probe.info.get(key) != value
+                                                for key, value in metadata.items()):
+                    return None
                 if not (0 < probe.width <= CACHE_BOUNDS[0] and 0 < probe.height <= CACHE_BOUNDS[1]):
                     return None
                 probe.verify()
@@ -266,7 +280,7 @@ def _build_thumbnail(source_path: Path) -> Image.Image:
 
 def _publish_cache(
     image: Image.Image, destination: Path, signature: str,
-    source_path: Path | None = None,
+    metadata: Mapping[str, str] | None = None,
 ) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary = tempfile.mkstemp(
@@ -277,8 +291,8 @@ def _publish_cache(
             with os.fdopen(descriptor, "wb", closefd=False) as stream:
                 meta = PngImagePlugin.PngInfo()
                 meta.add_text(FINGERPRINT_KEY, signature)
-                if source_path is not None:
-                    for key, value in _metadata_identity(source_path).items():
+                if metadata is not None:
+                    for key, value in metadata.items():
                         meta.add_text(key, value)
                 image.save(stream, format="PNG", pnginfo=meta)
                 # This file is a disposable, source-validated preview, not user
@@ -298,14 +312,14 @@ def _publish_cache(
         raise
 
 
-def _legacy_cache_path(project_root: Path, source_path: Path) -> Path:
-    digest = _path_hash(source_path)
+def _legacy_cache_path(project_root: Path, source_path: Path, *, digest: str | None = None) -> Path:
+    digest = digest or _path_hash(source_path)
     return thumbnail_cache_dir(project_root) / digest[:2] / (digest + ".png")
 
 
-def _retire_legacy_cache(project_root: Path, source_path: Path) -> None:
+def _retire_legacy_cache(project_root: Path, source_path: Path, *, digest: str | None = None) -> None:
     """Remove only a specifically recognized old generated thumbnail, never unknown files."""
-    old = _legacy_cache_path(project_root, source_path)
+    old = _legacy_cache_path(project_root, source_path, digest=digest)
     try:
         with Image.open(old) as preview:
             if (preview.format != "PNG" or
@@ -323,19 +337,32 @@ def get_page_thumbnail(
     names: Mapping[str, str] | None = None,
 ) -> Image.Image:
     """Always validate source identity, even if same-name PNG already exists."""
-    source_version = _file_version(Path(source_path).stat())
-    signature = source_fingerprint(source_path)
-    destination = thumbnail_cache_path(project_root, source_path, names)
+    # Pin one resolved target for sampling, naming and decoding; retain the
+    # original spelling for the displayed filename and generated stem.
+    source_path = Path(source_path)
+    resolved = source_path.resolve()
+    identity = str(resolved)
+    digest = _canonical_hash(identity)
+    before = resolved.stat()
+    source_version = _file_version(before)
+    signature = _fingerprint_resolved(resolved, before)
+    destination = _bound_cache_path(project_root, source_path, names, identity, digest=digest)
+    metadata = _metadata_identity(source_path, digest=digest)
+
+    def source_is_current() -> bool:
+        # Stat alone misses a symlink retarget to another name of the same inode.
+        return (_canonical(source_path) == identity
+                and _file_version(resolved.stat()) == source_version)
 
     # The project-level name map is mandatory for ambiguous stems. A cache
     # with the right filename but another page's metadata is stale and must
     # be replaced at this exact destination, not silently diverted elsewhere.
-    cached = _read_valid_thumbnail(destination, signature, source_path)
+    cached = _read_valid_thumbnail(destination, signature, metadata)
     if cached is not None:
         try:
             # The fingerprint and cache read must describe the same source.
             # Check metadata again without rereading sampled source bytes.
-            if _file_version(Path(source_path).stat()) != source_version:
+            if not source_is_current():
                 raise OSError("Source image changed during thumbnail cache read")
             return cached
         except BaseException:
@@ -345,17 +372,17 @@ def get_page_thumbnail(
     # V1's old hash-directory metadata only checked path/stat, not source
     # image bytes. Never adopt an old thumbnail as proof of current pixels:
     # rebuild once from the scan, then safely retire the old disposable file.
-    image = _build_thumbnail(source_path)
+    image = _build_thumbnail(resolved)
     try:
         # Never associate pixels decoded from an old source with a newer fingerprint.
-        if source_fingerprint(source_path) != signature:
+        if _fingerprint_resolved(resolved) != signature or not source_is_current():
             raise OSError("Source image changed during thumbnail decode")
         try:
-            _publish_cache(image, destination, signature, source_path)
+            _publish_cache(image, destination, signature, metadata)
         except OSError:
             # Read-only project cache: display still works from original/old preview.
             return image
-        _retire_legacy_cache(project_root, source_path)
+        _retire_legacy_cache(project_root, source_path, digest=digest)
         return image
     except BaseException:
         image.close()

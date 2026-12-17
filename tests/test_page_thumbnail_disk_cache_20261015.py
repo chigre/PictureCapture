@@ -420,7 +420,7 @@ def test_verified_cache_is_decoded_from_same_open_file(tmp_path, monkeypatch):
         return real_open(fp, *args, **kwargs)
 
     monkeypatch.setattr(disk.Image, "open", simulated_publication)
-    with disk._read_valid_thumbnail(cache, signature, source) as thumbnail:
+    with disk._read_valid_thumbnail(cache, signature, disk._metadata_identity(source)) as thumbnail:
         assert thumbnail.getpixel((0, 0)) == (80, 120, 160)
     assert len(opened) == 2 and opened[0] is opened[1]
     assert opened[0].closed
@@ -443,7 +443,7 @@ def test_verified_cache_rejects_png_crc_corruption(tmp_path):
     else:
         raise AssertionError("fixture missing PNG IDAT")
     cache.write_bytes(content)
-    assert disk._read_valid_thumbnail(cache, signature, source) is None
+    assert disk._read_valid_thumbnail(cache, signature, disk._metadata_identity(source)) is None
     with disk.get_page_thumbnail(tmp_path, source) as thumbnail:
         assert thumbnail.getpixel((0, 0)) == (80, 120, 160)
 
@@ -535,7 +535,7 @@ def test_thumbnail_closes_decoded_pixels_if_source_changes(tmp_path, monkeypatch
     source = make_scan(tmp_path / "scan.png", (10, 20, 30))
     image = Image.new("RGB", (32, 48))
     versions = iter(["before", "after"])
-    monkeypatch.setattr(disk, "source_fingerprint", lambda _: next(versions))
+    monkeypatch.setattr(disk, "_fingerprint_resolved", lambda *_: next(versions))
     monkeypatch.setattr(disk, "_build_thumbnail", lambda _: image)
     with pytest.raises(OSError, match="changed during thumbnail decode"):
         disk.get_page_thumbnail(tmp_path, source)
@@ -549,13 +549,13 @@ def test_thumbnail_closes_pixels_if_second_fingerprint_fails(tmp_path, monkeypat
     source = make_scan(tmp_path / "scan.png", (10, 20, 30))
     image = Image.new("RGB", (32, 48))
     calls = []
-    def fingerprint(_):
+    def fingerprint(*_):
         calls.append(True)
         if len(calls) > 1:
             raise PermissionError("source no longer readable")
         return "before"
 
-    monkeypatch.setattr(disk, "source_fingerprint", fingerprint)
+    monkeypatch.setattr(disk, "_fingerprint_resolved", fingerprint)
     monkeypatch.setattr(disk, "_build_thumbnail", lambda _: image)
     with pytest.raises(PermissionError):
         disk.get_page_thumbnail(tmp_path, source)
@@ -639,3 +639,80 @@ def test_cache_hit_rechecks_source_and_closes_stale_pixels(tmp_path, monkeypatch
             with disk.get_page_thumbnail(root, scan) as fresh:
                 expected = (0, 0, 255) if kind == "replace" else (0, 128, 0)
                 assert fresh.getpixel((0, 0)) == expected
+
+
+def _same_inode_scan_alias(tmp_path):
+    import errno
+    import os
+    import pytest
+
+    first = make_scan(tmp_path / "one.png", (12, 34, 56))
+    second = tmp_path / "two.png"
+    alias = tmp_path / "别名.png"
+    try:
+        os.link(first, second)
+        alias.symlink_to(first)
+    except NotImplementedError as exc:
+        pytest.skip(f"Filesystem does not support test hardlinks/symlinks: {exc}")
+    except OSError as exc:
+        if (exc.errno in {errno.EPERM, errno.EACCES, errno.ENOTSUP, errno.ENOSYS}
+                or getattr(exc, "winerror", None) in {50, 1314}):
+            pytest.skip(f"Filesystem does not permit test hardlinks/symlinks: {exc}")
+        raise
+    assert disk._file_version(first.stat()) == disk._file_version(second.stat())
+    return first, second, alias
+
+
+def test_cache_hit_rejects_retarget_before_delivery_with_same_source_stat(tmp_path, monkeypatch):
+    import pytest
+
+    first, second, scan = _same_inode_scan_alias(tmp_path)
+    with disk.get_page_thumbnail(tmp_path, scan):
+        pass
+    read = disk._read_valid_thumbnail
+    decoded = []
+
+    def retarget(*args, **kwargs):
+        preview = read(*args, **kwargs)
+        assert preview is not None
+        decoded.append(preview)
+        scan.unlink()
+        scan.symlink_to(second)
+        return preview
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(disk, "_read_valid_thumbnail", retarget)
+        with pytest.raises(OSError, match="changed during thumbnail cache read"):
+            disk.get_page_thumbnail(tmp_path, scan)
+    assert len(decoded) == 1
+    with pytest.raises(ValueError):
+        decoded[0].getpixel((0, 0))
+    assert disk._path_hash(first) != disk._path_hash(second)
+    with disk.get_page_thumbnail(tmp_path, scan) as fresh:
+        assert fresh.getpixel((0, 0)) == (12, 34, 56)
+    with Image.open(disk.thumbnail_cache_path(tmp_path, scan)) as saved:
+        assert saved.info[disk.SOURCE_KEY] == disk._path_hash(second)
+        assert saved.info[disk.SOURCE_FILENAME_KEY] == scan.name
+
+
+def test_cache_miss_rejects_retarget_after_decode_before_publication(tmp_path, monkeypatch):
+    import pytest
+
+    _, second, scan = _same_inode_scan_alias(tmp_path)
+    build = disk._build_thumbnail
+    decoded = []
+
+    def retarget(path):
+        preview = build(path)
+        decoded.append(preview)
+        scan.unlink()
+        scan.symlink_to(second)
+        return preview
+
+    monkeypatch.setattr(disk, "_build_thumbnail", retarget)
+    with pytest.raises(OSError, match="changed during thumbnail decode"):
+        disk.get_page_thumbnail(tmp_path, scan)
+    assert len(decoded) == 1
+    with pytest.raises(ValueError):
+        decoded[0].getpixel((0, 0))
+    assert not disk.thumbnail_cache_path(tmp_path, scan).exists()

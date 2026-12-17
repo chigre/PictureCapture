@@ -30,7 +30,7 @@ def test_oversized_cache_is_disposable_without_disabling_pixel_guard(tmp_path, m
         if legacy:
             owner._retire_legacy_cache(tmp_path, source)
         else:
-            assert owner._read_valid_thumbnail(cached, signature, source) is None
+            assert owner._read_valid_thumbnail(cached, signature, owner._metadata_identity(source)) is None
         assert Image.MAX_IMAGE_PIXELS == 1000
     assert cached.read_bytes() == before
 
@@ -47,7 +47,7 @@ def test_small_valid_cache_read_and_legacy_retirement(tmp_path, monkeypatch):
     with Image.new("RGB", (16, 20), "blue") as image:
         image.save(cached, pnginfo=meta)
     monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 1000)
-    with owner._read_valid_thumbnail(cached, signature, source) as image:
+    with owner._read_valid_thumbnail(cached, signature, owner._metadata_identity(source)) as image:
         assert image.getpixel((0, 0)) == (0, 0, 255)
     owner._retire_legacy_cache(tmp_path, source)
     assert not cached.exists()

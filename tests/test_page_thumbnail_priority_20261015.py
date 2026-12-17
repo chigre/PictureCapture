@@ -543,3 +543,39 @@ def test_retired_thumbnail_job_releases_slot_without_labeling_live_page_as_faile
     assert preview._worker_failures == {}
     assert preview._warm_done == set()
     assert writes == []
+
+
+def test_visible_thumbnail_probes_once_then_backs_off_while_worker_is_busy(tmp_path, monkeypatch):
+    app = _FakeApp(tmp_path, 6)
+    preview = _controller(app, range(6))
+    preview._visible_order = ["3", "4"]
+    preview._dispatch_jobs()
+    assert preview._tasks.active == 2
+    assert app.jobs[-1][0] == 4
+
+    monkeypatch.setattr(preview._tasks, "collect", lambda: [])
+    app.jobs[-1][1]()
+    assert preview._tasks.active == 2
+    assert app.jobs[-1][0] == 20
+    app.jobs[-1][1]()
+    assert app.jobs[-1][0] == 20
+
+
+def test_visible_thumbnail_replaces_pending_background_poll(tmp_path, monkeypatch):
+    app = _FakeApp(tmp_path, 6)
+    preview = _controller(app, range(6))
+    cancelled = []
+    monkeypatch.setattr(app, "after_cancel", cancelled.append)
+    preview._dispatch_jobs()
+    assert app.jobs[-1][0] == 50
+    slow = preview._poll_job
+
+    preview._visible_order = [str(preview._tasks.calls[0])]
+    preview._dispatch_jobs()
+    assert cancelled == [slow]
+    assert app.jobs[-1][0] == 4
+    assert preview._poll_job != slow
+    timer = preview._poll_job
+    preview._dispatch_jobs()
+    assert preview._poll_job == timer
+    assert cancelled == [slow]
