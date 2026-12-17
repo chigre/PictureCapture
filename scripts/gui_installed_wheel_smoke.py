@@ -556,9 +556,10 @@ def _exercise_large_project(app, pump, directory: Path, *, cycle_id=None,
     if cycle_id is not None:
         _endurance_phase_sample(app, cycle_id, "large-review-open")
     review_cache_max = 0
+    review_cache_crop_max = 0
     review_navigation = []
     def navigate_review(target):
-        nonlocal review_cache_max
+        nonlocal review_cache_max, review_cache_crop_max
         start = time.perf_counter()
         review.change_page(target - app.current_index)
         await_review(target)
@@ -576,6 +577,11 @@ def _exercise_large_project(app, pump, directory: Path, *, cycle_id=None,
                            for value in cached.values())
             assert estimate <= review_owner._REVIEW_PREFETCH_CACHE_BYTES
             review_cache_max = max(review_cache_max, estimate)
+            crop_bytes = sum(review_owner._prefetch_pixel_bytes(crop.size)
+                             for value in cached.values() for crop in value["review_crops"])
+            review_cache_crop_max = max(review_cache_crop_max, crop_bytes)
+            if review.review_zoom_auto:
+                assert crop_bytes == 0, "Automatic Review retained unused fixed-zoom crops"
         samples.append(sample(f"review-page-{target}"))
 
     review_targets = (1, 2, 3, 2, 1, 0)
@@ -697,6 +703,7 @@ def _exercise_large_project(app, pump, directory: Path, *, cycle_id=None,
         "review_navigation_count": len(review_navigation),
         "review_navigation_p50_seconds": round(statistics.median(review_navigation), 4),
         "review_cache_max_estimated_pixel_bytes": review_cache_max,
+        "review_cache_crop_max_estimated_pixel_bytes": review_cache_crop_max,
         "parallel_crop_seconds": round(crop_seconds, 4),
         "parallel_crop_workers": 2,
         "parallel_crop_images": len(filenames),

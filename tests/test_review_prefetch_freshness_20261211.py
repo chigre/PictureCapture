@@ -285,3 +285,46 @@ def test_prefetch_close_during_expensive_stage_skips_later_work(scene, cancel_at
             decoded[0].getpixel((0, 0))
         assert calls == (["decode"] if cancel_at == "decode"
                          else ["decode", "pdic", "geometry"])
+
+
+def test_auto_zoom_prefetch_keeps_the_page_but_skips_unused_crops(scene):
+    review = scene.review
+    review.review_zoom_auto = True
+    review._review_prefetch_key = lambda: lifecycle._review_prefetch_key(review, scene.deps)
+
+    def forbidden(*_):
+        pytest.fail("Auto Review never consumes prefetched fixed-scale crops")
+
+    scene.deps._review_crop_context = forbidden
+    scene.deps._review_line_box = forbidden
+    warm(scene)
+    cached = review._prefetched_pages[1]
+    assert cached["review_crops"] == []
+    assert cached["image"].getpixel((0, 0)) == (255, 255, 255)
+    assert cached["entries"][0].word == "old"
+
+    review.review_zoom = 1.7  # previous page's automatic output, not an input
+    warm(scene)
+    assert review._prefetched_pages[1] is cached
+    assert lifecycle._take_prefetched_page(review, scene.deps, 1) is cached
+    lifecycle._release_prefetch_pixels(cached)
+
+
+def test_zoom_mode_toggle_invalidates_auto_cache_and_fixed_zoom_builds_crops(scene):
+    review = scene.review
+    review.review_zoom_auto = True
+    review._review_prefetch_key = lambda: lifecycle._review_prefetch_key(review, scene.deps)
+    warm(scene)
+    cached = review._prefetched_pages[1]
+    assert not cached["review_crops"]
+
+    review.review_zoom_auto = False  # same numeric zoom, different mode
+    assert lifecycle._take_prefetched_page(review, scene.deps, 1) is None
+    with pytest.raises(ValueError, match="closed"):
+        cached["image"].getpixel((0, 0))
+
+    warm(scene)
+    fixed = lifecycle._take_prefetched_page(review, scene.deps, 1)
+    assert [crop.size for crop in fixed["review_crops"]] == [(10, 10)]
+    assert fixed["review_crops"][0].getpixel((0, 0)) == (255, 255, 255)
+    lifecycle._release_prefetch_pixels(fixed)

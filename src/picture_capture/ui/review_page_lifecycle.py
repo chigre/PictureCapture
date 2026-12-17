@@ -584,7 +584,8 @@ def _review_prefetch_key(self, deps: ReviewPageDeps) -> tuple:
     viewer_width = max(1, int(self.parent.canvas.winfo_width()))
     return (
         repr(self.parent.settings),
-        round(float(self.review_zoom), 6),
+        ("auto",) if getattr(self, "review_zoom_auto", False)
+        else ("fixed", round(float(self.review_zoom), 6)),
         round(float(self.parent.view_scale), 6),
         viewer_width,
     )
@@ -726,6 +727,7 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
     # touches only filesystem/PIL/pure-Python geometry functions.
     settings_snapshot = replace(self.parent.settings)
     review_zoom = max(0.01, float(self.review_zoom))
+    review_zoom_auto = bool(getattr(self, "review_zoom_auto", False))
     view_scale = float(self.parent.view_scale)
     viewer_width = max(1, int(self.parent.canvas.winfo_width()))
     review_key = self._review_prefetch_key()
@@ -754,7 +756,7 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
         def worker(
             page_index=index, page_path=page,
             local_settings=settings_snapshot, local_review_zoom=review_zoom,
-            local_view_scale=view_scale, local_viewer_width=viewer_width,
+            local_review_zoom_auto=review_zoom_auto, local_view_scale=view_scale, local_viewer_width=viewer_width,
             local_review_key=review_key, local_project_root=project_root,
             local_anchor_index=anchor_index,
         ) -> None:
@@ -838,35 +840,39 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
 
                 if not still_needed():
                     return
-                review_settings, review_geometry = _review_crop_context(
-                    image, local_settings, local_viewer_width, page_index
-                )
-                for row, entry in enumerate(entries):
-                    if not still_needed():
-                        return
-                    next_entry = entries[row + 1] if row + 1 < len(entries) else None
-                    box = _review_line_box(entry, review_geometry, image, review_settings, next_entry)
-                    raw_size = (max(0, box[2] - box[0]), max(0, box[3] - box[1]))
-                    crop_size = (
-                        max(1, round(raw_size[0] * local_review_zoom)),
-                        max(1, round(raw_size[1] * local_review_zoom)),
+                # Automatic zoom is resolved against the committed page's
+                # live Review width. Its consumer deliberately never adopts
+                # these fixed-scale crops, so do not build or retain them.
+                if not local_review_zoom_auto:
+                    review_settings, review_geometry = _review_crop_context(
+                        image, local_settings, local_viewer_width, page_index
                     )
-                    crop_bytes = _prefetch_pixel_bytes(crop_size)
-                    if pixel_bytes + max(crop_bytes, _prefetch_pixel_bytes(raw_size)) > _REVIEW_PREFETCH_PAGE_BYTES:
-                        return
-                    crop = image.crop(box)
-                    # Register the owned crop before conversion/resize so a
-                    # failure also reaches the worker's final cleanup.
-                    review_crops.append(crop)
-                    if crop.mode != "RGB":
-                        converted = crop.convert("RGB")
-                        crop.close()
-                        review_crops[-1] = crop = converted
-                    if crop.size != crop_size:
-                        scaled = crop.resize(crop_size, Image.Resampling.LANCZOS)
-                        crop.close()
-                        review_crops[-1] = scaled
-                    pixel_bytes += crop_bytes
+                    for row, entry in enumerate(entries):
+                        if not still_needed():
+                            return
+                        next_entry = entries[row + 1] if row + 1 < len(entries) else None
+                        box = _review_line_box(entry, review_geometry, image, review_settings, next_entry)
+                        raw_size = (max(0, box[2] - box[0]), max(0, box[3] - box[1]))
+                        crop_size = (
+                            max(1, round(raw_size[0] * local_review_zoom)),
+                            max(1, round(raw_size[1] * local_review_zoom)),
+                        )
+                        crop_bytes = _prefetch_pixel_bytes(crop_size)
+                        if pixel_bytes + max(crop_bytes, _prefetch_pixel_bytes(raw_size)) > _REVIEW_PREFETCH_PAGE_BYTES:
+                            return
+                        crop = image.crop(box)
+                        # Register the owned crop before conversion/resize so a
+                        # failure also reaches the worker's final cleanup.
+                        review_crops.append(crop)
+                        if crop.mode != "RGB":
+                            converted = crop.convert("RGB")
+                            crop.close()
+                            review_crops[-1] = crop = converted
+                        if crop.size != crop_size:
+                            scaled = crop.resize(crop_size, Image.Resampling.LANCZOS)
+                            crop.close()
+                            review_crops[-1] = scaled
+                        pixel_bytes += crop_bytes
 
                 if not still_needed():
                     return
