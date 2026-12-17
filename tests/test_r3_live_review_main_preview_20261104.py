@@ -360,3 +360,12 @@ def test_two_genuinely_different_hash_words_remain_a_conflict():
     with pytest.raises(RuntimeError, match="同时修改"):
         main_editor_sync.bridge_main_canvas_text_into_review(review)
     assert (canvas.get(), review.vars[0].get(), row.word) == ("樣本詞#", "另一詞＃", "原词")
+
+
+def test_main_delimiter_spelling_of_unedited_word_does_not_veto_real_review_edit():
+    _app, review, row, canvas, _status = case(canvas_text="原詞#")
+    row.word = "原詞＃"
+    review._review_render_original_words = {id(row): "原詞＃"}
+    review.vars[0].set("校對新詞")
+    main_editor_sync.bridge_main_canvas_text_into_review(review)
+    assert (canvas.get(), review.vars[0].get(), row.word) == ("原詞#", "校對新詞", "原詞＃")

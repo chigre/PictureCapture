@@ -351,6 +351,15 @@ def reconcile_focused_save_to_main(
     return conflicts
 
 
+def _same_pdic_hash_spelling(left: str, right: str) -> bool:
+    # Do not collapse arbitrary width forms or characters; only PDIC's
+    # reserved delimiter already has one durable spelling by design.
+    return left == right or (
+        ("#" in left or "#" in right)
+        and left.replace("#", "＃") == right.replace("#", "＃")
+    )
+
+
 def bridge_main_canvas_text_into_review(review: Any) -> int:
     """Bring current independently edited main Tk words into direct review save.
 
@@ -395,33 +404,35 @@ def bridge_main_canvas_text_into_review(review: Any) -> int:
         raw_base = str(rendered.get(id(entry), entry.word))
         base = raw_base.strip()
         owner = by_id.get(id(entry))
+        clean_main = _same_pdic_hash_spelling(text, old) or _same_pdic_hash_spelling(text, base)
         if owner is None:
-            if text in (old, base):
+            if clean_main:
                 continue
             raise RuntimeError("主窗口有新文字，但校对行来源尚未就绪；请核对校对页面后重试")
         var = owner[1]
-        if text in (old, base) and getattr(var, "_pc_main_stage", None) is None:
+        if clean_main and getattr(var, "_pc_main_stage", None) is None:
             continue
         review_text = str(var.get()).strip()
         same_main_stage = _owns_main_stage(var, editor, entry, raw_base, review_text)
-        if text in (old, base) and not same_main_stage:
+        if clean_main and not same_main_stage:
             continue
         preview = _verified_preview(review, editor, entry, raw_base)
         if preview is not None and text == preview.strip() and text != review_text:
             # A delayed preview is not an independent main-window edit.
             stale_preview = True
             continue
-        if review_text not in (old, text, base) and not same_main_stage:
+        prior = changes.get(id(entry))
+        if prior is not None and not _same_pdic_hash_spelling(prior[1], text):
+            raise ReviewEditorTextConflict("主窗口同一词条有多个不同编辑框内容；请核对后保存")
+        review_was_clean = _same_pdic_hash_spelling(review_text, old) or _same_pdic_hash_spelling(review_text, base)
+        if not review_was_clean and not same_main_stage and review_text != text:
             # PDIC reserves ASCII '#', so the durable headword spelling uses
             # '＃'. Two independent editors with exactly that spelling
             # difference have the same result on disk; keep their buffers
             # as-is until publication rather than vetoing an ordinary Save.
-            if ("#" in text or "#" in review_text) and text.replace("#", "＃") == review_text.replace("#", "＃"):
+            if _same_pdic_hash_spelling(text, review_text):
                 continue
             raise ReviewEditorTextConflict("主界面与校对界面同时修改同一词条且内容不同；均已保留，请选择最终文字后保存")
-        prior = changes.get(id(entry))
-        if prior is not None and prior[1] != text:
-            raise ReviewEditorTextConflict("主窗口同一词条有多个不同编辑框内容；请核对后保存")
         changes[id(entry)] = (var, text, editor, entry, raw_base)
     # Reuse the existing repaint baseline only to distinguish unchanged
     # widgets from edits made to the live model (e.g. a candidate selection).
