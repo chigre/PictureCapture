@@ -862,6 +862,46 @@ def main() -> int:
                         "ordinary review reopen did not display saved current text")
                 assert_review_disk(next_word, next_text)
 
+                # The canvas must not redraw stale Review rows or bypass its
+                # paired writer while both windows own the same live page.
+                disk_files = (pdic_path(first), simplified_review_path_for_image(first))
+                before_delete = tuple(path.read_bytes() for path in disk_files)
+                deleted = next(row for row in app.entries if (row.x, row.y) != xy)
+                deleted_i = next(j for j, row in enumerate(review.row_entries) if row is deleted)
+                deleted_word = review.vars[deleted_i].get()
+                final_word, final_text = "synthetic-main-delete-survivor", "保留简体"
+                review.vars[i].set(final_word)
+                review.simplified_vars[i].set(final_text)
+                review.vars[deleted_i].set("未保存的词条")
+                app.delete_entry(deleted)
+                _assert(any(row is deleted for row in app.entries)
+                        and review.vars[deleted_i].get() == "未保存的词条"
+                        and tuple(path.read_bytes() for path in disk_files) == before_delete,
+                        "main delete discarded the target's unsaved Review text")
+                review.vars[deleted_i].set(deleted_word)
+
+                from picture_capture.proofreading import direct_review_save as review_writer
+                with patch.object(review_writer, "_publish_review_files", side_effect=OSError("synthetic delete failure")):
+                    app.delete_entry(deleted)
+                _assert(any(row is deleted for row in app.entries)
+                        and review.vars[i].get() == final_word
+                        and review.simplified_vars[i].get() == final_text
+                        and tuple(path.read_bytes() for path in disk_files) == before_delete,
+                        "failed main deletion changed live rows, drafts or the committed file pair")
+
+                app.delete_entry(deleted)
+                _pump_until(
+                    app, lambda: len(app.entries) == len(review.vars) == len(review.simplified_vars) == 1,
+                    seconds=10, description="main delete refreshes the ordinary Review window",
+                )
+                _assert([(row.word, row.x, row.y) for row in read_pdic(disk_files[0])]
+                        == [(final_word, *xy)], "main delete lost the surviving PDIC word")
+                records = read_records(disk_files[1])
+                _assert(set(records) == {entry_key(*xy)}
+                        and records[entry_key(*xy)]["text"] == final_text,
+                        "main delete lost or misaligned the surviving simplified text")
+                _assert(review.save() is True, "ordinary Review Save refused after main delete")
+
                 for path in (first, second):
                     _assert(
                         _source_hash(path) == original_hashes[path.name],
@@ -873,7 +913,7 @@ def main() -> int:
                     "two-page navigation; v3 Profile; production crop PNG pixel parity, " 
                     "PWWords/widths/plan; GUI CropController async parity; "
                     "SECTION edit/save/reopen/evidence; OCR guard and ordinary dispatch; "
-                    "proofreading close refusal, PDIC backup, ordinary Save/Next/reopen; "
+                    "proofreading close refusal, PDIC backup, ordinary Save/Next/reopen/main delete; "
                     "source image immutable",
                     flush=True,
                 )

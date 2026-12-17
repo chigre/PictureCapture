@@ -245,8 +245,8 @@ def _check_shared_edit(review, index, row, original, previous, stem):
         )
 
 
-def direct_save_review(review: Any, *, delete_entry=None) -> bool:
-    """Write visible current text, including ordinary single-row deletion."""
+def current_review_rows(review: Any):
+    """Prove all ordinary review inputs still match the live page membership."""
     app = review.parent
     page = getattr(app, "current_page", None)
     if page is None or getattr(app, "project", None) is None:
@@ -259,9 +259,20 @@ def direct_save_review(review: Any, *, delete_entry=None) -> bool:
             or len(rows) != len(originals) or len(rows) != len(simplified)
             or len(rows) != len(live)
             or {id(row) for row in rows} != {id(row) for row in live}
-            or len({id(row) for row in rows}) != len(rows)
-            or (delete_entry is not None and not any(row is delete_entry for row in rows))):
+            or len({id(row) for row in rows}) != len(rows)):
         raise RuntimeError("校对页面正在刷新；请在当前文字框显示完整后再保存")
+    return rows
+
+
+def direct_save_review(review: Any, *, delete_entry=None) -> bool:
+    """Write visible current text, including ordinary single-row deletion."""
+    rows = current_review_rows(review)
+    if delete_entry is not None and not any(row is delete_entry for row in rows):
+        raise RuntimeError("校对页面正在刷新；请在当前文字框显示完整后再保存")
+    app = review.parent
+    page = app.current_page
+    originals = tuple(review.vars)
+    live = tuple(app.entries)
     path = pdic_path(page)
     sidecar = simplified_review_path_for_image(page)
     marker = _recovery_path(page)

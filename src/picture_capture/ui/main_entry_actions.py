@@ -501,8 +501,66 @@ def _delete_aligned_simplified_entry(self, deps: MainEntryActionsDeps, entry: Wo
             writer=write_simplified_records,
         )
 
+def _delete_through_current_review(self, deps: MainEntryActionsDeps, entry: WordEntry) -> bool:
+    """Route a visible same-page row to the active paired-save owner."""
+    review = getattr(self, "review_window", None)
+    page = getattr(self, "current_page", None)
+    exists = getattr(review, "winfo_exists", None)
+    if (page is None or not callable(exists)
+            or getattr(review, "_filter_rows_active", False)
+            or getattr(review, "_rendered_page_stem", "") not in ("", page.stem)):
+        return False
+
+    from ..proofreading.direct_review_save import current_review_rows, has_current_simplified_edit
+    from ..proofreading.main_editor_sync import _editor_destroyed, _verified_preview
+
+    try:
+        if not exists():
+            return False
+        if review.parent is not self:
+            raise RuntimeError("Review belongs to a different page owner")
+        rows = current_review_rows(review)
+        index = next((i for i, row in enumerate(rows) if row is entry), None)
+        if index is None:
+            raise RuntimeError("Review rows have not rebound to the live page")
+        word = str(entry.word).strip()
+        baseline = str(review._review_render_original_words.get(id(entry), entry.word))
+        original = str(review.vars[index].get()).strip()
+        dirty = word != baseline.strip() or original != word
+        for editor, bound in getattr(self, "entry_editor_bindings", ()):
+            if bound is not entry or _editor_destroyed(editor):
+                continue
+            shown = str(editor.get()).strip()
+            preview = _verified_preview(review, editor, entry, baseline)
+            dirty |= shown != word and (preview is None or shown != preview.strip())
+        dirty |= has_current_simplified_edit(
+            review, entry, original, str(review.simplified_vars[index].get()).strip(),
+            review.simplified_actual_values[index], review.simplified_manual_flags[index],
+        )
+        if not dirty and page.stem in review._simplified_dirty_pages:
+            key = deps.simplified_entry_key(entry.x, entry.y)
+            staged = review._simplified_page_cache.get(page.stem, {}).get(key)
+            if isinstance(staged, dict) and staged.get("manual"):
+                saved = deps.read_simplified_records(deps.simplified_review_path_for_image(page))
+                dirty = staged != saved.get(key)
+    except (AttributeError, IndexError, deps.tk.TclError, OSError, TypeError, ValueError, RuntimeError):
+        self.status_var.set("校对词条尚未确认；未删除，请等校对窗口刷新后重试。")
+        return True
+    if dirty:
+        self.status_var.set("该词条有未保存的文字；未删除，请先保存文字后再删除。")
+        return True
+    # The existing Review transaction merges surviving editor drafts, writes
+    # PDIC + simplified together, then hands the committed rows to both views.
+    review.delete_review_entry(index)
+    return True
+
+
 def delete_entry(self, deps: MainEntryActionsDeps, entry: WordEntry) -> str:
     tk = deps.tk
+    if not any(other is entry for other in self.entries):
+        return "break"
+    if _delete_through_current_review(self, deps, entry):
+        return "break"
     if not self._claim_page_for_manual_edit():
         return "break"
     self._sync_entry_editor_texts()
