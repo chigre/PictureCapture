@@ -69,3 +69,26 @@ def test_focused_exit_keeps_unresolved_owner(action, fault):
         assert not review._filter_close_after_save
     if action == "mode":
         assert review.review_mode_var.get() == "filter"
+
+
+@pytest.mark.parametrize("failure", [OSError, RuntimeError, ValueError])
+def test_focused_mode_switch_restores_selector_on_synchronous_flush_failure(failure):
+    row = object()
+    pending = {0: {"draft": row}}
+    status = []
+
+    def fail():
+        raise failure("synthetic write/poll failure")
+
+    review = SimpleNamespace(
+        review_mode_var=Var("single"), _filter_rows_active=True,
+        _filter_pending_changes=pending, _filter_current_batch_targets=[row],
+        _flush_focused_changes_now=fail,
+        _request_render_rows=lambda **_: pytest.fail("must not replace draft widgets"),
+        parent=SimpleNamespace(status_var=SimpleNamespace(set=status.append)),
+    )
+    review_workspace_workflow._change_review_mode(review, None)
+    assert review.review_mode_var.get() == "filter"
+    assert review._filter_rows_active and review._filter_pending_changes is pending
+    assert review._filter_current_batch_targets[0] is row
+    assert status and "已保留当前编辑" in status[-1]

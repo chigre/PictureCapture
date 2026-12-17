@@ -687,6 +687,17 @@ def column_index_for_click(x: int, geometry: Geometry, y: int = 0) -> int:
     return _reading_order.column_index_for_click(x, geometry, y)
 
 
+_DEFAULT_PUBLIC_COLUMN_CLASSIFIER = column_index_for_click
+_DEFAULT_LEAF_COLUMN_CLASSIFIER = _reading_order.column_index_for_click
+
+
+def _reading_order_column_classifier():
+    if (column_index_for_click is _DEFAULT_PUBLIC_COLUMN_CLASSIFIER
+            and _reading_order.column_index_for_click is _DEFAULT_LEAF_COLUMN_CLASSIFIER):
+        return _DEFAULT_LEAF_COLUMN_CLASSIFIER
+    return column_index_for_click
+
+
 def entry_reading_order_key(
     entry: Entry,
     geometry: Geometry,
@@ -695,7 +706,7 @@ def entry_reading_order_key(
     """Preserve SECTION/column/V/U ordering and live historical patch points."""
     return _reading_order.entry_reading_order_key(
         entry, geometry, page_sections,
-        column_fn=column_index_for_click, section_fn=section_index_for_v,
+        column_fn=_reading_order_column_classifier(), section_fn=section_index_for_v,
     )
 
 
@@ -706,7 +717,7 @@ def sort_entries_reading_order(
 ) -> list[Entry]:
     return _reading_order.sort_entries_reading_order(
         entries, geometry, page_sections,
-        column_fn=column_index_for_click, section_fn=section_index_for_v,
+        column_fn=_reading_order_column_classifier(), section_fn=section_index_for_v,
         normalize_fn=normalize_page_sections,
     )
 
@@ -718,7 +729,7 @@ def sort_entries_column_y(
 ) -> list[Entry]:
     return _reading_order.sort_entries_column_y(
         entries, geometry, page_sections,
-        column_fn=column_index_for_click, section_fn=section_index_for_v,
+        column_fn=_reading_order_column_classifier(), section_fn=section_index_for_v,
         normalize_fn=normalize_page_sections,
     )
 

@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
+from tkinter import TclError
 from typing import TYPE_CHECKING
 
 from ..proofreading.direct_review_save import automatic_record
@@ -1193,7 +1194,13 @@ def _change_review_mode(self, deps: ReviewWorkspaceDeps) -> None:
     uncertain = bool(getattr(self, "_filter_save_uncertain_pages", None)
                      or getattr(self, "_filter_save_launch_failed", False))
     if not uncertain:
-        self._flush_focused_changes_now()
+        try:
+            self._flush_focused_changes_now()
+        except (OSError, RuntimeError, ValueError, TclError):
+            if getattr(self, "_filter_rows_active", False):
+                self.review_mode_var.set("filter")
+            self.parent.status_var.set("筛选校对保存未完成，已保留当前编辑，请检查后重试。")
+            return
     if getattr(self, "_filter_rows_active", False) and (
         self._filter_save_running or self._filter_pending_changes
         or getattr(self, "_filter_save_uncertain_pages", None)
