@@ -66,3 +66,26 @@ def test_closed_review_drops_old_project_anchor(monkeypatch, cached, inflight, a
     finally:
         pixel.close()
         late.close()
+
+
+def test_native_destroy_retires_only_the_review_toplevel_and_preserves_worker_slots():
+
+    registered = {}
+    source = Image.new("RGB", (10, 10))
+    view = SimpleNamespace(
+        _prefetch_lock=threading.Lock(), _prefetch_closed=False,
+        _prefetch_anchor=(object(), 0), _prefetch_inflight={1},
+        _prefetched_pages={1: {"image": source}},
+        bind=lambda sequence, callback, **_: registered.update({sequence: callback}),
+    )
+    owner.bind_review_prefetch_retirement(view)
+    destroy = registered["<Destroy>"]
+    destroy(SimpleNamespace(widget=object()))
+    assert not view._prefetch_closed and source.getpixel((0, 0)) == (0, 0, 0)
+    destroy(SimpleNamespace(widget=view))
+    assert view._prefetch_closed and view._prefetch_anchor == (None, -1)
+    assert not view._prefetched_pages
+    assert view._prefetch_inflight == {1}
+    destroy(SimpleNamespace(widget=view))
+    with pytest.raises(ValueError, match="closed"):
+        source.getpixel((0, 0))

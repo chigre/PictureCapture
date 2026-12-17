@@ -295,6 +295,8 @@ def initialize_review_window(self: Any, parent: Any, *, deps: dict[str, Any]) ->
     self._build()
     self.after_idle(self._initialize_review_layout_and_rows)
     self.protocol("WM_DELETE_WINDOW", self._close_review)
+    from .review_page_lifecycle import bind_review_prefetch_retirement
+    bind_review_prefetch_retirement(self)
     self._update_title()
     # Traces are installed after the widgets are built so construction does
     # not trigger an unnecessary project-settings write.

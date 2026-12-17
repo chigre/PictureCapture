@@ -53,11 +53,31 @@ class ReviewPageDeps:
     _review_line_box: object
     settings_path: object
 
+def retire_review_prefetch(view):
+    """Fence optional neighbors even when Tk destroys Review via its parent."""
+    with view._prefetch_lock:
+        view._prefetch_closed = True
+        view._prefetch_anchor = (None, -1)
+        for payload in view._prefetched_pages.values():
+            _release_prefetch_pixels(payload)
+        view._prefetched_pages.clear()
+    # An in-flight worker retires its own slot and closes its own buffers.
+
+
+def bind_review_prefetch_retirement(view):
+    """Stop prefetch for native window destruction, not child-row removal."""
+    def on_destroy(event):
+        if event.widget is view:
+            retire_review_prefetch(view)
+
+    view.bind("<Destroy>", on_destroy, add="+")
+
+
 def _finish_close_review(self, deps: ReviewPageDeps) -> None:
     tk = deps.tk
     if self.parent.review_window is self:
         self.parent.review_window = None
-    self._prefetch_closed = True
+    retire_review_prefetch(self)
     self.parent._invalidate_ui_worker(self._review_render_worker_key)
     self.parent._invalidate_ui_worker(f"focused-filter-scan-{id(self)}")
     self.parent._invalidate_ui_worker(f"focused-filter-scan-rest-{id(self)}")
@@ -91,14 +111,6 @@ def _finish_close_review(self, deps: ReviewPageDeps) -> None:
             pass
         self._network_poll_job = None
     self._network_pending_serials.clear()
-    with self._prefetch_lock:
-        # A closed window must not retain an old project through its last
-        # prefetch target. In-flight workers keep their captured project and
-        # reservation until their normal cleanup boundary.
-        self._prefetch_anchor = (None, -1)
-        for payload in self._prefetched_pages.values():
-            _release_prefetch_pixels(payload)
-        self._prefetched_pages.clear()
     self.parent.clear_review_entry_highlight()
     from .review_trace_lifecycle import cancel_review_after_callbacks, dispose_closed_review_resources
     cancel_review_after_callbacks(self)

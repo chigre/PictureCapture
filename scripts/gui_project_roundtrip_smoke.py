@@ -110,6 +110,19 @@ def _pump_until(app, predicate, *, seconds: float, description: str) -> None:
     )
 
 
+def _drain_fixture_readers() -> None:
+    """Wait only for scan readers owned by this one-process fixture after Tk closes."""
+    prefixes = ("ReviewPrefetch-", "pc-thumb", "PictureCapture-review-render-",
+                "PictureCapture-page-load-", "PictureCapture-project-load-")
+    deadline = time.monotonic() + 8
+    for worker in threading.enumerate():
+        if worker.name.startswith(prefixes):
+            worker.join(timeout=max(0.0, deadline - time.monotonic()))
+    remaining = [worker.name for worker in threading.enumerate() if worker.name.startswith(prefixes)]
+    if remaining:
+        raise RuntimeError(f"scan readers did not stop before fixture cleanup: {remaining}")
+
+
 def main() -> int:
     from picture_capture.bootstrap.application import build_application
 
@@ -959,9 +972,16 @@ def main() -> int:
                     flush=True,
                 )
             return 0
+        except Exception:
+            # Windows fixture cleanup can report a second exception if a
+            # scan is still open; retain the original test traceback in CI.
+            import traceback
+            traceback.print_exc()
+            raise
         finally:
             try:
                 app.destroy()
+                _drain_fixture_readers()
             finally:
                 complete.set()
 
