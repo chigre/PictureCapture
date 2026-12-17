@@ -52,12 +52,56 @@ try:
     widget.pack()
     seen = []
     bind_headword_keyboard(widget, lambda event: seen.append(event.keysym))
-    widget.focus_force()
     cursor = 1 if before_pair == "True" else (3 if length == 4 else 2)
     widget.icursor(cursor)
-    root.update()
-    widget.event_generate("<KeyPress>", keysym=key)
-    root.update()
+
+    # Aqua's update() drains the entire native event queue, including
+    # unrelated focus/window events. A runner has stalled here before the
+    # key was even sent. Drive the actual GUI event loop instead, requiring
+    # a mapped, focused widget and one queued key delivery. No event retries.
+    phase = "waiting for mapping"
+    errors = []
+
+    def callback_error(kind, value, traceback):
+        errors.append(value.with_traceback(traceback))
+        root.quit()
+
+    root.report_callback_exception = callback_error
+
+    def wait_for_mapping():
+        global phase
+        if not widget.winfo_ismapped():
+            root.after(10, wait_for_mapping)
+            return
+        phase = "waiting for focus"
+        widget.focus_force()
+        root.after(10, wait_for_focus)
+
+    def wait_for_focus():
+        global phase
+        if widget.focus_get() != widget:
+            root.after(10, wait_for_focus)
+            return
+        phase = "waiting for key delivery"
+        widget.event_generate("<KeyPress>", keysym=key, when="tail")
+        root.after(10, wait_for_key)
+
+    def wait_for_key():
+        global phase
+        if not seen:
+            root.after(10, wait_for_key)
+            return
+        phase = "key delivered"
+        root.quit()
+
+    root.after(0, wait_for_mapping)
+    # Fail with the actual waiting phase; the parent still enforces 30 s,
+    # including startup and destruction, if Tk itself stops dispatching.
+    root.after(25000, root.quit)
+    root.mainloop()
+    if errors:
+        raise errors[0]
+    assert phase == "key delivered", phase
     assert seen == [key]
     assert widget.get() == "詞尾", ascii(widget.get())
 finally:
