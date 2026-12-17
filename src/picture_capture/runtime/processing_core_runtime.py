@@ -890,10 +890,21 @@ def split_single_lines(
     write_manifest: bool = True,
 ) -> list[CropRecord]:
     """Historical SW crop export with staged transaction and manifest."""
+    return _export_single_line_crops(
+        image_path, entries, settings, output_dir, profile_page_index=profile_page_index,
+        page_sections=page_sections, write_manifest=write_manifest,
+    )
+
+
+def _export_single_line_crops(
+    image_path: Path, entries: list[Entry], settings: AppSettings, output_dir: Path,
+    *, profile_page_index: int, page_sections: list[PageSection] | None,
+    write_manifest: bool, merge: _single_line_export.SingleLinePageMerge | None = None,
+) -> list[CropRecord]:
     return _single_line_export.split_single_lines_impl(
         image_path, entries, settings, output_dir,
         profile_page_index=profile_page_index,
-        page_sections=page_sections, write_manifest=write_manifest,
+        page_sections=page_sections, write_manifest=write_manifest, merge=merge,
         deps={
             "Image": Image,
             "normalize_page_rgb": normalize_page_rgb,
@@ -902,6 +913,7 @@ def split_single_lines(
             "sort_entries_reading_order": sort_entries_reading_order,
             "_stage_crop": _stage_crop,
             "line_box": line_box,
+            "clamp_box": clamp_box,
             "CropRecord": CropRecord,
             "_stage_text_file": _stage_text_file,
             "_publish_file_transaction": _publish_file_transaction,

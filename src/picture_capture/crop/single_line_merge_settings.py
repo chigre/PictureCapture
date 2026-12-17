@@ -9,6 +9,7 @@ compatibility entry point.
 """
 
 from contextlib import closing
+from dataclasses import dataclass
 from pathlib import Path
 import json
 import os
@@ -92,6 +93,13 @@ def save_merge_by_page(project_root: Path, enabled: bool) -> Path:
     return path
 
 
+@dataclass(slots=True)
+class SingleLinePageMerge:
+    """One worker's publication result, independent of later directory changes."""
+
+    has_output: bool = False
+
+
 def _trim_white_border(
     image: Image.Image,
     *,
@@ -100,8 +108,8 @@ def _trim_white_border(
     """Return content-tight RGB crop, or ``None`` for an all-white slice.
 
     The threshold intentionally treats only near-white paper as background.
-    Geometry of the original line crop is not recomputed; this is a pure output
-    compaction step used only after ``split_single_lines`` has finished.
+    Geometry is already fixed by the caller; this compacts one detached crop
+    irrespective of whether it came from memory or a legacy row PNG.
     """
     rgb = image.convert("RGB")
     transfer = False
@@ -162,6 +170,25 @@ def merge_page_line_images(
         return _merge_and_publish_rows(output_dir, page_stem, existing, write_manifest, publish)
 
 
+def _stage_merged_rows(images: list[Image.Image], target: Path) -> Path:
+    """Stage the exact RGB PNG shared by disk-based and direct page merge."""
+    width = max(image.width for image in images)
+    height = sum(image.height for image in images)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temp = _publish_temp_path(target)
+    try:
+        with closing(Image.new("RGB", (width, height), "white")) as merged:
+            y = 0
+            for image in images:
+                merged.paste(image, (0, y))
+                y += image.height
+            merged.save(temp, format="PNG")
+        return temp
+    except BaseException:
+        temp.unlink(missing_ok=True)
+        raise
+
+
 def _merge_and_publish_rows(
     output_dir: Path, page_stem: str, existing: list[Path],
     write_manifest: bool, publish: _PublishCrops,
@@ -171,7 +198,6 @@ def _merge_and_publish_rows(
     manifest_path = output_dir / f"{page_stem}.PSWords"
     images: list[Image.Image] = []
     staged: list[tuple[Path, Path]] = []
-    merged: Image.Image | None = None
     try:
         for path in existing:
             with Image.open(path) as opened:
@@ -182,16 +208,8 @@ def _merge_and_publish_rows(
         # A page with only white slices needs no merged image. The empty
         # legacy manifest and deletion-only case use the same transaction.
         if images:
-            width = max(image.width for image in images)
-            height = sum(image.height for image in images)
-            merged = Image.new("RGB", (max(1, width), max(1, height)), "white")
-            y = 0
-            for image in images:
-                merged.paste(image, (0, y))
-                y += image.height
-            merged_temp = _publish_temp_path(merged_path)
+            merged_temp = _stage_merged_rows(images, merged_path)
             staged.append((merged_temp, merged_path))
-            merged.save(merged_temp, format="PNG")
         if write_manifest:
             manifest_temp = _publish_temp_path(manifest_path)
             staged.append((manifest_temp, manifest_path))
@@ -200,8 +218,6 @@ def _merge_and_publish_rows(
         publish(staged, [*existing, merged_path, manifest_path])
         return merged_path if images else None
     finally:
-        if merged is not None:
-            merged.close()
         for image in images:
             image.close()
         for temp, _target in staged:

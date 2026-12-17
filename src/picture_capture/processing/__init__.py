@@ -337,6 +337,11 @@ def split_single_lines(*args, **kwargs):
     return _core.split_single_lines(*args, **kwargs)
 
 
+def _export_single_line_crops(*args, **kwargs):
+    """Internal Postproduction entry; the public row-export signature is unchanged."""
+    return _core._export_single_line_crops(*args, **kwargs)
+
+
 def _special_bounds(*args, **kwargs):
     return _core._special_bounds(*args, **kwargs)
 
