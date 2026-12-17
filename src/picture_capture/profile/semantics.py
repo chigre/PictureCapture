@@ -527,6 +527,29 @@ def page_template_analysis_image(
         raise
 
 
+def geometry_analysis_image(image: Image.Image, settings: AppSettings, page_index: int,
+                            *, prepare, allow_borrow: bool) -> Image.Image:
+    """Borrow a decoded source only for built-in read-only geometry consumers.
+
+    The public template helper always returns an owned, writable copy. The
+    geometry path has no reason to duplicate an unmasked source page. Keep
+    masking, raw decoders, transparency and injected helpers on that original
+    ownership contract.
+    """
+    if (
+        allow_borrow and prepare is page_template_analysis_image
+        and type(image) is Image.Image and image.mode == "RGB"
+        and getattr(image, "_im", None) is not None
+        and "transparency" not in image.info
+        and image.getexif().get(274, 1) == 1
+        and str(getattr(settings, "profile_header_mode", "auto") or "auto") != "present"
+        and str(getattr(settings, "profile_footer_mode", "auto") or "auto") != "present"
+        and excluded_source_side(settings, page_index) is None
+    ):
+        return image
+    return prepare(image, settings, page_index)
+
+
 def entry_allowed_by_page_template(
     source_x: int,
     source_y: int,

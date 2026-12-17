@@ -6,6 +6,9 @@ Call-time dependencies preserve historical app monkeypatch hooks.
 from __future__ import annotations
 from typing import Any, TYPE_CHECKING
 
+from ..profile.semantics import geometry_analysis_image
+from ..processing import derive_geometry as _canonical_derive_geometry
+
 from .overlay_layout_helpers import (
     binary_preview_image as _canonical_binary_preview_image,
     _resized_binary_preview_image,
@@ -104,8 +107,10 @@ def _get_cached_display_geometry(self, *, deps: dict[str, Any]):
     key = self._display_geometry_key()
     if self._display_geometry_cache is None or self._display_geometry_cache_key != key:
         effective = self._current_effective_profile_settings()
-        analysis_image = page_template_analysis_image(
+        analysis_image = geometry_analysis_image(
             self.image, effective, max(0, int(self.current_index)),
+            prepare=page_template_analysis_image,
+            allow_borrow=derive_geometry is _canonical_derive_geometry,
         )
         try:
             self._display_geometry_cache = derive_geometry(analysis_image, effective)
