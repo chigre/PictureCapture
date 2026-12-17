@@ -51,8 +51,8 @@ def test_windows_released_before_next_directional_window(monkeypatch):
     original = denoise._iter_box_sums
     seen = []
 
-    def observe(*args):
-        for array in original(*args):
+    def observe(*args, **kwargs):
+        for array in original(*args, **kwargs):
             if len(seen) >= 2:
                 assert all(ref() is None for ref in seen[:-1])
             seen.append(weakref.ref(array))
@@ -71,7 +71,7 @@ def test_windows_released_before_next_directional_window(monkeypatch):
 
 @pytest.mark.parametrize('shape', [(0, 0), (0, 5), (5, 0), (10, 20)])
 def test_empty_and_disabled_paths_do_not_allocate_integral(monkeypatch, shape):
-    def unexpected(*args):
+    def unexpected(*args, **kwargs):
         pytest.fail('unnecessary integral image')
     monkeypatch.setattr(denoise, '_iter_box_sums', unexpected)
     for ink, strength in ((np.zeros(shape, dtype=bool), 'auto'), (np.ones(shape, dtype=bool), 'off')):
@@ -109,8 +109,8 @@ def test_dense_page_preserves_profile_without_unused_windows(monkeypatch, streng
     visited = []
     closed = []
 
-    def observe(ink, radii):
-        generator = original(ink, radii)
+    def observe(ink, radii, **kwargs):
+        generator = original(ink, radii, **kwargs)
         try:
             for radius, counts in zip(radii, generator):
                 visited.append(radius)

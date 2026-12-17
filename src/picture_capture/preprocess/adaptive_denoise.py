@@ -135,6 +135,7 @@ def adaptive_speck_remove_mask(
     counts = _iter_box_sums(
         ink,
         ((2, 2), (5, 5), (6, 0), (0, 6), (8, 8)),
+        compact=True,
     )
     local5, local11 = next(counts), next(counts)
     auto_scale, sparse_ratio = _auto_scale(ink, local5, local11, total=ink_pixels)

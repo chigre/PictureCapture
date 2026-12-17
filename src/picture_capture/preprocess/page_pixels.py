@@ -76,8 +76,10 @@ def normalize_owned_decoder_rgb(opened: Image.Image, normalize_rgb_fn=normalize_
 def _iter_box_sums(
     mask: np.ndarray,
     radii: tuple[tuple[int, int], ...],
+    *,
+    compact: bool = False,
 ) -> Iterator[np.ndarray]:
-    """Yield independent int32 sums so callers can release consumed windows."""
+    """Yield independent sums; opt-in compact counts for bounded boolean windows."""
     if not radii:
         return
 
@@ -101,20 +103,27 @@ def _iter_box_sums(
         max_rx = min(max_rx, max(0, width - 1))
         normalized = tuple((min(ry, max_ry), min(rx, max_rx)) for ry, rx in normalized)
 
-    # Build the padded integral image in one int32 allocation. The historical
+    # Inclusion-exclusion is valid modulo 65536 even when the whole-page
+    # prefix wraps. For boolean windows with at most 65535 pixels, the final
+    # local count is exact in uint16. The default still returns int32.
+    dtype = (np.uint16 if compact and source.dtype == np.bool_
+             and all((2 * ry + 1) * (2 * rx + 1) <= 65535 for ry, rx in normalized)
+             else np.int32)
+
+    # Build the padded integral image in one allocation. The historical
     # version allocated one full-page array per cumulative-sum pass and copied
     # again to add the leading zero border. In-place accumulation preserves the
     # exact integer integral while reducing full-page memory churn.
     integral = np.zeros(
         (height + 2 * max_ry + 1, width + 2 * max_rx + 1),
-        dtype=np.int32,
+        dtype=dtype,
     )
     integral[
         1 + max_ry:1 + max_ry + height,
         1 + max_rx:1 + max_rx + width,
     ] = source
-    np.cumsum(integral, axis=0, dtype=np.int32, out=integral)
-    np.cumsum(integral, axis=1, dtype=np.int32, out=integral)
+    np.cumsum(integral, axis=0, dtype=dtype, out=integral)
+    np.cumsum(integral, axis=1, dtype=dtype, out=integral)
 
     del source
     for radius_y, radius_x in normalized:
