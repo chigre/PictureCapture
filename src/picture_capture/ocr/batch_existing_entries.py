@@ -19,6 +19,7 @@ from typing import Any, Mapping
 
 from .batch_publication import publish_existing_pdic_ocr
 from .text_io import render_ocred_bytes
+from ..io.formats import canonical_pdic_word
 from ..persistence.project_storage import page_sections_read_path_for_image
 from ..text.encoding import decode_text_bytes
 from ..preprocess.page_pixels import normalize_owned_decoder_rgb
@@ -62,7 +63,7 @@ def _verify_pdic_serialized_rows(
     for entry in entries:
         x_percent = round(entry.x / image_width * 100, 2) if image_width else 0
         y_percent = round(entry.y / image_width * 100, 2) if image_width else 0
-        word = entry.word.replace("\r", " ").replace("\n", " ").replace("#", "＃").strip()
+        word = canonical_pdic_word(entry.word)
         expected = [
             word, str(entry.x), str(entry.y),
             f"{x_percent:g}", f"{y_percent:g}", *pages_info,
@@ -302,9 +303,9 @@ def process_existing_pdic_page(
         ) from error
 
     def record(entry: Any) -> tuple[Any, ...]:
-        # Match write_pdic's historical text sanitization exactly. Do not
+        # Match the PDIC writer's text normalization exactly. Do not
         # normalize X/Y: they must remain the original image-pixel values.
-        word = entry.word.replace("\r", " ").replace("\n", " ").replace("#", "＃").strip()
+        word = canonical_pdic_word(entry.word)
         return (word, entry.x, entry.y, *pages_info)
 
     expected_records = [record(entry) for entry in intended_entries]

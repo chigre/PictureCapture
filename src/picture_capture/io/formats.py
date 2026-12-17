@@ -164,18 +164,28 @@ def _parse_pdic_text(path: Path, text: str) -> list[Entry]:
     return entries
 
 
-# Match every str.splitlines() separator; CRLF remains two spaces as before.
-# Tabs are not record boundaries and remain permitted inside a PDIC headword.
-_PDIC_WORD_BREAKS = "\r\n\v\f\x1c\x1d\x1e\x85\u2028\u2029"
-_PDIC_WORD_TRANSLATION = str.maketrans({**dict.fromkeys(_PDIC_WORD_BREAKS, " "), "#": "＃"})
-_PDIC_WORD_UNSAFE = re.compile(f"[#{_PDIC_WORD_BREAKS}]")
+# Both readers use str.splitlines(): no record separator can be literal
+# text in PDIC or OCRed. Keep tabs and map CRLF to two spaces as before.
+_RECORD_LINE_BREAKS = "\r\n\v\f\x1c\x1d\x1e\x85\u2028\u2029"
+_LINE_TRANSLATION = str.maketrans(dict.fromkeys(_RECORD_LINE_BREAKS, " "))
+_RECORD_LINE_BREAK = re.compile(f"[{_RECORD_LINE_BREAKS}]")
+_PDIC_WORD_TRANSLATION = {**_LINE_TRANSLATION, ord("#"): "＃"}
+_PDIC_WORD_UNSAFE = re.compile(f"[#{_RECORD_LINE_BREAKS}]")
+
+
+def flatten_record_line_breaks(text: str) -> str:
+    """Keep one line-oriented record; do not change its other characters."""
+    return text.translate(_LINE_TRANSLATION) if _RECORD_LINE_BREAK.search(text) else text
 
 
 def canonical_pdic_word(word: str) -> str:
     """Return the editable headword that will survive a PDIC round trip."""
+    # Record breaks are whitespace. Trim first so no outer breaks need
+    # reprocessing, while retaining validation of non-string input.
+    word = word.strip()
     if _PDIC_WORD_UNSAFE.search(word):
-        word = word.translate(_PDIC_WORD_TRANSLATION)
-    return word.strip()
+        return word.translate(_PDIC_WORD_TRANSLATION)
+    return word
 
 
 def serialize_pdic_text(entries: list[Entry], image_width: int, pages: tuple[str, str, str]) -> str:

@@ -14,7 +14,7 @@ from PIL import Image
 from picture_capture.io.formats import read_pdic, write_pdic
 from picture_capture.models import Entry
 from picture_capture.ocr.batch_existing_entries import process_existing_pdic_page
-from picture_capture.ocr.text_io import export_ocred, render_ocred_bytes
+from picture_capture.ocr.text_io import export_ocred, import_ocred, render_ocred_bytes
 from picture_capture.persistence.page_sections import (
     PageSection, read_page_sections, write_page_sections,
 )
@@ -27,13 +27,19 @@ PAGES = ("001", "@", "@")
     "wrong_x_percent", "wrong_y_percent", "invalid_percent",
     "extra_field", "wrong_width", "none",
 ])
-def test_batch_reopen_verifies_full_pdic_serialization(tmp_path, fault):
+@pytest.mark.parametrize(("raw_word", "pdic_word", "ocred_word"), [
+    ("recognized", "recognized", "recognized"),
+    ("中#文\u2028後\r\n续\x85词", "中＃文 後  续 词", "中#文 後  续 词"),
+])
+def test_batch_reopen_verifies_full_pdic_serialization(
+    tmp_path, fault, raw_word, pdic_word, ocred_word,
+):
     page = tmp_path / "001.bmp"
     Image.new("RGB", (100, 120), "white").save(page)
     original_image = page.read_bytes()
     write_page_sections(page, [PageSection(0, 75)])
     pdic = page.with_suffix(".PDIC")
-    write_pdic(pdic, [Entry("before", 17, 43)], 100, PAGES)
+    write_pdic(pdic, [Entry("before", 17, 43), Entry("second before", 28, 68)], 100, PAGES)
     ocred = tmp_path / "QT" / "001.OCRed"
     ocred.parent.mkdir(parents=True, exist_ok=True)
     ocred.write_bytes(b"000|`reviewed-before\r\n")
@@ -43,7 +49,8 @@ def test_batch_reopen_verifies_full_pdic_serialization(tmp_path, fault):
             return write_pdic(path, entries, width * 2, pages)
         result = write_pdic(path, entries, width, pages)
         if fault != "none":
-            fields = path.read_text(encoding="utf-8").strip().split("#")
+            lines = path.read_text(encoding="utf-8").splitlines()
+            fields = lines[0].split("#")
             if fault == "wrong_x_percent":
                 fields[3] = "99"
             elif fault == "wrong_y_percent":
@@ -52,13 +59,14 @@ def test_batch_reopen_verifies_full_pdic_serialization(tmp_path, fault):
                 fields[3] = "NaN"
             elif fault == "extra_field":
                 fields.append("unexpected")
-            path.write_text("#".join(fields) + "\n", encoding="utf-8")
+            lines[0] = "#".join(fields)
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
         return result
 
     def recognize(_image, entries, _settings, _rules, **kwargs):
         assert kwargs["page_sections"] == [PageSection(0, 75)]
-        assert [(e.x, e.y) for e in entries] == [(17, 43)]
-        return ["recognized"]
+        assert [(e.x, e.y) for e in entries] == [(17, 43), (28, 68)]
+        return [raw_word, "第二#条"]
 
     deps = {
         "pdic_path": lambda path: path.with_suffix(".PDIC"),
@@ -82,23 +90,24 @@ def test_batch_reopen_verifies_full_pdic_serialization(tmp_path, fault):
         )
 
     if fault == "none":
-        assert run() == 1
-        assert pdic.read_text(encoding="utf-8").strip() == (
-            "recognized#17#43#17#43#001#@#@"
-        )
+        assert run() == 2
+        assert pdic.read_text(encoding="utf-8").splitlines() == [
+            f"{pdic_word}#17#43#17#43#001#@#@", "第二＃条#28#68#28#68#001#@#@",
+        ]
     else:
         # The permissive legacy reader alone would not catch these faults.
         assert [(e.word, e.x, e.y) for e in read_pdic(pdic)] == [
-            ("before", 17, 43),
+            ("before", 17, 43), ("second before", 28, 68),
         ]
         with pytest.raises(RuntimeError, match="PDIC 序列化字段与本次 OCR 结果不一致"):
             run()
-        assert [(e.word, e.x, e.y, e.current_page) for e in read_pdic(pdic)] == [
-            ("recognized", 17, 43, "001"),
-        ]
 
     # Once the writer returns, never roll back OCRed alone.
-    assert ocred.read_bytes() == render_ocred_bytes(["recognized"])
+    assert [(e.word, e.x, e.y, e.current_page) for e in read_pdic(pdic)] == [
+        (pdic_word, 17, 43, "001"), ("第二＃条", 28, 68, "001"),
+    ]
+    assert ocred.read_bytes() == render_ocred_bytes([ocred_word, "第二#条"])
+    assert import_ocred(ocred) == [ocred_word, "第二#条"]
     assert page.read_bytes() == original_image
     assert read_page_sections(page) == [PageSection(0, 75)]
     assert not list(ocred.parent.glob(".001.OCRed.*.tmp"))

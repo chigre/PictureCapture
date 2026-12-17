@@ -3,11 +3,10 @@ from __future__ import annotations
 """OCR text cleanup rules and legacy .OCRed text persistence."""
 
 from pathlib import Path
-import os
 import re
 
 from ..models import read_noncomment_lines
-from ..io.formats import write_text_atomic
+from ..io.formats import flatten_record_line_breaks, native_text_bytes, write_text_atomic
 
 
 def load_replace_rules(path: Path) -> list[tuple[str, str, str]]:
@@ -40,7 +39,10 @@ def process_ocr_text(
 
 def render_ocred_text(texts: list[str]) -> str:
     """Canonical legacy OCRed text, shared by exporter and version checks."""
-    return "".join(f"{i:03d}|`{text}\n" for i, text in enumerate(texts))
+    return "".join(
+        f"{i:03d}|`{flatten_record_line_breaks(str(text))}\n"
+        for i, text in enumerate(texts)
+    )
 
 
 def render_ocred_bytes(texts: list[str]) -> bytes:
@@ -49,7 +51,7 @@ def render_ocred_bytes(texts: list[str]) -> bytes:
     Windows text-mode writes translate LF to CRLF. The publication guard
     must compare actual bytes, not the platform-independent logical text.
     """
-    return render_ocred_text(texts).replace("\n", os.linesep).encode("utf-8")
+    return native_text_bytes(render_ocred_text(texts))
 
 
 def export_ocred(path: Path, texts: list[str]) -> None:

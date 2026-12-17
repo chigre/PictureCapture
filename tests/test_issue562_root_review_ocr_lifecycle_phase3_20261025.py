@@ -116,8 +116,8 @@ def test_current_page_ocr_uses_live_writers_and_ui_done(monkeypatch,tmp_path,sto
         assert any("停止前已保存" in e[1] for e in events if e[0] == "status")
 
 
-@pytest.mark.parametrize("failure", ["count", "coordinate", "pdic", "ocred", "image", "writer"])
-def test_current_page_ocr_refuses_stale_or_partial_publication(tmp_path, failure):
+@pytest.mark.parametrize("failure", [None, "count", "coordinate", "pdic", "ocred", "image", "writer"])
+def test_current_page_ocr_publishes_only_confirmed_companions(tmp_path, failure):
     from copy import copy
     from picture_capture.io.formats import read_pdic, write_pdic
     from picture_capture.models import AppSettings, Entry
@@ -132,6 +132,7 @@ def test_current_page_ocr_refuses_stale_or_partial_publication(tmp_path, failure
     write_pdic(pdic, [entry], 100, pages)
     export_ocred(ocred, ["original"])
     before_pdic, before_ocred = pdic.read_bytes(), ocred.read_bytes()
+    image_before = page.read_bytes()
     errors, status, reloads = [], [], []
     project = SimpleNamespace(root=tmp_path)
 
@@ -146,7 +147,7 @@ def test_current_page_ocr_refuses_stale_or_partial_publication(tmp_path, failure
             export_ocred(ocred, ["external"])
         if failure == "image":
             Image.new("RGB", (100, 80), "gray").save(page)
-        return ["recognized"]
+        return ["中#文\u2028後\r\n续"] if failure is None else ["recognized"]
 
     def publish(path, entries, width, page_info):
         if failure == "writer":
@@ -157,12 +158,14 @@ def test_current_page_ocr_refuses_stale_or_partial_publication(tmp_path, failure
         assert not kwargs["allow_page_navigation"]
         assert not kwargs["flush_deferred_save"]
         try:
-            worker(0, 1, 1)
+            result = worker(0, 1, 1)
         except (OSError, RuntimeError, ValueError) as exc:
             errors.append(exc)
             done(0, 1, True, [], (exc, "synthetic failure"))
         else:
-            pytest.fail("stale or incomplete OCR publication was accepted")
+            if failure is not None:
+                pytest.fail("stale or incomplete OCR publication was accepted")
+            done(1, 1, False, [result], None)
         return True
 
     instance = SimpleNamespace(
@@ -192,8 +195,17 @@ def test_current_page_ocr_refuses_stale_or_partial_publication(tmp_path, failure
         "ocr_entries": recognize, "export_ocred": export_ocred,
         "write_pdic": publish, "pdic_path": lambda _: pdic,
     })
-    assert len(errors) == 1 and reloads == [0]
+    assert reloads == [0]
     assert entry.word == "original" and entry.x == 12
+    if failure is None:
+        assert not errors
+        assert [(e.word, e.x, e.y, e.current_page) for e in instance.entries] == [
+            ("中＃文 後  续", 12, 30, "page"),
+        ]
+        assert import_ocred(ocred) == ["中#文 後  续"]
+        assert page.read_bytes() == image_before and "OCR 完成：1 个词条" in status[-1]
+        return
+    assert len(errors) == 1
     if failure == "pdic":
         assert [e.word for e in read_pdic(pdic)] == ["external"]
     else:
