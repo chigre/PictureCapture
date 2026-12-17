@@ -7,6 +7,9 @@ from PIL import Image
 from picture_capture.ui import page_thumbnails as ui
 
 
+from picture_capture.thumbnail.tasks import ThumbnailResult
+
+
 def test_visible_photo_ownership_survives_cache_limit(tmp_path, monkeypatch):
     monkeypatch.setattr(ui, "PHOTO_CACHE_LIMIT", 3)
     monkeypatch.setattr(ui.ImageTk, "PhotoImage", lambda image, **kw: object())
@@ -30,8 +33,7 @@ def test_visible_photo_ownership_survives_cache_limit(tmp_path, monkeypatch):
     view.width = 40
     for index in range(5):
         with Image.new("RGB", (12, 16)) as image:
-            pending[:] = [SimpleNamespace(ticket=index, page_index=index,
-                                          identity=(0, (index,)), image=image, error=None)]
+            pending[:] = [ThumbnailResult(index, index, (0, (index,)), image)]
             view._collect_results()
     assert set(view._attached.values()) <= set(view._photos)
     assert len(view._photos) == 5

@@ -217,10 +217,7 @@ def test_discarded_review_rows_release_captured_project_and_keep_shared_variable
     class Owner:
         pass
 
-    try:
-        interpreter = tk.Tcl()
-    except tk.TclError as exc:
-        pytest.skip(f"Tcl unavailable: {exc}")
+    interpreter = tk.Tcl()
     review = Owner()
     shared = tk.StringVar(master=interpreter)
     shared_calls = []
@@ -256,10 +253,7 @@ def test_closed_review_window_traces_release_owner():
     class Owner:
         pass
 
-    try:
-        interpreter = tk.Tcl()
-    except tk.TclError as exc:
-        pytest.skip(f"Tcl unavailable: {exc}")
+    interpreter = tk.Tcl()
     review = Owner()
     variable = tk.StringVar(master=interpreter)
     review._review_owned_trace_vars = (variable,)
@@ -286,10 +280,7 @@ def test_closed_review_drops_private_tk_resources_before_worker_collection():
 
     from picture_capture.ui.review_trace_lifecycle import cancel_review_after_callbacks, dispose_closed_review_resources
 
-    try:
-        interpreter = tk.Tcl()
-    except tk.TclError as exc:
-        pytest.skip(f"Tcl unavailable: {exc}")
+    interpreter = tk.Tcl()
     review = tk.Misc()
     review.tk = interpreter.tk
     review._tclCommands = []
@@ -331,10 +322,7 @@ def test_closed_review_releases_nested_collapsible_section_titles():
 
     from picture_capture.ui.review_trace_lifecycle import dispose_closed_review_resources
 
-    try:
-        interpreter = tk.Tcl()
-    except tk.TclError as exc:
-        pytest.skip(f"Tcl unavailable: {exc}")
+    interpreter = tk.Tcl()
     review = SimpleNamespace(
         focused_page_range_var=tk.StringVar(master=interpreter, value="parent"),
         review_right_section_expanded={},

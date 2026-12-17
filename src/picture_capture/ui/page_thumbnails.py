@@ -223,8 +223,7 @@ class PageThumbnailController:
         self._warm_priority_key = None
         self._warm_order = []
         self._warm_done = set()
-        self._cache_project_key = None
-        self._cache_names = {}
+        self._retire_cache_names()
         settings = self.app.settings
         self.enabled_var.set(bool(getattr(settings, "page_list_show_thumbnails", False)))
         self.width = normalized_thumbnail_width(
@@ -271,6 +270,7 @@ class PageThumbnailController:
 
     def close(self) -> None:
         """Stop scheduling work without waiting for large scan decoding."""
+        self._retire_cache_names()
         self._clear_images()
         self._tasks.shutdown()
 
@@ -308,13 +308,22 @@ class PageThumbnailController:
             int(stat.st_size), int(stat.st_mtime_ns), int(stat.st_ctime_ns),
         )
 
+    def _retire_cache_names(self) -> None:
+        names = self._cache_names
+        if isinstance(names, DeferredThumbnailNames):
+            names.cancel()
+        self._cache_project_key = None
+        self._cache_names = {}
+
     def _cache_names_for_project(self) -> Mapping[str, str]:
         """Collision-safe filenames computed once per image-set identity."""
         project = getattr(self.app, "project", None)
         if project is None:
-            return {}
-        key = (str(project.root), id(project), len(project.images))
+            self._retire_cache_names()
+            return self._cache_names
+        key = (str(project.root), id(project), id(project.images), len(project.images))
         if key != self._cache_project_key:
+            self._retire_cache_names()
             self._cache_names = DeferredThumbnailNames(project.images)
             self._cache_project_key = key
         return self._cache_names
@@ -545,7 +554,7 @@ class PageThumbnailController:
             if pending is not None and pending[0] == result.ticket:
                 del self._worker_pending[result.page_index]
             generation, key = result.identity
-            if (generation != self._generation or
+            if (result.cancelled or generation != self._generation or
                 not self._visible_enabled() or
                 self._view_key(result.page_index) != key):
                 continue

@@ -6,11 +6,8 @@ import pytest
 from picture_capture.proofreading import main_editor_sync as sync
 
 @pytest.fixture
-def case():
-    try:
-        root = tk.Tk()
-    except tk.TclError as exc:
-        pytest.skip(f"Tk display unavailable: {exc}")
+def case(create_native_tk):
+    root = create_native_tk()
     root.withdraw()
     row = SimpleNamespace(word='原词', x=10, y=20)
     editor = tk.Entry(root)

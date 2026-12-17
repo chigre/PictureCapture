@@ -471,8 +471,6 @@ def test_project_name_mapping_defers_path_resolution_and_is_shared(tmp_path, mon
     names = controller._cache_names_for_project()
     assert names is controller._cache_names_for_project()
     assert not accesses
-    app.project = SimpleNamespace(root=tmp_path, images=[tmp_path / "other.png"])
-    assert controller._cache_names_for_project() is not names
     gate = Barrier(2)
 
     def lookup():
@@ -488,3 +486,60 @@ def test_project_name_mapping_defers_path_resolution_and_is_shared(tmp_path, mon
         assert cache.thumbnail_cache_path(tmp_path, path, names) == cache.thumbnail_cache_path(
             tmp_path, path, expected,
         )
+    app.project = SimpleNamespace(root=tmp_path, images=[tmp_path / "other.png"])
+    assert controller._cache_names_for_project() is not names
+
+
+def test_thumbnail_project_switch_stops_obsolete_path_resolution(tmp_path, monkeypatch):
+    from concurrent.futures import CancelledError, ThreadPoolExecutor
+    from threading import Event
+    from picture_capture.thumbnail import cache
+    import pytest
+
+    app = _FakeApp(tmp_path, 12)
+    controller = _controller(app, range(12))
+    names = controller._cache_names_for_project()
+    entered, release = Event(), Event()
+    observed = []
+    original = cache._canonical
+
+    def observe(path):
+        observed.append(path)
+        if len(observed) == 1:
+            entered.set()
+            assert release.wait(5)
+        return original(path)
+
+    monkeypatch.setattr(cache, "_canonical", observe)
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        jobs = [workers.submit(dict, names) for _ in range(2)]
+        try:
+            assert entered.wait(5)
+            app.project = SimpleNamespace(root=tmp_path, images=[tmp_path / "new.png"])
+            new_names = controller._cache_names_for_project()
+            assert new_names is not names
+        finally:
+            release.set()
+        for job in jobs:
+            with pytest.raises(CancelledError):
+                job.result(timeout=5)
+    assert len(observed) == 1
+    assert list(new_names.values()) == ["new.png"]
+
+
+def test_retired_thumbnail_job_releases_slot_without_labeling_live_page_as_failed(tmp_path, monkeypatch):
+    app = _FakeApp(tmp_path, 3)
+    preview = _controller(app, range(3))
+    preview._visible_order = ["0"]
+    writes = []
+    preview.tree.item = lambda *args, **kwargs: writes.append((args, kwargs))
+    monkeypatch.setattr(preview, "_dispatch_jobs", lambda: None)
+    key = preview._view_key(0)
+    preview._worker_pending[0] = (1, (preview._generation, key))
+    preview._tasks.pending = [ThumbnailResult(1, 0, (preview._generation, key), None,
+                                             "cancelled", cancelled=True)]
+    preview._collect_results()
+    assert preview._worker_pending == {}
+    assert preview._worker_failures == {}
+    assert preview._warm_done == set()
+    assert writes == []

@@ -10,11 +10,8 @@ from picture_capture.ui.review_trace_lifecycle import dispose_closed_review_reso
 
 @pytest.mark.parametrize("nested", [False, True])
 @pytest.mark.parametrize("row_widgets", [False, True])
-def test_closed_review_drops_private_widget_cycles(nested, row_widgets):
-    try:
-        root = tk.Tk()
-    except tk.TclError as exc:
-        pytest.skip(f"Tk display unavailable: {exc}")
+def test_closed_review_drops_private_widget_cycles(nested, row_widgets, create_native_tk):
+    root = create_native_tk()
     root.withdraw()
     enabled = gc.isenabled()
     gc.disable()

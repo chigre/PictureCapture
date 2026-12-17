@@ -166,11 +166,8 @@ def test_universal_picker_covers_all_settings_color_fields():
     assert "colorchooser.askcolor(" not in ref  # no feature-local picker
 
 
-def test_native_tk_swatch_updates_when_manual_hex_changes():
-    try:
-        root = tk.Tk()
-    except tk.TclError:
-        pytest.skip("No display server for native Tk widget test")
+def test_native_tk_swatch_updates_when_manual_hex_changes(create_native_tk):
+    root = create_native_tk()
     root.withdraw()
     try:
         var = tk.StringVar(master=root, value="#ffe0b2")

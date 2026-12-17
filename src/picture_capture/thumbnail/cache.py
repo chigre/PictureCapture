@@ -8,13 +8,14 @@ fingerprint.  Never alter source scans, OCR, PDIC, SECTION or Profiles.
 from __future__ import annotations
 
 from collections import Counter
+from concurrent.futures import CancelledError
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import tempfile
-from threading import Lock
+from threading import Event, Lock
 import unicodedata
 from typing import Iterable, Mapping
 
@@ -106,12 +107,32 @@ class DeferredThumbnailNames(Mapping[str, str]):
     def __init__(self, image_paths: Iterable[Path]):
         self._paths = tuple(image_paths)
         self._lock = Lock()
+        self._cancelled = Event()
         self._names: dict[str, str] | None = None
 
+    def cancel(self) -> None:
+        # The UI may retire this snapshot during a project switch. Never
+        # take the worker's lock or wait for a filesystem call on Tk.
+        self._cancelled.set()
+
+    def _check_cancelled(self) -> None:
+        if self._cancelled.is_set():
+            raise CancelledError()
+
+    def _active_paths(self):
+        for path in self._paths:
+            self._check_cancelled()
+            yield path
+        self._check_cancelled()
+
     def _resolve(self) -> dict[str, str]:
+        self._check_cancelled()
         with self._lock:
+            self._check_cancelled()
             if self._names is None:
-                self._names = thumbnail_name_map(self._paths)
+                names = thumbnail_name_map(self._active_paths())
+                self._check_cancelled()
+                self._names = names
                 self._paths = ()
             return self._names
 

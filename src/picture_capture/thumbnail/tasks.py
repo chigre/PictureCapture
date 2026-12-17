@@ -25,6 +25,7 @@ class ThumbnailResult:
     identity: tuple
     image: object | None
     error: str | None = None
+    cancelled: bool = False
 
 
 class ThumbnailTasks:
@@ -63,7 +64,7 @@ class ThumbnailTasks:
                 image = fut.result()
                 result = ThumbnailResult(ticket, page_index, identity, image)
             except CancelledError:
-                result = ThumbnailResult(ticket, page_index, identity, None, "cancelled")
+                result = ThumbnailResult(ticket, page_index, identity, None, "cancelled", cancelled=True)
             except BaseException as exc:
                 # Future.result can re-raise a worker interruption. Always
                 # publish a terminal result so its bounded slot is released.

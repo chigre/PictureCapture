@@ -24,12 +24,9 @@ class Buffer:
 
 
 @pytest.fixture(params=["tcl", "tk"])
-def case(request):
+def case(request, create_native_tk):
     gui = request.param == "tk"
-    try:
-        root = tk.Tk() if gui else tk.Tcl()
-    except tk.TclError as exc:
-        pytest.skip(f"Tk display unavailable: {exc}")
+    root = create_native_tk() if gui else tk.Tcl()
     if gui:
         root.withdraw()
     row = SimpleNamespace(word="原词", x=10, y=20, confidence=0.9,
