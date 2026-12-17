@@ -19,7 +19,7 @@ from .appearance import normalize_appearance_mode, themed_display_image
 from .overlay_layout_helpers import review_auto_fit_zoom
 from PIL import Image as _PillowImage
 from ..proofreading.save_notices import (
-    EVIDENCE_WARNING, MANUAL_PENDING_WARNING, add_review_save_warning,
+    EVIDENCE_WARNING, MANUAL_PENDING_WARNING, ReviewSaveSourceChanged, add_review_save_warning,
     manual_selection_pending,
 )
 
@@ -396,6 +396,8 @@ def _safe_review_save_failure(error: Exception) -> str:
         return recovery_error
     if isinstance(error, TimeoutError) and message.startswith("校对文件正在写入或恢复"):
         return "R3-BUSY：校对文件正在写入或恢复，两边的输入仍保留，请稍后重试"
+    if isinstance(error, ReviewSaveSourceChanged):
+        return "R3-SOURCE：校对文件在保存期间已改变，请核对外部编辑与当前输入后重试"
     if isinstance(error, OSError):
         return "R3-IO：文件写入或磁盘权限失败，请检查目标目录与磁盘空间"
     if "恢复标记" in message or "recovery" in message or "inflight" in message:

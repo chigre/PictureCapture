@@ -6,6 +6,10 @@ EVIDENCE_WARNING = "本地校对操作日志写入失败。"
 MANUAL_PENDING_WARNING = "原词和简体已保存，但人工选择记录未确认；请核对后重试，不要切页。"
 
 
+class ReviewSaveSourceChanged(OSError):
+    """The page files changed during a save, not a filesystem permission error."""
+
+
 def manual_selection_pending(app) -> bool:
     return any(app.__dict__.get(key) is not None for key in (
         "_pending_manual_override_path", "_pending_manual_override_payload",

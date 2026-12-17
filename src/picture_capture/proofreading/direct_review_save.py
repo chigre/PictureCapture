@@ -17,7 +17,8 @@ from .simplified_review import (
     entry_key, parse_records_with_collisions, serialize_records_text,
 )
 from .save_notices import (
-    AUXILIARY_WARNING, add_review_save_warning, flush_optional_proofreading_evidence,
+    AUXILIARY_WARNING, ReviewSaveSourceChanged, add_review_save_warning,
+    flush_optional_proofreading_evidence,
     manual_selection_pending, reset_review_save_warnings, review_save_warning_suffix,
 )
 from .transactions import (
@@ -202,7 +203,7 @@ def _publish_review_files(
     # Only conflicts DURING this write matter; there is no render-time pin.
     if (_bytes_or_absent(path) != old_pdic
             or _bytes_or_absent(sidecar) != old_sidecar):
-        raise OSError("校对来源在准备写盘期间改变；未保存，请核对后重试")
+        raise ReviewSaveSourceChanged("校对来源在准备写盘期间改变；未保存，请核对后重试")
     if _marker_present(_recovery_path(page)):
         raise RuntimeError("存在未完成的文件写入恢复标记")
     intent = None
@@ -228,7 +229,7 @@ def _publish_review_files(
         for dest, old, new in changes:
             check_journal()
             if _bytes_or_absent(dest) != old:
-                raise OSError("校对来源在写盘期间改变；未保存，请核对后重试")
+                raise ReviewSaveSourceChanged("校对来源在写盘期间改变；未保存，请核对后重试")
             # A publisher can raise after replacing the destination; mark it
             # attempted before calling it, but never roll back an unattempted
             # foreign sidecar revision.
@@ -241,7 +242,7 @@ def _publish_review_files(
         # before changing live words or reporting success.
         if changes and (_bytes_or_absent(path) != new_pdic
                         or _bytes_or_absent(sidecar) != new_sidecar):
-            raise OSError("校对文件在最终核对期间改变；请核对后重试")
+            raise ReviewSaveSourceChanged("校对文件在最终核对期间改变；请核对后重试")
         clear_journal()
     except BaseException as error:
         # Even a publisher that raises AFTER replacing a file must be
@@ -395,7 +396,7 @@ def direct_save_review(review: Any, *, delete_entry=None) -> bool:
                                   new_pdic, new_sidecar, changes)
 
     elif (_bytes_or_absent(path) != old_pdic or _bytes_or_absent(sidecar) != old_sidecar):
-        raise OSError("校对来源在准备写盘期间改变；未保存，请核对后重试")
+        raise ReviewSaveSourceChanged("校对来源在准备写盘期间改变；未保存，请核对后重试")
 
     # Durable files first; optional UI/evidence state cannot veto success.
     for row in live:
