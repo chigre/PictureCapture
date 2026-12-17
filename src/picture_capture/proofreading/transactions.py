@@ -12,6 +12,7 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 import base64
+import errno
 import json
 import os
 import stat
@@ -276,24 +277,51 @@ def _valid_manual_path(page: Path, path: Path | None) -> bool:
     )
 
 
-def _create_exclusive_recovery_marker(marker: Path, data: bytes) -> None:
-    """Claim the recovery journal pathname once, without replacing a peer.
-
-    O_EXCL|O_CREAT makes marker ownership exclusive on cooperating local
-    filesystems, including Windows. A crash during writing can leave a
-    partial/empty marker: retain it to quarantine the page, never infer that
-    it is safe to start another transaction. The reader will reject invalid
-    JSON instead of deleting the marker or guessing rollback bytes.
-    """
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
-    try:
-        descriptor = os.open(marker, flags, 0o600)
-    except FileExistsError as conflict:
-        raise RuntimeError("Unresolved R3 recovery marker; refusing new undo") from conflict
+def _write_marker_bytes(descriptor: int, data: bytes) -> None:
     with os.fdopen(descriptor, "wb") as handle:
         handle.write(data)
         handle.flush()
         os.fsync(handle.fileno())
+
+
+def _claim_marker_without_replace(staged: Path, marker: Path) -> None:
+    if os.name == "nt":
+        # Native Windows rename refuses an existing destination.
+        os.rename(staged, marker)
+    else:
+        # POSIX rename would overwrite a peer; a hard link cannot.
+        os.link(staged, marker)
+
+
+def _create_exclusive_recovery_marker(marker: Path, data: bytes) -> None:
+    """Publish durable recovery bytes atomically without replacing a peer."""
+    descriptor, name = tempfile.mkstemp(
+        dir=marker.parent, prefix=f".{marker.name}.", suffix=".stage",
+    )
+    staged = Path(name)
+    try:
+        _write_marker_bytes(descriptor, data)
+        try:
+            _claim_marker_without_replace(staged, marker)
+        except OSError as error:
+            if os.name == "nt" or error.errno not in {
+                errno.ENOSYS, errno.ENOTSUP, errno.EPERM, errno.EXDEV, errno.EMLINK,
+            }:
+                raise
+            # Some removable/network filesystems don't support hard links.
+            # Keep the former exclusive claim and conservative quarantine
+            # rather than overwriting a live journal or preventing all saves.
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+            _write_marker_bytes(os.open(marker, flags, 0o600), data)
+    except FileExistsError as conflict:
+        raise RuntimeError("Unresolved R3 recovery marker; refusing new undo") from conflict
+    finally:
+        try:
+            staged.unlink(missing_ok=True)
+        except OSError:
+            # A private staging file is never a recovery marker. Its cleanup
+            # must not turn successful publication into an ambiguous failure.
+            pass
 
 
 def _stage_recovery(

@@ -16,6 +16,7 @@ from ..runtime.source_file_stamp import source_file_digest, source_file_stamp
 from .page_load_freshness import page_load_source_stamp
 from .page_load_payload import prepare_page_display, read_optional_page_ocr
 from .appearance import normalize_appearance_mode, themed_display_image
+from .overlay_layout_helpers import review_auto_fit_zoom
 from PIL import Image as _PillowImage
 from ..proofreading.save_notices import (
     EVIDENCE_WARNING, MANUAL_PENDING_WARNING, add_review_save_warning,
@@ -741,6 +742,8 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
     settings_snapshot = replace(self.parent.settings)
     review_zoom = max(0.01, float(self.review_zoom))
     review_zoom_auto = bool(getattr(self, "review_zoom_auto", False))
+    image_area_width = getattr(self, "_review_image_area_width", None)
+    auto_width = image_area_width() if review_zoom_auto and callable(image_area_width) else None
     view_scale = float(self.parent.view_scale)
     appearance_mode = normalize_appearance_mode(getattr(self.parent, "appearance_mode", None))
     binary = getattr(self.parent, "binary_preview_var", None)
@@ -772,7 +775,8 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
         def worker(
             page_index=index, page_path=page,
             local_settings=settings_snapshot, local_review_zoom=review_zoom,
-            local_review_zoom_auto=review_zoom_auto, local_view_scale=view_scale, local_viewer_width=viewer_width,
+            local_review_zoom_auto=review_zoom_auto, local_auto_width=auto_width,
+            local_view_scale=view_scale, local_viewer_width=viewer_width,
             local_review_key=review_key, local_project_root=project_root,
             local_anchor_index=anchor_index, local_appearance=appearance_mode,
             local_prepare_display=prepare_display,
@@ -861,29 +865,42 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
 
                 if not still_needed():
                     return
-                # Automatic zoom is resolved against the committed page's
-                # live Review width. Its consumer deliberately never adopts
-                # these fixed-scale crops, so do not build or retain them.
-                if not local_review_zoom_auto:
+                auto_crop_witness = None
+                if not local_review_zoom_auto or (local_auto_width and entries):
                     review_settings, review_geometry = _review_crop_context(
                         image, local_settings, local_viewer_width, page_index
                     )
+                    boxes = []
                     for row, entry in enumerate(entries):
                         if not still_needed():
                             return
                         next_entry = entries[row + 1] if row + 1 < len(entries) else None
-                        box = _review_line_box(entry, review_geometry, image, review_settings, next_entry)
+                        boxes.append(_review_line_box(entry, review_geometry, image, review_settings, next_entry))
+                    crop_zoom = (
+                        review_auto_fit_zoom(max(box[2] - box[0] for box in boxes), local_auto_width, 0.99)
+                        if local_review_zoom_auto else local_review_zoom
+                    )
+                    crop_bytes_before = pixel_bytes
+                    for box in boxes:
+                        if not still_needed():
+                            return
                         raw_size = (max(0, box[2] - box[0]), max(0, box[3] - box[1]))
                         crop_size = (
-                            max(1, round(raw_size[0] * local_review_zoom)),
-                            max(1, round(raw_size[1] * local_review_zoom)),
+                            max(1, round(raw_size[0] * crop_zoom)),
+                            max(1, round(raw_size[1] * crop_zoom)),
                         )
                         crop_bytes = _prefetch_pixel_bytes(crop_size)
                         if pixel_bytes + max(crop_bytes, _prefetch_pixel_bytes(raw_size)) > _REVIEW_PREFETCH_PAGE_BYTES:
-                            return
+                            if not local_review_zoom_auto:
+                                return
+                            # Skip only the oversized optional auto strips.
+                            # Keep the validated source page and sidecars.
+                            for crop in review_crops:
+                                crop.close()
+                            review_crops.clear()
+                            pixel_bytes = crop_bytes_before
+                            break
                         crop = image.crop(box)
-                        # Register the owned crop before conversion/resize so a
-                        # failure also reaches the worker's final cleanup.
                         review_crops.append(crop)
                         if crop.mode != "RGB":
                             converted = crop.convert("RGB")
@@ -894,6 +911,12 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
                             crop.close()
                             review_crops[-1] = scaled
                         pixel_bytes += crop_bytes
+                    else:
+                        if local_review_zoom_auto:
+                            auto_crop_witness = (
+                                local_auto_width, crop_zoom,
+                                tuple((row.x, row.y, row.word) for row in entries),
+                            )
 
                 if not still_needed():
                     return
@@ -930,6 +953,7 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
                         "polygons": polygons,
                         "ocr_payload": ocr_payload,
                         "review_crops": review_crops,
+                        "review_auto_crop_witness": auto_crop_witness,
                         "display_size": display_size,
                         "display_image": display_image,
                         "appearance_mode": local_appearance,

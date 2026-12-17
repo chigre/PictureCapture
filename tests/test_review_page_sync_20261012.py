@@ -206,3 +206,34 @@ def test_post_navigation_refresh_preserves_unsettled_focused_rows(stage, fault):
     assert getattr(review, name) == value
     assert len(review.events) == 1
     assert review.events[0][0] == "status" and "未确认" in review.events[0][1]
+
+
+@pytest.mark.parametrize("change", [None, "width", "word", "late_width", "late_project"])
+def test_prefetched_auto_crop_requires_same_width_rows_and_owner(change):
+    app = make_app()
+    review = app.review_window
+    app.project = object()
+    app.settings = SimpleNamespace(review_zoom_percent=0.0)
+    app.entries = [SimpleNamespace(x=1, y=2, word="fresh")]
+    app._ordered_entries_reading_order = lambda: app.entries
+    review.review_zoom_auto = True
+    review._review_image_area_width = lambda: 119 if change == "width" else 120
+
+    def on_zoom_label(_value):
+        if change == "late_width":
+            review._review_image_area_width = lambda: 110
+        elif change == "late_project":
+            app.project = object()
+
+    review.review_zoom_var = SimpleNamespace(set=on_zoom_label)
+    payload = dict(review_key=("fresh",), review_crops=["crop"],
+                   review_auto_crop_witness=(120, 1.2, ((1, 2, "fresh"),)))
+    if change == "word":
+        app.entries[0].word = "manual update"
+    refresh_review_after_page_change(app, payload)
+    if change is None:
+        assert ("prefetched", ["crop"]) in review.calls
+        assert review.review_zoom == 1.2
+    else:
+        assert (("render", 0, True) in review.calls) == (change != "late_project")
+        assert ("prefetched", ["crop"]) not in review.calls

@@ -581,7 +581,8 @@ def _exercise_large_project(app, pump, directory: Path, *, cycle_id=None,
                              for value in cached.values() for crop in value["review_crops"])
             review_cache_crop_max = max(review_cache_crop_max, crop_bytes)
             if review.review_zoom_auto:
-                assert crop_bytes == 0, "Automatic Review retained unused fixed-zoom crops"
+                assert all(not value["review_crops"] or value.get("review_auto_crop_witness")
+                           for value in cached.values()), "Automatic Review retained unverified fixed-zoom crops"
         samples.append(sample(f"review-page-{target}"))
 
     review_targets = (1, 2, 3, 2, 1, 0)

@@ -375,3 +375,17 @@ def test_dark_preview_failure_preserves_the_validated_page(scene, monkeypatch):
     assert payload["image"].getpixel((0, 0)) == (255, 255, 255)
     assert payload["page_load_source_stamp"] is not None
     lifecycle._release_prefetch_pixels(payload)
+
+
+def test_auto_zoom_prefetch_builds_target_width_crop_witness(scene):
+    review = scene.review
+    review.review_zoom_auto = True
+    review._review_image_area_width = lambda: 30
+    scene.deps.read_pdic = lambda _: [SimpleNamespace(x=4, y=5, word="old")]
+    warm(scene)
+    payload = lifecycle._take_prefetched_page(review, scene.deps, 1)
+    try:
+        assert payload["review_auto_crop_witness"] == (30, 2.9699999999999998, ((4, 5, "old"),))
+        assert [crop.size for crop in payload["review_crops"]] == [(30, 30)]
+    finally:
+        lifecycle._release_prefetch_pixels(payload)

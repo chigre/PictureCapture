@@ -7,6 +7,9 @@ The old review entries must be saved *before* the parent changes current_page.
 from __future__ import annotations
 
 import tkinter as tk
+from math import isfinite
+
+from ..geometry.layout_percent_helpers import _format_layout_percent
 from typing import Any
 
 from ..proofreading.save_notices import manual_selection_pending
@@ -84,6 +87,37 @@ def save_review_before_page_change(app: Any, index: int, *, already_saved: bool 
     return True
 
 
+def _adopt_auto_review_crops(app: Any, review: Any, preloaded: dict):
+    """Use verified page strips only when the live auto viewport also matches."""
+    witness = preloaded.get("review_auto_crop_witness")
+    crops = preloaded.get("review_crops")
+    if witness is None or not crops or len(crops) != len(app.entries):
+        return None
+    width, zoom, row_signature = witness
+    if not isfinite(zoom) or zoom < 0.01 or width != review._review_image_area_width():
+        return None
+    page = app.current_page
+    project = app.project
+
+    def live_rows():
+        return tuple((row.x, row.y, row.word) for row in app._ordered_entries_reading_order())
+
+    if row_signature != live_rows():
+        return None
+    review.review_zoom = zoom
+    review.review_zoom_var.set(f"自动 {_format_layout_percent(zoom * 100.0)}%")
+    # Setting a live Tk variable can run callbacks. Do not paint an old
+    # width, mode or page after such a callback changes the render owner.
+    if (app.current_page != page or app.project is not project
+            or getattr(app, "review_window", None) is not review or not review.winfo_exists()
+            or not review.review_zoom_auto or width != review._review_image_area_width()
+            or preloaded.get("review_key") != review._review_prefetch_key()
+            or row_signature != live_rows()):
+        return None
+    app.settings.review_zoom_percent = 0.0
+    return crops
+
+
 def refresh_review_after_page_change(app: Any, preloaded: dict | None = None) -> None:
     """Show only the newly committed page, resetting focus, scroll and caches."""
     try:
@@ -117,11 +151,16 @@ def refresh_review_after_page_change(app: Any, preloaded: dict | None = None) ->
         # The proofreading pager's already-prefetched PIL crops remain valid
         # only when the effective crop/profile signature still matches.
         crops = None
-        if (
-            not review.review_zoom_auto and preloaded is not None
-            and preloaded.get("review_key") == review._review_prefetch_key()
-        ):
-            crops = preloaded.get("review_crops")
+        if preloaded is not None and preloaded.get("review_key") == review._review_prefetch_key():
+            if not review.review_zoom_auto:
+                crops = preloaded.get("review_crops")
+            else:
+                page, project = app.current_page, getattr(app, "project", None)
+                crops = _adopt_auto_review_crops(app, review, preloaded)
+                if (app.current_page != page or getattr(app, "project", None) is not project
+                        or getattr(app, "review_window", None) is not review
+                        or not review.winfo_exists()):
+                    return
         if crops is not None and len(crops) == len(app.entries):
             review.render_rows(preloaded_crops=list(crops))
         else:
