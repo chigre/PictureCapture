@@ -4,9 +4,9 @@ Algorithm owner invoked by the stable processing-core facade. Runtime helpers,
 models and transaction writers come from the current caller each invocation.
 """
 from __future__ import annotations
-from glob import escape as escape_glob
 from pathlib import Path
 from typing import Any, TYPE_CHECKING
+from .output_ownership import stale_page_crops
 if TYPE_CHECKING:
     from ..models import PolygonRegion, Entry, AppSettings
     from ..processing_core import CropRecord, IllustrationCropEvent, IllustrationSplitResult
@@ -178,11 +178,13 @@ def split_illustrations_impl(
         )
         staged.append(plan_temp)
         replacements.append((plan_temp, plan_target))
-        stale = [
-            *output_dir.glob(f"{escape_glob(image_path.stem)}_WW_*.png"),
-            *output_dir.glob(f"{escape_glob(image_path.stem)}_PIC_*.png"),
-        ]
-        _publish_file_transaction(replacements, stale_paths=stale)
+        def stale():
+            return stale_page_crops(output_dir, image_path.stem, "_WW_", "_PIC_")
+
+        _publish_file_transaction(
+            replacements, stale_paths=stale, project_root=image_path.parent,
+            page_stem=image_path.stem,
+        )
     except Exception:
         for temp in staged:
             temp.unlink(missing_ok=True)

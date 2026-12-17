@@ -18,7 +18,7 @@ from .export_proof import (
 )
 from .persistence import check_analysis_source_current
 from .promotion_recovery import (
-    JOURNAL, ORIGINAL_STAGE, WORKING_STAGE, promotion_backup, promotion_pending,
+    ORIGINAL_STAGE, WORKING_STAGE, promotion_backup, promotion_pending,
     recover_promotion, write_promotion_journal,
 )
 
@@ -223,11 +223,16 @@ def _promote_verified_pages(
 
     backup_preexisted = backup.exists()
     payload = {
-        "version": 1, "state": "pending", "backup": backup.name,
-        "backup_preexisted": backup_preexisted, "pages": [],
+        "version": 1, "state": "preparing", "backup": backup.name,
+        "backup_preexisted": backup_preexisted,
+        "pages": [{"name": page.name} for page in page_list],
     }
     try:
+        # Claim the staging directory before creating it. A crash during a
+        # copy can leave partial bytes, but cannot have moved any originals.
+        write_promotion_journal(root, payload)
         new_stage.mkdir()
+        verified_pages = []
         source_digests: dict[Path, str] = {}
         for page in page_list:
             staged = new_stage / page.name
@@ -235,13 +240,14 @@ def _promote_verified_pages(
             with Image.open(staged) as opened:
                 opened.verify()
             source_digests[page] = verify_export_proof(processed_root.parent / "meta", page, staged)
-            payload["pages"].append({
+            verified_pages.append({
                 "name": page.name, "source": source_digests[page], "output": content_digest(staged),
             })
 
         for page in page_list:
             require_source_digest(page, source_digests[page])
         # Before any original is moved, persist the complete recovery evidence.
+        payload.update(state="pending", pages=verified_pages)
         write_promotion_journal(root, payload)
         backup_stage.mkdir()
         for page in page_list:
@@ -264,11 +270,7 @@ def _promote_verified_pages(
         payload["state"] = "committed"
         write_promotion_journal(root, payload)
     except Exception:
-        if (root / JOURNAL).exists():
-            recover_promotion(root)
-        else:
-            # No original could have moved before the durable pending marker.
-            shutil.rmtree(new_stage, ignore_errors=True)
+        recover_promotion(root)
         raise
     recover_promotion(root)
     return backup, tuple(page_list)

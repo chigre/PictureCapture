@@ -42,7 +42,7 @@ def promotion_backup(root: Path, name: str) -> Path:
 
 
 def write_promotion_journal(root: Path, payload: dict) -> None:
-    """Flush contents before publishing the marker; no original has moved yet."""
+    """Flush journal contents before advancing the visible transaction state."""
     temporary = None
     try:
         with NamedTemporaryFile("w", encoding="utf-8", dir=root, prefix=".promotion-",
@@ -71,6 +71,29 @@ def _valid_digest(value: str) -> bool:
     )
 
 
+def _discard_prepared_copies(
+    root: Path, marker: Path, backup: Path, original_stage: Path,
+    working_stage: Path, names: list[str],
+) -> None:
+    """Discard only staged outputs from a transaction that never moved a scan."""
+    if _present(original_stage):
+        raise ValueError(f"Unexpected original staging directory: {original_stage}")
+    staged = []
+    for name in names:
+        page, archived, temp = root / name, backup / name, working_stage / name
+        if page.is_symlink() or not page.is_file() or _present(archived):
+            raise ValueError(f"Unexpected original location during preparation: {page}")
+        if _present(temp):
+            if temp.is_symlink() or not temp.is_file():
+                raise ValueError(f"Unsafe staged output: {temp}")
+            staged.append(temp)
+    for temp in staged:
+        temp.unlink(missing_ok=True)
+    if working_stage.is_dir():
+        working_stage.rmdir()
+    marker.unlink()
+
+
 def recover_promotion(root: Path) -> None:
     """Finish committed cleanup or roll back a pending promotion, without guessing.
 
@@ -85,7 +108,10 @@ def recover_promotion(root: Path) -> None:
         raise RuntimeError(f"发现未完成的预处理切换：{root}。缺少可信事务记录；请勿删除暂存目录。")
     try:
         payload = json.loads(marker.read_text(encoding="utf-8"))
-        if payload["version"] != 1 or payload["state"] not in ("pending", "committed"):
+        state = payload["state"]
+        if type(payload["version"]) is not int or payload["version"] != 1 or state not in (
+            "preparing", "pending", "committed",
+        ):
             raise ValueError("Unknown promotion journal version/state")
         if not isinstance(payload["backup_preexisted"], bool):
             raise ValueError("Invalid backup ownership")
@@ -101,11 +127,16 @@ def recover_promotion(root: Path) -> None:
         ):
             raise ValueError("Duplicate/reserved promotion page")
         for directory in (original_stage, working_stage):
-            if directory.is_symlink() or (_present(directory) and not directory.is_dir()):
+            if directory.is_symlink() or directory.is_junction() or (
+                _present(directory) and not directory.is_dir()
+            ):
                 raise ValueError(f"Unsafe staging directory: {directory}")
             if directory.is_dir() and any(path.name not in names for path in directory.iterdir()):
                 raise ValueError(f"Unknown staging entry: {directory}")
-        committed = payload["state"] == "committed"
+        if state == "preparing":
+            _discard_prepared_copies(root, marker, backup, original_stage, working_stage, names)
+            return
+        committed = state == "committed"
         restore = []
         discard = []
         for item, name in zip(pages, names):

@@ -11,6 +11,7 @@ from picture_capture.models import AppSettings
 @pytest.mark.parametrize("stem,foreign", [
     ("page[1]", "page1"), ("page[ab]", "pagea"), ("page[!x]", "pagey"),
     ("plain", "other"),
+    ("scan_WW_appendix", "scan"),
 ])
 @pytest.mark.parametrize("kind", ["whole", "illustration", "single", "single-no-manifest"])
 def test_crop_reexport_removes_only_literal_page_stale_files(tmp_path, monkeypatch, stem, foreign, kind):
@@ -22,7 +23,13 @@ def test_crop_reexport_removes_only_literal_page_stale_files(tmp_path, monkeypat
     kinds = {"whole": ["WW"], "illustration": ["WW", "PIC"],
              "single": ["SW"], "single-no-manifest": ["SW"]}[kind]
     own = [output / f"{stem}_{k}_999.png" for k in kinds]
-    other = [output / f"{foreign}_{k}_999.png" for k in kinds]
+    # A different scan can itself contain a reserved crop delimiter. An
+    # initial prefix match is not enough to establish ownership of its PNGs.
+    other = [
+        output / f"{other_stem}_{k}_999.png"
+        for other_stem in (foreign, f"{stem}_{kinds[0]}_appendix")
+        for k in kinds
+    ]
     for path in own + other:
         with Image.new("RGB", (2, 3), "black") as image:
             image.save(path)

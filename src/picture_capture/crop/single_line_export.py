@@ -4,9 +4,9 @@ Algorithm owner invoked by the stable processing-core facade. Runtime helpers,
 models and transaction writers come from the current caller each invocation.
 """
 from __future__ import annotations
-from glob import escape as escape_glob
 from pathlib import Path
 from typing import Any, TYPE_CHECKING
+from .output_ownership import stale_page_crops
 if TYPE_CHECKING:
     from ..models import AppSettings, Entry
     from ..processing_core import CropRecord
@@ -78,14 +78,16 @@ def split_single_lines_impl(
                 )
                 staged.append(manifest_temp)
                 replacements.append((manifest_temp, manifest_target))
-            stale = list(output_dir.glob(f"{escape_glob(image_path.stem)}_SW_*.png"))
-            if not write_manifest:
-                stale.append(manifest_target)
-            if replacements:
-                _publish_file_transaction(replacements, stale_paths=stale)
-            else:
-                for path in stale:
-                    path.unlink(missing_ok=True)
+            def stale():
+                paths = stale_page_crops(output_dir, image_path.stem, "_SW_")
+                if not write_manifest and (manifest_target.exists() or manifest_target.is_symlink()):
+                    paths.append(manifest_target)
+                return paths
+
+            _publish_file_transaction(
+                replacements, stale_paths=stale, project_root=image_path.parent,
+                page_stem=image_path.stem, cleanup_directory=output_dir,
+            )
         except Exception:
             for temp in staged:
                 temp.unlink(missing_ok=True)

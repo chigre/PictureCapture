@@ -8,12 +8,12 @@ a global namespace.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from glob import escape as escape_glob
 from pathlib import Path
 from typing import TYPE_CHECKING
 import json
 
 import numpy as np
+from .output_ownership import stale_page_crops
 from PIL import Image, ImageDraw
 
 from ..models import AppSettings, Entry, PolygonRegion
@@ -365,7 +365,7 @@ def write_page_crop_plan(
     _publish_file_transaction = deps._publish_file_transaction
     _stage_page_crop_plan = deps._stage_page_crop_plan
     temp, path = _stage_page_crop_plan(root, page_stem, plan)
-    _publish_file_transaction([(temp, path)])
+    _publish_file_transaction([(temp, path)], project_root=root, page_stem=page_stem)
     return path
 
 
@@ -569,8 +569,13 @@ def split_whole_entries(
         )
         staged.append(plan_temp)
         replacements.append((plan_temp, plan_target))
-        stale = list(output_dir.glob(f"{escape_glob(image_path.stem)}_WW_*.png"))
-        _publish_file_transaction(replacements, stale_paths=stale)
+        def stale():
+            return stale_page_crops(output_dir, image_path.stem, "_WW_")
+
+        _publish_file_transaction(
+            replacements, stale_paths=stale, project_root=image_path.parent,
+            page_stem=image_path.stem,
+        )
         return ordered_records
     except Exception:
         for temp in staged:

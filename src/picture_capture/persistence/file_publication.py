@@ -178,14 +178,14 @@ def publish_file_transaction(
 ) -> None:
     """Publish one page of files, rollback on errors, recover on next project open."""
     pairs = [(Path(temp), Path(target)) for temp, target in replacements]
-    if not pairs:
+    if not pairs and not stale_paths:
         return
     token = uuid.uuid4().hex
     originals = [
         (target, target.with_name(f".{target.name}.{token}.bak"), existed)
         for target, existed in _preflight_publication(pairs, stale_paths or [])
     ]
-    directory = journal_directory if journal_directory is not None else pairs[0][1].parent
+    directory = journal_directory if journal_directory is not None else originals[0][0].parent
     journal = journal_path(directory, token, namespace=namespace)
     committed = journal_path(directory, token, "committed", namespace=namespace)
     payload = {

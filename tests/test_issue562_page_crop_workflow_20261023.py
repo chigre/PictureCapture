@@ -103,7 +103,7 @@ def test_plan_write_uses_live_staging_and_transaction(monkeypatch, tmp_path):
     path = core.write_page_crop_plan(
         tmp_path, "sample", core.PageCropPlan([], []))
     assert path is output
-    assert calls == [([(staged, output)], {})]
+    assert calls == [([(staged, output)], {"project_root": tmp_path, "page_stem": "sample"})]
 
 
 def test_whitefill_polygons_preserves_source_and_renders_white():
