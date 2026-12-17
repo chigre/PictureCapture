@@ -78,7 +78,10 @@ def _validate_persisted_recovery(journal: Path, originals, staged, boundary: Pat
             ))
             is_manifest = name.endswith((".PWWords", ".PSWords", ".PPPictures", ".PWWWidths.json"))
             is_plan = target.parent == boundary / "CropPlan" and name.endswith(".json")
-            if not (is_crop or is_manifest or is_plan) or name.startswith("."):
+            is_unlined = target.parent == boundary / "PSW_UNLINED" and (
+                (name.endswith(".png") and "_UL_" in name) or name.endswith(".UnlinedLines")
+            )
+            if not (is_crop or is_manifest or is_plan or is_unlined) or name.startswith("."):
                 raise ValueError(f"Not a crop publication target: {target}")
     for temp in staged:
         is_temp = temp.name.startswith(".") and temp.name.endswith(".tmp")

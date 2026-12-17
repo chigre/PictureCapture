@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 import os as os  # Compatibility hook used by crop publication callers.
-from collections.abc import Callable
-from contextlib import ExitStack
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
 from hashlib import sha256
 from pathlib import Path
 import unicodedata
@@ -26,6 +26,7 @@ def _journal_path(parent: Path, token: str, state: str = "pending") -> Path:
 # A bounded set of lanes lets parallel export workers publish independent
 # pages concurrently. Equal/case-aliasing output stems share the same lane.
 _LANES = 32
+_PublishCrops = Callable[[list[tuple[Path, Path]], list[Path] | None], None]
 
 
 def _lane_directory(root: Path, lane: int) -> Path:
@@ -95,6 +96,46 @@ def recover_incomplete_crop_publications(project_root: Path) -> int:
     return recovered
 
 
+@contextmanager
+def crop_publication_scope(
+    project_root: Path | None, page_stem: str | None, parents: set[Path],
+) -> Iterator[_PublishCrops]:
+    """Recover and hold one page lane, yielding its transaction publisher.
+
+    Callers that derive output bytes from existing crops can take the same
+    lane before reading them, then publish without recursively locking it.
+    """
+    root = qt_root(project_root).resolve() if project_root is not None else None
+
+    def publish(
+        replacements: list[tuple[Path, Path]], stale_paths: list[Path] | None,
+        *, directory: Path | None = None,
+    ) -> None:
+        if directory is not None:
+            actual = {path.parent for pair in replacements for path in pair}
+            actual.update(path.parent for path in stale_paths or ())
+            if any(not parent.resolve().is_relative_to(root) for parent in actual - parents):
+                raise ValueError("Crop paths refer outside the publication project")
+        publish_file_transaction(
+            replacements, namespace="crop",
+            rollback_failure="切图发布失败，且回滚旧文件时发生错误；已保留隐藏 .bak 恢复副本。",
+            stale_paths=stale_paths, journal_directory=directory,
+        )
+
+    # Historical standalone exporters may target arbitrary directories, not
+    # part of project-open recovery. Keep their journal next to their files.
+    if root is None or page_stem is None or not parents or any(
+        not parent.resolve().is_relative_to(root) for parent in parents
+    ):
+        yield publish
+        return
+    directory = _page_lane(root, page_stem)
+    with _publication_lock(directory):
+        for journal in _journals(directory):
+            _recover_journal(journal, allowed_root=root)
+        yield lambda pairs, stale=None: publish(pairs, stale, directory=directory)
+
+
 def _publish_file_transaction(
     replacements: list[tuple[Path, Path]], *,
     stale_paths: list[Path] | Callable[[], list[Path]] | None = None,
@@ -103,38 +144,13 @@ def _publish_file_transaction(
     cleanup_directory: Path | None = None,
 ) -> None:
     """Publish a crop page and its manifests, then clean up the previous set."""
-    root = qt_root(project_root).resolve() if project_root is not None else None
     parents = {path.parent for pair in replacements for path in pair}
     if cleanup_directory is not None:
         parents.add(cleanup_directory)
     if stale_paths is not None and not callable(stale_paths):
         parents.update(path.parent for path in stale_paths)
 
-    def publish(directory: Path | None = None) -> None:
-        stale = stale_paths() if callable(stale_paths) else stale_paths
-        if directory is not None and any(
-            not parent.resolve().is_relative_to(root)
-            for parent in {path.parent for path in stale or ()}
-        ):
-            raise ValueError("Stale crop paths refer outside the publication project")
-        publish_file_transaction(
-            replacements, namespace="crop",
-            rollback_failure="切图发布失败，且回滚旧文件时发生错误；已保留隐藏 .bak 恢复副本。",
-            stale_paths=stale, journal_directory=directory,
-        )
-
-    # The historical standalone crop API can export to an arbitrary directory
-    # outside QT. Those files are not project-open recovery's responsibility.
-    if root is None or page_stem is None or not parents or any(
-        not parent.resolve().is_relative_to(root) for parent in parents
-    ):
-        publish()
-        return
-    directory = _page_lane(root, page_stem)
-    with _publication_lock(directory):
-        # Only this lane's journals are scanned; output PNGs need not be
-        # enumerated here. Another app may have exited without reopening.
-        for journal in _journals(directory):
-            _recover_journal(journal, allowed_root=root)
+    with crop_publication_scope(project_root, page_stem, parents) as publish:
         # Evaluate stale names only after recovery has restored old files.
-        publish(directory)
+        stale = stale_paths() if callable(stale_paths) else stale_paths
+        publish(replacements, stale)

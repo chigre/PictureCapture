@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 
 
-_FAMILIES = ("_WW_", "_SW_", "_PIC_")
+_FAMILIES = ("_WW_", "_SW_", "_PIC_", "_UL_")
 
 
 def stale_page_crops(folder: Path, page_stem: str, *families: str) -> list[Path]:

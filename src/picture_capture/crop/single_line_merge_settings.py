@@ -8,14 +8,18 @@ Settings Center presentation and integrated crop-payload ownership are static in
 compatibility entry point.
 """
 
+from contextlib import closing
 from pathlib import Path
 import json
 import os
+import re
 import tempfile
 from typing import Any
 
 from PIL import Image
 
+from .output_ownership import stale_page_crops
+from .publish import _PublishCrops, _publish_temp_path, crop_publication_scope
 from .settings import SINGLE_LINE_MERGE_KEY
 from ..persistence.project_storage import crop_settings_path
 
@@ -100,31 +104,35 @@ def _trim_white_border(
     compaction step used only after ``split_single_lines`` has finished.
     """
     rgb = image.convert("RGB")
-    gray = rgb.convert("L")
-    mask = gray.point(lambda value: 255 if int(value) < int(threshold) else 0)
+    transfer = False
     try:
-        bbox = mask.getbbox()
+        with closing(rgb.convert("L")) as gray:
+            with closing(gray.point(lambda value: 255 if int(value) < int(threshold) else 0)) as mask:
+                bbox = mask.getbbox()
+        if bbox is None:
+            return None
+        if bbox == (0, 0, rgb.width, rgb.height):
+            transfer = True
+            return rgb
+        return rgb.crop(bbox)
     finally:
-        mask.close()
-        gray.close()
-    if bbox is None:
-        rgb.close()
-        return None
-    if bbox == (0, 0, rgb.width, rgb.height):
-        return rgb
-    trimmed = rgb.crop(bbox)
-    rgb.close()
-    return trimmed
+        if not transfer:
+            rgb.close()
 
 
-def _write_manifest_atomic(path: Path, text: str) -> None:
-    temp = path.with_name(f".{path.name}.tmp")
-    try:
-        temp.write_text(text, encoding="utf-8")
-        os.replace(temp, path)
-    except Exception:
-        temp.unlink(missing_ok=True)
-        raise
+def _merge_row_paths(folder: Path, stem: str, records: list[Any]) -> list[Path]:
+    source_pattern = re.compile(re.escape(stem) + r"_SW_[0-9]{3,}\.png")
+    names = [str(record.filename) for record in records]
+    if len(set(names)) != len(names) or any(not source_pattern.fullmatch(name) for name in names):
+        raise ValueError("单行切图的记录不属于当前页面，或包含重复切片")
+    expected = [folder / name for name in names]
+    visible = {path for path in stale_page_crops(folder, stem, "_SW_")
+               if source_pattern.fullmatch(path.name)}
+    if not visible:
+        return []
+    if visible != set(expected) or any(path.is_symlink() or not path.is_file() for path in expected):
+        raise OSError("当前页面的单行切图已变化或不完整，请重新切图后再合并")
+    return expected
 
 
 def merge_page_line_images(
@@ -145,17 +153,24 @@ def merge_page_line_images(
         return None
 
     output_dir = Path(output_dir)
-    source_paths = [output_dir / str(record.filename) for record in records]
-    existing = [path for path in source_paths if path.is_file()]
-    if not existing:
-        return None
+    image_path = Path(image_path)
+    page_stem = image_path.stem
+    with crop_publication_scope(image_path.parent, page_stem, {output_dir}) as publish:
+        existing = _merge_row_paths(output_dir, page_stem, records)
+        if not existing:
+            return None
+        return _merge_and_publish_rows(output_dir, page_stem, existing, write_manifest, publish)
 
-    page_stem = Path(image_path).stem
+
+def _merge_and_publish_rows(
+    output_dir: Path, page_stem: str, existing: list[Path],
+    write_manifest: bool, publish: _PublishCrops,
+) -> Path | None:
     merged_name = f"{page_stem}_SW_PAGE.png"
     merged_path = output_dir / merged_name
     manifest_path = output_dir / f"{page_stem}.PSWords"
-
     images: list[Image.Image] = []
+    staged: list[tuple[Path, Path]] = []
     merged: Image.Image | None = None
     try:
         for path in existing:
@@ -164,53 +179,33 @@ def merge_page_line_images(
             if trimmed is not None:
                 images.append(trimmed)
 
-        # A page can legitimately contain only false/empty line slices. Do not
-        # manufacture a useless white page image in that case.
-        if not images:
-            if write_manifest:
-                _write_manifest_atomic(manifest_path, "")
-            else:
-                manifest_path.unlink(missing_ok=True)
-            merged_path.unlink(missing_ok=True)
-            for path in existing:
-                path.unlink(missing_ok=True)
-            return None
-
-        width = max(image.width for image in images)
-        height = sum(image.height for image in images)
-        merged = Image.new("RGB", (max(1, width), max(1, height)), "white")
-        y = 0
-        for image in images:
-            merged.paste(image, (0, y))
-            y += image.height
-
-        merged_temp = output_dir / f".{merged_name}.tmp"
-        manifest_temp = output_dir / f".{manifest_path.name}.tmp"
-        try:
+        # A page with only white slices needs no merged image. The empty
+        # legacy manifest and deletion-only case use the same transaction.
+        if images:
+            width = max(image.width for image in images)
+            height = sum(image.height for image in images)
+            merged = Image.new("RGB", (max(1, width), max(1, height)), "white")
+            y = 0
+            for image in images:
+                merged.paste(image, (0, y))
+                y += image.height
+            merged_temp = _publish_temp_path(merged_path)
+            staged.append((merged_temp, merged_path))
             merged.save(merged_temp, format="PNG")
-            if write_manifest:
-                manifest_temp.write_text(merged_name + "\n", encoding="utf-8")
-            os.replace(merged_temp, merged_path)
-            if write_manifest:
-                os.replace(manifest_temp, manifest_path)
-            else:
-                manifest_path.unlink(missing_ok=True)
-        except Exception:
-            merged_temp.unlink(missing_ok=True)
-            manifest_temp.unlink(missing_ok=True)
-            raise
+        if write_manifest:
+            manifest_temp = _publish_temp_path(manifest_path)
+            staged.append((manifest_temp, manifest_path))
+            manifest_temp.write_text(merged_name + "\n" if images else "", encoding="utf-8")
 
-        # Delete source slices only after the merged image (and optional
-        # legacy manifest) has been published. Blank slices are removed too.
-        for path in existing:
-            if path != merged_path:
-                path.unlink(missing_ok=True)
-        return merged_path
+        publish(staged, [*existing, merged_path, manifest_path])
+        return merged_path if images else None
     finally:
         if merged is not None:
             merged.close()
         for image in images:
             image.close()
+        for temp, _target in staged:
+            temp.unlink(missing_ok=True)
 
 
 def install_single_line_merge_settings_ui(app_module: Any) -> None:
