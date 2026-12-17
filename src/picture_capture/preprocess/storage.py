@@ -128,7 +128,7 @@ def publish_processed_page(
         record_export_proof(staged_diagnostic, page, staged_image, source_digest)
         with _publication_lock(directory):
             if promotion_pending(Path(project_root)):
-                raise RuntimeError("发现未完成的预处理切换，请重新打开项目恢复后再导出")
+                raise RuntimeError("预处理切换或清理尚未完成。请关闭可能占用文件的程序，再重新打开项目后导出。")
             _recover_publications(directory, output_root)
             for target in (image_path, diagnostic_path):
                 if target.is_symlink() or (target.exists() and not target.is_file()):
@@ -218,7 +218,7 @@ def _promote_verified_pages(
     new_stage = root / WORKING_STAGE
     if promotion_pending(root):
         raise RuntimeError(
-            "发现未完成的预处理切换；请重新打开项目恢复后再重试。"
+            "预处理切换或清理尚未完成。请关闭可能占用文件的程序，再重新打开项目后重试。"
         )
 
     backup_preexisted = backup.exists()

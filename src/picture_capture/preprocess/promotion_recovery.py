@@ -1,12 +1,16 @@
 """Recovery journal for promotion of verified scans, independent of export journals."""
 from __future__ import annotations
 
+import errno
 import json
+import logging
 import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from .export_proof import content_digest
+
+_LOG = logging.getLogger(__name__)
 
 JOURNAL = ".__preprocess_promotion__.json"
 ORIGINAL_STAGE = ".__preprocess_before__.staging"
@@ -174,13 +178,21 @@ def recover_promotion(root: Path) -> None:
                 raise OSError(f"Cannot restore original: {source}") from exc
         for path in discard:
             path.unlink(missing_ok=True)
-        for directory in (original_stage, working_stage):
-            if directory.exists():
-                directory.rmdir()
-        if not committed and not payload["backup_preexisted"] and backup.is_dir():
-            if not any(backup.iterdir()):
-                backup.rmdir()
-        marker.unlink()
+        try:
+            for directory in (original_stage, working_stage):
+                if directory.exists():
+                    directory.rmdir()
+            if not committed and not payload["backup_preexisted"] and backup.is_dir():
+                if not any(backup.iterdir()):
+                    backup.rmdir()
+            marker.unlink()
+        except OSError as exc:
+            # After verified commit, only empty staging directories and the
+            # marker remain. Keep the marker to retry and never reuse those
+            # deterministic staging locations until cleanup is complete.
+            if not committed or not (isinstance(exc, PermissionError) or exc.errno == errno.EBUSY):
+                raise
+            _LOG.warning("Deferred committed preprocessing promotion cleanup: %s", exc)
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         raise RuntimeError(
             f"发现未完成的预处理切换，原图恢复未完成：{root}。"
