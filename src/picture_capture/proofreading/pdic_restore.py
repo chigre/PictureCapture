@@ -7,25 +7,38 @@ one-page atomic publication.  It deliberately contains no Tk/UI orchestration;
 controllers decide scope, confirmation, batch lifetime and refresh behavior.
 """
 
+from dataclasses import dataclass
 import os
 from pathlib import Path
 import re
 
 from ..io.formats import write_pdic
+from ..models import IMAGE_EXTENSIONS
 from ..models import Entry as WordEntry
 from ..persistence.project_storage import note_page_artifact_edit
 
 
-def build_page_lookup(
-    page_stems: list[str],
-) -> tuple[dict[str, str], dict[int, str], dict[int, str]]:
-    """Build O(1) exact/numeric/suffix lookup tables for project page stems."""
-    exact: dict[str, str] = {}
+@dataclass(frozen=True)
+class _PageTokenLookup:
+    literal: set[str]
+    folded: dict[str, str | None]
+    numeric: dict[int, str]
+    suffix: dict[int, str]
+
+
+def build_page_lookup(page_stems: list[str]) -> _PageTokenLookup:
+    """Index exact stems and unique legacy aliases for constant-time lookup."""
+    literal = set(page_stems)
+    folded: dict[str, str | None] = {}
     numeric_candidates: dict[int, list[str]] = {}
     suffix_candidates: dict[int, list[str]] = {}
     for stem in page_stems:
-        exact[stem.casefold()] = stem
-        if stem.isdigit():
+        key = stem.casefold()
+        if key not in folded:
+            folded[key] = stem
+        elif folded[key] != stem:
+            folded[key] = None
+        if stem.isdecimal():
             numeric_candidates.setdefault(int(stem), []).append(stem)
         match = re.search(r"(\d+)$", stem)
         if match:
@@ -40,28 +53,47 @@ def build_page_lookup(
         for number, values in suffix_candidates.items()
         if len(values) == 1
     }
-    return exact, numeric, suffix
+    return _PageTokenLookup(literal, folded, numeric, suffix)
 
 
 def resolve_page_token(
     token: str,
     page_stems: list[str],
-    lookup: tuple[dict[str, str], dict[int, str], dict[int, str]] | None = None,
+    lookup: _PageTokenLookup | None = None,
 ) -> str | None:
-    """Resolve one legacy page token without guessing ambiguous numeric suffixes."""
-    cleaned = Path(str(token).strip()).stem.strip()
-    if not cleaned:
+    """Resolve a literal stem first, then only unambiguous legacy aliases."""
+    index = lookup or build_page_lookup(page_stems)
+    raw = str(token)
+    if raw and raw in index.literal:
+        return raw
+    normalized = raw.strip()
+    if not normalized:
         return None
-    exact, numeric, suffix = lookup or build_page_lookup(page_stems)
-    hit = exact.get(cleaned.casefold())
-    if hit:
-        return hit
-    if cleaned.isdigit():
+    # The writer stores the image stem, which may itself contain dots or end
+    # in an image extension. Resolve it before interpreting a legacy filename.
+    path = Path(normalized)
+    cleaned = path.name
+    if cleaned in index.literal:
+        return cleaned
+    key = cleaned.casefold()
+    if key in index.folded:
+        return index.folded[key]  # A collision must not fall through.
+    extension = path.suffix.casefold()
+    if extension in IMAGE_EXTENSIONS or extension == ".pdic":
+        cleaned = path.stem
+        if cleaned in index.literal:
+            return cleaned
+        cleaned = cleaned.strip()
+        if cleaned in index.literal:
+            return cleaned
+        key = cleaned.casefold()
+        if key in index.folded:
+            return index.folded[key]
+    if cleaned.isdecimal():
         number = int(cleaned)
-        hit = numeric.get(number)
-        if hit:
-            return hit
-        return suffix.get(number)
+        if number in index.numeric:
+            return index.numeric[number]
+        return index.suffix.get(number)
     return None
 
 
