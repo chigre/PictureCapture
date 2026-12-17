@@ -7,6 +7,7 @@ marker separates rollback from cleanup so an interrupted publish is recoverable
 without guessing which of several output files is authoritative.
 """
 
+from collections.abc import Callable
 import json
 import logging
 import os
@@ -59,7 +60,10 @@ def _unique_json_keys(pairs):
     return result
 
 
-def _validate_persisted_recovery(journal: Path, originals, staged, boundary: Path) -> None:
+def _validate_persisted_recovery(
+    journal: Path, originals, staged, boundary: Path,
+    allow_hidden_crop_target: Callable[[Path], bool] | None = None,
+) -> None:
     """Validate every role before performing any persisted recovery mutation."""
     paths = [path for target, backup, _ in originals for path in (target, backup)] + staged
     if any(not path.resolve().is_relative_to(boundary) for path in paths):
@@ -85,7 +89,11 @@ def _validate_persisted_recovery(journal: Path, originals, staged, boundary: Pat
             is_unlined = target.parent == boundary / "PSW_UNLINED" and (
                 (name.endswith(".png") and "_UL_" in name) or name.endswith(".UnlinedLines")
             )
-            if not (is_crop or is_manifest or is_plan or is_unlined) or name.startswith("."):
+            if not (is_crop or is_manifest or is_plan or is_unlined):
+                raise ValueError(f"Not a crop publication target: {target}")
+            if name.startswith(".") and (
+                allow_hidden_crop_target is None or not allow_hidden_crop_target(target)
+            ):
                 raise ValueError(f"Not a crop publication target: {target}")
     for temp in staged:
         is_temp = temp.name.startswith(".") and temp.name.endswith(".tmp")
@@ -97,6 +105,7 @@ def _validate_persisted_recovery(journal: Path, originals, staged, boundary: Pat
 def recover_journal(
     journal: Path, *, allowed_root: Path | None = None,
     defer_committed_cleanup: bool = False,
+    allow_hidden_crop_target: Callable[[Path], bool] | None = None,
 ) -> None:
     journal = Path(journal)
     pending = journal.name.endswith(".pending.json")
@@ -123,7 +132,7 @@ def recover_journal(
         originals.append((_recovery_path(item["target"]), _recovery_path(item["backup"]), item["existed"]))
     staged = [_recovery_path(path) for path in payload["staged"]]
     if allowed_root is not None:
-        _validate_persisted_recovery(journal, originals, staged, boundary)
+        _validate_persisted_recovery(journal, originals, staged, boundary, allow_hidden_crop_target)
     if pending:
         # Validate all original states before changing any file. Missing
         # originals and unexpected backups are not a completed rollback.

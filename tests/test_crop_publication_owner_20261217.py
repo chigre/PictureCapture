@@ -215,3 +215,87 @@ def test_independent_crop_lane_can_publish_while_first_page_is_busy(tmp_path):
             (tmp_path / "release-writer").touch()
         assert writer.wait(timeout=15) == 0
     _assert_committed(target)
+
+
+@pytest.mark.parametrize("suffix", [".png", ".tif"])
+@pytest.mark.parametrize("recover_with", ["reopen", "another_writer", "restore_missing_scan"])
+def test_publication_restores_dot_prefixed_project_crop(tmp_path, suffix, recover_with):
+    from picture_capture.crop.publish import _publish_file_transaction, _publish_temp_path
+
+    scan = tmp_path / (".scan_SW_1" + suffix)
+    with Image.new("RGB", (24, 24), "white") as image:
+        image.save(scan)
+    assert ProjectState.open(tmp_path).images == [scan]
+    target = qt_root(tmp_path) / "PSW" / f"{scan.stem}_SW_PAGE.png"
+    target.write_bytes(b"previous output")
+    child = subprocess.run([sys.executable, "-c", """
+import os
+from pathlib import Path
+import sys
+from picture_capture.crop.publish import _publish_file_transaction, _publish_temp_path
+
+page, target = map(Path, sys.argv[1:])
+replace = os.replace
+def terminate(source, destination):
+    replace(source, destination)
+    if Path(destination) == target and Path(source).suffix == ".tmp":
+        os._exit(79)
+os.replace = terminate
+temp = _publish_temp_path(target)
+temp.write_bytes(b"interrupted output")
+_publish_file_transaction([(temp, target)], project_root=page.parent, page_stem=page.stem)
+""", str(scan), str(target)], timeout=20)
+    assert child.returncode == 79
+    assert target.read_bytes() == b"interrupted output"
+    if recover_with == "restore_missing_scan":
+        moved = scan.with_suffix(".not-an-image")
+        scan.rename(moved)
+        with pytest.raises(ValueError, match="Not a crop publication target"):
+            ProjectState.open(tmp_path)
+        assert target.read_bytes() == b"interrupted output"
+        assert list(target.parent.parent.glob("*/.crop-publish-*.pending.json"))
+        moved.rename(scan)
+    if recover_with in ("reopen", "restore_missing_scan"):
+        assert ProjectState.open(tmp_path).images == [scan]
+        assert target.read_bytes() == b"previous output"
+    else:
+        temp = _publish_temp_path(target)
+        temp.write_bytes(b"next output")
+        with pytest.raises(OSError, match="stop this output publication"):
+            def stop_after_recovery():
+                assert target.read_bytes() == b"previous output"
+                raise OSError("stop this output publication")
+            try:
+                _publish_file_transaction(
+                    [(temp, target)], project_root=tmp_path, page_stem=scan.stem,
+                    stale_paths=stop_after_recovery,
+                )
+            finally:
+                temp.unlink(missing_ok=True)
+        assert target.read_bytes() == b"previous output"
+    assert not list(target.parent.glob(".*.bak"))
+    assert not list(target.parent.parent.glob("*/.crop-publish-*.json"))
+
+
+@pytest.mark.parametrize("folder,name,owner", [
+    ("PSW", ".a_SW_name_SW_010.png", ".a_SW_name"),
+    ("PSW", ".a.PSWords", ".a"),
+    ("PWW", ".a_WW_000(0-1).png", ".a"),
+    ("PWW", ".a.PWWWidths.json", ".a"),
+    ("PIC", ".a_WW_001(P1).png", ".a"),
+    ("PIC", ".a_PIC_001.png", ".a"),
+    ("PIC", ".a.PPPictures", ".a"),
+    ("PSW_UNLINED", ".a_UL_PAGE.png", ".a"),
+    ("PSW_UNLINED", ".a.UnlinedLines", ".a"),
+    ("CropPlan", ".a.json", ".a"),
+    ("CropPlan", ".crop-publish-reserved.pending.json", None),
+    ("PSW", ".a_SW_PAGE.png.tmp", None),
+    ("PSW", ".a_SW_report.png", None),
+    ("PWW", ".a_SW_002.png", None),
+    ("PaddleOCR", ".a.json", None),
+])
+def test_dot_prefixed_crop_ownership_matches_canonical_names_only(tmp_path, folder, name, owner):
+    from picture_capture.crop.output_ownership import hidden_crop_target_stem
+
+    qt = tmp_path / "QT"
+    assert hidden_crop_target_stem(qt / folder / name, qt) == owner

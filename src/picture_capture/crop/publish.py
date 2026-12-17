@@ -17,6 +17,7 @@ from ..persistence.file_publication import (
     recover_journal as _recover_journal,
 )
 from ..persistence.project_storage import qt_root
+from .output_ownership import hidden_crop_target_stem
 
 
 def _journal_path(parent: Path, token: str, state: str = "pending") -> Path:
@@ -66,15 +67,37 @@ def _project_journals(root: Path):
             yield from _journals(folder)
 
 
+def _hidden_crop_owner(project_root: Path, qt: Path) -> Callable[[Path], bool]:
+    """Resolve actual source owners lazily; regular recovery does not scan pages."""
+    stems: set[str] | None = None
+
+    def accepts(target: Path) -> bool:
+        nonlocal stems
+        stem = hidden_crop_target_stem(target, qt)
+        if stem is None:
+            return False
+        if stems is None:
+            from ..models import project_page_images
+            stems = {
+                page.stem for page in project_page_images(project_root)
+                if page.name.startswith(".") and not page.is_symlink()
+            }
+        return stem in stems
+
+    return accepts
+
+
 def recover_incomplete_crop_publications(project_root: Path) -> int:
     """Wait for active publication before repairing any abandoned journals."""
-    root = qt_root(Path(project_root)).resolve()
+    project_root = Path(project_root).resolve()
+    root = qt_root(project_root).resolve()
     if not root.is_dir():
         return 0
     found = list(_project_journals(root))
     if not found:
         # Opening a project without recovery work does not create locks.
         return 0
+    accepts_hidden = _hidden_crop_owner(project_root, root)
     lanes = [_lane_directory(root, index) for index in range(_LANES)]
     folders = {journal.parent for journal in found}
     if folders.difference(lanes):
@@ -85,13 +108,19 @@ def recover_incomplete_crop_publications(project_root: Path) -> int:
                 all_lanes.enter_context(_publication_lock(lane))
             journals = list(_project_journals(root))
             for journal in journals:
-                _recover_journal(journal, allowed_root=root, defer_committed_cleanup=True)
+                _recover_journal(
+                    journal, allowed_root=root, defer_committed_cleanup=True,
+                    allow_hidden_crop_target=accepts_hidden,
+                )
             return len(journals)
     recovered = 0
     for folder in sorted(folders):
         with _publication_lock(folder):
             for journal in _journals(folder):
-                _recover_journal(journal, allowed_root=root, defer_committed_cleanup=True)
+                _recover_journal(
+                    journal, allowed_root=root, defer_committed_cleanup=True,
+                    allow_hidden_crop_target=accepts_hidden,
+                )
                 recovered += 1
     return recovered
 
@@ -132,8 +161,12 @@ def crop_publication_scope(
         return
     directory = _page_lane(root, page_stem)
     with _publication_lock(directory):
+        accepts_hidden = _hidden_crop_owner(Path(project_root).resolve(), root)
         for journal in _journals(directory):
-            _recover_journal(journal, allowed_root=root, defer_committed_cleanup=True)
+            _recover_journal(
+                journal, allowed_root=root, defer_committed_cleanup=True,
+                allow_hidden_crop_target=accepts_hidden,
+            )
         yield lambda pairs, stale=None: publish(pairs, stale, directory=directory)
 
 

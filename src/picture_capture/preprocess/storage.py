@@ -71,7 +71,9 @@ def _publication_lock(directory: Path) -> ContextManager[None]:
 def _recover_publications(directory: Path, output_root: Path) -> None:
     for state in ("pending", "committed"):
         for journal in sorted(directory.glob(f".preprocess-publish-*.{state}.json")):
-            recover_journal(journal, allowed_root=output_root)
+            recover_journal(
+                journal, allowed_root=output_root, defer_committed_cleanup=(state == "committed"),
+            )
 
 
 def recover_incomplete_preprocess_promotions(project_root: Path) -> None:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 
@@ -29,3 +30,30 @@ def stale_page_crops(folder: Path, page_stem: str, *families: str) -> list[Path]
     except (FileNotFoundError, NotADirectoryError):
         return []
     return matches
+
+
+def hidden_crop_target_stem(target: Path, qt: Path) -> str | None:
+    """Match a canonical crop, manifest or plan for a dot-prefixed source.
+
+    This is narrower than stale file discovery: exact directory and format
+    are required before recovery may touch an otherwise protected dotfile.
+    """
+    if target.parent.parent != qt or target.parent.resolve() != target.parent:
+        return None
+    if target.name.startswith((".crop-publish-", ".preprocess-publish-")) and target.name.endswith(
+        (".pending.json", ".committed.json"),
+    ):
+        return None
+    pattern = {
+        "PSW": r"(?P<stem>\..+?)(?:_SW_(?:[0-9]{3,}|PAGE)\.png|\.PSWords)",
+        "PWW": (r"(?P<stem>\..+?)(?:_WW_[0-9]{3,}(?:\((?:P|0-)?[0-9]+\))?\.png|"
+                r"_PIC_[0-9]{3,}\.png|\.(?:PWWords|PWWWidths\.json|PPPictures))"),
+        "PIC": (r"(?P<stem>\..+?)(?:_PIC_[0-9]{3,}\.png|"
+                r"_WW_[0-9]{3,}\(P[0-9]+\)\.png|\.PPPictures)"),
+        "PSW_UNLINED": r"(?P<stem>\..+?)(?:_UL_(?:[0-9]{3,}|PAGE)\.png|\.UnlinedLines)",
+        "CropPlan": r"(?P<stem>\..+?)\.json",
+    }.get(target.parent.name)
+    if pattern is None:
+        return None
+    match = re.fullmatch(pattern, target.name)
+    return match["stem"] if match else None
