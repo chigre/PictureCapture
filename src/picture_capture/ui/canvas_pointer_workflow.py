@@ -237,6 +237,8 @@ def _finish_section_editing(self, deps: CanvasPointerDeps) -> bool:
         f"SECTION 编辑完成：当前页 {len(self.page_sections)} 个 SECTION"
     )
     self.redraw()
+    from .review_structural_redraw import refresh_review_order_after_sections
+    refresh_review_order_after_sections(self)
     return True
 
 def _nearest_section_boundary(self, deps: CanvasPointerDeps, source_x: int, source_y: int) -> tuple[int, str] | None:
@@ -392,13 +394,28 @@ def canvas_left_click(self, deps: CanvasPointerDeps, event: tk.Event) -> None:
         return
     col = column_index_for_click(x, geometry, y)
     source_x, source_y = geometry.canonical_to_source(geometry.column_starts[col], canonical_y)
+    from .review_structural_redraw import finish_canvas_append, prepare_canvas_append
+    try:
+        review_append = prepare_canvas_append(self)
+    except (RuntimeError, tk.TclError):
+        self.status_var.set("校对行尚未绑定完成；现有输入保留，请刷新校对后再添加词条。")
+        return
+    if review_append is not None and any(
+        (entry.x, entry.y) == (source_x, source_y) for entry in self.entries
+    ):
+        self.status_var.set("该位置已有词条；请在校对窗口修改原词，或选取新的位置。")
+        return
     # Only an actual canvas click may initiate a manual-add evidence event.
     queue_add = getattr(self, "_queue_proofreading_add_evidence", None)
     if callable(queue_add):
         queue_add(source_x, source_y)
     self.entries.append(WordEntry("", source_x, source_y))
+    added = self.entries[-1]
     self._sort_entries_reading_order()
-    self.redraw()
+    if review_append is None:
+        self.redraw()
+    else:
+        finish_canvas_append(review_append, added)
 
 def canvas_left_drag(self, deps: CanvasPointerDeps, event: tk.Event) -> str | None:
     if self.ref_box_controller.pointer_active:
@@ -453,6 +470,8 @@ def canvas_left_release(self, deps: CanvasPointerDeps, _event: tk.Event) -> str 
             self._sort_entries_reading_order()
             gap_count = self._section_gap_entry_count()
             self.redraw()
+            from .review_structural_redraw import refresh_review_order_after_sections
+            refresh_review_order_after_sections(self)
             if gap_count:
                 self.status_var.set(
                     f"SECTION 边界已保存；有 {gap_count} 条现有词条落在 SECTION 间空白，请调整边界。"

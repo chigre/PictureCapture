@@ -15,6 +15,7 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from PIL import Image, ImageChops, ImageDraw
@@ -902,6 +903,46 @@ def main() -> int:
                         "main delete lost or misaligned the surviving simplified text")
                 _assert(review.save() is True, "ordinary Review Save refused after main delete")
 
+                addition_before = tuple(path.read_bytes() for path in disk_files)
+                survivor = app.entries[0]
+                main_editor = next(editor for editor, row in app.entry_editor_bindings if row is survivor)
+                main_editor.delete(0, "end")
+                main_editor.insert(0, "synthetic-main-add-survivor")
+                for point in ((100, 250), (100, 250), (100, 315)):
+                    with patch.object(app, "original_xy", return_value=point):
+                        app.canvas_left_click(SimpleNamespace(state=0))
+                _assert(len(app.entries) == 3, "duplicate main add reused an occupied marker")
+                app.redraw()
+                _assert(main_editor.winfo_exists() and main_editor.get() == "synthetic-main-add-survivor",
+                        "redraw during a provisional canvas add discarded raw main input")
+                # The old Tk editor remains live until crops arrive. Read
+                # the final text at repaint, not the value at click time.
+                review.simplified_vars[0].set("新增期间输入")
+                _pump_until(
+                    app, lambda: len(app.entries) == len(review.vars) == len(review.simplified_vars) == 3,
+                    seconds=10, description="rapid main additions refresh ordinary Review",
+                )
+                survivor_i = next(i for i, row in enumerate(review.row_entries) if row is survivor)
+                _assert(review.vars[survivor_i].get() == "synthetic-main-add-survivor"
+                        and review.simplified_vars[survivor_i].get() == "新增期间输入"
+                        and tuple(path.read_bytes() for path in disk_files) == addition_before,
+                        "main additions lost edits or published before Save")
+                additions = [(i, row) for i, row in enumerate(review.row_entries) if row is not survivor]
+                for index, (i, _) in enumerate(additions):
+                    review.vars[i].set(f"synthetic-main-add-{index}")
+                    review.simplified_vars[i].set(f"新增{index}")
+                _assert(review.save() is True, "ordinary Review Save refused after two main additions")
+                words = {(row.x, row.y): row.word for row in read_pdic(disk_files[0])}
+                saved = read_records(disk_files[1])
+                _assert(len(words) == len(saved) == 3
+                        and words[xy] == "synthetic-main-add-survivor"
+                        and saved[entry_key(*xy)]["text"] == "新增期间输入",
+                        "main additions lost saved survivor data")
+                for index, (_, row) in enumerate(additions):
+                    _assert(words[(row.x, row.y)] == f"synthetic-main-add-{index}"
+                            and saved[entry_key(row.x, row.y)]["text"] == f"新增{index}",
+                            "new original and simplified words persisted at different markers")
+
                 for path in (first, second):
                     _assert(
                         _source_hash(path) == original_hashes[path.name],
@@ -913,7 +954,7 @@ def main() -> int:
                     "two-page navigation; v3 Profile; production crop PNG pixel parity, " 
                     "PWWords/widths/plan; GUI CropController async parity; "
                     "SECTION edit/save/reopen/evidence; OCR guard and ordinary dispatch; "
-                    "proofreading close refusal, PDIC backup, ordinary Save/Next/reopen/main delete; "
+                    "proofreading close refusal, PDIC backup, ordinary Save/Next/reopen/main delete/add; "
                     "source image immutable",
                     flush=True,
                 )

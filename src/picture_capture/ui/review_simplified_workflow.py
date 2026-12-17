@@ -93,9 +93,14 @@ def _capture_simplified_edits(self, deps: ReviewSimplifiedDeps, page_stem: str |
     rows = _owned_rendered_simplified_rows(self)
     if rows is None or self.parent.current_page.stem != stem:
         return
+    capture_bound_simplified_rows(self, stem, rows, deps.simplified_entry_key)
+
+
+def capture_bound_simplified_rows(self, stem, rows, entry_key):
+    """Stage the latest text for rows already proved by the repaint owner."""
     records = self._simplified_page_records(stem)
     for i, row in enumerate(rows):
-        key = deps.simplified_entry_key(row.x, row.y)
+        key = entry_key(row.x, row.y)
         original = self.vars[i].get().strip()
         former = records.get(key)
         record = current_record(self, i, row, original, former, former)
@@ -170,7 +175,7 @@ def _focus_simplified_editor(self, deps: ReviewSimplifiedDeps, index: int) -> No
             pass
 
 
-def _owned_rendered_simplified_rows(self):
+def _owned_rendered_simplified_rows(self, *, live_entries=None):
     """Prove every Tk row still belongs to the live page and original pixels.
 
     The current reading/SECTION order is not an owner of old Tk row indices.
@@ -184,7 +189,7 @@ def _owned_rendered_simplified_rows(self):
             or getattr(self, "_filter_rows_active", False)):
         return None
     rows = tuple(bound)
-    live = tuple(getattr(self.parent, "entries", ()))
+    live = tuple(getattr(self.parent, "entries", ()) if live_entries is None else live_entries)
     if (not rows or len(rows) != len(live)
             or len(rows) != len(getattr(self, "vars", ()))
             or len(rows) != len(getattr(self, "simplified_vars", ()))

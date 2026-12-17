@@ -74,6 +74,10 @@ def prepare_review_canvas_redraw(app: Any) -> bool:
             or getattr(review, "_rendered_page_stem", None) != page.stem
             or _editor_destroyed(review) or not getattr(app, "entry_editor_bindings", ())):
         return True
+    # A provisional canvas append deliberately keeps the outgoing main
+    # controls alive until ordinary Review can take ownership of all rows.
+    if "_pending_canvas_append" in vars(review):
+        return False
     rows = tuple(getattr(review, "row_entries", ()))
     variables = tuple(getattr(review, "vars", ()))
     live = tuple(getattr(app, "entries", ()))

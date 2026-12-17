@@ -858,6 +858,10 @@ def _request_render_rows(
                 return
         except (tk.TclError, RuntimeError, ValueError, TypeError, AttributeError):
             return
+        from .review_structural_redraw import cancel_unrendered_canvas_append
+        if cancel_unrendered_canvas_append(self):
+            self.parent.status_var.set(f"无法绘制新增词条；已撤回未显示的新标记，现有输入仍保留。{exc}")
+            return
         self.parent.status_var.set(f"校对裁剪生成失败：{exc}")
         if not self.rows.winfo_children():
             ttk.Label(
@@ -900,12 +904,29 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
         self._request_render_rows(focus_index=self.active_index)
         return
     pending_original_words = {}
+    pending_append = None
     if self._rendered_page_stem and self._rendered_page_stem == current_stem:
-        from .review_structural_redraw import committed_baseline
+        from .review_structural_redraw import committed_baseline, pending_append_rows
         committed = committed_baseline(self)
+        pending_append = pending_append_rows(self)
+        if pending_append is None and "_pending_canvas_append" in vars(self):
+            self.parent.status_var.set("新增词条的校对行已变化；保留现有输入，请核对后再刷新。")
+            return
         if committed is None and "_committed_redraw" in vars(self):
             self.parent.status_var.set("删除或撤销后输入已变化；已保留现有编辑框，请核对后重试。")
             return
+        if pending_append:
+            from ..proofreading.main_editor_sync import bridge_main_canvas_text_into_review
+            try:
+                before = tuple(var.get() for var in self.vars)
+                bridge_main_canvas_text_into_review(self)
+                if tuple(var.get() for var in self.vars) != before:
+                    # The previous crop worker did not see this Main input.
+                    self._request_render_rows(focus_index=self.active_index)
+                    return
+            except (RuntimeError, tk.TclError):
+                self.parent.status_var.set("主窗口与校对窗口文字尚未确认；已保留两边输入，请核对后刷新。")
+                return
         from ..proofreading.review_pending_text import capture_pending_review_words
         try:
             pending_original_words = capture_pending_review_words(
@@ -924,7 +945,7 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
         # redraw has no provable row owner. Continuing below would destroy the
         # human text buffers despite that failed provenance check.
         # Initial/legacy views with no simplified editors may still render.
-        if committed is None and getattr(self, "simplified_vars", ()):
+        if committed is None and pending_append is None and getattr(self, "simplified_vars", ()):
             from .review_simplified_workflow import _owned_rendered_simplified_rows
             if _owned_rendered_simplified_rows(self) is None:
                 self.parent.status_var.set(
@@ -932,9 +953,13 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
                     "人工文字仍保留，请核对后重试。"
                 )
                 return
-        if committed is None:
+        if pending_append:
+            from .review_simplified_workflow import capture_bound_simplified_rows
+            capture_bound_simplified_rows(self, current_stem, pending_append, simplified_entry_key)
+        elif committed is None:
             self._capture_simplified_edits(self._rendered_page_stem)
     vars(self).pop("_committed_redraw", None)
+    vars(self).pop("_pending_canvas_append", None)
     # Pending height-switch jobs belong to the outgoing rendered rows.
     for job in getattr(self, "_review_crop_height_jobs", {}).values():
         try:
@@ -1155,6 +1180,8 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
         self._set_editor_membership_color(
             row_index, row_entry.word in words
         )
+    if pending_append is not None:
+        self.parent.redraw()
 
 
 def _change_review_mode(self, deps: ReviewWorkspaceDeps) -> None:

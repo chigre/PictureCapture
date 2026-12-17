@@ -424,6 +424,8 @@ def _set_page_section_count(self, deps: PageIndexDeps, index: int, count: int) -
         self._sort_entries_reading_order()
         self._set_section_editing(count > 0)
         self.redraw()
+        from .review_structural_redraw import refresh_review_order_after_sections
+        refresh_review_order_after_sections(self)
         if count > 0:
             self.status_var.set(
                 f"SECTION 编辑：当前页 {count} 个；拖动虚线定位Section，双击左键确认并退出编辑。"

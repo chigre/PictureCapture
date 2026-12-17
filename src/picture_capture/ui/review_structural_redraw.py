@@ -65,3 +65,112 @@ def committed_baseline(view):
         except (AttributeError, IndexError, RuntimeError, TclError, TypeError, ValueError):
             pass
     return None
+
+
+def _pending_append_owner(view):
+    app = view.parent
+    return (app.project, app.current_page, getattr(view, "_review_crop_render_generation", 0))
+
+
+def pending_append_rows(view):
+    """Prove an uncommitted canvas addition has not replaced any bound row."""
+    receipt = vars(view).get("_pending_canvas_append")
+    if receipt is None:
+        return None
+    project, page, generation, old_rows, old_geometry, originals, simplified, _, additions = receipt
+    live_project, live_page, live_generation = _pending_append_owner(view)
+    if live_project is not project or live_page != page or live_generation != generation:
+        return None
+    rows = tuple(view.row_entries)
+    expected = {id(e) for e in (*old_rows, *additions)}
+    live = tuple(view.parent.entries)
+    if (getattr(view, "_r3_simplified_capture_blocked", False)
+            or tuple(map(id, rows)) != tuple(map(id, old_rows))
+            or tuple(map(id, view.vars)) != tuple(map(id, originals))
+            or tuple(map(id, view.simplified_vars)) != tuple(map(id, simplified))
+            or len({(e.x, e.y) for e in live}) != len(live)
+            or tuple((e.x, e.y) for e in rows) != old_geometry
+            or len(live) != len(expected) or {id(e) for e in live} != expected):
+        return None
+    from .review_simplified_workflow import _owned_rendered_simplified_rows
+    if rows:
+        return _owned_rendered_simplified_rows(view, live_entries=old_rows)
+    return () if not view.vars and not view.simplified_vars else None
+
+
+def prepare_canvas_append(app):
+    """Take a receipt before membership changes; never capture or commit text."""
+    view = getattr(app, "review_window", None)
+    if (view is None or not view.winfo_exists() or getattr(view, "_filter_rows_active", False)
+            or getattr(view, "_rendered_page_stem", "") != app.current_page.stem):
+        return None
+    if "_pending_canvas_append" in vars(view):
+        if pending_append_rows(view) is None:
+            raise RuntimeError("Canvas add has no current review row owner")
+        return view, view._pending_canvas_append
+    if "_committed_redraw" in vars(view) or getattr(view, "_r3_simplified_capture_blocked", False):
+        raise RuntimeError("Review repaint not yet complete")
+    from .review_simplified_workflow import _owned_rendered_simplified_rows
+    if not app.entries and not view.row_entries and not view.vars and not view.simplified_vars:
+        rows = ()
+    else:
+        rows = _owned_rendered_simplified_rows(view)
+        if rows is None:
+            raise RuntimeError("Canvas add has no current review row owner")
+    geometry = tuple((e.x, e.y) for e in rows)
+    evidence = ("_pending_evidence_add" in vars(app), vars(app).get("_pending_evidence_add"))
+    return view, (*_pending_append_owner(view), rows, geometry, tuple(view.vars),
+                  tuple(view.simplified_vars), evidence, ())
+
+
+def finish_canvas_append(prepared, entry):
+    """Request a same-page repaint without writing provisional words to disk."""
+    if prepared is not None:
+        view, receipt = prepared
+        view._pending_canvas_append = (*receipt[:-1], (*receipt[-1], entry))
+        view._request_render_rows(focus_index=view.active_index)
+
+
+def cancel_unrendered_canvas_append(view):
+    """On crop failure, roll back only exact, unedited, never-shown markers."""
+    if pending_append_rows(view) is None:
+        return False
+    app = view.parent
+    saved_evidence, additions = view._pending_canvas_append[-2:]
+    if any(str(entry.word) for entry in additions):
+        return False
+    added_ids = {id(entry) for entry in additions}
+    if any(id(entry) in added_ids for _, entry in getattr(app, "entry_editor_bindings", ())):
+        return False
+    app.entries[:] = [entry for entry in app.entries if id(entry) not in added_ids]
+    if saved_evidence[0]:
+        app._pending_evidence_add = saved_evidence[1]
+    else:
+        vars(app).pop("_pending_evidence_add", None)
+    vars(view).pop("_pending_canvas_append", None)
+    return True
+
+
+def refresh_review_order_after_sections(app):
+    """Refresh only an ordinary same-page Review whose exact rows were reordered."""
+    view = getattr(app, "review_window", None)
+    page = getattr(app, "current_page", None)
+    if (view is None or page is None or getattr(view, "parent", None) is not app
+            or getattr(view, "_filter_rows_active", False)
+            or getattr(view, "_rendered_page_stem", "") != page.stem):
+        return
+    if "_pending_canvas_append" in vars(view) or "_committed_redraw" in vars(view):
+        return
+    try:
+        if not view.winfo_exists():
+            return
+        old = tuple(map(id, view.row_entries))
+        current = tuple(map(id, app._ordered_entries_reading_order()))
+        if (old != current and len(old) == len(current) == len(set(old)) == len(set(current))
+                and set(old) == set(current)):
+            active = view.active_index
+            focus = current.index(old[active]) if 0 <= active < len(old) else 0
+            view._request_render_rows(focus_index=focus)
+    except TclError:
+        # The sidecar has already committed; a closed view needs no repaint.
+        return
