@@ -271,3 +271,211 @@ def test_failed_explicit_theme_selection_restores_preference_label_without_persi
     )
     set_appearance_mode(app, "dark", deps={"normalize_appearance_preference": str, "APPEARANCE_MODE_LABELS": labels})
     assert app.appearance_preference == "system" and state == ["System"] and not calls
+
+
+@pytest.mark.parametrize("cannot_read", [False, True])
+def test_auxiliary_sidecar_edit_stages_manual_word_before_publish(tmp_path, cannot_read):
+    from picture_capture.crop.auxiliary_lines import AuxiliaryLine, read_auxiliary_lines
+    from picture_capture.ui.auxiliary_line_controller import AuxiliaryLineController
+
+    draft = "輔助線草稿𠯩"
+    app, a, b = case(tmp_path, lambda a, b: [(Editor(draft, error=tk.TclError if cannot_read else None), a)])
+    app._sync_entry_editor_texts = lambda: sync(app)
+    actions = []
+    app.status_var = SimpleNamespace(set=lambda text: actions.append(("status", text)))
+    app.redraw = lambda: actions.append(("redraw", a.word))
+    ctrl = AuxiliaryLineController(app)
+    ctrl.load_page(app.current_page)
+    ctrl._source_line = lambda x, y: AuxiliaryLine(x, y)
+    ctrl.add(20, 80)
+    assert pdic_path(app.current_page).read_bytes() == b"before"
+    if cannot_read:
+        assert a.word == "甲" and read_auxiliary_lines(app.current_page) == []
+        assert len(actions) == 1 and actions[0][0] == "status"
+    else:
+        assert a.word == draft and read_auxiliary_lines(app.current_page) == [AuxiliaryLine(20, 80)]
+        assert actions[0] == ("redraw", draft)
+
+
+@pytest.mark.parametrize("cannot_read", [False, True])
+def test_auxiliary_toggle_and_drag_preserve_live_manual_word(tmp_path, cannot_read):
+    from picture_capture.crop.auxiliary_lines import AuxiliaryLine
+    from picture_capture.ui.auxiliary_line_controller import AuxiliaryLineController
+
+    draft = "輔助線模式草稿𠯩"
+    app, a, b = case(tmp_path, lambda a, b: [(Editor(draft, error=tk.TclError if cannot_read else None), a)])
+    app._sync_entry_editor_texts = lambda: sync(app)
+    actions = []
+    app.status_var = SimpleNamespace(set=lambda text: actions.append(("status", text)))
+    app.redraw = lambda: actions.append(("redraw", a.word))
+    value = [True]  # already flipped by the Tk checkbox
+    app.auxiliary_mode_var = SimpleNamespace(get=lambda: value[0], set=lambda v: value.__setitem__(0, v))
+    app.polygon_draw_var = SimpleNamespace(get=lambda: False)
+    app._section_editing = False
+    ctrl = AuxiliaryLineController(app)
+    ctrl.load_page(app.current_page)
+    ctrl._source_line = lambda x, y: AuxiliaryLine(x, y)
+    ctrl.toggle_mode()
+    app._auxiliary_drag = (0, None)
+    ctrl.drag(15, 90)
+    assert pdic_path(app.current_page).read_bytes() == b"before"
+    if cannot_read:
+        assert value == [False] and app._auxiliary_drag == (0, None)
+        assert a.word == "甲" and all(kind == "status" for kind, _ in actions)
+    else:
+        assert value == [True] and app._auxiliary_drag == (0, AuxiliaryLine(15, 90))
+        assert actions == [("redraw", draft), ("redraw", draft)]
+
+
+@pytest.mark.parametrize("mode", ["ppp", "ref"])
+@pytest.mark.parametrize("cannot_read", [False, True])
+def test_drawing_mode_change_preserves_manual_word(tmp_path, mode, cannot_read):
+    from picture_capture.ui.canvas_pointer_workflow import toggle_polygon_drawing
+    from picture_capture.ui.ref_box_controller import RefBoxController
+
+    draft = "獨立圖形草稿𠯩"
+    app, a, b = case(tmp_path, lambda a, b: [(Editor(draft, error=tk.TclError if cannot_read else None), a)])
+    app._sync_entry_editor_texts = lambda: sync(app)
+    actions = []
+    app.status_var = SimpleNamespace(set=lambda text: actions.append(("status", text)))
+    app.redraw = lambda: actions.append(("redraw", a.word))
+    app.image = object()
+    app.guard = lambda: True
+    app._batch_active = False
+    app._preprocess_mode_active = lambda: False
+    app._section_editing = False
+    app.polygons = []
+    app.polygon_draw_button = None
+    app.new_polygon = []
+    def var():
+        value = [False]
+        return SimpleNamespace(get=lambda: value[0], set=lambda v: value.__setitem__(0, v))
+    app.polygon_var, app.polygon_draw_var, app.auxiliary_mode_var = var(), var(), var()
+    app.ref_box_controller = RefBoxController(app)
+    app.ref_box_controller.loaded_page = app.current_page
+    if mode == "ppp":
+        toggle_polygon_drawing(app, SimpleNamespace())
+        active = app.polygon_draw_var.get()
+    else:
+        app.ref_box_controller.toggle_edit()
+        active = app.ref_box_controller.editing
+    assert pdic_path(app.current_page).read_bytes() == b"before"
+    if cannot_read:
+        assert not active and a.word == "甲" and all(kind == "status" for kind, _ in actions)
+    else:
+        assert active and a.word == draft and ("redraw", draft) in actions
+
+
+@pytest.mark.parametrize("action", ["ppp-point", "ppp-close", "section-count", "section-finish", "ref-commit"])
+@pytest.mark.parametrize("cannot_read", [False, True])
+def test_structural_action_stages_main_draft_before_publish_or_redraw(tmp_path, monkeypatch, action, cannot_read):
+    from picture_capture.ui import canvas_pointer_workflow as pointer, page_index_workflow as index, ref_box_controller as ref
+    from picture_capture.ui import review_structural_redraw
+    from picture_capture.ref.boxes import RefBox
+
+    draft = "圖形區域人工草稿啁𠯩"
+    app, a, b = case(tmp_path, lambda a, b: [(Editor(draft, error=tk.TclError if cannot_read else None), a)])
+    calls = []
+    app._sync_entry_editor_texts = lambda: sync(app)
+    app.status_var = SimpleNamespace(set=lambda text: calls.append(("status", text)))
+    app.redraw = lambda: calls.append(("redraw", a.word))
+    app.guard = lambda: True
+    app.image = SimpleNamespace(width=640, height=480, size=(640,480))
+    app.original_xy = lambda _: (30, 80)
+    app._batch_active = False
+    app.current_index = 0
+    app.project = SimpleNamespace(images=[app.current_page])
+    app.settings = SimpleNamespace()
+    app._section_editing = action == "section-finish"
+    app.page_sections = []
+    app._set_section_editing = lambda active: setattr(app, "_section_editing", active)
+    app._sort_entries_reading_order = lambda: None
+    app.polygon_draw_var = SimpleNamespace(get=lambda: True)
+    app.auxiliary_mode_var = SimpleNamespace(get=lambda: False)
+    app._auxiliary_controller = SimpleNamespace(delete_at_chip=lambda x,y: False)
+    app.ref_box_controller = SimpleNamespace(pointer_active=False)
+    app._nearest_polygon_vertex = app._nearest_polygon_edge = lambda *args: None
+    app.new_polygon = [(10,10),(20,10),(20,20)] if action == "ppp-close" else []
+    app._illustration_controller_for_call = lambda: SimpleNamespace(
+        add_manual_polygon=lambda points: calls.append(("publish", a.word)) or True)
+    monkeypatch.setattr(review_structural_redraw, "refresh_review_order_after_sections", lambda *_: None)
+    monkeypatch.setattr(pointer, "persist_sections", lambda _: calls.append(("publish", a.word)))
+    if action == "ppp-point":
+        pointer.canvas_left_click(app, SimpleNamespace(nearest_polygon_segment=None, WordEntry=None,
+            entry_allowed_by_page_template=None,v_is_inside_sections=None,column_index_for_click=None), SimpleNamespace(state=0))
+    elif action == "ppp-close":
+        pointer.canvas_right_click(app, SimpleNamespace(), SimpleNamespace(state=0))
+    elif action == "section-count":
+        deps = SimpleNamespace(Image=None, read_page_sections=lambda _: [],
+            write_page_sections=lambda *args,**kw: calls.append(("publish", a.word)),
+            PageSection=None, LayoutTransform=lambda _: SimpleNamespace(kind="identity",canonical_size=lambda s:s),
+            normalize_page_rgb=None, page_template_analysis_image=None, derive_geometry=None,
+            effective_page_settings=lambda *args: app.settings)
+        index._set_page_section_count(app, deps, 0, 0)
+    elif action == "section-finish":
+        pointer._finish_section_editing(app, SimpleNamespace())
+    else:
+        ctrl = ref.RefBoxController(app)
+        ctrl.loaded_page = app.current_page
+        monkeypatch.setattr(ref, "write_ref_boxes", lambda *args,**kw: calls.append(("publish", a.word)) or "ticket")
+        ctrl._commit([RefBox(1,10,20,30,40,None)])
+        assert bool(ctrl.boxes) is not cannot_read
+    assert pdic_path(app.current_page).read_bytes() == b"before"
+    performed = [(kind, text) for kind,text in calls if kind!="status"]
+    if cannot_read:
+        assert a.word == "甲" and not performed
+        if action=="ppp-close": assert len(app.new_polygon)==3
+        if action=="section-finish": assert app._section_editing
+    else:
+        assert a.word == draft and performed and all(text==draft for kind,text in performed)
+
+
+@pytest.mark.parametrize("action", ["ppp-shift","ppp-release","section-release"])
+@pytest.mark.parametrize("cannot_read", [False, True])
+def test_structural_drag_stages_live_text_before_repainting(tmp_path, monkeypatch, action, cannot_read):
+    from picture_capture.ui import canvas_pointer_workflow as pointer, review_structural_redraw
+
+    draft = "拖曳時保護人工𠯩"
+    app, a, b = case(tmp_path, lambda a,b: [(Editor(draft,error=tk.TclError if cannot_read else None),a)])
+    actions=[]
+    app._sync_entry_editor_texts=lambda:sync(app)
+    app.status_var=SimpleNamespace(set=lambda s:actions.append(("status",s)))
+    app.redraw=lambda:actions.append(("redraw",a.word))
+    app.image=SimpleNamespace(width=640,height=480,size=(640,480))
+    app.guard=lambda:True
+    app._preprocess_mode_active=lambda:False
+    app.original_xy=lambda _: (50,80)
+    app._section_editing=action=="section-release"
+    app.ref_box_controller=SimpleNamespace(pointer_active=False)
+    app._auxiliary_controller=SimpleNamespace(delete_at_chip=lambda *_:False)
+    app.auxiliary_mode_var=SimpleNamespace(get=lambda:False)
+    app.polygon_draw_var=SimpleNamespace(get=lambda:True)
+    app._nearest_polygon_vertex=lambda *_:None
+    app.polygons=[SimpleNamespace(points=[(10,80),(90,80),(90,120)])]
+    app.view_scale=1
+    app._drag_section_boundary=(0,"top") if action=="section-release" else None
+    app._drag_polygon_vertex=(0,0) if action=="ppp-release" else None
+    app._drag_polygon_edge=None
+    app._sort_entries_reading_order=lambda:None
+    app._section_gap_entry_count=lambda:0
+    app._sync_polygon_label_texts=lambda:None
+    app._illustration_controller_for_call=lambda:SimpleNamespace(
+        persist_current=lambda **kw:actions.append(("publish",a.word)) or True)
+    monkeypatch.setattr(pointer,"persist_sections",lambda _:actions.append(("publish",a.word)))
+    monkeypatch.setattr(review_structural_redraw,"refresh_review_order_after_sections",lambda *_:None)
+    if action=="ppp-shift":
+        deps=SimpleNamespace(nearest_polygon_segment=lambda *args,**kw:(0,1,(50,80)),
+            WordEntry=None,entry_allowed_by_page_template=None,v_is_inside_sections=None,column_index_for_click=None)
+        pointer.canvas_left_click(app,deps,SimpleNamespace(state=1))
+        assert len(app.polygons[0].points)==(3 if cannot_read else 4)
+    else:
+        pointer.canvas_left_release(app,SimpleNamespace(),SimpleNamespace())
+        if cannot_read:
+            name="_pending_section_page" if action=="section-release" else "_pending_ppp_page"
+            assert getattr(app,name,None)==app.current_page
+    assert pdic_path(app.current_page).read_bytes()==b"before"
+    performed=[item for item in actions if item[0]!="status"]
+    if cannot_read:
+        assert a.word=="甲" and not performed
+    else:
+        assert a.word==draft and performed and all(v==draft for _,v in performed)

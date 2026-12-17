@@ -22,6 +22,7 @@ from .overlay_layout_helpers import effective_main_overlay_font_size
 from .overlay_opacity import photo_from_owned_overlay
 from ..ref.text_label_layout import ref_text_label_rect
 from ..proofreading.text_helpers import _entry_font_spec
+from ..proofreading.main_editor_sync import stage_main_only_editor_draft_for_view
 from ..ref.ocr import ocr_ref_boxes_job, local_ref_ocr_plan
 from ..ref.detection import (
     add_ref_sample, associate_ref_to_entry, detect_ref_boxes_job,
@@ -100,6 +101,8 @@ class RefBoxController:
             return False
         if proposed == self.boxes:
             return True
+        if not stage_main_only_editor_draft_for_view(self.app):
+            return False
         before = list(self.boxes)
         try:
             new_ticket = write_ref_boxes(
@@ -158,6 +161,8 @@ class RefBoxController:
             self.load_page(app.current_page)
             if not self._ready():
                 return
+        if not stage_main_only_editor_draft_for_view(app):
+            return
         active = not self.editing
         self.capture_sample = False
         if active:

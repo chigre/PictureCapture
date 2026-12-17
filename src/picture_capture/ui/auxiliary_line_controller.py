@@ -7,6 +7,7 @@ from ..crop.auxiliary_lines import (
 )
 from ..processing import column_index_for_click
 from ..persistence.page_sections import v_is_inside_sections
+from ..proofreading.main_editor_sync import stage_main_only_editor_draft_for_view
 from .overlay_layout_helpers import (
     canonical_headword_marker_span, effective_overlay_column_width,
 )
@@ -24,6 +25,9 @@ class AuxiliaryLineController:
         if app.auxiliary_mode_var.get() and (app.polygon_draw_var.get() or app._section_editing):
             app.auxiliary_mode_var.set(False)
             app.status_var.set("请先结束 PPP/SECTION 编辑，再启用辅助线模式")
+            return
+        if not stage_main_only_editor_draft_for_view(app):
+            app.auxiliary_mode_var.set(not app.auxiliary_mode_var.get())
             return
         if app.auxiliary_mode_var.get() and not self._editable():
             app.auxiliary_mode_var.set(False)
@@ -90,6 +94,10 @@ class AuxiliaryLineController:
         staged = edits.staged()
         if operation(staged) is False:
             return
+        # Auxiliary publication may redraw on success or failure. Preserve
+        # any independently edited main text before either branch can repaint.
+        if not stage_main_only_editor_draft_for_view(app):
+            return
         try:
             self._saved_bytes = publish_auxiliary_edit(app.current_page, staged.lines, self._saved_bytes)
         except AuxiliaryLineConflict:
@@ -153,6 +161,8 @@ class AuxiliaryLineController:
             return
         marker = self._source_line(x, y)
         if marker is None:
+            return
+        if not stage_main_only_editor_draft_for_view(app):
             return
         app._auxiliary_drag = (active[0], marker)
         app.redraw()
