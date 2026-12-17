@@ -415,6 +415,7 @@ def _exercise_large_project(app, pump, directory: Path, *, cycle_id=None,
     count = 128
     markers = [(80, 200 + n * 220) for n in range(8)]
     settings = AppSettings(
+        review_network_lookup_enabled=False,
         columns=1, layout_columns_policy="fixed", column_width=1440,
         start_y=100, bottom_y=2100, manual_x=80, character_height=110,
         row_padding=8, ordinary_auto_layout=False, layout_scale_enabled=False,
@@ -729,6 +730,7 @@ def _exercise_thousand_page_index(app, pump, directory: Path) -> dict:
     size = (320, 480)
     bookmarks = [0, 249, 499, 749, 999]
     settings = AppSettings(
+        review_network_lookup_enabled=False,
         columns=1, layout_columns_policy="fixed", column_width=280,
         start_y=30, bottom_y=450, manual_x=20, character_height=48,
         row_padding=4, ordinary_auto_layout=False, layout_scale_enabled=False,
@@ -861,6 +863,7 @@ def _exercise_batch_native_ocr(app, pump, directory: Path, module, *, parallel=F
     def expected(index):
         return [f"Picture Capture {123 + index}", f"Dictionary Entry {456 + index}"]
     settings = AppSettings(
+        review_network_lookup_enabled=False,
         columns=1, layout_columns_policy="fixed", column_width=1440,
         start_y=100, bottom_y=2100, manual_x=80, character_height=160,
         row_padding=10, ordinary_auto_layout=False, layout_scale_enabled=False,
@@ -1002,6 +1005,7 @@ def _exercise_high_resolution(app, pump, directory: Path, *, cycle_id=None) -> d
     root.mkdir()
     ensure_project_storage(root, __version__)
     settings = AppSettings(
+        review_network_lookup_enabled=False,
         columns=1, layout_columns_policy="fixed", column_width=2000,
         start_y=100, bottom_y=3000, manual_x=80,
         character_height=160, row_padding=10, ordinary_auto_layout=False,
@@ -1724,7 +1728,7 @@ def _run_installed(target: Path, *, gui_only: bool = False, endurance_minutes: f
     root = (Path.cwd() / "synthetic-project").resolve()
     root.mkdir()
     ensure_project_storage(root, __version__)
-    settings = AppSettings()
+    settings = AppSettings(review_network_lookup_enabled=False)
     settings.column_width = 500
     settings.to_json(settings_path(root))
     pages = []
@@ -1803,6 +1807,12 @@ def _run_installed(target: Path, *, gui_only: bool = False, endurance_minutes: f
     def unexpected_dialog(*args, **kwargs):
         raise AssertionError(f"unexpected dialog: {args!r}")
 
+    def unexpected_lexical_lookup(_word):
+        # Workers catch lookup exceptions. Record the attempt for the main
+        # smoke assertions and do not send even a synthetic word externally.
+        callback_errors.append("installed-wheel fixture attempted internet dictionary lookup")
+        return None
+
     timings = []
     high_resolution = None
     large_project = None
@@ -1815,8 +1825,10 @@ def _run_installed(target: Path, *, gui_only: bool = False, endurance_minutes: f
         app.report_callback_exception = callback_failed
         sys.unraisablehook = unraisable_failed
         app.withdraw()
-        with patch.object(module.messagebox, "showerror", side_effect=unexpected_dialog), patch.object(
-            module.messagebox, "askyesno", side_effect=unexpected_dialog
+        with (
+            patch.object(module.messagebox, "showerror", side_effect=unexpected_dialog),
+            patch.object(module.messagebox, "askyesno", side_effect=unexpected_dialog),
+            patch.object(module, "lookup_word_free", side_effect=unexpected_lexical_lookup),
         ):
             begin = time.perf_counter()
             app._load_project(root)
