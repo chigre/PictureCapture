@@ -14,7 +14,8 @@ from typing import TYPE_CHECKING
 
 from ..runtime.source_file_stamp import source_file_digest, source_file_stamp
 from .page_load_freshness import page_load_source_stamp
-from .page_load_payload import read_optional_page_ocr
+from .page_load_payload import prepare_page_display, read_optional_page_ocr
+from .appearance import normalize_appearance_mode, themed_display_image
 from PIL import Image as _PillowImage
 from ..proofreading.save_notices import (
     EVIDENCE_WARNING, MANUAL_PENDING_WARNING, add_review_save_warning,
@@ -729,6 +730,9 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
     review_zoom = max(0.01, float(self.review_zoom))
     review_zoom_auto = bool(getattr(self, "review_zoom_auto", False))
     view_scale = float(self.parent.view_scale)
+    appearance_mode = normalize_appearance_mode(getattr(self.parent, "appearance_mode", None))
+    binary = getattr(self.parent, "binary_preview_var", None)
+    prepare_display = binary is None or not binary.get()
     viewer_width = max(1, int(self.parent.canvas.winfo_width()))
     review_key = self._review_prefetch_key()
     project_root = str(project.root)
@@ -758,7 +762,8 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
             local_settings=settings_snapshot, local_review_zoom=review_zoom,
             local_review_zoom_auto=review_zoom_auto, local_view_scale=view_scale, local_viewer_width=viewer_width,
             local_review_key=review_key, local_project_root=project_root,
-            local_anchor_index=anchor_index,
+            local_anchor_index=anchor_index, local_appearance=appearance_mode,
+            local_prepare_display=prepare_display,
         ) -> None:
             payload = None
             image = analysis_image = display_image = None
@@ -814,7 +819,11 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
                     max(1, round(image.width * local_view_scale)),
                     max(1, round(image.height * local_view_scale)),
                 )
-                pixel_bytes = _prefetch_pixel_bytes(image.size) + _prefetch_pixel_bytes(display_size)
+                pixel_bytes = _prefetch_pixel_bytes(image.size)
+                display_bytes = _prefetch_pixel_bytes(display_size)
+                reserve_light_display = local_prepare_display and local_appearance == "light"
+                if reserve_light_display:
+                    pixel_bytes += display_bytes
                 if pixel_bytes > _REVIEW_PREFETCH_PAGE_BYTES:
                     return
                 entries = read_pdic(pdic_path(page_path))
@@ -876,7 +885,21 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
 
                 if not still_needed():
                     return
-                display_image = image.resize(display_size, Image.Resampling.LANCZOS)
+                # The commit only adopts a matching non-binary display.
+                # Dark mode needs several private HSV/RGB buffers. Reserve
+                # conservative temporary headroom or leave that transform
+                # to the existing live fallback, without losing the source.
+                dark_display_fits = pixel_bytes + display_bytes * 4 <= _REVIEW_PREFETCH_PAGE_BYTES
+                if local_prepare_display and (reserve_light_display or dark_display_fits):
+                    try:
+                        display_image = prepare_page_display(
+                            image, display_size, local_appearance, theme=themed_display_image,
+                            resampling=Image.Resampling.LANCZOS,
+                        )
+                    except (OSError, RuntimeError, ValueError, MemoryError):
+                        # An optional display failure does not invalidate the
+                        # decoded source, sidecars or their freshness witness.
+                        display_image = None
                 if not still_needed():
                     return
                 # A file rewritten while it was being prefetched is rejected
@@ -897,6 +920,7 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
                         "review_crops": review_crops,
                         "display_size": display_size,
                         "display_image": display_image,
+                        "appearance_mode": local_appearance,
                         "view_scale": local_view_scale,
                     }
             except Exception:

@@ -11,6 +11,7 @@ from tkinter import font, ttk
 from typing import Any
 
 from .overlay_delete_button import fixed_overlay_control_font
+from .review_wheel_bindings import bind_review_wheel_widgets
 
 
 def _main_sequence_font(review: Any) -> tuple:
@@ -59,8 +60,5 @@ def create_review_crop_with_index(
 
     # This builder owns scrolling for all three crop-side widgets.
     # Do not replace these bindings again when constructing the editors.
-    for widget in (host, sequence, picture):
-        widget.bind("<MouseWheel>", review.scroll_rows)
-        widget.bind("<Button-4>", lambda _event: review.scroll_rows_linux(-1))
-        widget.bind("<Button-5>", lambda _event: review.scroll_rows_linux(1))
+    bind_review_wheel_widgets(review, host, sequence, picture, stable_host=rows)
     return picture, sequence, host

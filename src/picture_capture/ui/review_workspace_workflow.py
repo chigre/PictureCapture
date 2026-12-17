@@ -254,10 +254,9 @@ def _build(self, deps: ReviewWorkspaceDeps) -> None:
     self.rows_window = self.canvas.create_window((0, 0), window=self.rows, anchor="nw")
     self.rows.bind("<Configure>", lambda _e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
     self.canvas.bind("<Configure>", self._review_canvas_configured)
-    for widget in (self.canvas, self.rows):
-        widget.bind("<MouseWheel>", self.scroll_rows)
-        widget.bind("<Button-4>", lambda e: self.scroll_rows_linux(-1))
-        widget.bind("<Button-5>", lambda e: self.scroll_rows_linux(1))
+    from .review_wheel_bindings import bind_review_wheel_widgets, initialize_review_wheel_host
+    initialize_review_wheel_host(self, self.rows)
+    bind_review_wheel_widgets(self, self.canvas)
 
     # Right: only the reference list starts open; all helpers start folded.
     review_info = self._review_collapsible_section(
@@ -991,6 +990,7 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
     self._review_row_pictures.clear()
     words = self.parent._project_words if self.parent.project else set()
     from .review_crop_sequence import create_review_crop_with_index
+    from .review_wheel_bindings import bind_review_wheel_widgets
     from .overlay_delete_button import fixed_overlay_control_font
     # All rows use the same settings and Tk display during this synchronous
     # render. Avoid repeated installed-font enumeration and Font creation.
@@ -1145,10 +1145,10 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
         # IME/text-service and native menu edits may not emit KeyRelease.
         simplified_editor.bind("<FocusOut>", lambda e, i=index: self.on_simplified_key(e, i))
         simplified_editor.bind("<Return>", lambda _e, i=index: self.focus_index(i + 1))
-        for widget in (delete_button, editor_frame, editor, simplified_editor, simplified_search_button):
-            widget.bind("<MouseWheel>", self.scroll_rows)
-            widget.bind("<Button-4>", lambda e: self.scroll_rows_linux(-1))
-            widget.bind("<Button-5>", lambda e: self.scroll_rows_linux(1))
+        bind_review_wheel_widgets(
+            self, delete_button, editor_frame, editor, simplified_editor,
+            simplified_search_button, stable_host=self.rows,
+        )
         self.vars.append(var); self.row_entries.append(entry); self.editors.append(editor); self.editor_frames.append(editor_frame)
         self._review_crop_single_flags.append(_focused_review_is_single_character(var.get()))
         var.trace_add("write", lambda *_args, i=index: self._schedule_review_crop_height_update(i))

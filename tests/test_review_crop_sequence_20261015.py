@@ -171,7 +171,10 @@ def test_render_and_delete_bindings_stay_in_existing_review_window():
     assert "create_review_crop_with_index(" in render
     assert "picture, sequence_label, crop_row =" in render
     assert "self._review_row_pictures.append(picture)" in render
-    assert "for widget in (delete_button, editor_frame, editor, simplified_editor, simplified_search_button):" in render
+    assert (
+        "bind_review_wheel_widgets( self, delete_button, editor_frame, editor, "
+        "simplified_editor, simplified_search_button, stable_host=self.rows,"
+    ) in " ".join(render.split())
     assert "for widget in (picture, sequence_label, crop_row," not in render
     assert "for child in self.rows.winfo_children():" in render
     assert "child.destroy()" in render

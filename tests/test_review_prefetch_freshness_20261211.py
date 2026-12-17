@@ -328,3 +328,50 @@ def test_zoom_mode_toggle_invalidates_auto_cache_and_fixed_zoom_builds_crops(sce
     assert [crop.size for crop in fixed["review_crops"]] == [(10, 10)]
     assert fixed["review_crops"][0].getpixel((0, 0)) == (255, 255, 255)
     lifecycle._release_prefetch_pixels(fixed)
+
+
+@pytest.mark.parametrize("appearance,binary,limited", [
+    ("light", False, False), ("dark", False, False),
+    ("dark", True, False), ("dark", False, True),
+])
+def test_prefetch_prepares_only_adoptable_main_display(scene, monkeypatch, appearance, binary, limited):
+    from picture_capture.ui.appearance import themed_display_image
+
+    scene.app.appearance_mode = appearance
+    scene.app.binary_preview_var = SimpleNamespace(get=lambda: binary)
+    scene.review.review_zoom_auto = True
+    if limited:
+        monkeypatch.setattr(lifecycle, "_REVIEW_PREFETCH_PAGE_BYTES", 6000)
+    warm(scene)
+    payload = lifecycle._take_prefetched_page(scene.review, scene.deps, 1)
+    assert payload["appearance_mode"] == appearance
+    assert payload["image"].getpixel((0, 0)) == (255, 255, 255)
+    try:
+        if binary or limited:
+            assert payload["display_image"] is None
+        else:
+            with Image.new("RGB", (20, 30), "white") as original:
+                expected = themed_display_image(original, appearance)
+                assert payload["display_image"].tobytes() == expected.tobytes()
+                if expected is not original:
+                    expected.close()
+    finally:
+        lifecycle._release_prefetch_pixels(payload)
+
+
+
+def test_dark_preview_failure_preserves_the_validated_page(scene, monkeypatch):
+    scene.app.appearance_mode = "dark"
+    scene.review.review_zoom_auto = True
+
+    def fail(*_args, **_kwargs):
+        raise OSError("synthetic display conversion failure")
+
+    monkeypatch.setattr(lifecycle, "prepare_page_display", fail)
+    warm(scene)
+    payload = lifecycle._take_prefetched_page(scene.review, scene.deps, 1)
+    assert payload is not None
+    assert payload["display_image"] is None
+    assert payload["image"].getpixel((0, 0)) == (255, 255, 255)
+    assert payload["page_load_source_stamp"] is not None
+    lifecycle._release_prefetch_pixels(payload)
