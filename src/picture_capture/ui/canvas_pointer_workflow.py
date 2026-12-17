@@ -405,6 +405,16 @@ def canvas_left_click(self, deps: CanvasPointerDeps, event: tk.Event) -> None:
     ):
         self.status_var.set("该位置已有词条；请在校对窗口修改原词，或选取新的位置。")
         return
+    # Ordinary main-only redraw replaces the live widgets without a Review
+    # receipt. A canvas click need not move focus out of the current editor.
+    # Stage the draft before adding a marker; leave Review-owned edits with
+    # their existing paired transaction.
+    if getattr(self, "review_window", None) is None and getattr(self, "entry_editor_bindings", ()):
+        try:
+            self._sync_entry_editor_texts()
+        except RuntimeError as exc:
+            self.status_var.set(str(exc))
+            return
     # Only an actual canvas click may initiate a manual-add evidence event.
     queue_add = getattr(self, "_queue_proofreading_add_evidence", None)
     if callable(queue_add):

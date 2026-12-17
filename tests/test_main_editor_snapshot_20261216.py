@@ -130,3 +130,50 @@ def test_newer_input_with_speculative_model_change_remains_quarantined(tmp_path)
             raise OSError("disk full")
     assert a.word == "新甲" and editor.get() == "最新人工输入"
     assert app._deferred_save_uncertain
+
+
+@pytest.mark.parametrize("cannot_read", [False, True])
+def test_main_canvas_mark_preserves_off_focus_draft_before_redrawing(tmp_path, cannot_read):
+    from picture_capture.models import Entry
+    from picture_capture.ui import canvas_pointer_workflow as pointer
+
+    draft = "人工新草稿𠯩"
+    app, a, b = case(
+        tmp_path, lambda a, b: [(Editor(draft, error=tk.TclError if cannot_read else None), a)],
+    )
+    app.image = SimpleNamespace(width=640, height=480, size=(640, 480))
+    app.ref_box_controller = SimpleNamespace(pointer_active=False)
+    app.original_xy = lambda _event: (30, 80)
+    app.guard = lambda: True
+    app._section_editing = False
+    app._auxiliary_controller = SimpleNamespace(delete_at_chip=lambda *_: False)
+    app.auxiliary_mode_var = app.polygon_draw_var = SimpleNamespace(get=lambda: False)
+    app._current_effective_profile_settings = lambda: None
+    app.current_index = 0
+    app._get_cached_display_geometry = lambda: SimpleNamespace(
+        source_to_canonical=lambda x, y: (x, y),
+        canonical_to_source=lambda x, y: (x, y),
+        top=0, bottom=480, column_starts=[30],
+    )
+    app.page_sections = []
+    app.review_window = None
+    app._sync_entry_editor_texts = lambda: sync(app)
+    actions, status = [], []
+    app._queue_proofreading_add_evidence = lambda x, y: actions.append(("evidence", a.word))
+    app._sort_entries_reading_order = lambda: None
+    app.redraw = lambda: actions.append(("redraw", a.word))
+    app.status_var = SimpleNamespace(set=status.append)
+    deps = SimpleNamespace(
+        nearest_polygon_segment=None, WordEntry=Entry,
+        entry_allowed_by_page_template=lambda *_: True,
+        v_is_inside_sections=None, column_index_for_click=lambda *_: 0,
+    )
+
+    pointer.canvas_left_click(app, deps, SimpleNamespace(state=0))
+    assert pdic_path(app.current_page).read_bytes() == b"before"
+    if cannot_read:
+        assert app.entries == [a, b] and not actions
+        assert "文字仍保留" in status[0]
+    else:
+        assert len(app.entries) == 3 and (app.entries[-1].x, app.entries[-1].y) == (30, 80)
+        assert actions == [("evidence", draft), ("redraw", draft)]
