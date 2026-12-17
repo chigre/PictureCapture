@@ -10,6 +10,10 @@ class ReviewSaveSourceChanged(OSError):
     """The page files changed during a save, not a filesystem permission error."""
 
 
+class ReviewEditorTextConflict(RuntimeError):
+    """Two live editors have independently staged different headwords."""
+
+
 def manual_selection_pending(app) -> bool:
     return any(app.__dict__.get(key) is not None for key in (
         "_pending_manual_override_path", "_pending_manual_override_payload",

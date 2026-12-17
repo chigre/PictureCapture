@@ -342,3 +342,21 @@ def test_redraw_restore_does_not_overwrite_independent_main_input():
     assert canvas.get() == "独立输入"
     with pytest.raises(RuntimeError, match="同时修改"):
         main_editor_sync.bridge_main_canvas_text_into_review(review)
+
+
+@pytest.mark.parametrize(("main", "review_word"), [("樣本詞#", "樣本詞＃"), ("樣本詞＃", "樣本詞#")])
+def test_literal_and_pdic_hash_spellings_do_not_conflict(main, review_word):
+    _app, review, row, canvas, _status = case(canvas_text=main)
+    review.vars[0].set(review_word)
+    main_editor_sync.bridge_main_canvas_text_into_review(review)
+    assert row.word == "原词"  # editor staging is not confirmation of persistence
+    assert canvas.get() == main
+    assert review.vars[0].get() == review_word
+
+
+def test_two_genuinely_different_hash_words_remain_a_conflict():
+    _app, review, row, canvas, _status = case(canvas_text="樣本詞#")
+    review.vars[0].set("另一詞＃")
+    with pytest.raises(RuntimeError, match="同时修改"):
+        main_editor_sync.bridge_main_canvas_text_into_review(review)
+    assert (canvas.get(), review.vars[0].get(), row.word) == ("樣本詞#", "另一詞＃", "原词")

@@ -10,7 +10,8 @@ from pathlib import Path
 
 from .review_page_sync import focused_review_save_pending
 from ..proofreading.save_notices import (
-    flush_optional_proofreading_evidence, manual_selection_pending, refresh_saved_page_status,
+    ReviewEditorTextConflict, ReviewSaveSourceChanged, flush_optional_proofreading_evidence,
+    manual_selection_pending, refresh_saved_page_status,
     review_save_warning_suffix,
 )
 
@@ -216,7 +217,7 @@ def autosave_tick(self, *, deps: dict[str, Any]) -> None:
                     self.status_var.set("原词已保存；OpenCC不可用的词条暂用原词，之后可重新简体化。" + review_save_warning_suffix(self))
                 else:
                     self.status_var.set("已自动保存" + review_save_warning_suffix(self))
-    except (OSError, RuntimeError, ValueError, tk.TclError):
+    except (OSError, RuntimeError, ValueError, tk.TclError) as error:
         # In particular, never fall back to stale main-canvas buffers when
         # ReviewWindow's PDIC transaction failed.
         if stage == "ppp":
@@ -227,6 +228,12 @@ def autosave_tick(self, *, deps: dict[str, Any]) -> None:
             text_state = "校对文字尚未确认；" if pending else "文字保存步骤已完成；"
             self.status_var.set(
                 f"{text_state}插图自动保存失败或未完成；未确认的插图编辑仍保留，请检查 PPP 后重试。"
+            )
+        elif stage == "review" and isinstance(error, (ReviewSaveSourceChanged, ReviewEditorTextConflict)):
+            from .review_page_lifecycle import _safe_review_save_failure
+            self.status_var.set(
+                f"校对文字自动保存未完成：{_safe_review_save_failure(error)}；"
+                "两边的文字仍保留，未执行后续插图保存。"
             )
         else:
             owner = "校对文字" if stage == "review" else "当前页文字"

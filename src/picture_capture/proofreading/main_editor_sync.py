@@ -12,6 +12,7 @@ from typing import Any
 
 from .focused_crop_source_fingerprint import _source_page_index
 from .focused_visible_owner import unique_canvas_source_entries
+from .save_notices import ReviewEditorTextConflict
 
 
 def _editor_destroyed(widget) -> bool:
@@ -411,10 +412,16 @@ def bridge_main_canvas_text_into_review(review: Any) -> int:
             stale_preview = True
             continue
         if review_text not in (old, text, base) and not same_main_stage:
-            raise RuntimeError("主界面与校对界面同时修改同一词条且内容不同；均已保留，请选择最终文字后保存")
+            # PDIC reserves ASCII '#', so the durable headword spelling uses
+            # '＃'. Two independent editors with exactly that spelling
+            # difference have the same result on disk; keep their buffers
+            # as-is until publication rather than vetoing an ordinary Save.
+            if ("#" in text or "#" in review_text) and text.replace("#", "＃") == review_text.replace("#", "＃"):
+                continue
+            raise ReviewEditorTextConflict("主界面与校对界面同时修改同一词条且内容不同；均已保留，请选择最终文字后保存")
         prior = changes.get(id(entry))
         if prior is not None and prior[1] != text:
-            raise RuntimeError("主窗口同一词条有多个不同编辑框内容；请核对后保存")
+            raise ReviewEditorTextConflict("主窗口同一词条有多个不同编辑框内容；请核对后保存")
         changes[id(entry)] = (var, text, editor, entry, raw_base)
     # Reuse the existing repaint baseline only to distinguish unchanged
     # widgets from edits made to the live model (e.g. a candidate selection).
