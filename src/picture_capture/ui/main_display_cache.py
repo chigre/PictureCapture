@@ -5,6 +5,12 @@ Call-time dependencies preserve historical app monkeypatch hooks.
 """
 from __future__ import annotations
 from typing import Any, TYPE_CHECKING
+
+from .overlay_layout_helpers import (
+    binary_preview_image as _canonical_binary_preview_image,
+    _resized_binary_preview_image,
+)
+
 if TYPE_CHECKING:
     from PIL import ImageTk
     from ..models import AppSettings
@@ -27,7 +33,14 @@ def _get_cached_display_photo(self, size: tuple[int, int], *, deps: dict[str, An
     key = (id(self.image), int(size[0]), int(size[1]), binary, self.appearance_mode)
     if self.photo is None or self._display_photo_cache_key != key:
         source = self.image
-        display = binary_preview_image(source) if binary else source
+        if (binary and binary_preview_image is _canonical_binary_preview_image
+                and type(source) is Image.Image and source.mode == "RGB"
+                and "transparency" not in source.info and source.size != size):
+            # The three binary RGB channels would be identical. Resize only
+            # one channel, then expand at display size before theme processing.
+            display = _resized_binary_preview_image(source, size)
+        else:
+            display = binary_preview_image(source) if binary else source
         resized = themed = display
         try:
             if display.size != size:

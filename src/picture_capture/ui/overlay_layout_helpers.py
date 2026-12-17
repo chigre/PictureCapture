@@ -2,6 +2,8 @@ from __future__ import annotations
 
 """Pure overlay, preview, and editor-layout helpers for the main UI."""
 
+from contextlib import closing
+
 from PIL import Image, ImageOps
 
 from ..models import AppSettings
@@ -51,31 +53,44 @@ def review_auto_fit_zoom(
     return max(0.01, available_width * ratio / source_width)
 
 
+def _binary_preview_mask(source: Image.Image, *, mode: str) -> Image.Image:
+    """Return a private thresholded image using the historical Otsu rule."""
+    with closing(ImageOps.grayscale(source)) as gray:
+        histogram = gray.histogram()
+        total = sum(histogram)
+        weighted = sum(i * count for i, count in enumerate(histogram))
+        background = 0
+        weight_background = 0
+        best_variance = -1.0
+        threshold = 127
+        for value, count in enumerate(histogram):
+            weight_background += count
+            if not weight_background:
+                continue
+            weight_foreground = total - weight_background
+            if not weight_foreground:
+                break
+            background += value * count
+            mean_background = background / weight_background
+            mean_foreground = (weighted - background) / weight_foreground
+            variance = weight_background * weight_foreground * (mean_background - mean_foreground) ** 2
+            if variance > best_variance:
+                best_variance = variance
+                threshold = value
+        return gray.point(lambda pixel: 255 if pixel > threshold else 0, mode=mode)
+
+
 def binary_preview_image(source: Image.Image) -> Image.Image:
     """Create a display-only Otsu black/white preview without mutating source."""
-    gray = ImageOps.grayscale(source)
-    histogram = gray.histogram()
-    total = sum(histogram)
-    weighted = sum(i * count for i, count in enumerate(histogram))
-    background = 0
-    weight_background = 0
-    best_variance = -1.0
-    threshold = 127
-    for value, count in enumerate(histogram):
-        weight_background += count
-        if not weight_background:
-            continue
-        weight_foreground = total - weight_background
-        if not weight_foreground:
-            break
-        background += value * count
-        mean_background = background / weight_background
-        mean_foreground = (weighted - background) / weight_foreground
-        variance = weight_background * weight_foreground * (mean_background - mean_foreground) ** 2
-        if variance > best_variance:
-            best_variance = variance
-            threshold = value
-    return gray.point(lambda pixel: 255 if pixel > threshold else 0, mode="1").convert("RGB")
+    with closing(_binary_preview_mask(source, mode="1")) as mask:
+        return mask.convert("RGB")
+
+
+def _resized_binary_preview_image(source: Image.Image, size: tuple[int, int]) -> Image.Image:
+    """Resize the identical binary pixels in one channel before RGB expansion."""
+    with closing(_binary_preview_mask(source, mode="L")) as mask:
+        with closing(mask.resize(size, Image.Resampling.LANCZOS)) as resized:
+            return resized.convert("RGB")
 
 
 
