@@ -177,3 +177,47 @@ def test_main_canvas_mark_preserves_off_focus_draft_before_redrawing(tmp_path, c
     else:
         assert len(app.entries) == 3 and (app.entries[-1].x, app.entries[-1].y) == (30, 80)
         assert actions == [("evidence", draft), ("redraw", draft)]
+
+
+@pytest.mark.parametrize("cannot_read", [False, True])
+def test_quick_visual_checkbox_does_not_destroy_unstaged_text(tmp_path, cannot_read):
+    from picture_capture.ui import quick_settings_apply as quick
+
+    app, a, b = case(tmp_path, lambda a, b: [(Editor("手工𠯩", error=tk.TclError if cannot_read else None), a)])
+    app.settings = SimpleNamespace(show_rulers=True)
+    app._sync_entry_editor_texts = lambda: sync(app)
+    attempts = []
+    app.status_var = SimpleNamespace(set=lambda value: attempts.append(("status", value)))
+    app._hide_ruler_hint = lambda: None
+    app._quick_parameter_changed = lambda **_: attempts.append(("defer", a.word))
+    app.redraw = lambda: attempts.append(("redraw", a.word))
+    value = False
+
+    def set_value(new):
+        nonlocal value
+        value = new
+
+    variable = SimpleNamespace(get=lambda: value, set=set_value)
+    quick._apply_overlay_visibility_toggle(app, "show_rulers", variable)
+    if cannot_read:
+        assert value is True and app.settings.show_rulers is True
+        assert len(attempts) == 1 and attempts[0][0] == "status"
+    else:
+        assert value is False and app.settings.show_rulers is False
+        assert attempts == [("defer", "手工𠯩"), ("redraw", "手工𠯩")]
+
+
+def test_delayed_quick_repaint_refuses_unreadable_editor_before_settings_mutation(tmp_path):
+    from picture_capture.ui import quick_settings_apply as quick
+
+    app, a, b = case(tmp_path, lambda a, b: [(Editor("draft", error=tk.TclError), a)])
+    app._sync_entry_editor_texts = lambda: sync(app)
+    notices = []
+    app.status_var = SimpleNamespace(set=notices.append)
+    deps = dict.fromkeys((
+        "LAYOUT_PERCENT_AXES", "_layout_percent_to_pixels", "normalize_content_font_setting",
+        "language_effective_settings", "LENS_MODE_VALUES", "re",
+    ))
+    assert quick.apply_quick_settings(app, silent_errors=True, persist=True, deps=deps) is False
+    assert notices and "文字仍保留" in notices[0]
+    assert a.word == "甲"

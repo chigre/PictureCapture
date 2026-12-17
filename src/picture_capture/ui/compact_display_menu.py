@@ -237,6 +237,10 @@ def build_compact_display_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
     layout_var = app._layout_visualization_var
 
     def toggle_layout() -> None:
+        from ..proofreading.main_editor_sync import stage_main_only_editor_draft_for_view
+        if not stage_main_only_editor_draft_for_view(app):
+            layout_var.set(not layout_var.get())
+            return
         _set_layout_exclusive_visibility(app, bool(layout_var.get()))
         _invalidate_layout_snapshot(app)
         app.redraw()

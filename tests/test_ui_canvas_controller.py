@@ -637,3 +637,23 @@ def test_display_menu_preserves_drafts_or_leaves_previous_mode(cannot_read):
     assert actions == (["stage"] if cannot_read else ["stage", "redraw"])
     assert app.hide_var.get() is not cannot_read
     assert app.display_mode_var.get() == ("原图+标注" if cannot_read else "仅原图")
+
+
+@pytest.mark.parametrize("cannot_read", [False, True])
+def test_hide_checkbox_preserves_text_before_destroying_overlays(cannot_read):
+    app = _App()
+    app.hide_var.set(True)  # Tk checkbutton has already flipped this.
+    app.entry_editor_bindings = [(object(), app.entries[0])]
+    app.review_window = None
+    actions = []
+
+    def stage():
+        actions.append("stage")
+        if cannot_read:
+            raise RuntimeError("input preserved")
+
+    app._sync_entry_editor_texts = stage
+    app.redraw = lambda: actions.append("redraw")
+    CanvasController(app).toggle_hide_overlays()
+    assert actions == (["stage"] if cannot_read else ["stage", "redraw"])
+    assert app.hide_var.get() is not cannot_read

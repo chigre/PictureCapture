@@ -118,6 +118,10 @@ def _add_layout_toggle(app: Any, section: Any) -> None:
     row = _next_grid_row(section)
 
     def toggle() -> None:
+        from ..proofreading.main_editor_sync import stage_main_only_editor_draft_for_view
+        if not stage_main_only_editor_draft_for_view(app):
+            var.set(not var.get())
+            return
         enabled = bool(var.get())
         _set_layout_exclusive_visibility(app, enabled)
         _invalidate_layout_snapshot(app)

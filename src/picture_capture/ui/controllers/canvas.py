@@ -101,6 +101,11 @@ class CanvasController:
 
     def toggle_hide_overlays(self) -> None:
         app = self.app
+        if not stage_main_only_editor_draft_for_view(app):
+            # Checkbutton callbacks run after Tk flips the variable.
+            app.hide_var.set(not app.hide_var.get())
+            self.sync_display_mode_from_flags()
+            return
         if app.hide_var.get() and app.crop_preview_var.get():
             app.crop_preview_var.set(False)
         if getattr(app, "ocr_crop_preview_var", None) is not None:
