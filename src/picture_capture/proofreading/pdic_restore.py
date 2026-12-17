@@ -104,6 +104,11 @@ def parse_merged_pdic_text(
     """Parse a whole-dictionary PDIC backup into independent per-page entries."""
     mapping: dict[str, list[WordEntry]] = {stem: [] for stem in page_stems}
     lookup = build_page_lookup(page_stems)
+    split_stems: dict[str, list[list[str]]] = {}
+    for stem in page_stems:
+        if "#" in stem:
+            parts = stem.split("#")
+            split_stems.setdefault(parts[0], []).append(parts)
     matched = 0
     unmatched = 0
     nonblank = 0
@@ -127,6 +132,20 @@ def parse_merged_pdic_text(
         # Reuse only the preceding exact token (including a resolved miss),
         # after validating every record's coordinates and field count.
         token = fields[5]
+        # The old format cannot escape a literal '#'. Only stop when the
+        # current-page field can actually encode a known split stem and
+        # enough fields remain for both neighbours; unrelated extended rows
+        # and ordinary backups keep their established interpretation.
+        if len(fields) > 8:
+            for parts in split_stems.get(token, ()):
+                end = 5 + len(parts)
+                if len(fields) >= end + 2 and fields[5:end] == parts:
+                    page_name = "#".join(parts)
+                    raise ValueError(
+                        f"整体 PDIC 第 {line_no} 行可能属于页面 {page_name!r}；"
+                        "旧格式不能区分页名中的 #，为避免恢复到错误页面，未覆盖备份目标。"
+                        "请核对原来的逐页 PDIC。"
+                    )
         if token != last_token:
             page = resolve_page_token(token, page_stems, lookup)
             last_token = token

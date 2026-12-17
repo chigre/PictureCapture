@@ -538,3 +538,31 @@ def test_restore_reconciles_successful_prefix_and_fences_unconfirmed_current_pag
     else:
         assert app._batch_reload_required_page is None
         assert "已确认完成 1/2 页" in app.status_var.values[-1]
+
+
+def test_ambiguous_page_in_backup_leaves_all_restore_targets_untouched(monkeypatch, tmp_path):
+    from PIL import Image
+
+    pages = [tmp_path / f"{stem}.png" for stem in ("scan", "scan#section", "next")]
+    original = b"existing#1#2#3#4#unchanged#@#@\n"
+    for page in pages:
+        Image.new("RGB", (24, 24), "white").save(page)
+        page.with_suffix(".pdic").write_bytes(original)
+
+    source = tmp_path / "backup.pdic"
+    source.write_text(
+        "valid#2#3#3#4#next#@#@\n"
+        "ambiguous#5#6#7#8#scan#section#scan#next\n",
+        encoding="utf-8",
+    )
+    # Start with an otherwise valid, selected target; do not allow it to be
+    # replaced before the following ambiguous source row has been checked.
+    app = _RestoreApp(tmp_path, pages)
+    app.indices = [2, 0, 1]
+    _patch_restore_dialogs(monkeypatch, source)
+    ExportController(app).restore_from_pdic_backup()
+    assert app.batch is not None
+    _title, items, worker, _done, _kwargs = app.batch
+    with pytest.raises(ValueError, match="scan#section"):
+        worker(items[0], 1, len(items))
+    assert all(page.with_suffix(".pdic").read_bytes() == original for page in pages)
