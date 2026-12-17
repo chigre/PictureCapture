@@ -129,10 +129,13 @@ jobs:
         if: runner.os != 'Windows'
         run: uv run --locked pytest
 
-      # Fresh processes contain Windows Tcl state accumulation. All three
-      # shards must pass and their test IDs must cover the full suite once.
+      # Keep the same full three-shard suite. Capture Python output without
+      # replacing OS file descriptors, a reported trigger for intermittent
+      # Windows Tcl channel reads. Native diagnostics remain visible in CI.
       - name: Run pytest (Windows, process-isolated)
         if: runner.os == 'Windows'
+        env:
+          PYTEST_ADDOPTS: --capture=sys
         run: uv run --locked python scripts/ci_pytest_shards.py
 
       - name: GUI construction smoke (Linux)
