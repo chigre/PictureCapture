@@ -85,13 +85,13 @@ def recover_incomplete_crop_publications(project_root: Path) -> int:
                 all_lanes.enter_context(_publication_lock(lane))
             journals = list(_project_journals(root))
             for journal in journals:
-                _recover_journal(journal, allowed_root=root)
+                _recover_journal(journal, allowed_root=root, defer_committed_cleanup=True)
             return len(journals)
     recovered = 0
     for folder in sorted(folders):
         with _publication_lock(folder):
             for journal in _journals(folder):
-                _recover_journal(journal, allowed_root=root)
+                _recover_journal(journal, allowed_root=root, defer_committed_cleanup=True)
                 recovered += 1
     return recovered
 
@@ -120,6 +120,7 @@ def crop_publication_scope(
             replacements, namespace="crop",
             rollback_failure="切图发布失败，且回滚旧文件时发生错误；已保留隐藏 .bak 恢复副本。",
             stale_paths=stale_paths, journal_directory=directory,
+            defer_committed_cleanup=True,
         )
 
     # Historical standalone exporters may target arbitrary directories, not
@@ -132,7 +133,7 @@ def crop_publication_scope(
     directory = _page_lane(root, page_stem)
     with _publication_lock(directory):
         for journal in _journals(directory):
-            _recover_journal(journal, allowed_root=root)
+            _recover_journal(journal, allowed_root=root, defer_committed_cleanup=True)
         yield lambda pairs, stale=None: publish(pairs, stale, directory=directory)
 
 

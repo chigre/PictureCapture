@@ -8,10 +8,14 @@ without guessing which of several output files is authoritative.
 """
 
 import json
+import logging
 import os
 import stat
 from pathlib import Path
 import uuid
+
+
+_LOG = logging.getLogger(__name__)
 
 
 def _publish_temp_path(target: Path) -> Path:
@@ -90,7 +94,10 @@ def _validate_persisted_recovery(journal: Path, originals, staged, boundary: Pat
             raise ValueError("Publication stage is not a temporary file")
 
 
-def recover_journal(journal: Path, *, allowed_root: Path | None = None) -> None:
+def recover_journal(
+    journal: Path, *, allowed_root: Path | None = None,
+    defer_committed_cleanup: bool = False,
+) -> None:
     journal = Path(journal)
     pending = journal.name.endswith(".pending.json")
     committed = journal.name.endswith(".committed.json")
@@ -131,13 +138,17 @@ def recover_journal(journal: Path, *, allowed_root: Path | None = None) -> None:
                 os.replace(backup, target)
             elif not existed:
                 target.unlink(missing_ok=True)
-    else:
-        # The full new set was published. Keep it and discard its backups.
-        for _target, backup, _existed in originals:
-            backup.unlink(missing_ok=True)
-    for temp in staged:
-        temp.unlink(missing_ok=True)
-    journal.unlink(missing_ok=True)
+    # Once committed, these are only transaction-owned cleanup files. Leave
+    # the marker in place if removing one fails, so a later open can retry.
+    # Validation and pending rollback failures never take this path.
+    cleanup = [backup for _, backup, _ in originals] if committed else []
+    try:
+        for path in (*cleanup, *staged, journal):
+            path.unlink(missing_ok=True)
+    except OSError as exc:
+        if pending or not defer_committed_cleanup:
+            raise
+        _LOG.warning("Deferred committed publication cleanup (%s): %s", exc.errno, journal.name)
 
 
 def _preflight_publication(pairs, stale_paths):
@@ -220,8 +231,4 @@ def publish_file_transaction(
     finally:
         if committed.exists():
             # Failed backup cleanup must leave the committed journal for recovery.
-            try:
-                recover_journal(committed)
-            except OSError:
-                if not defer_committed_cleanup:
-                    raise
+            recover_journal(committed, defer_committed_cleanup=defer_committed_cleanup)
