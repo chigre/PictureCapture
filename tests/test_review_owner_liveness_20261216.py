@@ -96,3 +96,19 @@ def test_project_load_preflight_does_not_start_when_review_unknown(tmp_path, err
     project_session_workflow._load_project(app, deps, tmp_path / "new")
     assert app.project is project and app.review_window is review
     assert "状态暂不可确认" in notes[-1] and "private" not in notes[-1]
+
+
+@pytest.mark.parametrize("ocr_visible", [False, True])
+def test_open_review_rebuilds_main_canvas_only_if_ocr_aids_changed(ocr_visible):
+    events = []
+    review = object()
+    app = SimpleNamespace(
+        review_window=None, guard=lambda: True, entries=[object()],
+        settings=SimpleNamespace(review_main_show_ocr_choices=ocr_visible),
+        _sync_entry_editor_texts=lambda: events.append("sync"),
+        redraw=lambda: events.append("redraw"),
+    )
+    main_dialog_lifecycle.open_review(app, deps={"tk": tk, "ReviewWindow": lambda _: review})
+    assert app.review_window is review
+    assert app.settings.review_main_show_ocr_choices is False
+    assert events == (["sync", "redraw"] if ocr_visible else ["sync"])

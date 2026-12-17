@@ -81,6 +81,7 @@ def _finish_close_review(self, deps: ReviewPageDeps) -> None:
         self.parent.review_window = None
     retire_review_prefetch(self)
     self.parent._invalidate_ui_worker(self._review_render_worker_key)
+    self.parent._invalidate_ui_worker(f"review-reference-index-{id(self)}")
     self.parent._invalidate_ui_worker(f"focused-filter-scan-{id(self)}")
     self.parent._invalidate_ui_worker(f"focused-filter-scan-rest-{id(self)}")
     self.parent._invalidate_ui_worker(f"focused-filter-render-{id(self)}")

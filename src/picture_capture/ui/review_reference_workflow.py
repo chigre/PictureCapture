@@ -67,47 +67,103 @@ def _wordslist_lookup_key(deps: ReviewReferenceDeps, word: str) -> str:
     return "".join(ch for ch in text if not unicodedata.combining(ch) and ch.isalnum())
 
 
+def _build_reference_indices(reference_words, deps: ReviewReferenceDeps):
+    """Pure indexing work; do not read or write Tk from the worker."""
+    keys = [_wordslist_lookup_key(deps, word) for word in reference_words]
+    exact = {}
+    positions = {}
+    for i, word in enumerate(reference_words):
+        key = word.strip().casefold()
+        exact.setdefault(key, i)
+        positions.setdefault(key, []).append(i)
+    # Keep the lightweight folded order. Chinese pinyin stays on-demand.
+    if keys and all(keys[i - 1] <= keys[i] for i in range(1, len(keys))):
+        sorted_keys = keys
+        sorted_positions = list(range(len(keys)))
+    else:
+        sorted_positions = sorted(range(len(keys)), key=keys.__getitem__)
+        sorted_keys = [keys[i] for i in sorted_positions]
+    return keys, exact, positions, sorted_keys, sorted_positions
+
+
 def refresh_wordslist_display(self, deps: ReviewReferenceDeps) -> None:
-    resolve_wordslist_path = deps.resolve_wordslist_path
-    reference_words = self.parent.project.words if self.parent.project else []
+    project = self.parent.project
+    words = project.words if project else []
+    if (getattr(self, "_reference_index_pending", False)
+            and getattr(self, "_reference_pending_words", None) is words):
+        return
     self._clear_word_list_rows()
     self.word_highlight_index = None
     self.word_window_start = 0
     self.word_window_indices = []
+    path_name = deps.resolve_wordslist_path(project.root, self.parent.settings.wordslist_path).name if project else "未选择"
+    self.word_window_var.set(f"{path_name} | 0-0 / {len(words)}")
 
-    # Build the lookup structures once when the file changes.  This is O(n)
-    # plus one sort, but unlike the old implementation it never creates
-    # 190k Tk list items.  Exact lookup is the common path during review.
-    self.word_keys = [self._wordslist_lookup_key(word) for word in reference_words]
-    self.word_exact_index = {}
-    self.word_exact_indices = {}
-    for i, word in enumerate(reference_words):
-        key = word.strip().casefold()
-        self.word_exact_index.setdefault(key, i)
-        self.word_exact_indices.setdefault(key, []).append(i)
-    # Keep the historical lightweight folded index for Latin/sequential
-    # fallback.  Do NOT precompute pinyin for a 100k–200k Chinese index:
-    # sorted external-index lookup below performs a lazy O(log n) binary
-    # search and caches only the handful of probed pinyin keys.
-    if self.word_keys and all(self.word_keys[i - 1] <= self.word_keys[i] for i in range(1, len(self.word_keys))):
-        self.sorted_word_keys = self.word_keys
-        self.sorted_word_indices = list(range(len(self.word_keys)))
-    else:
-        lightweight_pairs = sorted((key, i) for i, key in enumerate(self.word_keys))
-        self.sorted_word_keys = [key for key, _i in lightweight_pairs]
-        self.sorted_word_indices = [i for _key, i in lightweight_pairs]
+    def reveal_current():
+        if words:
+            if self.vars and 0 <= self.active_index < len(self.vars):
+                self.locate_reference_word(self.vars[self.active_index].get())
+            else:
+                self._show_wordslist_window(0)
+
+    if getattr(self, "_reference_index_words", None) is words:
+        reveal_current()
+        return
+
+    token = self._reference_index_token = object()
+    self._reference_index_words = None
+    self._reference_index_pending = False
+    self._reference_pending_words = None
+    self.word_keys, self.word_exact_index, self.word_exact_indices = [], {}, {}
+    self.sorted_word_keys, self.sorted_word_indices = [], []
     self.word_sort_key_cache = {}
 
-    if self.parent.project:
-        path = resolve_wordslist_path(self.parent.project.root, self.parent.settings.wordslist_path)
-        self.word_window_var.set(f"{path.name} | 0-0 / {len(reference_words)}")
-    else:
-        self.word_window_var.set("未选择 | 0-0 / 0")
-    if reference_words:
-        if self.vars and 0 <= self.active_index < len(self.vars):
-            self.locate_reference_word(self.vars[self.active_index].get())
+    def still_current():
+        if self._reference_index_token is not token or self.parent.project is not project:
+            return False
+        if project is not None and project.words is not words:
+            return False
+        return True
+
+    def apply(indices):
+        if not still_current():
+            return
+        self._reference_index_pending = False
+        self._reference_pending_words = None
+        (
+            self.word_keys, self.word_exact_index, self.word_exact_indices,
+            self.sorted_word_keys, self.sorted_word_indices,
+        ) = indices
+        self._reference_index_words = words
+        self.word_window_var.set(f"{path_name} | 0-0 / {len(words)}")
+        reveal_current()
+
+    worker = getattr(self.parent, "_start_ui_worker", None)
+    if len(words) >= 20_000 and callable(worker):
+        self._reference_index_pending = True
+        self._reference_pending_words = words
+        self.word_window_var.set(f"{path_name} | 正在准备参考索引… {len(words)} 条")
+
+        def done(indices):
+            if self.winfo_exists():
+                apply(indices)
+
+        def failed(_error, _detail):
+            if self.winfo_exists() and still_current():
+                self._reference_index_pending = False
+                self._reference_pending_words = None
+                self.word_window_var.set(f"{path_name} | 参考索引未能建立；不影响校对")
+
+        try:
+            generation = worker(f"review-reference-index-{id(self)}",
+                                lambda: _build_reference_indices(words, deps), done, failed)
+        except (OSError, RuntimeError, deps.tk.TclError) as exc:
+            failed(exc, None)
         else:
-            self._show_wordslist_window(0)
+            if isinstance(generation, int) and generation < 0:
+                failed(None, None)
+        return
+    apply(_build_reference_indices(words, deps))
 
 
 def _show_wordslist_window(self, deps: ReviewReferenceDeps, target: int) -> None:
@@ -418,7 +474,8 @@ def _infer_reference_target(self, deps: ReviewReferenceDeps, active_index: int, 
 
 
 def locate_reference_word(self, deps: ReviewReferenceDeps, word: str, active_index: int | None = None) -> None:
-    if not self.parent.project or not self.parent.project.words:
+    if (getattr(self, "_reference_index_pending", False)
+            or not self.parent.project or not self.parent.project.words):
         return
     words = self.parent.project.words
     index = self.active_index if active_index is None else int(active_index)

@@ -1017,7 +1017,9 @@ def _load_project(
         if generation == self._page_meta_generation:
             if self.current_index == selected_index:
                 self._update_page_row(selected_index)
-            self._page_meta_job = self.after_idle(lambda g=generation: self._refresh_page_metadata_step(g, 0))
+            # Keep the first canvas event ahead of the secondary directory
+            # scan. The current page's own row is already populated above.
+            self._page_meta_job = self.after(48, lambda g=generation: self._refresh_page_metadata_step(g, 0))
         # Only warm after the selected page and Treeview viewport are ready.
         self._page_thumbnails.project_rows_ready()
         self._save_session_state()
