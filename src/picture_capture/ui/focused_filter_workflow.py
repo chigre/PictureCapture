@@ -21,7 +21,7 @@ from .focused_crop_cache import store_focused_crop_payload
 from .focused_crop_delivery import (
     OwnedFocusedCropPayload, discard_focused_crop_payload, offer_focused_crop_payload,
 )
-from .review_wheel_bindings import bind_review_wheel_widgets
+from .focused_row_paint import paint_focused_rows
 from .focused_scan_source_owner import _focused_scan_target_source_signature
 from ..proofreading.focused_crop_source_fingerprint import (
     focused_crop_source_witness, focused_save_source_from_crop_witness,
@@ -1515,14 +1515,9 @@ def _request_filter_batch_render(self, deps: FocusedFilterDeps) -> None:
 def _render_filter_batch(
     self, deps: FocusedFilterDeps, targets: list[dict], crops: list[Image.Image],
 ) -> None:
-    Image = deps.Image
-    tk = deps.tk
-    ttk = deps.ttk
-    ImageTk = deps.ImageTk
     resolve_content_font_family = deps.resolve_content_font_family
     _review_editor_font_size = deps._review_editor_font_size
     _entry_font_spec = deps._entry_font_spec
-    themed_display_image = deps.themed_display_image
     for child in self.rows.winfo_children():
         child.destroy()
     from .review_trace_lifecycle import release_review_row_traces
@@ -1548,86 +1543,7 @@ def _render_filter_batch(
     # The live project already owns a membership set. This synchronous
     # Tk rendering pass only reads it; do not duplicate a large lexicon.
     reference_words = self.parent._project_words
-    for index, target in enumerate(targets):
-        row = ttk.Frame(
-            self.rows, padding=(6, 4), style="PCR.Surface.TFrame"
-        )
-        row.grid(row=index, column=0, sticky="ew", padx=4, pady=(2, 5))
-        row.columnconfigure(0, weight=1)
-
-        header = ttk.Frame(row, style="PCR.Surface.TFrame")
-        header.grid(row=0, column=0, sticky="ew")
-        reason = "；".join(str(value) for value in target.get("reasons", ())) or "—"
-        ttk.Label(
-            header,
-            text=(
-                f"{target['page_name']} | 第{int(target.get('column_number', 1))}栏 | "
-                f"序号 {int(target.get('sequence_number', index + 1))} | 原因：{reason}"
-            ),
-            style="PCR.Header.TLabel",
-        ).pack(side="left")
-
-        crop = crops[index] if index < len(crops) else Image.new("RGB", (320, 36), "white")
-        photo = ImageTk.PhotoImage(
-            themed_display_image(crop, self.parent.appearance_mode)
-        )
-        self.filter_thumbnails.append(photo)
-        ttk.Label(
-            row, image=photo, style="PCR.Crop.TLabel",
-        ).grid(row=1, column=0, sticky="ew", pady=(4, 2))
-
-        value = str(target.get("current_word", target.get("original_word", "")))
-        variable = tk.StringVar(value=value)
-        self.filter_vars.append(variable)
-        editor_bg, editor_fg, selection_bg, selection_fg = (
-            self._review_membership_colors(value in reference_words)
-        )
-        editor_row = ttk.Frame(row, style="PCR.Surface.TFrame")
-        editor_row.grid(row=2, column=0, sticky="ew")
-        editor = tk.Entry(
-            editor_row, textvariable=variable, font=font_spec,
-            bg=editor_bg, foreground=editor_fg, insertbackground=editor_fg,
-            selectbackground=selection_bg, selectforeground=selection_fg,
-            relief="flat", bd=0, highlightthickness=1,
-            highlightbackground=editor_bg, highlightcolor=editor_bg,
-        )
-        editor._pc_skip_classic_appearance = True
-        editor.pack(
-            side="left", fill="x", expand=True,
-            ipady=max(0, int(self.parent.settings.review_entry_vertical_padding)),
-        )
-        ttk.Button(
-            editor_row, text="填充OCR结果",
-            command=lambda i=index: self._fill_filter_ocr_result(i),
-            style="PCR.Compact.TButton",
-        ).pack(side="right", padx=(5, 0))
-        self.filter_editors.append(editor)
-
-        def commit_bound_filter_var(
-            *_trace_args, i=index, expected_var=variable, expected_target=target,
-        ) -> None:
-            # A Tk StringVar write captures paste, cut, replacement and IME
-            # commits even when the platform emits no KeyRelease. An old
-            # variable may still outlive a batch redraw: never reuse its
-            # row index for a newly rendered page/XY owner.
-            if (
-                not getattr(self, "_filter_rows_active", False)
-                or i >= len(self.filter_vars)
-                or self.filter_vars[i] is not expected_var
-                or i >= len(self._filter_current_batch_targets)
-                or self._filter_current_batch_targets[i] is not expected_target
-            ):
-                return
-            self._commit_filter_editor_value(i)
-
-        variable.trace_add("write", commit_bound_filter_var)
-        editor.bind("<FocusIn>", lambda _event, i=index: self._set_filter_active(i))
-        editor.bind("<KeyRelease>", lambda event, i=index: self._on_filter_key(event, i))
-        editor.bind("<FocusOut>", lambda _event, callback=commit_bound_filter_var: callback())
-        editor.bind("<Return>", lambda _event, i=index: self._focus_filter_index(i + 1))
-        editor.bind("<Up>", lambda _event, i=index: self._focus_filter_index(i - 1))
-        editor.bind("<Down>", lambda _event, i=index: self._focus_filter_index(i + 1))
-        bind_review_wheel_widgets(self, editor, stable_host=self.rows)
+    paint_focused_rows(self, deps, targets, crops, font_spec, reference_words)
     self.rows.columnconfigure(0, weight=1)
     self.filter_active_local_index = 0
     if self.filter_editors:
