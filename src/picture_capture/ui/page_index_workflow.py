@@ -12,6 +12,7 @@ from time import monotonic
 from typing import Any, TYPE_CHECKING
 from ..runtime.environment import casefold_lookup_scope
 from ..io.formats import count_pdic_entries, read_pdic as _canonical_read_pdic
+from ..io.gui_io import read_pdic as _gui_read_pdic
 
 if TYPE_CHECKING:
     import tkinter as tk
@@ -721,7 +722,15 @@ def _page_metadata(self, deps: PageIndexDeps, index: int) -> str:
         return str(len(self.entries))
     try:
         path = pdic_path(page)
-        count = count_pdic_entries(path) if read_pdic is _canonical_read_pdic else len(read_pdic(path))
+        # The real app binds the GUI forwarding reader, not the formats
+        # callable. A page-list count needs only validated PDIC records,
+        # not Entry allocation or classification sidecar matching. Keep
+        # explicitly injected readers for compatibility adapters.
+        count = (
+            count_pdic_entries(path)
+            if read_pdic is _canonical_read_pdic or read_pdic is _gui_read_pdic
+            else len(read_pdic(path))
+        )
         return str(count)
     except (OSError, ValueError):
         return "0"

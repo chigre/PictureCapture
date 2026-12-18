@@ -358,18 +358,26 @@ def _distance(entry: Entry, row: dict[str, Any]) -> float:
 
 
 def _match_row(entry: Entry, rows: list[dict[str, Any]], used: set[int]) -> dict[str, Any] | None:
-    candidates = [(idx, row, _distance(entry, row)) for idx, row in enumerate(rows) if idx not in used]
-    if not candidates:
-        return None
-    exact = next(((idx, row) for idx, row, distance in candidates if distance == 0), None)
-    if exact is not None:
-        used.add(exact[0])
-        return exact[1]
-    idx, row, distance = min(candidates, key=lambda item: item[2])
+    # The first exact coordinate match wins, including duplicate rows.
+    # For moved entries, track the first nearest unused row in the same
+    # inventory order. No full candidate list or later-distance scan is
+    # needed once the minimum possible distance (zero) is reached.
+    best_index = None
+    best_distance = float("inf")
+    for idx, row in enumerate(rows):
+        if idx in used:
+            continue
+        distance = _distance(entry, row)
+        if distance == 0:
+            used.add(idx)
+            return row
+        if distance < best_distance:
+            best_index = idx
+            best_distance = distance
     # A small Y move from separator refinement must not throw away a manual type.
-    if distance <= 24:
-        used.add(idx)
-        return row
+    if best_index is not None and best_distance <= 24:
+        used.add(best_index)
+        return rows[best_index]
     return None
 
 

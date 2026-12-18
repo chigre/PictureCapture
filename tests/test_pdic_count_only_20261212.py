@@ -43,3 +43,55 @@ def test_page_metadata_uses_count_only_for_canonical_reader(tmp_path, monkeypatc
     assert index._page_metadata(app, deps, 0) == "2"
     deps.read_pdic = lambda _: [object()]
     assert index._page_metadata(app, deps, 0) == "1"
+
+
+def test_application_page_metadata_needs_no_classification_sidecar(tmp_path, monkeypatch):
+    from picture_capture.bootstrap.application import build_application
+    from picture_capture.io import gui_io
+    from picture_capture.proofreading import classification
+
+    module = build_application()
+    path = tmp_path / "page.PDIC"
+    path.write_text("詞#12#34\n𠯩#50#60", encoding="utf-8")
+    app = SimpleNamespace(project=SimpleNamespace(images=[path]), current_index=-1, current_page=None)
+    deps = SimpleNamespace(read_pdic=module.read_pdic, pdic_path=lambda p: p)
+    assert deps.read_pdic is gui_io.read_pdic
+
+    def forbid_sidecar(*args):
+        pytest.fail("page count does not require classification metadata")
+
+    monkeypatch.setattr(classification, "apply_classification_sidecar", forbid_sidecar)
+    monkeypatch.setattr(formats, "Entry", lambda **kw: pytest.fail("metadata allocated Entry"))
+    assert index._page_metadata(app, deps, 0) == "2"
+
+    # The same parser validation applies to all rows, including after a valid
+    # first marker, and the current page still uses its live editor entries.
+    path.write_text("詞#12#34\ninvalid", encoding="utf-8")
+    assert index._page_metadata(app, deps, 0) == "0"
+    app.current_index, app.current_page, app.entries = 0, path, [object()] * 3
+    assert index._page_metadata(app, deps, 0) == "3"
+
+
+def test_invalid_classification_does_not_hide_valid_page_count(tmp_path):
+    import json
+    from picture_capture.bootstrap.application import build_application
+    from picture_capture.proofreading.classification import (
+        SIDECAR_FORMAT, classification_sidecar_path,
+    )
+
+    module = build_application()
+    path = tmp_path / "page.PDIC"
+    path.write_text("詞#12#34\n𠯩#50#60", encoding="utf-8")
+    sidecar = classification_sidecar_path(path)
+    sidecar.parent.mkdir(parents=True)
+    sidecar.write_text(json.dumps({"format": SIDECAR_FORMAT, "entries": [
+        {"x": 12, "y": 34, "detected_head_height": "unreadable"}
+    ]}), encoding="utf-8")
+    before = path.read_bytes(), sidecar.read_bytes()
+    with pytest.raises(ValueError):
+        module.read_pdic(path)
+
+    app = SimpleNamespace(project=SimpleNamespace(images=[path]), current_index=-1, current_page=None)
+    deps = SimpleNamespace(read_pdic=module.read_pdic, pdic_path=lambda p: p)
+    assert index._page_metadata(app, deps, 0) == "2"
+    assert (path.read_bytes(), sidecar.read_bytes()) == before

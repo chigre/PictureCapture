@@ -420,3 +420,54 @@ def test_core_composition_installs_classification_for_non_gui_consumers():
     )
     assert "install_processing_entry_classification" not in core_source
     assert "entry_classification_runtime" not in core_source
+
+
+def test_classification_exact_match_does_not_scan_remaining_rows(monkeypatch):
+    from picture_capture.proofreading import classification
+
+    entry = Entry(word="詞", x=10, y=20)
+    rows = [{"x": 10, "y": 21}, {"x": 10, "y": 20}, {"x": 10, "y": 20}]
+    calls = []
+    original = classification._distance
+
+    def measure(entry, row):
+        calls.append(row)
+        return original(entry, row)
+
+    monkeypatch.setattr(classification, "_distance", measure)
+    used = set()
+    assert classification._match_row(entry, rows, used) is rows[1]
+    assert used == {1}
+    assert len(calls) == 2
+    calls.clear()
+    assert classification._match_row(entry, rows, used) is rows[2]
+    assert used == {1, 2}
+    assert len(calls) == 2
+
+
+def test_classification_matching_matches_exhaustive_reference():
+    import random
+    from picture_capture.proofreading import classification
+
+    rng = random.Random(719)
+    # Include duplicate coordinates, equal-distance ties, invalid metadata,
+    # already consumed rows, and nearest versus exact matching.
+    for _ in range(150):
+        rows = [{"x": rng.randint(-30, 30), "y": rng.randint(-30, 30)} for _ in range(25)]
+        rows.extend([dict(rows[0]), {"x": None, "y": "invalid"}, {"x": 0, "y": 12}])
+        used = set(rng.sample(range(len(rows)), rng.randint(0, len(rows))))
+        entry = Entry(word="詞", x=rng.randint(-30, 30), y=rng.randint(-30, 30))
+        if rng.randrange(2):
+            row = rng.choice(rows[:25])
+            entry.x, entry.y = row["x"], row["y"]
+        expected_used = set(used)
+        available = [(i, classification._distance(entry, row))
+                     for i, row in enumerate(rows) if i not in used]
+        expected = None
+        if available:
+            i, distance = min(available, key=lambda pair: pair[1])
+            if distance <= 24:
+                expected = rows[i]
+                expected_used.add(i)
+        assert classification._match_row(entry, rows, used) is expected
+        assert used == expected_used
