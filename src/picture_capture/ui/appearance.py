@@ -304,10 +304,25 @@ def _dark_option_value(
     *,
     widget_class: str,
     palette: dict[str, str],
+    memo: dict | None = None,
 ) -> str | None:
     rgb = _widget_rgb(widget, original)
     if rgb is None:
         return None
+    if memo is None:
+        return _dark_rgb_option_value(rgb, option, original, widget_class=widget_class, palette=palette)
+    # The original spelling matters when an existing color is preserved.
+    # Resolve Tk colors on each widget before memoizing the pure transform.
+    key = (rgb, option, str(original), widget_class)
+    if key not in memo:
+        memo[key] = _dark_rgb_option_value(rgb, option, original, widget_class=widget_class, palette=palette)
+    return memo[key]
+
+
+def _dark_rgb_option_value(
+    rgb: tuple[int, int, int], option: str, original: object, *,
+    widget_class: str, palette: dict[str, str],
+) -> str | None:
     luminance = _relative_luminance(rgb)
     red, green, blue = (component / 255.0 for component in rgb)
     _hue, _lightness, saturation = colorsys.rgb_to_hls(red, green, blue)
@@ -400,6 +415,8 @@ def apply_classic_widget_appearance(root: tk.Misc, mode: object) -> None:
     """
     normalized = normalize_appearance_mode(mode)
     palette = appearance_palette(normalized)
+    # Scope the memo to this palette and traversal; never retain widget state.
+    memo = {}
     stack: list[tk.Misc] = [root]
     while stack:
         widget = stack.pop()
@@ -452,7 +469,7 @@ def apply_classic_widget_appearance(root: tk.Misc, mode: object) -> None:
         updates = {}
         for option, value in original.items():
             themed = _dark_option_value(
-                widget, option, value, widget_class=widget_class, palette=palette,
+                widget, option, value, widget_class=widget_class, palette=palette, memo=memo,
             )
             if themed is None:
                 continue
