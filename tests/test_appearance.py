@@ -215,7 +215,9 @@ def test_dark_mode_is_integrated_without_changing_project_image_semantics() -> N
     assert 'background="#d9d9d9", foreground="#111827"' in review_source
     assert 'editor_frame._pc_skip_classic_appearance = True' in review_source
     focused_source = (ROOT / "src/picture_capture/ui/focused_filter_workflow.py").read_text(encoding="utf-8")
-    assert 'editor._pc_skip_classic_appearance = True' in focused_source
+    focused_rows = (ROOT / "src/picture_capture/ui/focused_row_paint.py").read_text(encoding="utf-8")
+    assert "paint_focused_rows(self, deps, targets, crops, font_spec, reference_words)" in focused_source
+    assert 'editor._pc_skip_classic_appearance = True' in focused_rows
     assert 'palette["review_present_bg"]' in review_source
     assert 'palette["review_absent_bg"]' in review_source
     assert 'palette["review_membership_fg"]' in review_source
