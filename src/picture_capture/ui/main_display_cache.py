@@ -4,14 +4,21 @@ No OCR/PDIC writes or Tk widget creation are performed by this module.
 Call-time dependencies preserve historical app monkeypatch hooks.
 """
 from __future__ import annotations
+from contextlib import closing
 from typing import Any, TYPE_CHECKING
 
 from ..profile.semantics import geometry_analysis_image
 from ..processing import derive_geometry as _canonical_derive_geometry
 
+from .appearance import (
+    themed_display_image as _canonical_themed_display_image,
+    normalize_appearance_mode,
+    _dark_grayscale_display_image,
+)
 from .overlay_layout_helpers import (
     binary_preview_image as _canonical_binary_preview_image,
     _resized_binary_preview_image,
+    _resized_binary_preview_mask,
 )
 
 if TYPE_CHECKING:
@@ -36,9 +43,17 @@ def _get_cached_display_photo(self, size: tuple[int, int], *, deps: dict[str, An
     key = (id(self.image), int(size[0]), int(size[1]), binary, self.appearance_mode)
     if self.photo is None or self._display_photo_cache_key != key:
         source = self.image
-        if (binary and binary_preview_image is _canonical_binary_preview_image
-                and type(source) is Image.Image and source.mode == "RGB"
-                and "transparency" not in source.info and source.size != size):
+        native_binary = (binary and binary_preview_image is _canonical_binary_preview_image
+                         and type(source) is Image.Image and source.mode == "RGB"
+                         and "transparency" not in source.info)
+        direct_dark = (native_binary and themed_display_image is _canonical_themed_display_image
+                       and normalize_appearance_mode(self.appearance_mode) == "dark")
+        if direct_dark:
+            # The canonical binary mask has zero saturation, even after resize.
+            # Apply the same theme LUT before expanding to RGB once.
+            with closing(_resized_binary_preview_mask(source, size)) as mask:
+                display = _dark_grayscale_display_image(mask)
+        elif native_binary and source.size != size:
             # The three binary RGB channels would be identical. Resize only
             # one channel, then expand at display size before theme processing.
             display = _resized_binary_preview_image(source, size)
@@ -48,7 +63,8 @@ def _get_cached_display_photo(self, size: tuple[int, int], *, deps: dict[str, An
         try:
             if display.size != size:
                 resized = display.resize(size, Image.Resampling.LANCZOS)
-            themed = themed_display_image(resized, self.appearance_mode)
+            if not direct_dark:
+                themed = themed_display_image(resized, self.appearance_mode)
             self.photo = ImageTk.PhotoImage(themed)
         finally:
             # PhotoImage has copied the pixels into Tk. No temporary Pillow

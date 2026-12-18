@@ -86,11 +86,19 @@ def binary_preview_image(source: Image.Image) -> Image.Image:
         return mask.convert("RGB")
 
 
+def _resized_binary_preview_mask(source: Image.Image, size: tuple[int, int]) -> Image.Image:
+    """Return the private single-channel mask at display dimensions."""
+    mask = _binary_preview_mask(source, mode="L")
+    if mask.size == size:
+        return mask
+    with closing(mask):
+        return mask.resize(size, Image.Resampling.LANCZOS)
+
+
 def _resized_binary_preview_image(source: Image.Image, size: tuple[int, int]) -> Image.Image:
     """Resize the identical binary pixels in one channel before RGB expansion."""
-    with closing(_binary_preview_mask(source, mode="L")) as mask:
-        with closing(mask.resize(size, Image.Resampling.LANCZOS)) as resized:
-            return resized.convert("RGB")
+    with closing(_resized_binary_preview_mask(source, size)) as mask:
+        return mask.convert("RGB")
 
 
 

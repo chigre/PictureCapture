@@ -214,6 +214,12 @@ _DARK_REVERSAL_STRENGTH = tuple(
 )
 
 
+def _dark_grayscale_display_image(gray: Image.Image) -> Image.Image:
+    """Apply the exact zero-saturation theme to a known L-mode display mask."""
+    with closing(gray.point(_DARK_REVERSED_VALUE)) as rendered:
+        return rendered.convert("RGB")
+
+
 def themed_display_image(image: Image.Image, mode: object) -> Image.Image:
     """Return a display-only night-friendly rendering of an image.
 
