@@ -42,13 +42,25 @@ def _delete_utf16_split(widget, *, backward: bool) -> bool:
     if vertical:
         if "\n" in original:
             return False   # this adapter is only for single-headword Text
+        # Windows Tk returns a UTF-16 surrogate when a Text mark lies
+        # inside a supplementary character; some Unix builds instead
+        # return truncated UTF-8 bytes as surrogate escapes. Both are
+        # views of the same intact string, not replacement characters.
+        utf16 = original.encode("utf-16-le", errors="surrogatepass")
         encoded = original.encode("utf-8", errors="surrogateescape")
         byte_offsets = [0]
         for char in original:
             byte_offsets.append(byte_offsets[-1] + len(char.encode("utf-8", errors="surrogateescape")))
 
         def text_position(index):
-            part = widget.get("1.0", index).encode("utf-8", errors="surrogateescape")
+            prefix = widget.get("1.0", index)
+            units = prefix.encode("utf-16-le", errors="surrogatepass")
+            if utf16.startswith(units):
+                return len(units) // 2
+            try:
+                part = prefix.encode("utf-8", errors="surrogateescape")
+            except UnicodeEncodeError:
+                return None
             if not encoded.startswith(part):
                 return None
             scalar = bisect_right(byte_offsets, len(part)) - 1

@@ -1,11 +1,12 @@
 import os
 import subprocess
 import sys
+import tkinter as tk
 
 import pytest
 
 from picture_capture.ui.widgets.headword_delete import (
-    _scalar_delete_span, _utf16_offsets,
+    _delete_utf16_split, _scalar_delete_span, _utf16_offsets,
 )
 
 
@@ -19,6 +20,63 @@ def test_delete_span_never_leaves_half_a_utf16_pair(caret, selection, backward, 
     assert _scalar_delete_span(
         _utf16_offsets("詞𠀋尾"), caret, selection, backward=backward,
     ) == target
+
+
+@pytest.mark.parametrize("prefix", [
+    "啁\ud842", "啁\udcf0", "啁\udcf0\udca0", "啁\udcf0\udca0\udcaf",
+    "啁𠯩", "啁\ud842\udfe9", "啁\ud843",
+])
+@pytest.mark.parametrize("action", ["delete", "backspace", "selection"])
+def test_vertical_split_native_prefix_representations(prefix, action):
+    # Windows Tk can return a lone high surrogate where Linux Tk 8.6
+    # returns escaped bytes. The full logical value is intact in both.
+    class Vertical(tk.Text):
+        def __init__(self):
+            self.value = "啁𠯩尾"
+            self.tk = self
+
+        def cget(self, name):
+            assert name == "state"
+            return "normal"
+
+        def call(self, *args):
+            assert args == ("string", "length", self.value)
+            return 4
+
+        def get(self, start, end):
+            if end == "end-1c":
+                return self.value
+            if end == "sel.last":
+                return "啁𠯩"
+            return prefix
+
+        def tag_ranges(self, name):
+            return ("sel.first", "sel.last") if action == "selection" else ()
+
+        def replace(self, start, end, text):
+            self.value = text
+
+        def tag_remove(self, *args):
+            pass
+
+        def mark_set(self, *args):
+            pass
+
+        def see(self, *args):
+            pass
+
+    widget = Vertical()
+    assert _delete_utf16_split(widget, backward=action == "backspace")
+    # An unrelated high surrogate must not authorize losing any text.
+    # Full-prefix Delete removes the following BMP character; a half
+    # character selection or partial prefix removes the complete scalar.
+    if prefix == "啁\ud843":
+        expected = "啁𠯩尾"
+    elif prefix in ("啁𠯩", "啁\ud842\udfe9") and action != "backspace":
+        expected = "啁𠯩"
+    else:
+        expected = "啁尾"
+    assert widget.value == expected
 
 
 # Each combination gets a new Tcl/Tk process and the same native focus,
