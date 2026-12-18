@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from PIL.Image import Image
+from .focused_crop_delivery import OwnedFocusedCropPayload
 
 # Native filter workers publish RGB Pillow crops. RGB's internal storage
 # may occupy four bytes per pixel. This is a cache bound, not process RSS.
@@ -11,7 +12,7 @@ _FOCUSED_CACHE_BATCHES = 4
 
 def focused_payload_pixel_bytes(payload) -> int:
     """Conservatively count native RGB cores, retaining adapter compatibility."""
-    if type(payload) is not tuple or len(payload) != 3 or type(payload[0]) is not list:
+    if type(payload) not in (tuple, OwnedFocusedCropPayload) or len(payload) != 3 or type(payload[0]) is not list:
         return 0
     return sum(
         crop.width * crop.height * 4

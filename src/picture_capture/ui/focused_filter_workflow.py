@@ -18,6 +18,9 @@ from ..proofreading.focused_visible_owner import unique_focused_visible_targets
 from .readonly_worker_launch import dispatch_readonly_ui_worker
 from .focused_crop_session_owner import accept_crop_terminal
 from .focused_crop_cache import store_focused_crop_payload
+from .focused_crop_delivery import (
+    OwnedFocusedCropPayload, discard_focused_crop_payload, offer_focused_crop_payload,
+)
 from .review_wheel_bindings import bind_review_wheel_widgets
 from .focused_scan_source_owner import _focused_scan_target_source_signature
 from ..proofreading.focused_crop_source_fingerprint import (
@@ -1026,8 +1029,9 @@ def _prepare_filter_batch_payload(
                     scaled = crop.resize(size, Image.Resampling.LANCZOS)
                     raw_crops[index] = scaled
                     crop.close()
+            result = OwnedFocusedCropPayload((raw_crops, effective_zoom, display_meta))
             transferred = True
-            return raw_crops, effective_zoom, display_meta
+            return result
         crops = [
             crop.resize(
                 (
@@ -1147,59 +1151,69 @@ def _schedule_filter_next_batch_preload(self, deps: FocusedFilterDeps) -> None:
         # The key was attested before scheduling. A page, PDIC or SECTION
         # changed during the worker must not be published under that old key.
         # This is a volatile content check, not a filesystem CAS transaction.
-        if focused_crop_source_witness(local_pages, local_targets) != cache_key[1][-1]:
-            raise ValueError("focused crop source changed during prefetch")
-        _focused_scan_target_source_signature(
-            local_targets, local_pages, project_root, deps,
-        )
-        if started is not None:
-            crop_seconds[0] = perf_counter() - started
+        try:
+            if focused_crop_source_witness(local_pages, local_targets) != cache_key[1][-1]:
+                raise ValueError("focused crop source changed during prefetch")
+            _focused_scan_target_source_signature(
+                local_targets, local_pages, project_root, deps,
+            )
+            if started is not None:
+                crop_seconds[0] = perf_counter() - started
+        except BaseException:
+            discard_focused_crop_payload(result)
+            raise
         return result
 
     def done(payload, local_key=cache_key, local_index=next_index) -> None:
-        # An old success callback must not steal a newer prefetch, even in
-        # the same scan epoch or under an identical cache key.
-        if terminal_claimed[0]:
-            return
-        if (
-            scan_epoch != getattr(self, "_filter_scan_serial", None)
-            or self._filter_prefetch_key != local_key
-            or getattr(self, "_filter_prefetch_dispatch_owner", None) is not dispatch_owner
-            or not accept_crop_terminal(self, _reject_active_filter_scan_epoch)
-        ):
-            return
-        terminal_claimed[0] = True
-        self._filter_prefetch_dispatch_owner = None
-        self._filter_prefetch_key = None
-        if not getattr(self, "_filter_rows_active", False):
-            return
         try:
-            current = self._filter_batch_snapshot(local_index)
-        except Exception:
-            current = None
-        if current is None or current[0] != local_key:
+            # An old success callback must not steal a newer prefetch, even in
+            # the same scan epoch or under an identical cache key.
+            if terminal_claimed[0]:
+                return
+            if (
+                scan_epoch != getattr(self, "_filter_scan_serial", None)
+                or self._filter_prefetch_key != local_key
+                or getattr(self, "_filter_prefetch_dispatch_owner", None) is not dispatch_owner
+                or not accept_crop_terminal(self, _reject_active_filter_scan_epoch)
+            ):
+                return
+            terminal_claimed[0] = True
+            self._filter_prefetch_dispatch_owner = None
+            self._filter_prefetch_key = None
+            if not getattr(self, "_filter_rows_active", False):
+                return
+            try:
+                current = self._filter_batch_snapshot(local_index)
+            except Exception:
+                current = None
+            if current is None or current[0] != local_key:
+                if (
+                    int(self.filtered_batch_index) == int(local_index)
+                    and not getattr(self, "_filter_save_running", False)
+                    and not getattr(self, "_filter_pending_changes", None)
+                ):
+                    self._clear_review_workspace(
+                        "本批裁剪来源已变化或不可核验；请重新筛选。"
+                    )
+                    self.parent.status_var.set(
+                        "当前批次原图、PDIC 或 SECTION 来源无法确认；请核对后重新筛选。"
+                    )
+                return
+            _record_focused_timing(self, timing_session, "crop", crop_seconds[0])
+            # Once offered, a compatibility cache/renderer may retain pixels.
+            # Never close them on a later duplicate callback.
+            offer_focused_crop_payload(payload)
+            self._cache_filter_batch_payload(local_key, payload)
+            # Never repaint over a human edit or an unresolved save, even when
+            # the completed prefetch still belongs to this exact source.
             if (
                 int(self.filtered_batch_index) == int(local_index)
                 and not getattr(self, "_filter_save_running", False)
                 and not getattr(self, "_filter_pending_changes", None)
             ):
-                self._clear_review_workspace(
-                    "本批裁剪来源已变化或不可核验；请重新筛选。"
-                )
-                self.parent.status_var.set(
-                    "当前批次原图、PDIC 或 SECTION 来源无法确认；请核对后重新筛选。"
-                )
-            return
-        _record_focused_timing(self, timing_session, "crop", crop_seconds[0])
-        self._cache_filter_batch_payload(local_key, payload)
-        # Never repaint over a human edit or an unresolved save, even when
-        # the completed prefetch still belongs to this exact source.
-        if (
-            int(self.filtered_batch_index) == int(local_index)
-            and not getattr(self, "_filter_save_running", False)
-            and not getattr(self, "_filter_pending_changes", None)
-        ):
-            self._apply_filter_batch_payload(local_index, local_key, payload)
+                self._apply_filter_batch_payload(local_index, local_key, payload)
+        finally:
+            discard_focused_crop_payload(payload)
 
     def failed(_exc, _detail, local_key=cache_key, local_index=next_index) -> None:
         if terminal_claimed[0]:
@@ -1251,6 +1265,7 @@ def _schedule_filter_next_batch_preload(self, deps: FocusedFilterDeps) -> None:
     # This also handles shutdown refusal (-1) without leaving the key held.
     dispatch_readonly_ui_worker(
         self.parent._start_ui_worker, worker_key, worker, done, failed,
+        on_discard=discard_focused_crop_payload,
     )
 
 def change_filter_batch(self, deps: FocusedFilterDeps, delta: int) -> None:
@@ -1404,54 +1419,64 @@ def _request_filter_batch_render(self, deps: FocusedFilterDeps) -> None:
         # The direct render is just as source-sensitive as N+1 prefetch:
         # do not associate a completed crop with pre-worker PDIC/SECTION/image
         # bytes if they changed during off-thread processing.
-        if focused_crop_source_witness(local_pages, local_targets) != cache_key[1][-1]:
-            raise ValueError("focused crop source changed during direct rendering")
-        _focused_scan_target_source_signature(
-            local_targets, local_pages, project_root, deps,
-        )
-        if started is not None:
-            crop_seconds[0] = perf_counter() - started
+        try:
+            if focused_crop_source_witness(local_pages, local_targets) != cache_key[1][-1]:
+                raise ValueError("focused crop source changed during direct rendering")
+            _focused_scan_target_source_signature(
+                local_targets, local_pages, project_root, deps,
+            )
+            if started is not None:
+                crop_seconds[0] = perf_counter() - started
+        except BaseException:
+            discard_focused_crop_payload(result)
+            raise
         return result
 
     def done(payload, local_index=int(self.filtered_batch_index), local_key=cache_key) -> None:
-        if terminal_claimed[0]:
-            return
-        if (
-            serial != self._filter_render_serial
-            or scan_epoch != getattr(self, "_filter_scan_serial", None)
-            or not getattr(self, "_filter_rows_active", False)
-            or int(self.filtered_batch_index) != int(local_index)
-            or not accept_crop_terminal(self, _reject_active_filter_scan_epoch)
-        ):
-            return
-        # Consume this delivery even when a human edit currently blocks
-        # display; a repeat after that edit is saved cannot resurrect it.
-        terminal_claimed[0] = True
-        # No asynchronous crop is authorized to replace an outstanding
-        # correction or a save whose durable outcome is still unknown.
-        if (
-            getattr(self, "_filter_save_running", False)
-            or getattr(self, "_filter_pending_changes", None)
-        ):
-            return
         try:
-            current = self._filter_batch_snapshot(local_index)
-        except Exception:
-            current = None
-        if current is None or current[0] != local_key:
-            # Reject the pre-change payload *before* publishing it into cache.
-            # A missing/changed sidecar needs an explicit new filter run;
-            # do not infer the new source owns this crop.
-            self._clear_review_workspace(
-                "本批裁剪来源已变化或不可核验；请重新筛选。"
-            )
-            self.parent.status_var.set(
-                "当前批次原图、PDIC 或 SECTION 来源无法确认；请核对后重新筛选。"
-            )
-            return
-        _record_focused_timing(self, timing_session, "crop", crop_seconds[0])
-        self._cache_filter_batch_payload(local_key, payload)
-        self._apply_filter_batch_payload(local_index, local_key, payload)
+            if terminal_claimed[0]:
+                return
+            if (
+                serial != self._filter_render_serial
+                or scan_epoch != getattr(self, "_filter_scan_serial", None)
+                or not getattr(self, "_filter_rows_active", False)
+                or int(self.filtered_batch_index) != int(local_index)
+                or not accept_crop_terminal(self, _reject_active_filter_scan_epoch)
+            ):
+                return
+            # Consume this delivery even when a human edit currently blocks
+            # display; a repeat after that edit is saved cannot resurrect it.
+            terminal_claimed[0] = True
+            # No asynchronous crop is authorized to replace an outstanding
+            # correction or a save whose durable outcome is still unknown.
+            if (
+                getattr(self, "_filter_save_running", False)
+                or getattr(self, "_filter_pending_changes", None)
+            ):
+                return
+            try:
+                current = self._filter_batch_snapshot(local_index)
+            except Exception:
+                current = None
+            if current is None or current[0] != local_key:
+                # Reject the pre-change payload *before* publishing it into cache.
+                # A missing/changed sidecar needs an explicit new filter run;
+                # do not infer the new source owns this crop.
+                self._clear_review_workspace(
+                    "本批裁剪来源已变化或不可核验；请重新筛选。"
+                )
+                self.parent.status_var.set(
+                    "当前批次原图、PDIC 或 SECTION 来源无法确认；请核对后重新筛选。"
+                )
+                return
+            _record_focused_timing(self, timing_session, "crop", crop_seconds[0])
+            # Once offered, a compatibility cache/renderer may retain pixels.
+            # Never close them on a later duplicate callback.
+            offer_focused_crop_payload(payload)
+            self._cache_filter_batch_payload(local_key, payload)
+            self._apply_filter_batch_payload(local_index, local_key, payload)
+        finally:
+            discard_focused_crop_payload(payload)
 
     def failed(_exc, _detail, local_index=int(self.filtered_batch_index)) -> None:
         if terminal_claimed[0]:
@@ -1484,6 +1509,7 @@ def _request_filter_batch_render(self, deps: FocusedFilterDeps) -> None:
     dispatch_readonly_ui_worker(
         self.parent._start_ui_worker,
         f"focused-filter-render-{id(self)}", worker, done, failed,
+        on_discard=discard_focused_crop_payload,
     )
 
 def _render_filter_batch(

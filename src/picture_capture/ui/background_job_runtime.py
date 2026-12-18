@@ -192,6 +192,11 @@ def poll_ui_worker_queue(self, *, deps: dict[str, Any]) -> None:
             elif kind == "done" and not owned and key.startswith("review-render-"):
                 from .review_trace_lifecycle import release_discarded_review_render
                 release_discarded_review_render(result)
+            elif kind == "done" and not owned and key.startswith(
+                ("focused-filter-render-", "focused-filter-prefetch-")
+            ):
+                from .focused_crop_delivery import discard_focused_crop_payload
+                discard_focused_crop_payload(result)
 
     if self._ui_close_requested and not self._ui_worker_close_wait:
         try:
