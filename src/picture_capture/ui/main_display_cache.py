@@ -10,6 +10,7 @@ from typing import Any, TYPE_CHECKING
 from ..profile.semantics import geometry_analysis_image
 from ..processing import derive_geometry as _canonical_derive_geometry
 
+from .rgb_resize import resize_rgb_channels
 from .appearance import (
     themed_display_image as _canonical_themed_display_image,
     normalize_appearance_mode,
@@ -62,7 +63,15 @@ def _get_cached_display_photo(self, size: tuple[int, int], *, deps: dict[str, An
         resized = themed = display
         try:
             if display.size != size:
-                resized = display.resize(size, Image.Resampling.LANCZOS)
+                if (not binary and display is source and type(source) is Image.Image
+                        and source.mode == "RGB" and "transparency" not in source.info):
+                    # Match the large-page worker's bounded proof and resize
+                    # path when a user changes zoom after initial loading.
+                    resized = resize_rgb_channels(
+                        display, size, Image.Resampling.LANCZOS, probe_min_pixels=8_000_000,
+                    )
+                else:
+                    resized = display.resize(size, Image.Resampling.LANCZOS)
             if not direct_dark:
                 themed = themed_display_image(resized, self.appearance_mode)
             self.photo = ImageTk.PhotoImage(themed)

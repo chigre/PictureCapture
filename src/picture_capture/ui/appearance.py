@@ -13,6 +13,8 @@ from tkinter import ttk
 
 from PIL import Image
 
+from .rgb_resize import _is_exact_gray_rgb
+
 
 LIGHT_PALETTE = {
     "bg": "#f6f7f9",
@@ -205,6 +207,9 @@ def appearance_palette(mode: object) -> dict[str, str]:
     return dict(source)
 
 
+# Only probe large RGB displays; small strips retain the existing theme path.
+_DARK_GRAY_PROBE_MIN_PIXELS = 4_000_000
+
 # Fixed display-only HSV lookup tables; reuse them across crop renders.
 _DARK_REVERSED_VALUE = tuple(
     max(0, min(255, 232 - round(204 * level / 255))) for level in range(256)
@@ -230,6 +235,16 @@ def themed_display_image(image: Image.Image, mode: object) -> Image.Image:
     """
     if normalize_appearance_mode(mode) != "dark":
         return image
+
+    # Zero saturation makes the HSV transform exactly the existing gray LUT.
+    # Only full pixel proof permits the shortcut; a sparse colored pixel,
+    # transparency metadata and alternate image implementations stay native.
+    if (type(image) is Image.Image and image.mode == "RGB"
+            and "transparency" not in image.info
+            and image.width * image.height >= _DARK_GRAY_PROBE_MIN_PIXELS
+            and _is_exact_gray_rgb(image)):
+        with closing(image.getchannel("R")) as gray:
+            return _dark_grayscale_display_image(gray)
 
     # Only private conversions and bands are owned here. Close full-size
     # intermediates at the phase boundary, including on conversion failure.

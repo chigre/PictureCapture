@@ -7,6 +7,7 @@ raises; never close that image.
 """
 from __future__ import annotations
 
+from contextlib import closing
 import json
 
 from PIL import Image
@@ -103,6 +104,24 @@ def prepare_page_display(image, size, appearance_mode, *, theme, resampling, gra
     light-mode theme may return the resized buffer itself. A replacement
     or failed theme must release that intermediate exactly once.
     """
+    if (grayscale and type(image) is Image.Image and image.mode == "RGB"
+            and "transparency" not in image.info
+            and resampling == Image.Resampling.LANCZOS
+            and size[0] <= image.width and size[1] <= image.height):
+        from .appearance import (
+            _dark_grayscale_display_image, normalize_appearance_mode, themed_display_image,
+        )
+
+        if theme is themed_display_image and normalize_appearance_mode(appearance_mode) == "dark":
+            # A canonical decoder already proved equal bands. Apply the
+            # exact dark LUT after one-channel downsampling, avoiding an
+            # intermediate RGB expansion and HSV split/composite/merge.
+            with closing(image.getchannel("R")) as gray:
+                if gray.size == size:
+                    return _dark_grayscale_display_image(gray)
+                with closing(gray.resize(size, resampling)) as reduced:
+                    return _dark_grayscale_display_image(reduced)
+
     resized = resize_rgb_channels(
         image, size, resampling, grayscale=grayscale,
         probe_min_pixels=8_000_000 if probe_gray_rgb else None,
