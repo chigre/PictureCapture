@@ -141,3 +141,21 @@ def test_independent_auxiliary_edit_retires_drag(monkeypatch):
     assert app._auxiliary_drag is None and controller._drag_owner is None
     controller.release()
     assert saves == [[second]]
+
+
+@pytest.mark.parametrize("event", ["drag", "release"])
+def test_unowned_auxiliary_index_is_rejected_without_publication(monkeypatch, event):
+    app, controller, first, second, saves, notices, repaints = gesture(monkeypatch)
+    # A bare index cannot stand in for the click-time page/marker witness.
+    controller._drag_owner = None
+    app._auxiliary_drag = (0, AuxiliaryLine(10, 99))
+    before = len(repaints)
+    if event == "drag":
+        controller.drag(10, 100)
+    else:
+        controller.release()
+    assert not saves
+    assert app._auxiliary_edits.lines == [first, second]
+    assert app._auxiliary_drag is None and controller._drag_owner is None
+    assert len(repaints) == before
+    assert "未保存" in notices[-1]

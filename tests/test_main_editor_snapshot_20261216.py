@@ -299,7 +299,7 @@ def test_auxiliary_sidecar_edit_stages_manual_word_before_publish(tmp_path, cann
 
 @pytest.mark.parametrize("cannot_read", [False, True])
 def test_auxiliary_toggle_and_drag_preserve_live_manual_word(tmp_path, cannot_read):
-    from picture_capture.crop.auxiliary_lines import AuxiliaryLine
+    from picture_capture.crop.auxiliary_lines import AuxiliaryLine, write_auxiliary_lines
     from picture_capture.ui.auxiliary_line_controller import AuxiliaryLineController
 
     draft = "輔助線模式草稿𠯩"
@@ -312,12 +312,22 @@ def test_auxiliary_toggle_and_drag_preserve_live_manual_word(tmp_path, cannot_re
     app.auxiliary_mode_var = SimpleNamespace(get=lambda: value[0], set=lambda v: value.__setitem__(0, v))
     app.polygon_draw_var = SimpleNamespace(get=lambda: False)
     app._section_editing = False
+    # A drag must originate from a real loaded marker and the click owner,
+    # not an injected bare index (which could address a different page).
+    original = AuxiliaryLine(15, 40)
+    sidecar = write_auxiliary_lines(app.current_page, [original])
+    before = sidecar.read_bytes()
     ctrl = AuxiliaryLineController(app)
     ctrl.load_page(app.current_page)
     ctrl._source_line = lambda x, y: AuxiliaryLine(x, y)
+    ctrl._nearest = lambda x, y: 0
     ctrl.toggle_mode()
-    app._auxiliary_drag = (0, None)
+    ctrl.click(15, 40)
+    assert app._auxiliary_drag == (0, None)
     ctrl.drag(15, 90)
+    assert ctrl._drag_owner is not None
+    assert app._auxiliary_edits.lines == [original]
+    assert sidecar.read_bytes() == before
     assert pdic_path(app.current_page).read_bytes() == b"before"
     if cannot_read:
         assert value == [False] and app._auxiliary_drag == (0, None)
