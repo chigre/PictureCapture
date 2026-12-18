@@ -17,7 +17,7 @@ from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 from threading import Event
-from tkinter import TclError
+from tkinter import TclError, Text as _NativeText
 from typing import TYPE_CHECKING
 
 from ..proofreading.direct_review_save import automatic_record, matches_simplified_source
@@ -26,6 +26,9 @@ from ..runtime.source_file_stamp import source_file_digest, source_file_stamp
 if TYPE_CHECKING:
     import tkinter as tk
     from PIL import Image
+
+
+_NATIVE_TEXT_INSERT = _NativeText.insert
 
 
 def _read_crop_source_bytes(path: Path) -> bytes:
@@ -1392,15 +1395,28 @@ def _render_word_list_rows(self, deps: ReviewWorkspaceDeps, words: list[str]) ->
         self.word_list.configure(state="normal")
         self.word_list.delete("1.0", "end")
         digits = max(1, len(str(len(words))))
-        for offset, global_index in enumerate(self.word_window_indices):
-            self.word_list.insert(
-                "end", f"{global_index + 1:>{digits}}", ("wordslist_number",)
-            )
-            self.word_list.insert(
-                "end", f"  {words[global_index]}", ("wordslist_word",)
-            )
-            if offset + 1 < len(self.word_window_indices):
-                self.word_list.insert("end", "\n")
+        if (type(self.word_list) is _NativeText
+                and getattr(self.word_list.insert, "__func__", None) is _NATIVE_TEXT_INSERT):
+            # Tk Text accepts alternating text and tag-list objects. Keep
+            # each segment's tags and avoid repeated Python/Tcl crossings.
+            segments = []
+            for offset, global_index in enumerate(self.word_window_indices):
+                segments.extend((f"{global_index + 1:>{digits}}", ("wordslist_number",),
+                                 f"  {words[global_index]}", ("wordslist_word",)))
+                if offset + 1 < len(self.word_window_indices):
+                    segments.extend(("\n", ()))
+            if segments:
+                self.word_list.insert("end", *segments)
+        else:
+            for offset, global_index in enumerate(self.word_window_indices):
+                self.word_list.insert(
+                    "end", f"{global_index + 1:>{digits}}", ("wordslist_number",)
+                )
+                self.word_list.insert(
+                    "end", f"  {words[global_index]}", ("wordslist_word",)
+                )
+                if offset + 1 < len(self.word_window_indices):
+                    self.word_list.insert("end", "\n")
         self.word_list.configure(state="disabled")
     except tk.TclError:
         return
