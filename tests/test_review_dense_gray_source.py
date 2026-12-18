@@ -43,8 +43,10 @@ def test_dense_plane_rejects_unproven_or_unprofitable_paths(gray, zoom, boxes):
 
 
 @pytest.mark.parametrize("terminal", ["success", "cancel", "failure"])
-def test_dense_worker_closes_full_page_and_plane_before_publish(tmp_path, monkeypatch, terminal):
+@pytest.mark.parametrize("auto", [False, True])
+def test_dense_worker_closes_full_page_and_plane_before_publish(tmp_path, monkeypatch, terminal, auto):
     from picture_capture.ui import review_workspace_workflow as flow
+    from picture_capture.ui.overlay_layout_helpers import review_auto_fit_zoom
 
     @dataclass
     class Row:
@@ -70,7 +72,7 @@ def test_dense_worker_closes_full_page_and_plane_before_publish(tmp_path, monkey
     )
     view = SimpleNamespace(
         parent=parent, vars=[], active_index=0, _filter_rows_active=False,
-        review_zoom_auto=False, review_zoom=0.5, _prefetch_closed=False,
+        review_zoom_auto=auto, review_zoom=0.5, _prefetch_closed=False,
         _review_render_worker_key="dense", _bound_row_entries=lambda: [],
         _review_image_area_width=lambda: 80,
     )
@@ -87,7 +89,8 @@ def test_dense_worker_closes_full_page_and_plane_before_publish(tmp_path, monkey
         ttk=SimpleNamespace(), tk=SimpleNamespace(TclError=RuntimeError), Image=Image,
         _format_layout_percent=str, _review_crop_context=context, _review_line_box=box,
         sync_review_entry_classification=lambda *_: None, normalize_page_rgb=normalize_page_rgb,
-        review_auto_fit_zoom=lambda width, area, ratio: area * ratio / width, replace=replace,
+        review_auto_fit_zoom=review_auto_fit_zoom if auto else (lambda width, area, ratio: area * ratio / width),
+        replace=replace,
     )
     native_plane = flow.dense_review_gray_source
     native_crop = Image.Image.crop
@@ -133,12 +136,14 @@ def test_dense_worker_closes_full_page_and_plane_before_publish(tmp_path, monkey
     else:
         crops, zoom, witness = callbacks[0]()
         try:
-            assert len(crops) == len(rows) and zoom == 0.5
+            assert len(crops) == len(rows)
+            assert zoom == (review_auto_fit_zoom(160, 80, 0.99) if auto else 0.5)
             assert witness == flow.source_file_digest(path, stamp=flow.source_file_stamp)
             with closing(Image.fromarray(pixels).convert("RGB")) as source:
                 for row, actual in zip(rows, crops):
                     with closing(source.crop((0, row.y, 160, row.y + 30))) as original:
-                        with closing(owner.resize_review_crop(original, (80, 15), Image.Resampling.LANCZOS, grayscale=True)) as expected:
+                        size = tuple(max(1, round(n * zoom)) for n in original.size)
+                        with closing(owner.resize_review_crop(original, size, Image.Resampling.LANCZOS, grayscale=True)) as expected:
                             assert actual.tobytes() == expected.tobytes()
         finally:
             for crop in crops:
@@ -147,3 +152,15 @@ def test_dense_worker_closes_full_page_and_plane_before_publish(tmp_path, monkey
     for image in pages + planes + strips:
         with pytest.raises(ValueError, match="closed"):
             image.getpixel((0, 0))
+
+
+@pytest.mark.parametrize("boxes,expected", [
+    ([(0,0,100,40), (-5,-3,195,30)], 200),
+    ([], None),
+    ([(0.0,0,100,40)], None),
+    ([(0,0,0,40)], None),
+    ([(0,0,100,0)], None),
+    ([None], None),
+])
+def test_dense_auto_fit_width_requires_exact_nonempty_crop_geometry(boxes, expected):
+    assert owner.dense_review_auto_fit_width(boxes) == expected

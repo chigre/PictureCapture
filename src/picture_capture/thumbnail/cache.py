@@ -8,6 +8,7 @@ fingerprint.  Never alter source scans, OCR, PDIC, SECTION or Profiles.
 from __future__ import annotations
 
 from collections import Counter
+from contextlib import closing
 from concurrent.futures import CancelledError
 import hashlib
 import json
@@ -19,11 +20,13 @@ from threading import Event, Lock
 import unicodedata
 from typing import Iterable, Mapping
 
-from PIL import Image, PngImagePlugin
+from PIL import ExifTags, Image, PngImagePlugin
 
 from picture_capture.persistence.project_storage import storage_root
 from picture_capture.preprocess.analysis_image import normalize_page_rgb
-from picture_capture.preprocess.page_pixels import normalize_owned_decoder_rgb
+from picture_capture.preprocess.page_pixels import (
+    normalize_owned_decoder_rgb, normalize_page_rgb as _canonical_normalize_page_rgb,
+)
 
 CACHE_VERSION = "page-index-v5"
 CACHE_BOUNDS = (120, 120)
@@ -255,6 +258,20 @@ def _read_valid_thumbnail(
         return None
 
 
+def _private_gray_thumbnail_input(source):
+    """Detach only proven opaque, unrotated, single-frame gray PNG pixels."""
+    if (normalize_page_rgb is not _canonical_normalize_page_rgb
+            or type(source) is not PngImagePlugin.PngImageFile
+            or source.mode != "L" or source.width * source.height < 1_000_000):
+        return None
+    source.load()
+    if (source.mode != "L" or "transparency" in source.info
+            or source.getexif().get(ExifTags.Base.Orientation, 1) != 1
+            or getattr(source, "n_frames", 1) != 1):
+        return None
+    return source.copy()
+
+
 def _build_thumbnail(source_path: Path) -> Image.Image:
     """Antialias every scan mode before reducing it to a tiny full-page view.
 
@@ -266,9 +283,17 @@ def _build_thumbnail(source_path: Path) -> Image.Image:
     with Image.open(source_path) as source:
         try:
             source.draft("RGB", CACHE_BOUNDS)
+            gray = _private_gray_thumbnail_input(source)
         except BaseException:
             source.close()
             raise
+        if gray is not None:
+            # Both integer reduction and Lanczos are channel-independent for
+            # opaque gray pixels. Expand only the final tiny preview to RGB.
+            with closing(gray):
+                source.close()
+                gray.thumbnail(CACHE_BOUNDS, Image.Resampling.LANCZOS)
+                return gray.convert("RGB")
         display = normalize_owned_decoder_rgb(source, normalize_page_rgb)
     try:
         display.thumbnail(CACHE_BOUNDS, Image.Resampling.LANCZOS)

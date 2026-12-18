@@ -10,8 +10,10 @@ from .widgets.headword_delete import bind_headword_keyboard
 
 from ..preprocess.page_pixels import decoder_has_normalized_gray_pixels, normalize_owned_decoder_rgb
 from .rgb_resize import (
-    compact_review_crop, dense_review_gray_source, finish_compact_review_crop, resize_review_crop,
+    compact_review_crop, dense_review_auto_fit_width, dense_review_gray_source,
+    finish_compact_review_crop, resize_review_crop,
 )
+from .overlay_layout_helpers import review_auto_fit_zoom as _canonical_review_auto_fit_zoom
 from .review_initial_priority import release_initial_crop_priority
 
 from dataclasses import dataclass
@@ -732,12 +734,14 @@ def _request_render_rows(
                         editor_text=editor_texts[index],
                     )
 
-                # For dense fixed reductions, determine geometry while RGB is
-                # still live, then avoid repeatedly extracting the same band
-                # from overlapping RGB strips. Auto fit and sparse rows retain
-                # their existing staging path.
+                # Dense fixed and native auto-fit reductions can share one
+                # gray page. The native fit depends only on the widest integral
+                # crop; alternate fit functions and sparse rows keep their
+                # original staging and invocation order.
                 boxes = None
-                if grayscale and not requested_auto_zoom and review_zoom < 1.0 and len(ordered_snapshot) >= 64:
+                native_auto_fit = requested_auto_zoom and review_auto_fit_zoom is _canonical_review_auto_fit_zoom
+                if (grayscale and len(ordered_snapshot) >= 64
+                        and (native_auto_fit or (not requested_auto_zoom and review_zoom < 1.0))):
                     boxes = []
                     for index, entry in enumerate(ordered_snapshot):
                         if cancel.is_set():
@@ -745,7 +749,12 @@ def _request_render_rows(
                         boxes.append(row_box(index, entry))
                     if cancel.is_set():
                         return None
-                    gray_page = dense_review_gray_source(image, boxes, grayscale=grayscale, zoom=review_zoom)
+                    planned_zoom = review_zoom
+                    if native_auto_fit:
+                        widest = dense_review_auto_fit_width(boxes)
+                        planned_zoom = (review_auto_fit_zoom(widest, auto_image_area_width, 0.99)
+                                        if widest is not None else 1.0)
+                    gray_page = dense_review_gray_source(image, boxes, grayscale=grayscale, zoom=planned_zoom)
                     if gray_page is not None:
                         image.close()
 

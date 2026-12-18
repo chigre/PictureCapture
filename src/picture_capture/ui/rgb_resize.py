@@ -89,6 +89,20 @@ def finish_compact_review_crop(crop, size, resampling, *, resize=resize_review_c
         return resize(rgb, size, resampling, grayscale=True)
 
 
+def dense_review_auto_fit_width(boxes):
+    """Return exact widest crop width only for positive integral crop boxes."""
+    widest = 0
+    for box in boxes:
+        if (not isinstance(box, (tuple, list)) or len(box) != 4
+                or any(type(value) is not int for value in box)):
+            return None
+        left, top, right, bottom = box
+        if right <= left or bottom <= top:
+            return None
+        widest = max(widest, right - left)
+    return widest or None
+
+
 def dense_review_gray_source(image, boxes, *, grayscale, zoom):
     """Own one gray plane for dense, proven-gray reductions only.
 
