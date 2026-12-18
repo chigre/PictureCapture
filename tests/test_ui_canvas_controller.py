@@ -657,3 +657,20 @@ def test_hide_checkbox_preserves_text_before_destroying_overlays(cannot_read):
     CanvasController(app).toggle_hide_overlays()
     assert actions == (["stage"] if cannot_read else ["stage", "redraw"])
     assert app.hide_var.get() is not cannot_read
+
+
+def test_fit_preserves_scroll_reset_without_repainting_already_fitted_page():
+    app = _App()
+    controller = CanvasController(app)
+    app.view_scale = 1.024
+    controller.fit_page_width()
+    assert app.redraw_calls == 0
+    assert app.canvas.xmoves == [0.0]
+    app.view_scale = 0.412
+    controller.fit_page_height()
+    assert app.redraw_calls == 0
+    assert app.canvas.ymoves == [0.0]
+    # Missing photo is an invalidated display, not a cache hit.
+    app.photo = None
+    controller.fit_page_height()
+    assert app.redraw_calls == 1

@@ -16,6 +16,13 @@ def test_saved_nonmaximized_presets_do_not_get_an_unnecessary_maximize():
     assert init.index('self.after_idle(self._maximize_main_window)') < init.index(
         'self.after_idle(self.restore_last_session)'
     )
+    # Fit presets must not begin project loading from the nested idle drain
+    # inside the sidebar geometry callback; the next timer turn sees its sash.
+    assert init.index('self.after_idle(self._ensure_sidebar_navigation_width)') < init.index(
+        'self.after_idle(lambda: self.after(0, restore_after_geometry))'
+    )
+    assert 'if self.workspace_mode in {"最大", "紧凑", "极简"}:' in init
+    assert 'if self.project is None and not self._ui_worker_key_active("project-load"):' in init
 
 
 def test_bat_launch_is_a_pure_direct_runtime_path():
@@ -25,3 +32,33 @@ def test_bat_launch_is_a_pure_direct_runtime_path():
     assert 'if not exist ".venv\\Scripts\\python.exe"' in bat
     for forbidden in ("uv sync", "uv run", "pip install", "curl", "powershell"):
         assert forbidden not in bat.lower()
+
+
+def test_initial_preset_fit_uses_observed_canvas_and_falls_back_when_unavailable(monkeypatch):
+    from types import SimpleNamespace
+    from picture_capture.ui import project_session_workflow as workflow
+    from picture_capture.ui import workspace_tools
+
+    app = SimpleNamespace(
+        project=None, _restore_workspace_mode_pending=True, workspace_mode="最大",
+        canvas=SimpleNamespace(winfo_width=lambda: 986, winfo_height=lambda: 826),
+        winfo_height=lambda: 900,
+    )
+    monkeypatch.setattr(workspace_tools, "_preset_work_geometry", lambda _: (24, 33, 1392, 934))
+    assert workflow._startup_preset_fit(app) == ("width", 986)
+    app.workspace_mode = "正常"
+    assert workflow._startup_preset_fit(app) is None
+    for mode in ("紧凑", "极简"):
+        app.workspace_mode = mode
+        assert workflow._startup_preset_fit(app) == ("height", 860)
+    app.canvas.winfo_height = lambda: 1
+    assert workflow._startup_preset_fit(app) is None
+    app.workspace_mode = "最大"
+    app.canvas.winfo_width = lambda: 1
+    assert workflow._startup_preset_fit(app) is None
+    app.canvas.winfo_width = lambda: 986
+    app._restore_workspace_mode_pending = False
+    assert workflow._startup_preset_fit(app) is None
+    app._restore_workspace_mode_pending = True
+    app.project = object()
+    assert workflow._startup_preset_fit(app) is None

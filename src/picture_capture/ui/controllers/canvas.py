@@ -327,14 +327,14 @@ class CanvasController:
             return
         self._apply_zoom_scale(percent / 100.0)
 
-    def _apply_zoom_scale(self, requested: float) -> None:
+    def _apply_zoom_scale(self, requested: float) -> bool:
         app = self.app
         previous = app.view_scale
         scale = min(3.0, max(0.08, requested))
         needs_repaint = previous != scale or getattr(app, "photo", None) is None
         if needs_repaint and not stage_main_only_editor_draft_for_view(app):
             app._update_view_zoom_label()
-            return
+            return False
         app.view_scale = scale
         app._update_view_zoom_label()
         # Wheel events at either zoom limit must not rebuild all annotations
@@ -342,6 +342,7 @@ class CanvasController:
         if needs_repaint:
             app.redraw()
         app._set_idle_cursor_status()
+        return True
 
     def fit_page_width(self) -> None:
         app = self.app
@@ -349,13 +350,8 @@ class CanvasController:
             return
         app.update_idletasks()
         available = max(1, app.canvas.winfo_width())
-        if not stage_main_only_editor_draft_for_view(app):
-            return
-        app.view_scale = min(3.0, max(0.08, available / app.image.width))
-        app._update_view_zoom_label()
-        app.redraw()
-        app._set_idle_cursor_status()
-        app.canvas.xview_moveto(0.0)
+        if self._apply_zoom_scale(available / app.image.width):
+            app.canvas.xview_moveto(0.0)
 
     def fit_page_height(self) -> None:
         app = self.app
@@ -363,13 +359,8 @@ class CanvasController:
             return
         app.update_idletasks()
         available = max(1, app.canvas.winfo_height())
-        if not stage_main_only_editor_draft_for_view(app):
-            return
-        app.view_scale = min(3.0, max(0.08, available / app.image.height))
-        app._update_view_zoom_label()
-        app.redraw()
-        app._set_idle_cursor_status()
-        app.canvas.yview_moveto(0.0)
+        if self._apply_zoom_scale(available / app.image.height):
+            app.canvas.yview_moveto(0.0)
 
     def canvas_mousewheel(self, event: Any) -> str:
         step = -1 if event.delta > 0 else 1

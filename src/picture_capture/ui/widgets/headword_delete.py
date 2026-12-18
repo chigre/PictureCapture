@@ -24,6 +24,45 @@ def _scalar_delete_span(offsets, caret, selection, *, backward):
     return bisect_right(offsets, start) - 1, bisect_left(offsets, end)
 
 
+def _text_position_reader(widget, original, offsets=None):
+    """Resolve native Text marks from an intact logical value."""
+    # Windows Tk returns a UTF-16 surrogate when a Text mark lies
+    # inside a supplementary character; some Unix builds instead
+    # return truncated UTF-8 bytes as surrogate escapes. Both are
+    # views of the same intact string, not replacement characters.
+    utf16 = original.encode("utf-16-le", errors="surrogatepass")
+    encoded = byte_offsets = None
+
+    def text_position(index):
+        nonlocal encoded, byte_offsets, offsets
+        prefix = widget.get("1.0", index)
+        units = prefix.encode("utf-16-le", errors="surrogatepass")
+        if utf16.startswith(units):
+            return len(units) // 2
+        try:
+            # Ordinary prefixes use the UTF-16 witness above. Construct
+            # byte offsets only for the exceptional truncated-byte form.
+            if encoded is None:
+                encoded = original.encode("utf-8", errors="surrogateescape")
+                byte_offsets = [0]
+                for char in original:
+                    byte_offsets.append(byte_offsets[-1] + len(char.encode("utf-8", errors="surrogateescape")))
+                if offsets is None:
+                    offsets = _utf16_offsets(original)
+            part = prefix.encode("utf-8", errors="surrogateescape")
+        except UnicodeEncodeError:
+            return None
+        if not encoded.startswith(part):
+            return None
+        scalar = bisect_right(byte_offsets, len(part)) - 1
+        if byte_offsets[scalar] == len(part):
+            return offsets[scalar]
+        if offsets[scalar + 1] - offsets[scalar] == 2:
+            return offsets[scalar] + 1
+        return None
+    return text_position
+
+
 def _utf16_edit_state(widget):
     """Read logical text and positions only for UTF-16-indexed headword widgets."""
     vertical = isinstance(widget, tk.Text)
@@ -42,34 +81,7 @@ def _utf16_edit_state(widget):
     if vertical:
         if "\n" in original:
             return None   # this adapter is only for single-headword Text
-        # Windows Tk returns a UTF-16 surrogate when a Text mark lies
-        # inside a supplementary character; some Unix builds instead
-        # return truncated UTF-8 bytes as surrogate escapes. Both are
-        # views of the same intact string, not replacement characters.
-        utf16 = original.encode("utf-16-le", errors="surrogatepass")
-        encoded = original.encode("utf-8", errors="surrogateescape")
-        byte_offsets = [0]
-        for char in original:
-            byte_offsets.append(byte_offsets[-1] + len(char.encode("utf-8", errors="surrogateescape")))
-
-        def text_position(index):
-            prefix = widget.get("1.0", index)
-            units = prefix.encode("utf-16-le", errors="surrogatepass")
-            if utf16.startswith(units):
-                return len(units) // 2
-            try:
-                part = prefix.encode("utf-8", errors="surrogateescape")
-            except UnicodeEncodeError:
-                return None
-            if not encoded.startswith(part):
-                return None
-            scalar = bisect_right(byte_offsets, len(part)) - 1
-            if byte_offsets[scalar] == len(part):
-                return offsets[scalar]
-            if offsets[scalar + 1] - offsets[scalar] == 2:
-                return offsets[scalar] + 1
-            return None
-
+        text_position = _text_position_reader(widget, original, offsets)
         caret = text_position("insert")
         selected = widget.tag_ranges("sel")
         selection = tuple(text_position(i) for i in selected) if len(selected) == 2 else None
@@ -175,6 +187,9 @@ def bind_headword_keyboard(widget, may_edit, *, clipboard_guard=None) -> None:
             return decision
         return "break" if _prepare_native_edit(widget) else None
 
+    # A delayed Windows native-character recovery must acquire the same
+    # edit ownership as cut/paste, including simplified-row identity.
+    widget._pc_native_edit_guard = clipboard_guard
     widget.bind("<KeyPress>", on_key)
     widget.bind("<<Cut>>", on_clipboard)
     widget.bind("<<Paste>>", on_clipboard)

@@ -553,6 +553,32 @@ def _populate_project_page_rows(self, project) -> None:
             mini.insert("", "end", iid=str(index), values=values)
 
 
+def _startup_preset_fit(app):
+    """Predict the initial preset's existing fit; a later native fit still reconciles."""
+    if app.project is not None or not getattr(app, "_restore_workspace_mode_pending", False):
+        return None
+    mode = getattr(app, "workspace_mode", "")
+    try:
+        if mode == "最大":
+            width = int(app.canvas.winfo_width())
+            return ("width", width) if width > 1 else None
+        if mode in {"紧凑", "极简"}:
+            from .workspace_tools import _preset_work_geometry
+            height = int(app.canvas.winfo_height())
+            window_height = int(app.winfo_height())
+            if height > 1 and window_height >= height:
+                # The compact preset changes client height to the work
+                # area, preserving toolbar/status chrome. If native
+                # layout differs, the existing fit callback reconciles.
+                work_height = _preset_work_geometry(app)[3]
+                available = work_height - (window_height - height)
+                if available > 1:
+                    return "height", available
+    except (AttributeError, TypeError, ValueError, TclError):
+        pass
+    return None
+
+
 def _load_project(
     self, deps: ProjectSessionDeps, root: Path, *, requested_suffix: str | None = None,
     target_page: str | None = None, target_index: object = None,
@@ -660,6 +686,7 @@ def _load_project(
             parent=self,
         )
     canvas_available = max(500, int(self.canvas.winfo_width()) - 24)
+    startup_fit = _startup_preset_fit(self)
     appearance_mode = self.appearance_mode
     self.status_var.set(f"正在后台打开项目：{root}")
 
@@ -718,7 +745,11 @@ def _load_project(
             polygons = read_ppp(ppp_read_path_for_image(page))
             cache_path = ocr_cache_root(project.root) / f"{page.stem}.json"
             ocr_payload = read_optional_page_ocr(cache_path, json_module=json)
-            if target_view_scale is None:
+            if startup_fit is not None:
+                axis, pixels = startup_fit
+                extent = image.width if axis == "width" else image.height
+                view_scale = min(3.0, max(0.08, pixels / max(1, extent)))
+            elif target_view_scale is None:
                 view_scale = min(1.0, canvas_available / max(1, image.width))
             else:
                 view_scale = min(3.0, max(0.08, float(target_view_scale)))

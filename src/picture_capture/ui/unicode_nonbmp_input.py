@@ -28,12 +28,15 @@ import platform
 import time
 from typing import Any
 
+from .widgets.headword_delete import _text_position_reader
+
 
 WM_CHAR = 0x0102
 WM_IME_STARTCOMPOSITION = 0x010D
 WM_IME_ENDCOMPOSITION = 0x010E
 WM_IME_COMPOSITION = 0x010F
 GCS_RESULTSTR = 0x0800
+PM_REMOVE = 0x0001
 WH_GETMESSAGE = 3
 WH_CALLWNDPROC = 4
 
@@ -46,10 +49,20 @@ class TextSnapshot:
 
 
 @dataclass(frozen=True)
+class _FocusSnapshot:
+    widget: Any
+    state: TextSnapshot
+    created_at: float
+    hwnd: int
+
+
+@dataclass(frozen=True)
 class NativeCommit:
     text: str
     source: str
     created_at: float
+    target_hwnd: int = 0
+    previous: _FocusSnapshot | None = None
 
 
 def contains_non_bmp(text: str) -> bool:
@@ -88,16 +101,16 @@ def plan_non_bmp_repair(
     text = str(current.text)
     insert = max(0, min(len(text), int(current.insert)))
     start = max(0, insert - len(committed))
-    if text[start:insert] == committed:
-        return None
-
-    for damaged in legacy_tk_renderings(committed):
-        if len(damaged) <= insert and text[insert - len(damaged):insert] == damaged:
-            left = insert - len(damaged)
-            repaired = text[:left] + committed + text[insert:]
-            return TextSnapshot(repaired, left + len(committed), None)
-
     if previous is None:
+        if text[start:insert] == committed:
+            return None
+        # Retain the standalone compatibility planner. The native bridge
+        # requires a prior owner witness before invoking this planner.
+        for damaged in legacy_tk_renderings(committed):
+            if len(damaged) <= insert and text[insert - len(damaged):insert] == damaged:
+                left = insert - len(damaged)
+                repaired = text[:left] + committed + text[insert:]
+                return TextSnapshot(repaired, left + len(committed), None)
         return None
 
     previous_text = str(previous.text)
@@ -114,24 +127,25 @@ def plan_non_bmp_repair(
     expected = base[:old_insert] + committed + base[old_insert:]
     if text == expected:
         return None
-    if text == base:
+    if text == base and insert == old_insert and current.selection is None:
         return TextSnapshot(expected, old_insert + len(committed), None)
 
     for damaged in legacy_tk_renderings(committed):
         broken = base[:old_insert] + damaged + base[old_insert:]
-        if text == broken:
+        if (text == broken and insert == old_insert + len(damaged)
+                and current.selection is None):
             return TextSnapshot(expected, old_insert + len(committed), None)
     return None
 
 
-def _python_index_from_tk_units(text: str, tk_units: int) -> int:
+def _python_index_from_tk_units(text: str, tk_units: int, *, end: bool = False) -> int:
     """Translate Tk-8.6/Windows UTF-16-style units to a Python string index."""
     target = max(0, int(tk_units))
     units = 0
     for index, char in enumerate(str(text)):
         step = 2 if ord(char) > 0xFFFF else 1
         if units + step > target:
-            return index
+            return index + int(end and target > units)
         units += step
         if units == target:
             return index + 1
@@ -148,32 +162,35 @@ def _read_widget_snapshot(widget: Any) -> TextSnapshot | None:
         klass = str(widget.winfo_class())
         if klass in {"Entry", "TEntry"}:
             text = str(widget.get())
-            insert = _python_index_from_tk_units(text, int(widget.index("insert")))
+            insert = _python_index_from_tk_units(text, int(widget.index("insert")), end=True)
             selection = None
             try:
                 if bool(widget.selection_present()):
                     first = _python_index_from_tk_units(text, int(widget.index("sel.first")))
-                    last = _python_index_from_tk_units(text, int(widget.index("sel.last")))
+                    last = _python_index_from_tk_units(text, int(widget.index("sel.last")), end=True)
                     selection = (first, last)
             except Exception:
-                selection = None
+                return None
             return TextSnapshot(text, insert, selection)
         if klass == "Text":
             text = str(widget.get("1.0", "end-1c"))
-            units = int(widget.count("1.0", "insert", "chars")[0])
-            insert = _python_index_from_tk_units(text, units)
+            position = _text_position_reader(widget, text)
+            units = position("insert")
+            if units is None:
+                return None
+            insert = _python_index_from_tk_units(text, units, end=True)
             selection = None
-            try:
-                ranges = widget.tag_ranges("sel")
-                if len(ranges) >= 2:
-                    first_units = int(widget.count("1.0", ranges[0], "chars")[0])
-                    last_units = int(widget.count("1.0", ranges[1], "chars")[0])
-                    selection = (
-                        _python_index_from_tk_units(text, first_units),
-                        _python_index_from_tk_units(text, last_units),
-                    )
-            except Exception:
-                selection = None
+            ranges = widget.tag_ranges("sel")
+            if ranges:
+                if len(ranges) != 2:
+                    return None
+                first_units, last_units = (position(i) for i in ranges)
+                if first_units is None or last_units is None:
+                    return None
+                selection = (
+                    _python_index_from_tk_units(text, first_units),
+                    _python_index_from_tk_units(text, last_units, end=True),
+                )
             return TextSnapshot(text, insert, selection)
     except Exception:
         return None
@@ -184,16 +201,24 @@ def _write_widget_snapshot(widget: Any, state: TextSnapshot) -> bool:
     try:
         klass = str(widget.winfo_class())
         if klass in {"Entry", "TEntry"}:
-            widget.delete(0, "end")
-            widget.insert(0, state.text)
+            variable = widget.cget("textvariable")
+            if variable:
+                widget.setvar(variable, state.text)
+            else:
+                widget.delete(0, "end")
+                widget.insert(0, state.text)
+            widget.selection_clear()
             widget.icursor(_tk_units_from_python_prefix(state.text, state.insert))
-            return True
+            return widget.get() == state.text
         if klass == "Text":
-            widget.delete("1.0", "end")
-            widget.insert("1.0", state.text)
-            units = _tk_units_from_python_prefix(state.text, state.insert)
-            widget.mark_set("insert", f"1.0 + {units} chars")
-            return True
+            widget.replace("1.0", "end-1c", state.text)
+            widget.tag_remove("sel", "1.0", "end")
+            prefix = state.text[:state.insert]
+            line = prefix.count("\n") + 1
+            trailing = prefix.rsplit("\n", 1)[-1]
+            units = _tk_units_from_python_prefix(trailing, len(trailing))
+            widget.mark_set("insert", f"{line}.{units}")
+            return widget.get("1.0", "end-1c") == state.text
     except Exception:
         return False
     return False
@@ -205,15 +230,15 @@ class _WindowsNonBmpBridge:
     def __init__(self, app: Any) -> None:
         self.app = app
         self._commits: deque[NativeCommit] = deque()
-        self._last_snapshot: tuple[Any, TextSnapshot, float] | None = None
-        self._composition_snapshot: tuple[Any, TextSnapshot, float] | None = None
+        self._last_snapshot: _FocusSnapshot | None = None
+        self._composition_snapshot: _FocusSnapshot | None = None
         self._composition_active = False
-        self._pending_high_surrogate: int | None = None
+        self._pending_high_surrogate: tuple[int, int] | None = None
         self._hook_getmessage = None
         self._hook_callwndproc = None
         self._getmessage_callback = None
         self._callwndproc_callback = None
-        self._last_native: tuple[str, float] | None = None
+        self._last_native: tuple[str, str, int, float] | None = None
         self._closed = False
         self._poll_job: str | None = None
         self._install_hooks()
@@ -257,17 +282,39 @@ class _WindowsNonBmpBridge:
         finally:
             imm32.ImmReleaseContext(target, himc)
 
-    def _queue_commit(self, text: str, source: str) -> None:
+    def _queue_commit(self, text: str, source: str, target_hwnd: int) -> None:
         text = str(text or "")
-        if not contains_non_bmp(text):
+        if not target_hwnd or not contains_non_bmp(text):
             return
         now = time.monotonic()
+        # Freeze the owner and pre-edit value at message delivery, not when
+        # an idle poll eventually runs (possibly on a different editor).
+        previous = next((snapshot for snapshot in (
+            self._composition_snapshot, self._last_snapshot,
+        ) if snapshot is not None and snapshot.hwnd == target_hwnd
+            and 0 <= now - snapshot.created_at < 3.0), None)
+        if previous is None:
+            return
         if self._last_native is not None:
-            previous_text, previous_at = self._last_native
-            if previous_text == text and now - previous_at < 0.12:
+            previous_text, previous_source, previous_hwnd, previous_at = self._last_native
+            # IME and WM_CHAR can report the same commit. Do not suppress
+            # another real commit from the same source or another widget.
+            if (previous_text == text and previous_source != source
+                    and previous_hwnd == target_hwnd and now - previous_at < 0.12):
                 return
-        self._last_native = (text, now)
-        self._commits.append(NativeCommit(text, source, now))
+        self._last_native = (text, source, target_hwnd, now)
+        self._commits.append(NativeCommit(text, source, now, target_hwnd, previous))
+
+    def _queue_char_unit(self, unit: int, target_hwnd: int) -> None:
+        if 0xD800 <= unit <= 0xDBFF and target_hwnd:
+            self._pending_high_surrogate = (unit, target_hwnd)
+            return
+        pending, self._pending_high_surrogate = self._pending_high_surrogate, None
+        if 0xDC00 <= unit <= 0xDFFF and pending is not None:
+            high, high_hwnd = pending
+            if target_hwnd and target_hwnd == high_hwnd:
+                codepoint = 0x10000 + ((high - 0xD800) << 10) + (unit - 0xDC00)
+                self._queue_commit(chr(codepoint), "wm_char", target_hwnd)
 
     def _install_hooks(self) -> None:
         user32 = ctypes.windll.user32
@@ -316,24 +363,28 @@ class _WindowsNonBmpBridge:
         user32.UnhookWindowsHookEx.argtypes = [hhook_type]
         user32.UnhookWindowsHookEx.restype = wintypes.BOOL
         kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+        user32.GetFocus.argtypes = []
+        user32.GetFocus.restype = wintypes.HWND
+        user32.IsChild.argtypes = [wintypes.HWND, wintypes.HWND]
+        user32.IsChild.restype = wintypes.BOOL
+
+        def editor_handle(message_hwnd):
+            # An IME message can arrive at the editor's native parent.
+            # Capture the actual native focus, only if the message targets
+            # it or its ancestor. No Tcl calls inside a Windows hook.
+            focus = int(user32.GetFocus() or 0)
+            target = int(message_hwnd or 0)
+            if target and focus and (target == focus or user32.IsChild(target, focus)):
+                return focus
+            return 0
 
         @hook_proc_type
         def getmessage_proc(code, wparam, lparam):
             try:
-                if code >= 0 and lparam:
+                if code >= 0 and lparam and int(wparam) == PM_REMOVE:
                     msg = ctypes.cast(lparam, ctypes.POINTER(MSG)).contents
                     if int(msg.message) == WM_CHAR:
-                        unit = int(msg.wParam) & 0xFFFF
-                        if 0xD800 <= unit <= 0xDBFF:
-                            self._pending_high_surrogate = unit
-                        elif 0xDC00 <= unit <= 0xDFFF and self._pending_high_surrogate is not None:
-                            high = self._pending_high_surrogate
-                            self._pending_high_surrogate = None
-                            codepoint = 0x10000 + ((high - 0xD800) << 10) + (unit - 0xDC00)
-                            if codepoint <= 0x10FFFF:
-                                self._queue_commit(chr(codepoint), "wm_char")
-                        elif unit not in {0, 0xFFFF}:
-                            self._pending_high_surrogate = None
+                        self._queue_char_unit(int(msg.wParam) & 0xFFFF, editor_handle(msg.hwnd))
             except Exception:
                 pass
             return user32.CallNextHookEx(self._hook_getmessage, code, wparam, lparam)
@@ -353,7 +404,7 @@ class _WindowsNonBmpBridge:
                         hwnd = int(packet.hwnd or 0)
                         committed = self._read_ime_result(hwnd) if hwnd else ""
                         if committed:
-                            self._queue_commit(committed, "ime")
+                            self._queue_commit(committed, "ime", editor_handle(packet.hwnd))
             except Exception:
                 pass
             return user32.CallNextHookEx(self._hook_callwndproc, code, wparam, lparam)
@@ -368,7 +419,7 @@ class _WindowsNonBmpBridge:
             WH_CALLWNDPROC, callwndproc_proc, None, thread_id
         )
 
-    def _capture_focus(self) -> tuple[Any, TextSnapshot, float] | None:
+    def _capture_focus(self) -> _FocusSnapshot | None:
         try:
             widget = self.app.focus_get()
         except Exception:
@@ -378,23 +429,44 @@ class _WindowsNonBmpBridge:
         snapshot = _read_widget_snapshot(widget)
         if snapshot is None:
             return None
-        return widget, snapshot, time.monotonic()
+        try:
+            hwnd = int(widget.winfo_id())
+        except Exception:
+            return None
+        return _FocusSnapshot(widget, snapshot, time.monotonic(), hwnd)
 
     def _process_one(self, commit: NativeCommit) -> None:
-        focused = self._capture_focus()
-        if focused is None:
+        previous = commit.previous
+        if previous is None or not commit.target_hwnd:
             return
-        widget, current, _now = focused
-        previous = None
-        candidate = self._composition_snapshot or self._last_snapshot
-        if candidate is not None:
-            previous_widget, previous_state, previous_at = candidate
-            if previous_widget is widget and commit.created_at - previous_at < 3.0:
-                previous = previous_state
+        focused = self._capture_focus()
+        if (focused is None or focused.widget is not previous.widget
+                or focused.hwnd != commit.target_hwnd or previous.hwnd != commit.target_hwnd
+                or not 0 <= commit.created_at - previous.created_at < 3.0
+                or not 0 <= focused.created_at - commit.created_at < 3.0):
+            return
+        widget, current = focused.widget, focused.state
+        try:
+            if str(widget.cget("state")) != "normal":
+                return
+        except Exception:
+            return
 
-        planned = plan_non_bmp_repair(current, commit.text, previous)
+        planned = plan_non_bmp_repair(current, commit.text, previous.state)
         if planned is None:
             return
+        guard = getattr(widget, "_pc_native_edit_guard", None)
+        if guard is not None:
+            try:
+                if guard(None) is not None:
+                    return
+            except Exception:
+                return
+            # The ownership callback can redraw or refocus an editor.
+            checked = self._capture_focus()
+            if (checked is None or checked.widget is not widget
+                    or checked.hwnd != focused.hwnd or checked.state != current):
+                return
         if _write_widget_snapshot(widget, planned):
             try:
                 widget.event_generate("<<Modified>>")

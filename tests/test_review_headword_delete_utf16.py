@@ -110,6 +110,7 @@ try:
     widget.pack()
     seen = []
     edit_case = key in ("a", "Cut", "Paste", "BlockedCut", "BlockedPaste")
+    repair_action = key == "Repair"
     clipboard_action = key.removeprefix("Blocked") in ("Cut", "Paste")
 
     def clipboard_guard(_event):
@@ -118,7 +119,9 @@ try:
 
     bind_headword_keyboard(widget, lambda event: seen.append(event.keysym),
                            clipboard_guard=clipboard_guard)
-    if edit_case:
+    if repair_action:
+        cursor = 3
+    elif edit_case:
         cursor = 2 if utf16 and position.startswith("half") else (3 if utf16 else 2)
         root.clipboard_clear()
         root.clipboard_append("甲")
@@ -165,7 +168,25 @@ try:
             root.after(10, wait_for_focus)
             return
         phase = "waiting for key delivery"
-        if clipboard_action:
+        if repair_action:
+            import time
+            from picture_capture.ui import unicode_nonbmp_input as native
+            hwnd = widget.winfo_id()
+            if sys.platform == "win32":
+                import ctypes
+                from ctypes import wintypes
+                get_focus = ctypes.windll.user32.GetFocus
+                get_focus.restype = wintypes.HWND
+                # Real Windows HWND witness, not a fabricated handle or
+                # actual OS IME input (the commit itself is simulated).
+                assert int(get_focus() or 0) == hwnd
+            now = time.monotonic()
+            bridge = object.__new__(native._WindowsNonBmpBridge)
+            bridge.app = root
+            previous = native._FocusSnapshot(widget, native.TextSnapshot("啁尾", 1),
+                                             now - 0.01, hwnd)
+            bridge._process_one(native.NativeCommit("𠯩", "ime", now, hwnd, previous))
+        elif clipboard_action:
             widget.event_generate(f"<<{key.removeprefix('Blocked')}>>", when="tail")
         else:
             widget.event_generate("<KeyPress>", keysym=key, when="tail")
@@ -188,7 +209,13 @@ try:
         raise errors[0]
     assert phase == "key delivered", phase
     assert seen == [key]
-    if edit_case:
+    if repair_action:
+        assert widget.get() == "啁𠯩尾", ascii(widget.get())
+        # The compatibility bridge only runs on Tk 8 on Windows.
+        if int(root.tk.call("string", "length", widget.get())) > len(widget.get()):
+            from picture_capture.ui import unicode_nonbmp_input as native
+            assert native._read_widget_snapshot(widget) == native.TextSnapshot("啁𠯩尾", 2)
+    elif edit_case:
         print(json.dumps({"value": widget.get(), "clipboard": root.clipboard_get()}))
     else:
         assert widget.get() == word[0] + word[2:], ascii(widget.get())
@@ -267,3 +294,7 @@ def test_split_caret_inserts_without_splitting_characters(kind, key):
 def test_clipboard_edit_guard_still_rejects_mutation(kind, key):
     result = json.loads(_assert_native_key(kind, key, "half-selection", "啁𠯩尾"))
     assert result == {"value": "啁𠯩尾", "clipboard": "甲"}
+
+@pytest.mark.parametrize("kind", ["bound", "vertical", "unbound"])
+def test_native_delayed_unicode_repair_uses_actual_focused_widget(kind):
+    _assert_native_key(kind, "Repair", "after", "啁??尾")

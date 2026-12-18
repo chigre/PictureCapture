@@ -360,5 +360,14 @@ def initialize_main_app(self, *, deps) -> None:
     if self.workspace_mode == "最大":
         self.after_idle(self._maximize_main_window)
     self.after_idle(self._ensure_sidebar_navigation_width)
-    self.after_idle(self.restore_last_session)
+    # The navigation-width callback drains idle geometry itself. Queue
+    # restoration on the next event turn, not reentrantly from its update.
+    def restore_after_geometry():
+        if self.project is None and not self._ui_worker_key_active("project-load"):
+            self.restore_last_session()
+
+    if self.workspace_mode in {"最大", "紧凑", "极简"}:
+        self.after_idle(lambda: self.after(0, restore_after_geometry))
+    else:
+        self.after_idle(self.restore_last_session)
     attach_nonbmp_unicode_input(self)
