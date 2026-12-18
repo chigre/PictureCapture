@@ -87,3 +87,29 @@ def finish_compact_review_crop(crop, size, resampling, *, resize=resize_review_c
     # An injected fit can upscale; preserve the historical RGB path then.
     with closing(crop.convert("RGB")) as rgb:
         return resize(rgb, size, resampling, grayscale=True)
+
+
+def dense_review_gray_source(image, boxes, *, grayscale, zoom):
+    """Own one gray plane for dense, proven-gray reductions only.
+
+    The caller retains the original page. Integral, nonempty boxes retain
+    Pillow crop geometry, including zero padding outside the source.
+    """
+    if (not grayscale or type(image) is not Image.Image
+            or image.mode != "RGB" or not 0 < zoom < 1):
+        return None
+    area = 0
+    for box in boxes:
+        if not isinstance(box, (tuple, list)) or len(box) != 4 or any(type(value) is not int for value in box):
+            return None
+        left, top, right, bottom = box
+        width, height = right - left, bottom - top
+        if width <= 0 or height <= 0:
+            return None
+        if (max(1, round(width * zoom)), max(1, round(height * zoom))) == (width, height):
+            return None
+        area += width * height
+    # A full-page channel copy is counterproductive for sparse strips.
+    if area < 2 * image.width * image.height:
+        return None
+    return image.getchannel("R")

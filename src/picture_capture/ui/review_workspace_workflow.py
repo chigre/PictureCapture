@@ -9,7 +9,9 @@ from __future__ import annotations
 from .widgets.headword_delete import bind_headword_keyboard
 
 from ..preprocess.page_pixels import decoder_has_normalized_gray_pixels, normalize_owned_decoder_rgb
-from .rgb_resize import compact_review_crop, finish_compact_review_crop, resize_review_crop
+from .rgb_resize import (
+    compact_review_crop, dense_review_gray_source, finish_compact_review_crop, resize_review_crop,
+)
 from .review_initial_priority import release_initial_crop_priority
 
 from dataclasses import dataclass
@@ -710,6 +712,7 @@ def _request_render_rows(
             grayscale = decoder_has_normalized_gray_pixels(opened, normalize_page_rgb)
         del source_bytes
         crops: list[Image.Image] = []
+        gray_page = None
         transferred = False
         try:
             try:
@@ -718,21 +721,44 @@ def _request_render_rows(
                 review_settings, geometry = _review_crop_context(
                     image, settings, viewer_width, page_index,
                 )
+
+                def row_box(index, entry):
+                    next_entry = (
+                        ordered_snapshot[index + 1]
+                        if index + 1 < len(ordered_snapshot) else None
+                    )
+                    return _review_line_box(
+                        entry, geometry, image, review_settings, next_entry,
+                        editor_text=editor_texts[index],
+                    )
+
+                # For dense fixed reductions, determine geometry while RGB is
+                # still live, then avoid repeatedly extracting the same band
+                # from overlapping RGB strips. Auto fit and sparse rows retain
+                # their existing staging path.
+                boxes = None
+                if grayscale and not requested_auto_zoom and review_zoom < 1.0 and len(ordered_snapshot) >= 64:
+                    boxes = []
+                    for index, entry in enumerate(ordered_snapshot):
+                        if cancel.is_set():
+                            return None
+                        boxes.append(row_box(index, entry))
+                    if cancel.is_set():
+                        return None
+                    gray_page = dense_review_gray_source(image, boxes, grayscale=grayscale, zoom=review_zoom)
+                    if gray_page is not None:
+                        image.close()
+
                 # Every editor row uses the visible text length, not obsolete
                 # regular/oversized classification or OCR-detected glyph height.
                 for index, entry in enumerate(ordered_snapshot):
                     if cancel.is_set():
                         return None
-                    next_entry = (
-                        ordered_snapshot[index + 1]
-                        if index + 1 < len(ordered_snapshot) else None
-                    )
-                    box = _review_line_box(
-                        entry, geometry, image, review_settings, next_entry,
-                        editor_text=editor_texts[index],
-                    )
-                    crop = image.crop(box)
+                    box = boxes[index] if boxes is not None else row_box(index, entry)
+                    crop = (gray_page if gray_page is not None else image).crop(box)
                     crops.append(crop)
+                    if gray_page is not None:
+                        continue
                     if crop.mode != "RGB":
                         converted = crop.convert("RGB")
                         crop.close()
@@ -748,7 +774,10 @@ def _request_render_rows(
                             crop.close()
                             crops[-1] = compact
             finally:
-                image.close()
+                if gray_page is not None:
+                    gray_page.close()
+                else:
+                    image.close()
             if cancel.is_set():
                 return None
             effective_zoom = review_zoom
