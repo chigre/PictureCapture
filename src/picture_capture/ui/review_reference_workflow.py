@@ -10,6 +10,7 @@ import unicodedata as _stdlib_unicodedata
 from bisect import bisect_left
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
+from .review_initial_priority import wait_initial_crop_priority
 
 if TYPE_CHECKING:
     import tkinter as tk
@@ -256,10 +257,14 @@ def refresh_wordslist_display(self, deps: ReviewReferenceDeps) -> None:
                 self._reference_pending_words = None
                 self.word_window_var.set(f"{path_name} | 参考索引未能建立；不影响校对")
 
+        gate = getattr(self, "_initial_crop_priority", None)
+
+        def build():
+            wait_initial_crop_priority(gate, cancel.is_set)
+            return _build_reference_indices(words, deps, cancelled=cancel.is_set)
+
         try:
-            generation = worker(f"review-reference-index-{id(self)}",
-                                lambda: _build_reference_indices(words, deps, cancelled=cancel.is_set),
-                                done, failed)
+            generation = worker(f"review-reference-index-{id(self)}", build, done, failed)
         except (OSError, RuntimeError, deps.tk.TclError) as exc:
             failed(exc, None)
         else:

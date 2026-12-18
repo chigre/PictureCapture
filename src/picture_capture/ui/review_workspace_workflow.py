@@ -10,6 +10,7 @@ from .widgets.headword_delete import bind_headword_keyboard
 
 from ..preprocess.page_pixels import decoder_has_normalized_gray_pixels, normalize_owned_decoder_rgb
 from .rgb_resize import resize_review_crop
+from .review_initial_priority import release_initial_crop_priority
 
 from dataclasses import dataclass
 from hashlib import sha256
@@ -628,6 +629,7 @@ def _build(self, deps: ReviewWorkspaceDeps) -> None:
 
 def retire_review_render(view):
     """Cancel only the private read-only crop worker owned by this view."""
+    release_initial_crop_priority(view)
     cancel = getattr(view, "_review_render_cancel", None)
     if cancel is not None:
         cancel.set()
@@ -863,8 +865,10 @@ def _request_render_rows(
             self._reset_rows_scroll_top()
         if self.editors:
             self.focus_index(min(target_focus, len(self.editors) - 1))
+        release_initial_crop_priority(self)
 
     def failed(exc, detail) -> None:
+        release_initial_crop_priority(self)
         if getattr(self, "_review_render_cancel", None) is cancel:
             self._review_render_cancel = None
         if cancel.is_set():
