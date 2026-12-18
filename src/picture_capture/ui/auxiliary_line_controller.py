@@ -300,12 +300,12 @@ class AuxiliaryLineController:
             (float(left[1]) + float(right[1])) * 0.5 * scale
         )
 
-    def _chip_geometry(self, button, right_edge, line_y, scale, index):
+    def _chip_geometry(self, button, right_edge, line_y, scale):
         chip_width = max(1, button.winfo_reqwidth())
         chip_height = max(1, button.winfo_reqheight())
         max_y = float(self.app.image.height) * scale
         top_edge = max(0.0, min(max_y - chip_height, line_y))
-        return (right_edge - chip_width, top_edge, right_edge, top_edge + chip_height, index)
+        return (right_edge - chip_width, top_edge, right_edge, top_edge + chip_height)
 
     def _preview_style(self):
         app = self.app
@@ -353,11 +353,11 @@ class AuxiliaryLineController:
                 return False
             scale = style[0]
             line, handle, right_edge, line_y = self._line_geometry(geometry, marker, scale)
-            box = self._chip_geometry(button, right_edge, line_y, scale, index)
+            box = self._chip_geometry(button, right_edge, line_y, scale)
             canvas.coords(line_id, *line)
             canvas.coords(handle_id, *handle)
             canvas.coords(window_id, box[2], box[1])
-            app._auxiliary_delete_hitboxes[index] = box
+            app._auxiliary_delete_hitboxes[index] = (*box, index)
             return True
         except (tk.TclError, AttributeError, IndexError, TypeError, ValueError):
             self._preview_layer = None
@@ -410,8 +410,8 @@ class AuxiliaryLineController:
             )
             app.overlay_widgets.append(button)
             # Same chip geometry and hitbox for full and local rendering.
-            box = self._chip_geometry(button, right_edge, line_y, scale, i)
-            app._auxiliary_delete_hitboxes.append(box)
+            box = self._chip_geometry(button, right_edge, line_y, scale)
+            app._auxiliary_delete_hitboxes.append((*box, i))
             window_id = app.canvas.create_window(
                 box[2], box[1], window=button, anchor="ne",
                 tags=("auxiliary-overlay", "auxiliary-delete"),
