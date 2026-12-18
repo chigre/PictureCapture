@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from ..crop.auxiliary_lines import (
-    AuxiliaryLine, AuxiliaryLineConflict, AuxiliaryLineEdits,
+    AuxiliaryLine, AuxiliaryLineConflict, AuxiliaryLineEdits, AuxiliaryPublicationUnconfirmed,
     publish_auxiliary_edit, read_auxiliary_edit_source,
 )
 from ..processing import column_index_for_click
@@ -122,24 +122,61 @@ class AuxiliaryLineController:
 
     def _apply_edit(self, operation, verb):
         app = self.app
+        project = vars(app).get("project")
+        page = app.current_page
+        image = vars(app).get("image")
         edits = app._auxiliary_edits
+        rows = edits.lines
+        original_rows = tuple(rows)
+        expected = self._saved_bytes
+
+        def same_page():
+            return (vars(app).get("project") is project and app.current_page == page
+                    and vars(app).get("image") is image)
+
+        def same_owner():
+            return (same_page() and app._auxiliary_edits is edits
+                    and edits.lines is rows and len(rows) == len(original_rows)
+                    and all(a is b for a, b in zip(rows, original_rows))
+                    and self._saved_bytes == expected and not self._read_failed)
+
         staged = edits.staged()
         if operation(staged) is False:
             return
-        # Auxiliary publication may redraw on success or failure. Preserve
-        # any independently edited main text before either branch can repaint.
+        # Preserve independent text input before publication and revalidate
+        # the exact staged owner after that potentially reentrant boundary.
         if not stage_main_only_editor_draft_for_view(app):
             return
+        if not same_owner():
+            app.status_var.set("辅助线编辑来源已改变；本次未保存，请重新选择。")
+            return
         try:
-            self._saved_bytes = publish_auxiliary_edit(app.current_page, staged.lines, self._saved_bytes)
+            published = publish_auxiliary_edit(page, staged.lines, expected)
         except AuxiliaryLineConflict:
-            app.redraw()
+            if same_owner():
+                app.redraw()
             app.status_var.set("辅助线文件已被更新，本次编辑未保存；请重新加载本页后再编辑。")
             return
-        except OSError:
-            app.redraw()
-            app.status_var.set("辅助线未保存，已恢复上次保存的状态；请检查磁盘后重试。")
+        except AuxiliaryPublicationUnconfirmed:
+            if same_page():
+                self._read_failed = True
+                self._clear_drag()
+            app.status_var.set("辅助线保存结果未确认；保留当前状态，请检查文件并重新加载本页。")
             return
+        except OSError:
+            if same_owner():
+                app.redraw()
+            app.status_var.set("辅助线未保存，已保留上次保存的状态；请检查磁盘后重试。")
+            return
+        if not same_owner():
+            # The original page's write was verified, but no longer owns the
+            # displayed editor. Do not adopt its bytes into a newer page.
+            if same_page():
+                self._read_failed = True
+                self._clear_drag()
+            app.status_var.set("辅助线原页已写入；当前编辑来源已改变，请核对并重新加载。")
+            return
+        self._saved_bytes = published
         edits.accept(staged)
         self._clear_drag()
         app.redraw()

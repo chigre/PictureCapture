@@ -88,6 +88,10 @@ class AuxiliaryLineConflict(RuntimeError):
     """The sidecar no longer matches the version presented to the editor."""
 
 
+class AuxiliaryPublicationUnconfirmed(OSError):
+    """The replace returned, but the new sidecar could not be verified."""
+
+
 def write_auxiliary_lines(image_path: str | Path, lines) -> Path:
     path = auxiliary_line_path(image_path)
     _publish_auxiliary_lines(path, lines)
@@ -116,6 +120,16 @@ def _publish_auxiliary_lines(path, lines, *, expected=_UNCHECKED) -> bytes:
         if expected is not _UNCHECKED and _auxiliary_source(path) != expected:
             raise AuxiliaryLineConflict("Sidecar changed since load")
         os.replace(temporary, path)
+        # A normal return from a filesystem adapter is not proof that the
+        # staging file was consumed or that our exact bytes reached the target.
+        # Never attempt rollback over another writer's post-replace bytes.
+        try:
+            if Path(temporary).exists() or _auxiliary_source(path) != data:
+                raise AuxiliaryPublicationUnconfirmed("Auxiliary sidecar publication not confirmed")
+        except AuxiliaryPublicationUnconfirmed:
+            raise
+        except OSError as exc:
+            raise AuxiliaryPublicationUnconfirmed("Auxiliary sidecar readback failed") from exc
     finally:
         Path(temporary).unlink(missing_ok=True)
     return data
