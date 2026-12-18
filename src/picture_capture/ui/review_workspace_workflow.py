@@ -15,6 +15,7 @@ from .rgb_resize import (
 )
 from .overlay_layout_helpers import review_auto_fit_zoom as _canonical_review_auto_fit_zoom
 from .review_initial_priority import release_initial_crop_priority
+from .review_trace_lifecycle import note_review_crop_delivery, owned_review_crop_delivery
 
 from dataclasses import dataclass
 from hashlib import sha256
@@ -912,17 +913,25 @@ def _request_render_rows(
                 crop.close()
             failed(exc, "")
             return
-        if requested_auto_zoom:
-            self.review_zoom = max(0.01, float(effective_zoom))
-            self.review_zoom_var.set(f"自动 {_format_layout_percent(self.review_zoom * 100.0)}%")
-            self.parent.settings.review_zoom_percent = 0.0
-        target_focus = self._review_render_focus_index
-        self.render_rows(preloaded_crops=crops)
-        if reset_scroll:
-            self._reset_rows_scroll_top()
-        if self.editors:
-            self.focus_index(min(target_focus, len(self.editors) - 1))
-        release_initial_crop_priority(self)
+        try:
+            with owned_review_crop_delivery(self, crops) as delivery:
+                if requested_auto_zoom:
+                    self.review_zoom = max(0.01, float(effective_zoom))
+                    self.review_zoom_var.set(f"自动 {_format_layout_percent(self.review_zoom * 100.0)}%")
+                    self.parent.settings.review_zoom_percent = 0.0
+                target_focus = self._review_render_focus_index
+                delivery.offered = True
+                self.render_rows(preloaded_crops=crops)
+            # Refused native renders preserve the existing human editor
+            # buffers. Do not focus or scroll them as if a new page painted.
+            if delivery.entered and not delivery.adopted:
+                return
+            if reset_scroll:
+                self._reset_rows_scroll_top()
+            if self.editors:
+                self.focus_index(min(target_focus, len(self.editors) - 1))
+        finally:
+            release_initial_crop_priority(self)
 
     def failed(exc, detail) -> None:
         release_initial_crop_priority(self)
@@ -992,6 +1001,7 @@ def _request_render_rows(
 
 
 def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Image] | None = None) -> None:
+    note_review_crop_delivery(self, preloaded_crops)
     tk = deps.tk
     _entry_font_spec = deps._entry_font_spec
     _review_editor_font_size = deps._review_editor_font_size
@@ -1097,6 +1107,7 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
     self.__dict__.pop("_r3_simplified_capture_blocked", None)
     simplified_records = self._simplified_page_records(current_stem) if current_stem else {}
     self._review_display_crops = list(preloaded_crops)
+    note_review_crop_delivery(self, preloaded_crops, adopted=True)
     self._review_row_pictures.clear()
     words = self.parent._project_words if self.parent.project else set()
     from .review_crop_sequence import create_review_crop_with_index
