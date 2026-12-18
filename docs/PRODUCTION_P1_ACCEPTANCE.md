@@ -70,6 +70,33 @@ the final acceptance. A skipped check must never be treated as satisfying
 this release policy. Existing duration, workload, RSS gate, logs and
 platform-specific acceptance requirements remain unchanged.
 
+## Reproduce saved-session startup and first-edit latency
+
+Use the opt-in `scripts/benchmark_saved_session_startup.py` on an otherwise
+idle computer with the existing locked CPython 3.13 runtime and a usable Tk
+display. The same interpreter must be able to import both source checkouts;
+do not compare results across machines, displays, dependency versions or
+workspace modes.
+
+```sh
+PYTHONPATH=src xvfb-run -a .venv/bin/python scripts/benchmark_saved_session_startup.py \
+  --baseline ../PictureCapture-before --candidate . --mode maximized \
+  --mode compact --repeats 4 --json startup-report.json
+```
+
+On Windows/macOS, omit `xvfb-run -a` and use the corresponding installed
+Python executable and source-path environment setting. The benchmark uses
+fresh subprocesses, temporary isolated profiles and a generated 1,000-page,
+360,000-reference project (no user scans or session data). It alternates
+baseline/candidate trials, times the actual restored project, settled
+marker click, editable Review and reference index, and rejects comparisons
+if source pixels, crop pixels, original marker coordinates, reference order
+or final viewport differ. The JSON includes individual timings and checkout
+revision/dirty-state metadata. `--pages` and `--reference-words` permit quick
+smaller tests; keep parameters identical in both arms. This is a synthetic
+development performance measurement, not a replacement for production
+endurance, full platform CI or real-user GUI acceptance.
+
 ### First completed failure: diagnostic interpretation
 
 The 96-cycle run's settled RSS rose from 414 MiB (cycle 1) to 2,239 MiB

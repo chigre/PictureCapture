@@ -54,6 +54,7 @@ class _FocusSnapshot:
     state: TextSnapshot
     created_at: float
     hwnd: int
+    native_focus_hwnd: int = 0
 
 
 @dataclass(frozen=True)
@@ -63,6 +64,28 @@ class NativeCommit:
     created_at: float
     target_hwnd: int = 0
     previous: _FocusSnapshot | None = None
+    native_focus_hwnd: int = 0
+    allow_dropped: bool = True
+
+
+def _native_message_proof(snapshot, message_hwnd, focus_hwnd, is_child):
+    """True = direct editor message, False = witnessed ancestor, None = reject.
+
+    Tk's logical focus HWND and Win32 GetFocus are not necessarily equal.
+    An actual message to the editor (or its native child) proves ownership
+    even when a runner has no foreground HWND. A message to a shared
+    ancestor is weaker: it requires the same observed native focus and may
+    repair only a demonstrated damaged transition, never invent a lost edit.
+    """
+    if not message_hwnd or not snapshot.hwnd or snapshot.native_focus_hwnd != focus_hwnd:
+        return None
+    widget_hwnd = snapshot.hwnd
+    if message_hwnd == widget_hwnd or is_child(widget_hwnd, message_hwnd):
+        return True
+    if (focus_hwnd and is_child(message_hwnd, widget_hwnd)
+            and (message_hwnd == focus_hwnd or is_child(message_hwnd, focus_hwnd))):
+        return True if focus_hwnd == widget_hwnd or is_child(widget_hwnd, focus_hwnd) else False
+    return None
 
 
 def contains_non_bmp(text: str) -> bool:
@@ -92,6 +115,7 @@ def plan_non_bmp_repair(
     current: TextSnapshot,
     committed: str,
     previous: TextSnapshot | None = None,
+    *, allow_dropped: bool = True,
 ) -> TextSnapshot | None:
     """Plan a conservative repair after Tk has processed one native commit."""
     committed = str(committed or "")
@@ -127,7 +151,7 @@ def plan_non_bmp_repair(
     expected = base[:old_insert] + committed + base[old_insert:]
     if text == expected:
         return None
-    if text == base and insert == old_insert and current.selection is None:
+    if allow_dropped and text == base and insert == old_insert and current.selection is None:
         return TextSnapshot(expected, old_insert + len(committed), None)
 
     for damaged in legacy_tk_renderings(committed):
@@ -233,7 +257,7 @@ class _WindowsNonBmpBridge:
         self._last_snapshot: _FocusSnapshot | None = None
         self._composition_snapshot: _FocusSnapshot | None = None
         self._composition_active = False
-        self._pending_high_surrogate: tuple[int, int] | None = None
+        self._pending_high_surrogate: tuple[int, int, int] | None = None
         self._hook_getmessage = None
         self._hook_callwndproc = None
         self._getmessage_callback = None
@@ -282,19 +306,26 @@ class _WindowsNonBmpBridge:
         finally:
             imm32.ImmReleaseContext(target, himc)
 
-    def _queue_commit(self, text: str, source: str, target_hwnd: int) -> None:
+    def _queue_commit(self, text: str, source: str, message_hwnd: int, focus_hwnd: int = 0) -> None:
         text = str(text or "")
-        if not target_hwnd or not contains_non_bmp(text):
+        if not message_hwnd or not contains_non_bmp(text):
             return
         now = time.monotonic()
-        # Freeze the owner and pre-edit value at message delivery, not when
-        # an idle poll eventually runs (possibly on a different editor).
-        previous = next((snapshot for snapshot in (
-            self._composition_snapshot, self._last_snapshot,
-        ) if snapshot is not None and snapshot.hwnd == target_hwnd
-            and 0 <= now - snapshot.created_at < 3.0), None)
+        is_child = getattr(self, "_native_is_child", lambda _parent, _child: False)
+        # Freeze the logical owner, message relationship and pre-edit value
+        # at delivery. Do not call Tcl from the native hooks.
+        previous = None
+        allow_dropped = False
+        for snapshot in (self._composition_snapshot, self._last_snapshot):
+            if snapshot is None or not 0 <= now - snapshot.created_at < 3.0:
+                continue
+            proof = _native_message_proof(snapshot, message_hwnd, focus_hwnd, is_child)
+            if proof is not None:
+                previous, allow_dropped = snapshot, proof
+                break
         if previous is None:
             return
+        target_hwnd = previous.hwnd
         if self._last_native is not None:
             previous_text, previous_source, previous_hwnd, previous_at = self._last_native
             # IME and WM_CHAR can report the same commit. Do not suppress
@@ -303,18 +334,19 @@ class _WindowsNonBmpBridge:
                     and previous_hwnd == target_hwnd and now - previous_at < 0.12):
                 return
         self._last_native = (text, source, target_hwnd, now)
-        self._commits.append(NativeCommit(text, source, now, target_hwnd, previous))
+        self._commits.append(NativeCommit(text, source, now, target_hwnd, previous,
+                                          focus_hwnd, allow_dropped))
 
-    def _queue_char_unit(self, unit: int, target_hwnd: int) -> None:
-        if 0xD800 <= unit <= 0xDBFF and target_hwnd:
-            self._pending_high_surrogate = (unit, target_hwnd)
+    def _queue_char_unit(self, unit: int, message_hwnd: int, focus_hwnd: int = 0) -> None:
+        if 0xD800 <= unit <= 0xDBFF and message_hwnd:
+            self._pending_high_surrogate = (unit, message_hwnd, focus_hwnd)
             return
         pending, self._pending_high_surrogate = self._pending_high_surrogate, None
         if 0xDC00 <= unit <= 0xDFFF and pending is not None:
-            high, high_hwnd = pending
-            if target_hwnd and target_hwnd == high_hwnd:
+            high, high_hwnd, high_focus = pending
+            if message_hwnd and message_hwnd == high_hwnd and focus_hwnd == high_focus:
                 codepoint = 0x10000 + ((high - 0xD800) << 10) + (unit - 0xDC00)
-                self._queue_commit(chr(codepoint), "wm_char", target_hwnd)
+                self._queue_commit(chr(codepoint), "wm_char", message_hwnd, focus_hwnd)
 
     def _install_hooks(self) -> None:
         user32 = ctypes.windll.user32
@@ -368,15 +400,8 @@ class _WindowsNonBmpBridge:
         user32.IsChild.argtypes = [wintypes.HWND, wintypes.HWND]
         user32.IsChild.restype = wintypes.BOOL
 
-        def editor_handle(message_hwnd):
-            # An IME message can arrive at the editor's native parent.
-            # Capture the actual native focus, only if the message targets
-            # it or its ancestor. No Tcl calls inside a Windows hook.
-            focus = int(user32.GetFocus() or 0)
-            target = int(message_hwnd or 0)
-            if target and focus and (target == focus or user32.IsChild(target, focus)):
-                return focus
-            return 0
+        self._native_get_focus = user32.GetFocus
+        self._native_is_child = user32.IsChild
 
         @hook_proc_type
         def getmessage_proc(code, wparam, lparam):
@@ -384,7 +409,8 @@ class _WindowsNonBmpBridge:
                 if code >= 0 and lparam and int(wparam) == PM_REMOVE:
                     msg = ctypes.cast(lparam, ctypes.POINTER(MSG)).contents
                     if int(msg.message) == WM_CHAR:
-                        self._queue_char_unit(int(msg.wParam) & 0xFFFF, editor_handle(msg.hwnd))
+                        self._queue_char_unit(int(msg.wParam) & 0xFFFF, int(msg.hwnd or 0),
+                                              int(user32.GetFocus() or 0))
             except Exception:
                 pass
             return user32.CallNextHookEx(self._hook_getmessage, code, wparam, lparam)
@@ -404,7 +430,7 @@ class _WindowsNonBmpBridge:
                         hwnd = int(packet.hwnd or 0)
                         committed = self._read_ime_result(hwnd) if hwnd else ""
                         if committed:
-                            self._queue_commit(committed, "ime", editor_handle(packet.hwnd))
+                            self._queue_commit(committed, "ime", hwnd, int(user32.GetFocus() or 0))
             except Exception:
                 pass
             return user32.CallNextHookEx(self._hook_callwndproc, code, wparam, lparam)
@@ -431,9 +457,11 @@ class _WindowsNonBmpBridge:
             return None
         try:
             hwnd = int(widget.winfo_id())
+            get_focus = getattr(self, "_native_get_focus", None)
+            native_focus = int(get_focus() or 0) if get_focus is not None else 0
         except Exception:
             return None
-        return _FocusSnapshot(widget, snapshot, time.monotonic(), hwnd)
+        return _FocusSnapshot(widget, snapshot, time.monotonic(), hwnd, native_focus)
 
     def _process_one(self, commit: NativeCommit) -> None:
         previous = commit.previous
@@ -442,6 +470,8 @@ class _WindowsNonBmpBridge:
         focused = self._capture_focus()
         if (focused is None or focused.widget is not previous.widget
                 or focused.hwnd != commit.target_hwnd or previous.hwnd != commit.target_hwnd
+                or focused.native_focus_hwnd != commit.native_focus_hwnd
+                or previous.native_focus_hwnd != commit.native_focus_hwnd
                 or not 0 <= commit.created_at - previous.created_at < 3.0
                 or not 0 <= focused.created_at - commit.created_at < 3.0):
             return
@@ -452,7 +482,8 @@ class _WindowsNonBmpBridge:
         except Exception:
             return
 
-        planned = plan_non_bmp_repair(current, commit.text, previous.state)
+        planned = plan_non_bmp_repair(current, commit.text, previous.state,
+                                      allow_dropped=commit.allow_dropped)
         if planned is None:
             return
         guard = getattr(widget, "_pc_native_edit_guard", None)
@@ -465,7 +496,8 @@ class _WindowsNonBmpBridge:
             # The ownership callback can redraw or refocus an editor.
             checked = self._capture_focus()
             if (checked is None or checked.widget is not widget
-                    or checked.hwnd != focused.hwnd or checked.state != current):
+                    or checked.hwnd != focused.hwnd or checked.state != current
+                    or checked.native_focus_hwnd != focused.native_focus_hwnd):
                 return
         if _write_widget_snapshot(widget, planned):
             try:

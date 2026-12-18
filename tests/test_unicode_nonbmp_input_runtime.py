@@ -288,3 +288,46 @@ def test_native_snapshot_expands_split_selection_and_handles_zero_mark(start,end
         tag_ranges=lambda _: ("sel.first", "sel.last") if start != end else (),
     )
     assert nonbmp._read_widget_snapshot(widget) == expected
+
+
+@pytest.mark.parametrize("message,focus,expected", [
+    (42, 0, True),  # exact native address, no OS foreground in a hosted runner
+    (100, 0, None),  # shared ancestor without a focus witness
+    (42, 100, True),  # exact editor with shared native focus
+    (100, 42, True),  # ancestor routes to uniquely focused editor
+    (100, 100, False),  # shared ancestor can only repair observed damage
+    (43, 100, None),  # sibling editor message
+    (100, 999, None),  # unrelated native focus
+])
+def test_native_message_proof_separates_tk_widget_and_win32_focus(message, focus, expected):
+    snapshot = nonbmp._FocusSnapshot(object(), TextSnapshot("abc", 3), 10.0, 42, focus)
+    is_child = lambda parent, child: (parent, child) in {(100, 42), (100, 43)}
+    assert nonbmp._native_message_proof(snapshot, message, focus, is_child) is expected
+    assert nonbmp._native_message_proof(snapshot, message, focus + 1, is_child) is None
+
+
+def test_ancestor_commit_without_observed_damage_cannot_invent_input():
+    previous = TextSnapshot("abc", 3)
+    assert plan_non_bmp_repair(previous, RARE_CJK, previous, allow_dropped=False) is None
+    assert plan_non_bmp_repair(TextSnapshot("abc??", 5), RARE_CJK, previous,
+                               allow_dropped=False) == TextSnapshot(f"abc{RARE_CJK}", 4)
+
+
+def test_native_focus_change_during_queued_repair_is_rejected(monkeypatch):
+    bridge = object.__new__(nonbmp._WindowsNonBmpBridge)
+    bridge._commits = deque()
+    bridge._last_native = None
+    bridge._composition_snapshot = None
+    widget = SimpleNamespace(cget=lambda _: "normal")
+    previous = nonbmp._FocusSnapshot(widget, TextSnapshot("abc", 3), 10.0, 42, 100)
+    bridge._last_snapshot = previous
+    bridge._native_is_child = lambda parent, child: (parent, child) == (100, 42)
+    monkeypatch.setattr(nonbmp.time, "monotonic", lambda: 10.1)
+    bridge._queue_commit(RARE_CJK, "ime", 100, 100)
+    commit = bridge._commits.popleft()
+    assert commit.target_hwnd == 42 and commit.native_focus_hwnd == 100 and not commit.allow_dropped
+    bridge._capture_focus = lambda: nonbmp._FocusSnapshot(widget, TextSnapshot("abc??", 5), 10.2, 42, 200)
+    writes = []
+    monkeypatch.setattr(nonbmp, "_write_widget_snapshot", lambda w, s: writes.append(s))
+    bridge._process_one(commit)
+    assert writes == []

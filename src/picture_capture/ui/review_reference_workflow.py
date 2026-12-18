@@ -5,6 +5,7 @@ ReviewWindow delegates without importing the heavyweight GUI shell.
 from __future__ import annotations
 
 import re
+import unicodedata as _stdlib_unicodedata
 from bisect import bisect_left
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -57,6 +58,20 @@ def _change_wordslist_locator_mode(self, deps: ReviewReferenceDeps, _event: tk.E
 
 
 _UNFILTERED_LOOKUP_KEY = re.compile(r"[a-zA-Z0-9\u4e00-\u9fff]+").fullmatch
+_CANONICAL_REFERENCE_WORD = re.compile(r"[a-z0-9\u4e00-\u9fff]+").fullmatch
+
+
+def _reference_reuse_enabled(words, unicode_module) -> bool:
+    # A bounded, distributed sample avoids adding a regex to every entry
+    # of dictionaries dominated by other scripts or compatibility forms.
+    # Only the real standard-library normalizer has the proven invariant.
+    if (unicode_module is not _stdlib_unicodedata
+            or not isinstance(words, (list, tuple)) or len(words) < 20_000):
+        return False
+    # Vary the small offset within each stratum: a periodic list must not
+    # alias every sample to the same position in its repeating pattern.
+    return sum(bool(_CANONICAL_REFERENCE_WORD(words[i * len(words) // 64 + i]))
+               for i in range(64)) >= 48
 
 
 def _wordslist_lookup_key(deps: ReviewReferenceDeps, word: str) -> str:
@@ -79,23 +94,53 @@ def _fold_reference_key(unicodedata, key: str) -> str:
     return "".join(ch for ch in text if not unicodedata.combining(ch) and ch.isalnum())
 
 
-def _build_reference_indices(reference_words, deps: ReviewReferenceDeps):
-    """Pure indexing work; do not read or write Tk from the worker."""
-    keys = []
-    exact = {}
-    positions = {}
-    unicodedata = deps.unicodedata
+def _reuse_reference_spellings(reference_words, unicodedata):
+    """Index canonical spellings without retaining identical string copies."""
+    keys, exact, positions = [], {}, {}
     for i, word in enumerate(reference_words):
-        key = word.strip().casefold()
+        # Stored exact keys are stripped/casefolded and idempotent.
+        # An exact raw hit can reuse the earlier folded key directly.
+        occurrences = positions.get(word)
+        if occurrences is not None:
+            keys.append(keys[occurrences[0]])
+            occurrences.append(i)
+            continue
+        canonical = bool(_CANONICAL_REFERENCE_WORD(word))
+        # These lowercase ASCII/digit/basic CJK strings have no whitespace
+        # or decompositions. Keep the original immutable string instead of
+        # allocating another full dictionary of identical spellings.
+        key = word if canonical else word.strip().casefold()
         occurrences = positions.get(key)
         if occurrences is None:
             exact[key] = i
             positions[key] = [i]
-            # casefold neither introduces nor removes surrounding whitespace.
-            keys.append(_fold_reference_key(unicodedata, key))
+            keys.append(key if canonical else _fold_reference_key(unicodedata, key))
         else:
             keys.append(keys[occurrences[0]])
             occurrences.append(i)
+    return keys, exact, positions
+
+
+def _build_reference_indices(reference_words, deps: ReviewReferenceDeps):
+    """Pure indexing work; do not read or write Tk from the worker."""
+    unicodedata = deps.unicodedata
+    if _reference_reuse_enabled(reference_words, unicodedata):
+        keys, exact, positions = _reuse_reference_spellings(reference_words, unicodedata)
+    else:
+        # Preserve the ordinary path exactly for other scripts, small
+        # dictionaries and injected normalizers; no extra per-word probe.
+        keys, exact, positions = [], {}, {}
+        for i, word in enumerate(reference_words):
+            key = word.strip().casefold()
+            occurrences = positions.get(key)
+            if occurrences is None:
+                exact[key] = i
+                positions[key] = [i]
+                # casefold neither introduces nor removes surrounding whitespace.
+                keys.append(_fold_reference_key(unicodedata, key))
+            else:
+                keys.append(keys[occurrences[0]])
+                occurrences.append(i)
     # Keep the lightweight folded order. Chinese pinyin stays on-demand.
     if keys and all(keys[i - 1] <= keys[i] for i in range(1, len(keys))):
         sorted_keys = keys

@@ -79,3 +79,61 @@ def test_nearest_duplicate_uses_bounded_index_access():
     view = SimpleNamespace(word_exact_indices={"語": positions})
     assert owner._exact_reference_position(view, DEPS, "語", near=190001) == 190000
     assert positions.accesses <= 21
+
+
+def test_large_canonical_index_reuses_original_strings_and_preserves_mixed_values():
+    # The fast path covers all three classes, not only a handful of words.
+    allowed = "abcdefghijklmnopqrstuvwxyz0123456789" + "".join(
+        chr(i) for i in range(0x4e00, 0xa000)
+    )
+    assert owner._CANONICAL_REFERENCE_WORD(allowed)
+    assert allowed.strip().casefold() == allowed == unicodedata.normalize("NFKD", allowed)
+    assert all(ch.isalnum() and not unicodedata.combining(ch) for ch in allowed)
+    words = [f"字典詞{i:06d}" for i in range(20_000)]
+    words.extend(["字典詞000000", " École!", "école!", "Straße", "STRASSE", " 啁𠯩 ", "語"])
+    assert owner._reference_reuse_enabled(words, unicodedata)
+    result = owner._build_reference_indices(words, DEPS)
+    assert result == reference(words)
+    keys, exact, positions, _, _ = result
+    assert all(keys[i] is words[i] for i in range(20_000))
+    assert keys[20_000] is words[0]
+    assert positions["字典詞000000"] == [0, 20_000] and exact["字典詞000000"] == 0
+
+
+def test_reference_cost_strategy_keeps_noncanonical_and_injected_normalizers_on_legacy_path():
+    words = [f"école-{i:06d}" for i in range(20_000)]
+    assert not owner._reference_reuse_enabled(words, unicodedata)
+    assert owner._build_reference_indices(words, DEPS) == reference(words)
+    injected = SimpleNamespace(normalize=unicodedata.normalize, combining=unicodedata.combining)
+    canonical = ["字"] * 20_000
+    assert not owner._reference_reuse_enabled(canonical, injected)
+    assert owner._build_reference_indices(canonical, SimpleNamespace(unicodedata=injected)) == reference(canonical)
+
+def test_reference_cost_sample_does_not_alias_periodic_mixed_list():
+    # 20% accented words regularly spaced; a fixed stratum offset would
+    # hit only those words for a 360,000-entry reference list.
+    words = [f"école-{i:06d}" if i % 5 == 0 else f"字典詞{i:06d}" for i in range(360_000)]
+    assert owner._reference_reuse_enabled(words, unicodedata)
+
+
+def test_exact_reference_key_is_idempotent_for_every_unicode_scalar():
+    # Raw dictionary hits are safe only because the existing exact-key
+    # transformation is idempotent (including non-BMP and malformed
+    # surrogate scalar values representable by a Python string).
+    for value in range(0x110000):
+        key = chr(value).strip().casefold()
+        assert key.strip().casefold() == key
+
+
+def test_reference_list_filter_preserves_comment_and_all_unicode_whitespace(monkeypatch, tmp_path):
+    from picture_capture.models import read_noncomment_lines
+    from picture_capture.text import encoding
+
+    whitespace = [chr(i) for i in range(0x110000) if chr(i).isspace()]
+    lines = [line for char in whitespace for line in (
+        char + "'comment" + char, char + "字𠯩" + char,
+        char + "’not-a-comment" + char, char * 3,
+    )] + ["", "'comment", "詞'內", "字\n"]
+    expected = [raw.strip() for raw in lines if raw.strip() and not raw.lstrip().startswith("'")]
+    monkeypatch.setattr(encoding, "iter_text_lines_detected", lambda _: iter(lines))
+    assert read_noncomment_lines(tmp_path / "unused") == expected

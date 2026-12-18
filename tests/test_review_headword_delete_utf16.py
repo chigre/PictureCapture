@@ -170,22 +170,40 @@ try:
         phase = "waiting for key delivery"
         if repair_action:
             import time
+            from collections import deque
             from picture_capture.ui import unicode_nonbmp_input as native
             hwnd = widget.winfo_id()
+            bridge = object.__new__(native._WindowsNonBmpBridge)
+            bridge.app = root
+            bridge._commits = deque()
+            bridge._last_native = None
+            bridge._composition_snapshot = None
+            native_hwnd = 0
             if sys.platform == "win32":
                 import ctypes
                 from ctypes import wintypes
                 get_focus = ctypes.windll.user32.GetFocus
+                get_focus.argtypes = []
                 get_focus.restype = wintypes.HWND
-                # Real Windows HWND witness, not a fabricated handle or
-                # actual OS IME input (the commit itself is simulated).
-                assert int(get_focus() or 0) == hwnd
+                is_child = ctypes.windll.user32.IsChild
+                is_child.argtypes = [wintypes.HWND, wintypes.HWND]
+                is_child.restype = wintypes.BOOL
+                bridge._native_get_focus = get_focus
+                bridge._native_is_child = is_child
+                native_hwnd = int(get_focus() or 0)
             now = time.monotonic()
-            bridge = object.__new__(native._WindowsNonBmpBridge)
-            bridge.app = root
-            previous = native._FocusSnapshot(widget, native.TextSnapshot("啁尾", 1),
-                                             now - 0.01, hwnd)
-            bridge._process_one(native.NativeCommit("𠯩", "ime", now, hwnd, previous))
+            # Use the actual Tk editor HWND and actual native focus token.
+            # Windows may give a parent/proxy (or zero in hosted runners);
+            # a synthetic direct message to the real editor must still
+            # have an exact logical owner. Never equate the two handles.
+            bridge._last_snapshot = native._FocusSnapshot(
+                widget, native.TextSnapshot("啁尾", 1), now - 0.01, hwnd, native_hwnd)
+            bridge._queue_commit("𠯩", "ime", hwnd, native_hwnd)
+            assert len(bridge._commits) == 1, (hwnd, native_hwnd)
+            commit = bridge._commits.popleft()
+            assert commit.target_hwnd == hwnd and commit.previous.widget is widget
+            assert commit.native_focus_hwnd == native_hwnd and commit.allow_dropped
+            bridge._process_one(commit)
         elif clipboard_action:
             widget.event_generate(f"<<{key.removeprefix('Blocked')}>>", when="tail")
         else:

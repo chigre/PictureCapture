@@ -1,0 +1,54 @@
+"""The opt-in startup benchmark must isolate profiles and reject output drift."""
+import importlib.util
+from pathlib import Path
+
+import pytest
+
+
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "benchmark_saved_session_startup.py"
+SPEC = importlib.util.spec_from_file_location("startup_benchmark_for_test", SCRIPT)
+benchmark = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(benchmark)
+
+
+def test_child_profile_is_isolated_without_mutating_parent_environment(tmp_path, monkeypatch):
+    import os
+
+    monkeypatch.setenv("HOME", "/original-home")
+    monkeypatch.setenv("APPDATA", "/original-appdata")
+    home, checkout = tmp_path / "home", tmp_path / "checkout"
+    env = benchmark._isolated_environment(home, checkout)
+    for key in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+                "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
+        assert Path(env[key]).is_relative_to(home)
+    assert env["PYTHONPATH"].split(os.pathsep)[0] == str(checkout / "src")
+    assert os.environ["HOME"] == "/original-home"
+    assert os.environ["APPDATA"] == "/original-appdata"
+
+
+def test_trial_refuses_unmarked_project_before_application_import(tmp_path, monkeypatch):
+    home, project = tmp_path / "home", tmp_path / "project"
+    home.mkdir()
+    project.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    with pytest.raises(ValueError, match="synthetic fixture"):
+        benchmark._trial(project, "maximized", 100, tmp_path)
+    (project / benchmark.FIXTURE_MARKER).touch()
+    with pytest.raises(ValueError, match="isolated trial home"):
+        benchmark._trial(project, "maximized", 100, tmp_path)
+
+
+@pytest.mark.parametrize("changed", ["rows", "crop_sha256", "source_sha256",
+                                     "reference_sha256", "view_scale", "viewport"])
+def test_comparison_rejects_any_pixel_coordinate_reference_or_geometry_drift(changed):
+    first = dict(case="baseline", rows=[("字", 1, 2)], crop_sha256="pixels",
+                 source_sha256="source", reference_sha256="ref", view_scale=0.35,
+                 viewport=[900, 600], ready_seconds=1, settled_marker_seconds=2,
+                 startup_to_editable_seconds=3, review_from_marker_seconds=1,
+                 startup_to_reference_index_seconds=4)
+    second = {**first, "case": "candidate", "ready_seconds": 0.8}
+    assert benchmark._summarize([first, second], "maximized", ("baseline", "candidate"))[
+        "exact_output_parity"]
+    second[changed] = "mismatch"
+    with pytest.raises(RuntimeError, match="Output parity"):
+        benchmark._summarize([first, second], "maximized", ("baseline", "candidate"))
