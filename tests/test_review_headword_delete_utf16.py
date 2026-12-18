@@ -21,14 +21,9 @@ def test_delete_span_never_leaves_half_a_utf16_pair(caret, selection, backward, 
     ) == target
 
 
-@pytest.mark.parametrize("vertical", [False, True])
-@pytest.mark.parametrize(("key", "before_pair"), [("Delete", True), ("BackSpace", False)])
-def test_native_key_removes_complete_supplementary_character(vertical, key, before_pair):
-    if sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
-        pytest.skip("Tk display unavailable")
-    # Use a fresh interpreter: unrelated test modules and teardown of old Tk
-    # roots can change process-wide Tcl state before a native key is sent.
-    script = r"""
+# Each combination gets a new Tcl/Tk process and the same native focus,
+# map, and one-event delivery requirements as the original regression.
+_NATIVE_KEY_SCRIPT = r"""
 import faulthandler
 import sys
 # Keep the existing 30-second parent timeout; show the native call where
@@ -38,22 +33,34 @@ import tkinter as tk
 from picture_capture.ui.widgets.headword_delete import bind_headword_keyboard
 from picture_capture.ui.widgets.vertical_word import VerticalWordText
 
-vertical, key, before_pair = sys.argv[1:]
+kind, key, position, word = sys.argv[1:]
 root = tk.Tk()
 try:
-    variable = tk.StringVar(root, value="詞𠀋尾")
-    if vertical == "True":
+    if kind == "vertical":
         widget = VerticalWordText(root, height=1)
-        widget.insert(0, variable.get())
-        length = int(widget.index("end-1c").split(".")[1])
-    else:
+        widget.insert(0, word)
+    elif kind == "bound":
+        variable = tk.StringVar(root, value=word)
         widget = tk.Entry(root, textvariable=variable)
-        length = widget.index("end")
+    else:
+        # Exercise an Entry without optional preview/variable wiring.
+        widget = tk.Entry(root)
+        widget.insert(0, word)
+    utf16 = int(root.tk.call("string", "length", word)) > len(word)
     widget.pack()
     seen = []
     bind_headword_keyboard(widget, lambda event: seen.append(event.keysym))
-    cursor = 1 if before_pair == "True" else (3 if length == 4 else 2)
+    if position == "before":
+        cursor = 1
+    elif position == "after":
+        cursor = 3 if utf16 else 2
+    else:
+        # Tk 8.6 can split a supplementary character in two logical units.
+        # Tk 9 does not have such an index, so use the corresponding scalar.
+        cursor = 2 if utf16 or key == "BackSpace" else 1
     widget.icursor(cursor)
+    if position == "selection":
+        widget.selection_range(1 if not utf16 else 2, 2 if not utf16 else 3)
 
     # Aqua's update() drains the entire native event queue, including
     # unrelated focus/window events. A runner has stalled here before the
@@ -103,14 +110,19 @@ try:
         raise errors[0]
     assert phase == "key delivered", phase
     assert seen == [key]
-    assert widget.get() == "詞尾", ascii(widget.get())
+    assert widget.get() == word[0] + word[2:], ascii(widget.get())
 finally:
     root.destroy()
     faulthandler.cancel_dump_traceback_later()
 """
+
+
+def _assert_native_key(kind, key, position, word):
+    if sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
+        pytest.skip("Tk display unavailable")
     try:
         result = subprocess.run(
-            [sys.executable, "-c", script, str(vertical), key, str(before_pair)],
+            [sys.executable, "-c", _NATIVE_KEY_SCRIPT, kind, key, position, word],
             capture_output=True, text=True, timeout=30,
         )
     except subprocess.TimeoutExpired as exc:
@@ -119,3 +131,23 @@ finally:
         detail = (exc.stderr or b"").decode("utf-8", errors="replace")
         pytest.fail(f"Native Tk key test exceeded 30 seconds:\n{detail}", pytrace=False)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("vertical", [False, True])
+@pytest.mark.parametrize(("key", "before_pair"), [("Delete", True), ("BackSpace", False)])
+def test_native_key_removes_complete_supplementary_character(vertical, key, before_pair):
+    _assert_native_key("vertical" if vertical else "bound", key,
+                       "before" if before_pair else "after", "詞𠀋尾")
+
+
+@pytest.mark.parametrize("kind", ["bound", "vertical", "unbound"])
+@pytest.mark.parametrize(("key", "position"), [
+    ("Delete", "before"), ("Delete", "split"), ("BackSpace", "split"),
+    ("BackSpace", "after"), ("Delete", "selection"),
+])
+def test_headword_editor_removes_complete_reported_character(kind, key, position):
+    _assert_native_key(kind, key, position, "啁𠯩")
+
+
+def test_unbound_entry_keeps_following_character():
+    _assert_native_key("unbound", "BackSpace", "after", "詞𠀋尾")

@@ -79,12 +79,17 @@ def _delete_utf16_split(widget, *, backward: bool) -> bool:
         widget.mark_set("insert", f"1.{offsets[start]}")
         widget.see("insert")
     else:
-        # Tk 8.6 Entry can also mis-delete a range whose ends are valid
-        # UTF-16 indices, so replace through its existing textvariable.
+        # Tk 8.6 Entry can mis-delete even a range whose ends are valid
+        # UTF-16 indices. Main and Review normally bind a StringVar, but
+        # an Entry can also exist without preview/variable wiring. Replace
+        # the complete logical value instead of delegating a partial
+        # code-unit deletion to Tk.
         variable = widget.cget("textvariable")
-        if not variable:
-            return False
-        widget.setvar(variable, edited)
+        if variable:
+            widget.setvar(variable, edited)
+        else:
+            widget.delete(0, tk.END)
+            widget.insert(0, edited)
         widget.selection_clear()
         widget.icursor(offsets[start])
     return True
