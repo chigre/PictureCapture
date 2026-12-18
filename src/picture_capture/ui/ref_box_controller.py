@@ -65,6 +65,7 @@ class RefBoxController:
         self.drag_kind: str = "create"
         self.drag_original: RefBox | None = None
         self.drag_box: RefBox | None = None
+        self._drag_preview_item = None
         self.selected_id: int | None = None
         self._overlay_images: list[ImageTk.PhotoImage] = []
         self._label_rects: dict[int, tuple[int, int, int, int]] = {}
@@ -226,11 +227,21 @@ class RefBoxController:
         app.redraw()
 
     def cancel_drag(self):
+        had_preview = self.drag_box is not None or self._drag_preview_item is not None
+        self._drag_preview_item = None
         self.drag_start = None
         self.drag_original = None
         self.drag_box = None
         self.drag_kind = "create"
         self.pointer_action = None
+        if had_preview:
+            canvas = getattr(self.app, "canvas", None)
+            delete = getattr(canvas, "delete", None)
+            if callable(delete):
+                try:
+                    delete("ref-drag")
+                except tk.TclError:
+                    pass
 
     @property
     def pointer_active(self) -> bool:
@@ -367,7 +378,9 @@ class RefBoxController:
             )
             cursor = action_cursor(action)
         try:
-            self.app.canvas.configure(cursor=cursor)
+            canvas = self.app.canvas
+            if type(canvas) is not tk.Canvas or canvas.cget("cursor") != cursor:
+                canvas.configure(cursor=cursor)
         except tk.TclError:
             pass
 
@@ -422,15 +435,30 @@ class RefBoxController:
 
     def _preview_drag(self):
         app = self.app
-        app.canvas.delete("ref-drag")
+        canvas = app.canvas
         if self.drag_box is None:
+            self._drag_preview_item = None
+            canvas.delete("ref-drag")
             return
         box = self.drag_box
         s = app.view_scale
-        app.canvas.create_rectangle(
-            box.x*s, box.y*s, (box.x+box.w)*s, (box.y+box.h)*s,
-            outline="#1565c0", width=2, dash=(3, 2), tags=("ref-drag",),
+        bounds = (box.x*s, box.y*s, (box.x+box.w)*s, (box.y+box.h)*s)
+        # Keep one owned native rectangle instead of allocating a new Canvas
+        # item for every motion event. Revalidate after any external redraw.
+        if type(canvas) is tk.Canvas:
+            existing = canvas.find_withtag("ref-drag")
+            if (len(existing) == 1 and self._drag_preview_item == (canvas, existing[0])
+                    and canvas.type(existing[0]) == "rectangle"):
+                canvas.coords(existing[0], *bounds)
+                canvas.tag_raise(existing[0])
+                return
+        canvas.delete("ref-drag")
+        self._drag_preview_item = None
+        item = canvas.create_rectangle(
+            *bounds, outline="#1565c0", width=2, dash=(3, 2), tags=("ref-drag",),
         )
+        if type(canvas) is tk.Canvas:
+            self._drag_preview_item = (canvas, item)
 
     def release(self, x: int, y: int) -> str:
         if self.drag_start is None or self.app.image is None or not self._ready():
