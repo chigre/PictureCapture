@@ -32,17 +32,47 @@ def read_optional_page_ocr(path, *, json_module=json) -> dict:
     return loaded
 
 
-def prepare_page_display(image, size, appearance_mode, *, theme, resampling, grayscale=False):
+def _is_exact_gray_rgb(image) -> bool:
+    """Reject color cheaply; prove all bands equal with a bounded histogram."""
+    # Sampling is only a rejection heuristic, never proof of monochrome.
+    # A rare colored pixel anywhere, including outside the grid, must retain
+    # the ordinary RGB resize path. A monochrome RGB image has <=256 colors.
+    try:
+        for yi in range(8):
+            y = yi * (image.height - 1) // 7
+            for xi in range(8):
+                x = xi * (image.width - 1) // 7
+                r, g, b = image.getpixel((x, y))
+                if r != g or g != b:
+                    return False
+        colors = image.getcolors(256)
+        return colors is not None and all(r == g == b for _, (r, g, b) in colors)
+    except (OSError, ValueError, MemoryError):
+        # This optional display optimization cannot make opening fail.
+        return False
+
+
+def prepare_page_display(image, size, appearance_mode, *, theme, resampling, grayscale=False, probe_gray_rgb=False):
     """Return an owned display buffer; never close the source page.
 
     Both initial project opening and async navigation use this path. A
     light-mode theme may return the resized buffer itself. A replacement
     or failed theme must release that intermediate exactly once.
     """
-    if (grayscale and isinstance(image, Image.Image) and image.mode == "RGB"
-            and size != image.size and size[0] <= image.width and size[1] <= image.height
-            and resampling == Image.Resampling.LANCZOS):
-        # The canonical decode guarantees equal bands. Lanczos is applied
+    can_reduce = (
+        isinstance(image, Image.Image) and image.mode == "RGB"
+        and size != image.size and size[0] <= image.width and size[1] <= image.height
+        and resampling == Image.Resampling.LANCZOS
+    )
+    if (can_reduce and not grayscale and probe_gray_rgb and type(image) is Image.Image
+            and image.width * image.height >= 8_000_000
+            and size[0] <= image.width * 0.6 and size[1] <= image.height * 0.6):
+        # Probe only the initial large downsample, where the measured cost
+        # is amortized by avoiding two channel resizes. Do not impose the
+        # full scan on normal color-page navigation.
+        grayscale = _is_exact_gray_rgb(image)
+    if can_reduce and grayscale:
+        # The canonical decode or exact pixel proof guarantees equal bands. Lanczos is applied
         # independently per channel; expand only after reducing the image.
         with closing(image.getchannel("R")) as mono:
             with closing(mono.resize(size, resampling)) as reduced:

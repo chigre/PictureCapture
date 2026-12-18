@@ -792,3 +792,80 @@ def test_gray_display_releases_owned_bands_when_theme_fails(monkeypatch):
             with pytest.raises(ValueError, match="closed image"):
                 buffer.getpixel((0, 0))
         assert source.getpixel((0, 0)) == (73, 73, 73)
+
+
+def test_exact_rgb_startup_probe_matches_gray_pixels_and_rejects_hidden_color(monkeypatch):
+    from PIL import Image
+    from picture_capture.ui.page_load_payload import prepare_page_display
+
+    size = (320, 340)
+    original_resize = Image.Image.resize
+    seen = []
+
+    def observe(image, *args, **kwargs):
+        if image.size == (3000, 3000):
+            seen.append(image.mode)
+        return original_resize(image, *args, **kwargs)
+
+    monkeypatch.setattr(Image.Image, "resize", observe)
+    with Image.new("RGB", (3000, 3000), (127, 127, 127)) as source:
+        with original_resize(source, size, Image.Resampling.LANCZOS) as expected:
+            display = prepare_page_display(source, size, "light", theme=lambda image, _: image,
+                resampling=Image.Resampling.LANCZOS, probe_gray_rgb=True)
+            try:
+                assert display.tobytes() == expected.tobytes()
+                assert seen == ["L"]
+            finally:
+                display.close()
+        seen.clear()
+        # Intentionally outside the coarse sample coordinates. Even a
+        # single colored pixel invalidates mono proof.
+        source.putpixel((1111, 1113), (12, 180, 51))
+        with original_resize(source, size, Image.Resampling.LANCZOS) as expected:
+            display = prepare_page_display(source, size, "light", theme=lambda image, _: image,
+                resampling=Image.Resampling.LANCZOS, probe_gray_rgb=True)
+            try:
+                assert display.tobytes() == expected.tobytes()
+                assert seen == ["RGB"]
+            finally:
+                display.close()
+
+
+def test_rgb_startup_probe_rejects_tint_without_expensive_full_histogram(monkeypatch):
+    from PIL import Image
+    from picture_capture.ui.page_load_payload import prepare_page_display
+
+    size = (320, 340)
+    monkeypatch.setattr(Image.Image, "getcolors", lambda *_: pytest.fail("tinted scan did not short circuit"))
+    with Image.new("RGB", (3000, 3000), (127, 126, 125)) as source:
+        with source.resize(size, Image.Resampling.LANCZOS) as expected:
+            display = prepare_page_display(source, size, "light", theme=lambda image, _: image,
+                resampling=Image.Resampling.LANCZOS, probe_gray_rgb=True)
+            try:
+                assert display.tobytes() == expected.tobytes()
+            finally:
+                display.close()
+
+
+def test_rgb_probe_failure_falls_back_to_ordinary_display_and_navigation_skips_probe(monkeypatch):
+    from PIL import Image
+    from picture_capture.ui.page_load_payload import prepare_page_display
+
+    calls = []
+
+    def no_histogram(image, _limit):
+        calls.append(image)
+        raise MemoryError("synthetic unavailable optional proof")
+
+    monkeypatch.setattr(Image.Image, "getcolors", no_histogram)
+    size = (320, 340)
+    with Image.new("RGB", (3000, 3000), (50, 50, 50)) as source:
+        with source.resize(size, Image.Resampling.LANCZOS) as expected:
+            for probe in (False, True):
+                display = prepare_page_display(source, size, "light", theme=lambda image, _: image,
+                    resampling=Image.Resampling.LANCZOS, probe_gray_rgb=probe)
+                try:
+                    assert display.tobytes() == expected.tobytes()
+                    assert len(calls) == int(probe)
+                finally:
+                    display.close()

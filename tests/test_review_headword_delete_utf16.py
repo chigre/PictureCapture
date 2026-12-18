@@ -15,7 +15,8 @@ from picture_capture.ui.widgets.headword_delete import (
     (1, None, False, (1, 2)), (2, None, False, (1, 2)),
     (3, None, True, (1, 2)), (2, None, True, (1, 2)),
     (3, None, False, (2, 3)), (4, None, True, (2, 3)),
-    (0, (2, 4), False, (1, 3)), (4, None, False, None),
+    (0, (2, 4), False, (1, 3)), (0, (2, 2), False, (1, 2)),
+    (4, (2, 2), True, (1, 2)), (0, (1, 1), False, (0, 1)), (4, None, False, None),
 ])
 def test_delete_span_never_leaves_half_a_utf16_pair(caret, selection, backward, target):
     assert _scalar_delete_span(
@@ -109,9 +110,16 @@ try:
     utf16 = int(root.tk.call("string", "length", word)) > len(word)
     widget.pack()
     seen = []
-    edit_case = key in ("a", "Cut", "Paste", "BlockedCut", "BlockedPaste")
+    modified = "-" in key
+    physical_key = key
+    state = 0
+    if modified:
+        modifier, physical_key = key.split("-", 1)
+        state = {"Control": 0x4, "Shift": 0x1, "Alt": 0x8}[modifier]
+    copy_action = key in ("Copy", "CopyReadonly")
+    edit_case = copy_action or modified or key in ("a", "Cut", "Paste", "BlockedCut", "BlockedPaste")
     repair_action = key == "Repair"
-    clipboard_action = key.removeprefix("Blocked") in ("Cut", "Paste")
+    clipboard_action = copy_action or key.removeprefix("Blocked") in ("Cut", "Paste")
 
     def clipboard_guard(_event):
         seen.append(key)
@@ -119,12 +127,20 @@ try:
 
     bind_headword_keyboard(widget, lambda event: seen.append(event.keysym),
                            clipboard_guard=clipboard_guard)
+    if copy_action:
+        # Observe one actual virtual event before the native/product binding.
+        # Copy is read-only and must not call the page mutation guard.
+        tag = "PC_CopyTestObserver"
+        widget.bindtags((tag, *widget.bindtags()))
+        widget.bind_class(tag, "<<Copy>>", lambda _e: seen.append(key))
     if repair_action:
         cursor = 3
     elif edit_case:
         cursor = 2 if utf16 and position.startswith("half") else (3 if utf16 else 2)
         root.clipboard_clear()
         root.clipboard_append("甲")
+    elif position == "selection-away":
+        cursor = 0
     elif position == "before":
         cursor = 1
     elif position == "after":
@@ -134,11 +150,17 @@ try:
         # Tk 9 does not have such an index, so use the corresponding scalar.
         cursor = 2 if utf16 or key == "BackSpace" else 1
     widget.icursor(cursor)
-    if position == "selection":
+    if position in ("selection", "selection-away"):
         widget.selection_range(1 if not utf16 else 2, 2 if not utf16 else 3)
     elif edit_case and position.endswith("selection"):
         first = 2 if utf16 and position.startswith("half") else 1
-        widget.selection_range(first, 3 if utf16 else 2)
+        last = 2 if utf16 and position.startswith("leading") else (3 if utf16 else 2)
+        widget.selection_range(first, last)
+    if key == "CopyReadonly":
+        widget.configure(state="disabled" if kind == "vertical" else "readonly")
+    if copy_action:
+        copy_marks = (widget.index("insert"), tuple(widget.tag_ranges("sel"))) if kind == "vertical" else (
+            widget.index("insert"), widget.index("sel.first"), widget.index("sel.last"))
 
     # Aqua's update() drains the entire native event queue, including
     # unrelated focus/window events. A runner has stalled here before the
@@ -205,9 +227,9 @@ try:
             assert commit.native_focus_hwnd == native_hwnd and commit.allow_dropped
             bridge._process_one(commit)
         elif clipboard_action:
-            widget.event_generate(f"<<{key.removeprefix('Blocked')}>>", when="tail")
+            widget.event_generate("<<Copy>>" if copy_action else f"<<{key.removeprefix('Blocked')}>>", when="tail")
         else:
-            widget.event_generate("<KeyPress>", keysym=key, when="tail")
+            widget.event_generate("<KeyPress>", keysym=physical_key, state=state, when="tail")
         root.after(10, wait_for_key)
 
     def wait_for_key():
@@ -226,7 +248,7 @@ try:
     if errors:
         raise errors[0]
     assert phase == "key delivered", phase
-    assert seen == [key]
+    assert seen == [physical_key if modified else key]
     if repair_action:
         assert widget.get() == "啁𠯩尾", ascii(widget.get())
         # The compatibility bridge only runs on Tk 8 on Windows.
@@ -234,9 +256,18 @@ try:
             from picture_capture.ui import unicode_nonbmp_input as native
             assert native._read_widget_snapshot(widget) == native.TextSnapshot("啁𠯩尾", 2)
     elif edit_case:
+        if copy_action:
+            current_marks = (widget.index("insert"), tuple(widget.tag_ranges("sel"))) if kind == "vertical" else (
+                widget.index("insert"), widget.index("sel.first"), widget.index("sel.last"))
+            assert current_marks == copy_marks, (copy_marks, current_marks)
         print(json.dumps({"value": widget.get(), "clipboard": root.clipboard_get()}))
     else:
-        assert widget.get() == word[0] + word[2:], ascii(widget.get())
+        # Scalar-indexed Tk has no half mark. Keep its native Text
+        # selection-away behavior (delete at caret), not a forced adapter
+        # policy on Tk9. Entry's native selection behavior is unchanged.
+        expected = (word[1:] if position == "selection-away" and not utf16 and kind == "vertical"
+                    else word[0] + word[2:])
+        assert widget.get() == expected, ascii(widget.get())
 finally:
     root.destroy()
     faulthandler.cancel_dump_traceback_later()
@@ -316,3 +347,31 @@ def test_clipboard_edit_guard_still_rejects_mutation(kind, key):
 @pytest.mark.parametrize("kind", ["bound", "vertical", "unbound"])
 def test_native_delayed_unicode_repair_uses_actual_focused_widget(kind):
     _assert_native_key(kind, "Repair", "after", "啁??尾")
+
+
+@pytest.mark.parametrize("kind", ["bound", "vertical", "unbound"])
+@pytest.mark.parametrize("key", ["Control-Delete", "Control-BackSpace", "Shift-BackSpace", "Alt-Delete", "Alt-BackSpace"])
+@pytest.mark.parametrize("position", ["caret", "selection"])
+def test_modified_deletion_from_split_mark_matches_native_whole_scalar(kind, key, position):
+    # Let each native platform retain its modifier-specific deletion policy.
+    # A half mark must behave exactly like the corresponding full mark,
+    # and must never leave a lone surrogate, replacement or escaped bytes.
+    full = json.loads(_assert_native_key(kind, key, "full-" + position, "啁𠯩尾 alpha"))
+    half = json.loads(_assert_native_key(kind, key, "half-" + position, "啁𠯩尾 alpha"))
+    assert half == full
+    assert "\ufffd" not in half["value"]
+    half["value"].encode("utf-8", errors="strict")
+
+
+@pytest.mark.parametrize("kind", ["bound", "vertical", "unbound"])
+@pytest.mark.parametrize("key", ["Copy", "CopyReadonly"])
+def test_copy_half_selection_preserves_text_marks_and_complete_unicode_clipboard(kind, key):
+    full = json.loads(_assert_native_key(kind, key, "full-selection", "啁𠯩尾"))
+    half = json.loads(_assert_native_key(kind, key, "half-selection", "啁𠯩尾"))
+    leading = json.loads(_assert_native_key(kind, key, "leading-half-selection", "啁𠯩尾"))
+    assert full == half == leading == {"value": "啁𠯩尾", "clipboard": "𠯩"}
+
+
+@pytest.mark.parametrize("kind", ["bound", "vertical", "unbound"])
+def test_nonempty_split_selection_is_deleted_instead_of_unrelated_caret(kind):
+    _assert_native_key(kind, "Delete", "selection-away", "啁𠯩尾")

@@ -760,7 +760,7 @@ def _load_project(
             )
             display_image = prepare_page_display(
                 image, display_size, appearance_mode, theme=themed_display_image,
-                resampling=Image.Resampling.LANCZOS, grayscale=grayscale,
+                resampling=Image.Resampling.LANCZOS, grayscale=grayscale, probe_gray_rgb=True,
             )
             after = observe_sources(project, page)
             payload = PageLoadPayload({

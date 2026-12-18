@@ -12,7 +12,12 @@ def _utf16_offsets(text: str) -> list[int]:
 
 
 def _scalar_delete_span(offsets, caret, selection, *, backward):
-    if selection is not None and selection[0] < selection[1]:
+    if selection is not None and (selection[0] < selection[1]
+            or (selection[0] == selection[1] and selection[0] not in offsets)):
+        # Two distinct native Text marks may both map to the same
+        # UTF-16 half offset (different truncated UTF-8 prefixes).
+        # Expand that actual selection instead of deleting at the caret.
+        # Equal *whole* offsets keep the historical empty-span behavior.
         start, end = selection
     elif backward and caret > 0:
         start = end = caret
@@ -63,10 +68,10 @@ def _text_position_reader(widget, original, offsets=None):
     return text_position
 
 
-def _utf16_edit_state(widget):
+def _utf16_edit_state(widget, *, require_editable: bool = True):
     """Read logical text and positions only for UTF-16-indexed headword widgets."""
     vertical = isinstance(widget, tk.Text)
-    if str(widget.cget("state")) != "normal":
+    if require_editable and str(widget.cget("state")) != "normal":
         return None
     original = widget.get("1.0", "end-1c") if vertical else widget.get()
     if not any(ord(char) > 0xFFFF for char in original):
@@ -167,14 +172,44 @@ def _prepare_native_edit(widget) -> bool:
     return False
 
 
+def _copy_utf16_selection(widget) -> bool:
+    """Copy the complete logical scalar selection without changing its marks."""
+    # Copy is not a page edit. A read-only editor must still be allowed to
+    # copy its selected text, with the same scalar protection as a live one.
+    state = _utf16_edit_state(widget, require_editable=False)
+    if state is None:
+        return False
+    original, offsets, _caret, selection = state
+    if selection is None:
+        return False
+    if (None in selection or not 0 <= selection[0] <= selection[1] <= offsets[-1]):
+        return True  # do not replace the clipboard with ambiguous bytes
+    start = bisect_right(offsets, selection[0]) - 1
+    stop = bisect_left(offsets, selection[1])
+    # A native nonempty Text selection can map to an equal half offset.
+    # Floor/ceiling still span the complete selected scalar.
+    if start >= stop:
+        return True
+    selected = original[start:stop]
+    widget.clipboard_clear()
+    widget.clipboard_append(selected)
+    return True
+
+
 def bind_headword_keyboard(widget, may_edit, *, clipboard_guard=None) -> None:
     """Keep edit ownership guards and native shortcuts; protect split scalars."""
     def on_key(event):
         decision = may_edit(event)
         if decision is not None:
             return decision
-        if event.keysym in ("Delete", "BackSpace") and not event.state & (0x1 | 0x4 | 0x8 | 0x20000):
-            if _delete_utf16_split(widget, backward=event.keysym == "BackSpace"):
+        if event.keysym in ("Delete", "BackSpace"):
+            if not event.state & (0x1 | 0x4 | 0x8 | 0x20000):
+                if _delete_utf16_split(widget, backward=event.keysym == "BackSpace"):
+                    return "break"
+            # Modifier-specific class bindings can delete a whole word or
+            # fall back to ordinary deletion on another platform. Preserve
+            # that native policy, but first repair any split scalar marks.
+            elif _prepare_native_edit(widget):
                 return "break"
         elif getattr(event, "char", "").isprintable():
             if _prepare_native_edit(widget):
@@ -193,3 +228,4 @@ def bind_headword_keyboard(widget, may_edit, *, clipboard_guard=None) -> None:
     widget.bind("<KeyPress>", on_key)
     widget.bind("<<Cut>>", on_clipboard)
     widget.bind("<<Paste>>", on_clipboard)
+    widget.bind("<<Copy>>", lambda _event: "break" if _copy_utf16_selection(widget) else None)
