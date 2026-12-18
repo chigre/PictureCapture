@@ -1472,13 +1472,20 @@ def _endurance_phase_sample(app, cycle_id: int, phase: str) -> None:
     for obj in snapshot:
         if not isinstance(obj, Image.Image):
             continue
+        # Pillow's public im property raises the stored exception of a
+        # closed image (DeferredError), attaching this measurement frame
+        # and its workload caller to that image. Inspect the backing state
+        # without raising it or decoding lazy images. This is diagnostic
+        # only and uses the Pillow state covered by the locked-wheel tests.
+        core = getattr(obj, "_im", None)
+        if core is None or isinstance(core, Image.DeferredError):
+            continue
         try:
-            if obj.im is None:
-                continue
             size = obj.width * obj.height * len(obj.getbands())
         except (ValueError, AttributeError, AssertionError):
-            # Pillow's im property asserts for not-yet-decoded images.
             continue
+        finally:
+            del core
         decoded += 1
         pixel_bytes += size
         large += int(size >= 1024**2)

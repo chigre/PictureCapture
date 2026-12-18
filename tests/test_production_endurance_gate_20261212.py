@@ -504,3 +504,55 @@ def test_endurance_thread_hints_show_blocked_worker_without_locals():
         worker.join(2)
     assert not worker.is_alive()
     assert all(item["name"] != worker.name for item in hints_fn())
+
+
+def test_phase_sample_does_not_raise_closed_pillow_deferred_error(tmp_path, monkeypatch, capsys):
+    """Observation must not attach workload frames to a closed image's exception."""
+    import gc
+    import json
+    import weakref
+    from types import SimpleNamespace
+
+    from PIL import Image
+
+    sample = runpy.run_path(str(ROOT / "scripts/gui_installed_wheel_smoke.py"))[
+        "_endurance_phase_sample"]
+    closed = Image.new("RGB", (1024, 1024))
+    closed.close()
+    decoded = Image.new("RGB", (1024, 1024))
+    path = tmp_path / "lazy.png"
+    decoded.save(path)
+
+    class WorkloadOwner:
+        pass
+
+    class Tk:
+        def call(self, *command):
+            return ()
+
+        def splitlist(self, result):
+            return result
+
+    def exercise():
+        owner = WorkloadOwner()
+        ref = weakref.ref(owner)
+        sample(SimpleNamespace(tk=Tk()), 1, "large-review-closed")
+        return ref
+
+    with Image.open(path) as lazy:
+        # Real Pillow states, but an isolated observation snapshot makes the
+        # expected sizes independent of other images in the test process.
+        monkeypatch.setattr(gc, "get_objects", lambda: [closed, lazy, decoded])
+        try:
+            ref = exercise()
+            assert closed._im.ex.__traceback__ is None
+            assert ref() is None
+            report = json.loads(capsys.readouterr().out.split(
+                "[production-endurance-phase] ")[-1])
+            assert report["pillow_decoded_objects"] == 1
+            assert report["pillow_large_objects"] == 1
+            assert report["pillow_logical_pixel_bytes"] == 1024**2 * 3
+            assert report["large_image_owner_hints"][0]["size"] == [1024, 1024]
+            assert lazy._im is None
+        finally:
+            decoded.close()

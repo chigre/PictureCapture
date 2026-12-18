@@ -138,6 +138,27 @@ def _delete_utf16_split(widget, *, backward: bool) -> bool:
     return True
 
 
+
+def _windows_entry_backspace_fallback(widget) -> bool:
+    """Replace the unsafe native Win32 Entry backwards-scalar deletion."""
+    if not isinstance(widget, tk.Entry) or widget.tk.call("tk", "windowingsystem") != "win32":
+        return False
+    state = _utf16_edit_state(widget)
+    if state is None:
+        return False
+    _original, offsets, caret, selection = state
+    if selection is not None or not _valid_edit_positions(offsets, caret, selection):
+        return False
+    span = _scalar_delete_span(offsets, caret, None, backward=True)
+    # On Win32 Tk 8.6 the modified BackSpace class fallback can split a
+    # supplementary scalar even at a whole-scalar caret. Limit our repair
+    # to that target; selections, BMP edits and other platforms retain
+    # their native modifier-specific behavior.
+    if span is None or offsets[span[1]] - offsets[span[0]] != 2:
+        return False
+    return _delete_utf16_split(widget, backward=True)
+
+
 def _prepare_native_edit(widget) -> bool:
     """Repair split marks before native insertion/cut/paste; True blocks ambiguity."""
     state = _utf16_edit_state(widget)
@@ -209,7 +230,8 @@ def bind_headword_keyboard(widget, may_edit, *, clipboard_guard=None) -> None:
             # Modifier-specific class bindings can delete a whole word or
             # fall back to ordinary deletion on another platform. Preserve
             # that native policy, but first repair any split scalar marks.
-            elif _prepare_native_edit(widget):
+            elif ((event.keysym == "BackSpace" and _windows_entry_backspace_fallback(widget))
+                  or _prepare_native_edit(widget)):
                 return "break"
         elif getattr(event, "char", "").isprintable():
             if _prepare_native_edit(widget):

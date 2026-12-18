@@ -256,6 +256,10 @@ try:
             from picture_capture.ui import unicode_nonbmp_input as native
             assert native._read_widget_snapshot(widget) == native.TextSnapshot("啁𠯩尾", 2)
     elif edit_case:
+        if (sys.platform == "win32" and utf16 and kind in ("bound", "unbound")
+                and key in ("Control-BackSpace", "Shift-BackSpace", "Alt-BackSpace")
+                and position.endswith("caret")):
+            assert widget.get() == "啁尾 alpha", ascii(widget.get())
         if copy_action:
             current_marks = (widget.index("insert"), tuple(widget.tag_ranges("sel"))) if kind == "vertical" else (
                 widget.index("insert"), widget.index("sel.first"), widget.index("sel.last"))
@@ -375,3 +379,73 @@ def test_copy_half_selection_preserves_text_marks_and_complete_unicode_clipboard
 @pytest.mark.parametrize("kind", ["bound", "vertical", "unbound"])
 def test_nonempty_split_selection_is_deleted_instead_of_unrelated_caret(kind):
     _assert_native_key(kind, "Delete", "selection-away", "啁𠯩尾")
+
+
+
+@pytest.mark.parametrize("caret", [2, 3])
+@pytest.mark.parametrize("bound", [True, False])
+@pytest.mark.parametrize("modifier", [0x1, 0x4, 0x8])
+def test_windows_entry_modified_backspace_replaces_whole_scalar(caret, bound, modifier):
+    from types import SimpleNamespace
+    from picture_capture.ui.widgets.headword_delete import bind_headword_keyboard
+
+    class Entry(tk.Entry):
+        def __init__(self):
+            self.value = "啁𠯩尾 alpha"
+            self.caret = caret
+            self.tk = self
+            self.bindings = {}
+
+        def bind(self, event, callback):
+            self.bindings[event] = callback
+
+        def call(self, *args):
+            if args == ("tk", "windowingsystem"):
+                return "win32"
+            assert args == ("string", "length", self.value)
+            return len(self.value.encode("utf-16-le")) // 2
+
+        def cget(self, name):
+            return {"state": "normal", "textvariable": "word" if bound else ""}[name]
+
+        def get(self):
+            return self.value
+
+        def index(self, name):
+            assert name == "insert"
+            return self.caret
+
+        def selection_present(self):
+            return False
+
+        def selection_clear(self):
+            pass
+
+        def setvar(self, name, value):
+            assert name == "word"
+            self.value = value
+
+        def delete(self, first, last):
+            assert (first, last) == (0, tk.END)
+            self.value = ""
+
+        def insert(self, index, value):
+            assert index == 0
+            self.value = value
+
+        def icursor(self, index):
+            self.caret = index
+
+    event = SimpleNamespace(keysym="BackSpace", state=modifier)
+    widget = Entry()
+    bind_headword_keyboard(widget, lambda _event: None)
+    assert widget.bindings["<KeyPress>"](event) == "break"
+    assert widget.value == "啁尾 alpha"
+    assert widget.caret == 1
+    # Do not intercept modifier deletion of ordinary characters or words.
+    widget = Entry()
+    bind_headword_keyboard(widget, lambda _event: None)
+    widget.caret = 4
+    assert widget.bindings["<KeyPress>"](event) is None
+    assert widget.value == "啁𠯩尾 alpha"
+    assert widget.caret == 4
