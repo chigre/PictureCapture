@@ -9,6 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from native_page_viewport_probe import wait_for_native_page_tree as _wait_for_native_page_tree
+
 from picture_capture import app as shell
 from picture_capture.ui import page_index_workflow as page_index
 from picture_capture.ui import word_fill_status_workflow as status
@@ -817,21 +819,6 @@ def test_native_offscreen_metadata_update_avoids_repaint_but_scroll_reveals_stat
         root.destroy()
 
 
-def _wait_for_native_page_tree(root, tree, iid):
-    """Pump native window messages until the mapped tree has real geometry."""
-    from time import monotonic, sleep
-
-    root.deiconify()
-    deadline = monotonic() + 5.0
-    while True:
-        root.update()
-        if tree.winfo_ismapped() and tree.bbox(iid):
-            return
-        if monotonic() >= deadline:
-            raise AssertionError("native page tree did not map and lay out within 5 seconds")
-        sleep(0.005)
-
-
 @pytest.mark.parametrize("rows", [0, 1, 5, 100])
 @pytest.mark.parametrize("height", [90, 240, 800])
 @pytest.mark.parametrize("scroll", [0.0, 0.5, 1.0])
@@ -845,51 +832,36 @@ def test_native_page_viewport_matches_dense_hit_tests(rows, height, scroll):
     import subprocess
     import sys
 
-    result = subprocess.run(
-        [sys.executable, str(Path(__file__).resolve()), "--native-viewport",
-         str(rows), str(height), str(scroll)],
-        capture_output=True, text=True, timeout=30,
-    )
+    try:
+        result = subprocess.run(
+            [sys.executable, str(Path(__file__).with_name("native_page_viewport_probe.py").resolve()),
+             str(rows), str(height), str(scroll)],
+            capture_output=True, text=True, timeout=30,
+        )
+    except subprocess.TimeoutExpired as error:
+        # subprocess returns bytes for partial captured output even in text mode.
+        output = error.stderr or ""
+        if isinstance(output, bytes):
+            output = output.decode("utf-8", errors="replace")
+        pytest.fail(f"native viewport exceeded 30 seconds:\n{output}")
     if result.returncode == 77 and sys.platform.startswith("linux"):
         pytest.skip(result.stderr.strip())
     assert result.returncode == 0, result.stdout + result.stderr
+    assert "native viewport: complete" in result.stderr
 
 
-def _exercise_native_page_viewport(create_native_tk, rows, height, scroll):
-    from tkinter import ttk
-    from picture_capture.ui.page_list_grid import page_grid_segments
-    from picture_capture.ui.page_thumbnails import visible_page_iids
+def test_native_page_tree_mapping_deadline(monkeypatch):
+    import native_page_viewport_probe as probe
 
-    root = create_native_tk()
-    try:
-        root.geometry(f"700x{height}")
-        tree = ttk.Treeview(root, columns=("page", "lined"), show="headings")
-        tree.pack(fill="both", expand=True)
-        for i in range(rows):
-            tree.insert("", "end", iid=str(i), values=(i, i))
-        if rows:
-            _wait_for_native_page_tree(root, tree, "0")
-        else:
-            root.update()
-        tree.yview_moveto(scroll)
-        root.update_idletasks()
-        h, w = tree.winfo_height(), tree.winfo_width()
-        hits = [str(tree.identify_row(y) or "") for y in range(h)]
-        expected_iids = list(dict.fromkeys(iid for iid in hits[::8] + hits[-1:] if iid))
-        assert visible_page_iids(tree) == expected_iids
-        expected = [(0, y - 1, w, 1) for y in range(1, h)
-                    if hits[y - 1] and hits[y] != hits[y - 1]]
-        if any(hits):
-            top = next(y for y, iid in enumerate(hits) if iid)
-            for column in ("page", "lined"):
-                cell = tree.bbox(hits[top], column)
-                if cell:
-                    boundary = cell[0] + cell[2] - 1
-                    if 0 < boundary < w:
-                        expected.append((boundary, top, 1, h - top))
-        assert page_grid_segments(tree) == expected
-    finally:
-        root.destroy()
+    times = iter([0., 1., 3., 5.])
+    monkeypatch.setattr(probe, "monotonic", lambda: next(times))
+    monkeypatch.setattr(probe, "sleep", lambda _: None)
+    calls = []
+    root = SimpleNamespace(deiconify=lambda: None, tk=SimpleNamespace(dooneevent=calls.append))
+    tree = SimpleNamespace(winfo_ismapped=lambda: False)
+    with pytest.raises(AssertionError, match="within 5 seconds"):
+        _wait_for_native_page_tree(root, tree, "0")
+    assert len(calls) == 3
 
 
 def test_native_page_tree_waits_for_delayed_layout(create_native_tk):
@@ -943,26 +915,3 @@ def test_native_short_page_list_avoids_blank_tail_queries(create_native_tk, monk
         assert not any(tail + 8 < y < h - 1 for y in queries)
     finally:
         root.destroy()
-
-
-
-if __name__ == "__main__":
-    import sys
-    import tkinter as tk
-
-    assert len(sys.argv) == 5 and sys.argv[1] == "--native-viewport"
-
-    def create():
-        try:
-            return tk.Tk()
-        except tk.TclError as exc:
-            message = str(exc).lower()
-            if sys.platform.startswith("linux") and (
-                "no display name and no $display environment variable" in message
-                or "couldn't connect to display" in message
-            ):
-                print(exc, file=sys.stderr)
-                raise SystemExit(77) from exc
-            raise
-
-    _exercise_native_page_viewport(create, int(sys.argv[2]), int(sys.argv[3]), float(sys.argv[4]))
