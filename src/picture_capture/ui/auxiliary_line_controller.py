@@ -1,6 +1,8 @@
 """Canvas interactions for independent, undoable auxiliary crop lines."""
 from __future__ import annotations
 
+import tkinter as tk
+
 from ..crop.auxiliary_lines import (
     AuxiliaryLine, AuxiliaryLineConflict, AuxiliaryLineEdits, AuxiliaryPublicationUnconfirmed,
     publish_auxiliary_edit, read_auxiliary_edit_source,
@@ -20,6 +22,7 @@ class AuxiliaryLineController:
         self._read_failed = False
         self._saved_bytes = None
         self._drag_owner = None
+        self._preview_layer = None
 
     def _clear_drag(self):
         self.app._auxiliary_drag = None
@@ -66,6 +69,7 @@ class AuxiliaryLineController:
         app.redraw()
 
     def load_page(self, page):
+        self._preview_layer = None
         self._read_failed = False
         self._saved_bytes = None
         try:
@@ -245,7 +249,8 @@ class AuxiliaryLineController:
             self._reject_stale_drag()
             return
         app._auxiliary_drag = (active[0], marker)
-        app.redraw()
+        if not self._move_local_preview(active[0], marker):
+            app.redraw()
 
     def release(self):
         app = self.app
@@ -277,7 +282,89 @@ class AuxiliaryLineController:
             self._apply_edit(lambda edits: edits.undo(), "已撤销")
         return "break"
 
+    def _line_geometry(self, geometry, marker, scale):
+        app = self.app
+        _u, v = geometry.source_to_canonical(marker.x, marker.y)
+        col = column_index_for_click(marker.x, geometry, marker.y)
+        x0, x1 = canonical_headword_marker_span(
+            geometry.column_starts[col],
+            effective_overlay_column_width(geometry, col, app.settings.column_width),
+            app.settings.right_ratio,
+        )
+        left = geometry.canonical_to_source(x0, v)
+        right = geometry.canonical_to_source(x1, v)
+        line = (left[0] * scale, left[1] * scale, right[0] * scale, right[1] * scale)
+        handle = (marker.x * scale - 4, marker.y * scale - 4,
+                  marker.x * scale + 4, marker.y * scale + 4)
+        return line, handle, max(float(left[0]), float(right[0])) * scale, (
+            (float(left[1]) + float(right[1])) * 0.5 * scale
+        )
+
+    def _chip_geometry(self, button, right_edge, line_y, scale, index):
+        chip_width = max(1, button.winfo_reqwidth())
+        chip_height = max(1, button.winfo_reqheight())
+        max_y = float(self.app.image.height) * scale
+        top_edge = max(0.0, min(max_y - chip_height, line_y))
+        return (right_edge - chip_width, top_edge, right_edge, top_edge + chip_height, index)
+
+    def _preview_style(self):
+        app = self.app
+        return (float(app.view_scale), app.settings.column_width, app.settings.right_ratio,
+                app.settings.ocr_language, vars(app).get("appearance_mode"), app.image.height)
+
+    def _move_local_preview(self, index, marker):
+        """Move only a proven live auxiliary layer in an editor-free view.
+
+        Full redraw remains authoritative when text widgets, Review or
+        diagnostic/derived previews are present. The release path always
+        uses the existing disk-first transaction.
+        """
+        app = self.app
+        layer = self._preview_layer
+        if layer is None:
+            return False
+        state = vars(app)
+        if (state.get("review_window") is not None or state.get("entry_editor_bindings")
+                or state.get("polygon_label_bindings")):
+            return False
+        try:
+            if app._preprocess_mode_active() or not app.auxiliary_mode_var.get():
+                return False
+            for name in ("crop_preview_var", "ocr_crop_preview_var", "_layout_visualization_var"):
+                flag = state.get(name)
+                if flag is not None and flag.get():
+                    return False
+            canvas, image, edits, rows, geometry, style, records, item_ids = layer
+            if (app.canvas is not canvas or app.image is not image
+                    or app._auxiliary_edits is not edits or len(edits.lines) != len(rows)
+                    or any(a is not b for a, b in zip(edits.lines, rows))
+                    or app._get_cached_display_geometry() is not geometry
+                    or self._preview_style() != style
+                    or tuple(canvas.find_withtag("auxiliary-overlay")) != item_ids
+                    or not 0 <= index < len(records)
+                    or len(app._auxiliary_delete_hitboxes) != len(records)):
+                return False
+            line_id, handle_id, window_id, button = records[index]
+            if (canvas.type(line_id) != "line" or canvas.type(handle_id) != "rectangle"
+                    or canvas.type(window_id) != "window" or not button.winfo_exists()
+                    or canvas.itemcget(window_id, "window") != str(button)
+                    or button not in app.overlay_widgets
+                    or app._auxiliary_delete_hitboxes[index][-1] != index):
+                return False
+            scale = style[0]
+            line, handle, right_edge, line_y = self._line_geometry(geometry, marker, scale)
+            box = self._chip_geometry(button, right_edge, line_y, scale, index)
+            canvas.coords(line_id, *line)
+            canvas.coords(handle_id, *handle)
+            canvas.coords(window_id, box[2], box[1])
+            app._auxiliary_delete_hitboxes[index] = box
+            return True
+        except (tk.TclError, AttributeError, IndexError, TypeError, ValueError):
+            self._preview_layer = None
+            return False
+
     def redraw(self):
+        self._preview_layer = None
         app = self.app
         if app.image is None:
             return
@@ -292,41 +379,26 @@ class AuxiliaryLineController:
         if preview is not None and not self._owns_drag(preview):
             self._clear_drag()
             preview = None
+        records = []
+        native_edit = type(app.canvas) is tk.Canvas and bool(app.auxiliary_mode_var.get())
         for i, marker in enumerate(lines):
             if preview and preview[0] == i and preview[1] is not None:
                 marker = preview[1]
-            _u, v = geometry.source_to_canonical(marker.x, marker.y)
-            col = column_index_for_click(marker.x, geometry, marker.y)
-            x0 = geometry.column_starts[col]
-            x0, x1 = canonical_headword_marker_span(
-                x0,
-                effective_overlay_column_width(
-                    geometry, col, app.settings.column_width,
-                ),
-                app.settings.right_ratio,
-            )
-            left = geometry.canonical_to_source(x0, v)
-            right = geometry.canonical_to_source(x1, v)
-            app.canvas.create_line(
-                left[0] * scale, left[1] * scale,
-                right[0] * scale, right[1] * scale,
-                fill="#d97706", width=2, dash=(6, 3),
+            line, handle, right_edge, line_y = self._line_geometry(geometry, marker, scale)
+            line_id = app.canvas.create_line(
+                *line, fill="#d97706", width=2, dash=(6, 3),
                 tags=("auxiliary-overlay",),
             )
+            handle_id = None
             if app.auxiliary_mode_var.get():
-                app.canvas.create_rectangle(
-                    marker.x * scale - 4, marker.y * scale - 4,
-                    marker.x * scale + 4, marker.y * scale + 4,
-                    fill="#ffffff", outline="#d97706",
+                handle_id = app.canvas.create_rectangle(
+                    *handle, fill="#ffffff", outline="#d97706",
                     tags=("auxiliary-overlay",),
                 )
             # A native Tk Button shares font/colours/cursor/tooltip with
             # headword [X]. Its cursor is hand2 only while hovered; on leaving
             # Tk restores the normal canvas cursor automatically.
             # Keep the widget in overlay_widgets for app.redraw cleanup.
-            max_y = float(app.image.height) * scale
-            line_right = max(float(left[0]), float(right[0])) * scale
-            line_y = (float(left[1]) + float(right[1])) * 0.5 * scale
             button = create_overlay_delete_button(
                 app.canvas,
                 command=lambda index=i, source=edits, row=lines[i]:
@@ -337,21 +409,19 @@ class AuxiliaryLineController:
                 kind="auxiliary",
             )
             app.overlay_widgets.append(button)
-            chip_width = max(1, button.winfo_reqwidth())
-            chip_height = max(1, button.winfo_reqheight())
-            # Align the button's right border with the drawn horizontal
-            # segment's rightmost endpoint; never slide it toward the page
-            # edge or beyond the configured right_ratio.
-            right_edge = line_right
-            top_edge = max(0.0, min(max_y - chip_height, line_y))
-            # Legacy canvas-click hit routing is retained; the native widget
-            # itself handles ordinary clicks and hover events.
-            box = (
-                right_edge - chip_width, top_edge,
-                right_edge, top_edge + chip_height,
-            )
-            app._auxiliary_delete_hitboxes.append((*box, i))
-            app.canvas.create_window(
-                right_edge, top_edge, window=button, anchor="ne",
+            # Same chip geometry and hitbox for full and local rendering.
+            box = self._chip_geometry(button, right_edge, line_y, scale, i)
+            app._auxiliary_delete_hitboxes.append(box)
+            window_id = app.canvas.create_window(
+                box[2], box[1], window=button, anchor="ne",
                 tags=("auxiliary-overlay", "auxiliary-delete"),
             )
+            if native_edit:
+                records.append((line_id, handle_id, window_id, button))
+        if native_edit:
+            item_ids = tuple(item for row in records for item in row[:3])
+            if all(item is not None for item in item_ids):
+                self._preview_layer = (
+                    app.canvas, app.image, edits, tuple(lines), geometry,
+                    self._preview_style(), records, item_ids,
+                )
