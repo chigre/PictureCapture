@@ -105,13 +105,16 @@ def _resized_binary_preview_image(source: Image.Image, size: tuple[int, int]) ->
 
 def effective_overlay_column_width(geometry, column_index: int, configured_width: float) -> int:
     """Use physical column width, not the final interval reaching the page edge."""
-    from statistics import median
-    widths = list(geometry.column_widths)
+    widths = geometry.column_widths
+    if type(widths) not in (list, tuple):
+        # Preserve one-pass materialization for alternate geometry adapters.
+        widths = list(widths)
     if not 0 <= column_index < len(widths):
         raise IndexError(column_index)
     actual = max(1, round(float(widths[column_index])))
     if column_index < len(widths) - 1:
         return actual
+    from statistics import median
     peers = [float(w) for w in widths[:-1] if float(w) > 0]
     reference = median(peers) if peers else float(configured_width)
     return min(actual, max(1, round(reference)))
