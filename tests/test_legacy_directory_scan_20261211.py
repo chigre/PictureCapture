@@ -270,3 +270,41 @@ def test_metadata_sweep_yields_to_first_review_editor_without_dropping_rows(monk
     assert rows == list(range(20))
     assert view._page_meta_job is None
     assert "_page_meta_directory_index" not in view.__dict__
+
+
+def test_one_legacy_primary_inventory_per_observation_and_fresh_new_route(tmp_path, monkeypatch):
+    from picture_capture.io.formats import pdic_path
+    from picture_capture.ui.page_load_freshness import page_load_source_stamp
+
+    page = tmp_path / "page0.png"
+    page.write_bytes(b"scan fixture identity only")
+    for index in range(1, 250):
+        (tmp_path / f"page{index}.png").touch()
+    scans = []
+    real_scandir = environment.os.scandir
+
+    def counted(path):
+        if Path(path) == tmp_path:
+            scans.append(path)
+        return real_scandir(path)
+
+    monkeypatch.setattr(environment.os, "scandir", counted)
+    def observe():
+        return page_load_source_stamp(
+            page, tmp_path, pdic_path=pdic_path,
+            ppp_read_path=storage.ppp_read_path_for_image,
+            ocr_root=storage.ocr_cache_root,
+        )
+    first = observe()
+    assert first is not None and first[1][1:] == first[2][1:] == (None,)
+    assert len(scans) == 1, "both missing legacy sidecars share one directory inventory"
+
+    # The scope must not survive into the next independent observation.
+    new_pdic = page.with_suffix(".PDIC")
+    new_pdic.write_text("詞#1#2#3#4#page0#@#@\n", encoding="utf-8")
+    second = observe()
+    assert second is not None and second != first
+    assert Path(second[1][0]).samefile(new_pdic)
+    new_pdic.unlink()
+    third = observe()
+    assert third == first

@@ -88,6 +88,8 @@ def _snapshot(app, manual):
 @pytest.mark.parametrize("bad_field, bad_value", [
     ("confidence", "not-a-number"),
     ("y", "bad-y"),
+    ("y", float("inf")),
+    ("confidence", 10**400),
     ("score", "not-a-score"),
 ])
 def test_choice_invalid_numeric_never_publishes_manual_or_changes_model(
@@ -335,3 +337,31 @@ def test_failed_timer_replacement_keeps_prior_choice_and_allows_retry(tmp_path, 
     assert flushed == [before_snapshot]
     jobs[app._deferred_save_job]()
     assert flushed == [before_snapshot, app._deferred_save_snapshot]
+
+
+def test_nonfinite_position_switch_refuses_before_any_model_or_disk_mutation(tmp_path):
+    app, deps, page, manual, refined, original, messages = _scene(tmp_path)
+    original["source_x"] = float("inf")
+    before = _snapshot(app, manual)
+    disk = pdic_path(page).read_bytes()
+    assert selection.set_candidate_selected(app, deps, original, True) is False
+    assert _snapshot(app, manual) == before
+    assert pdic_path(page).read_bytes() == disk
+    assert messages
+
+
+def test_choice_refuses_duplicate_raw_candidate_even_when_other_row_has_invalid_coordinates(tmp_path):
+    app, deps, page, manual, refined, original, messages = _scene(tmp_path)
+    collision = dict(refined, source_x=float("inf"))
+    app.ocr_review_candidates.append(collision)
+    def persist(**_kwargs):
+        write_pdic(pdic_path(page), app.entries, 100, app.pages_tuple())
+        app._flush_pending_manual_override()
+    app.save_pdic = persist
+    before = _snapshot(app, manual)
+    disk = pdic_path(page).read_bytes()
+    selection.apply_candidate_choice(app, deps, refined, "paddle", "chosen")
+    assert _snapshot(app, manual) == before
+    assert pdic_path(page).read_bytes() == disk
+    assert app.ocr_review_candidates[-1] is collision
+    assert messages and "不唯一" in messages[-1]

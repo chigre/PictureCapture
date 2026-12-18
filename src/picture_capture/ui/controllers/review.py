@@ -6,6 +6,7 @@ from typing import Any
 
 from ...lexicon.collation import LATIN_ORDER, collation_key, display_key, profile_label
 from ...io.formats import pdic_path, read_pdic
+from ...proofreading.text_helpers import candidate_source_xy
 from ..page_load_payload import ocr_mapping_rows, read_optional_page_ocr
 
 
@@ -62,8 +63,10 @@ class ReviewController:
     def entry_for_candidate(self, cand: dict):
         app = self.app
         cid = str(cand.get("candidate_id", ""))
-        y = int(cand.get("source_y", -99999))
-        x = int(cand.get("source_x", -99999))
+        xy = candidate_source_xy(cand, default_x=-99999, default_y=-99999)
+        if xy is None:
+            return None
+        x, y = xy
         tolerance = None
         for entry in app.entries:
             if cid and entry.candidate_id == cid:
@@ -100,15 +103,21 @@ class ReviewController:
         app = self.app
         if not app.image:
             return
-        y = int(cand.get("source_y", 0))
+        xy = candidate_source_xy(cand)
+        if xy is None:
+            return
+        x_source, y = xy
+        try:
+            column = int(cand.get("column", 0))
+        except (TypeError, ValueError, OverflowError):
+            return
         canvas_h = max(1, app.canvas.winfo_height())
         target = max(0.0, y * app.view_scale - canvas_h * 0.30)
         total = max(1.0, app.image.height * app.view_scale)
         app.canvas.yview_moveto(min(1.0, target / total))
         app.canvas.delete("review-highlight")
         geometry = app._get_cached_display_geometry()
-        col = max(0, min(len(geometry.column_starts) - 1, int(cand.get("column", 0))))
-        x_source = int(cand.get("source_x", 0))
+        col = max(0, min(len(geometry.column_starts) - 1, column))
         _u, v = geometry.source_to_canonical(x_source, y)
         canonical_box = (
             geometry.x_at(col, v),

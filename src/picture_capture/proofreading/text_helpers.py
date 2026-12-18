@@ -96,14 +96,24 @@ def _focused_review_is_single_character(value: object) -> bool:
     return len([char for char in text if not char.isspace()]) == 1
 
 
+def candidate_source_xy(candidate, *, default_x=0, default_y=0):
+    """Decode optional coordinates without treating corrupt values as positions."""
+    if not isinstance(candidate, dict):
+        return None
+    try:
+        return int(candidate.get("source_x", default_x)), int(candidate.get("source_y", default_y))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def _candidate_for_entry_from_list(
     entry: WordEntry, candidates: list[dict], *, y_tolerance: int,
 ) -> dict | None:
     """Match one PDIC row to OCR metadata using original-image X/Y."""
     if entry.candidate_id:
         for candidate in candidates:
-            if str(candidate.get("candidate_id", "")) == entry.candidate_id:
-                return candidate
+            if isinstance(candidate, dict) and str(candidate.get("candidate_id", "")) == entry.candidate_id:
+                return candidate if candidate_source_xy(candidate, default_x=entry.x, default_y=entry.y) is not None else None
     nearby: list[tuple[float, dict]] = []
     tolerance = max(4, int(y_tolerance))
     for candidate in candidates:
@@ -111,11 +121,10 @@ def _candidate_for_entry_from_list(
             continue
         if str(candidate.get("position_variant") or "refined") == "original":
             continue
-        try:
-            dx = abs(int(candidate.get("source_x", entry.x)) - int(entry.x))
-            dy = abs(int(candidate.get("source_y", entry.y)) - int(entry.y))
-        except (TypeError, ValueError):
+        xy = candidate_source_xy(candidate, default_x=entry.x, default_y=entry.y)
+        if xy is None:
             continue
+        dx, dy = abs(xy[0] - int(entry.x)), abs(xy[1] - int(entry.y))
         if dx <= 20 and dy <= tolerance:
             nearby.append((dy + dx * 0.1, candidate))
     return min(nearby, key=lambda item: item[0])[1] if nearby else None
@@ -180,18 +189,20 @@ def _candidate_choice_rows(candidate: dict | None) -> list[tuple[str, str, str, 
     retained even when they recognize the same lemma: seeing agreement between
     PaddleOCR, Tesseract and Lens is useful context when editing on the page.
     """
-    if not candidate:
+    if not isinstance(candidate, dict) or not candidate:
         return []
     rows: list[tuple[str, str, str, float | None, bool]] = []
     for engine, label in (("paddle", "PaddleOCR"), ("tesseract", "Tesseract"), ("lens", "Google Lens")):
         side = candidate.get(engine, {}) or {}
+        if not isinstance(side, dict):
+            continue
         word = str(side.get("lemma") or "").strip()
         if not word:
             continue
         confidence = side.get("confidence")
         try:
             confidence_value = float(confidence) if confidence is not None else None
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             confidence_value = None
         rows.append((engine, label, word, confidence_value, False))
     final_word = str(candidate.get("word") or "").strip()

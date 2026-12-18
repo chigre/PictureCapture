@@ -7,6 +7,7 @@ from pathlib import Path
 
 from ..persistence.project_storage import page_sections_read_path_for_image
 from ..runtime.source_file_stamp import duplicate_source_reader, source_file_stamp
+from ..runtime.environment import casefold_lookup_scope
 
 
 def page_load_source_stamp(page, root, *, pdic_path, ppp_read_path, ocr_root, include_ocr=True):
@@ -16,12 +17,16 @@ def page_load_source_stamp(page, root, *, pdic_path, ppp_read_path, ocr_root, in
     not. This is a freshness check, not an atomic filesystem snapshot.
     """
     try:
-        paths = (
-            Path(page), Path(pdic_path(page)), Path(ppp_read_path(page)),
-            Path(page_sections_read_path_for_image(page)),
-        )
-        if include_ocr:
-            paths += (Path(ocr_root(root)) / f"{page.stem}.json",)
+        # Legacy PDIC and PPP can both need case-insensitive lookup in
+        # the same large folder. Share only this observation's inventory;
+        # the next observation must independently discover new routes.
+        with casefold_lookup_scope({}):
+            paths = (
+                Path(page), Path(pdic_path(page)), Path(ppp_read_path(page)),
+                Path(page_sections_read_path_for_image(page)),
+            )
+            if include_ocr:
+                paths += (Path(ocr_root(root)) / f"{page.stem}.json",)
         versions = []
         for index, path in enumerate(paths):
             try:

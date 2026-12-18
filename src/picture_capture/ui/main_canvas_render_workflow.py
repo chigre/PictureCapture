@@ -237,15 +237,18 @@ def redraw(self, deps: MainCanvasRenderDeps) -> None:
         else self.settings.paddle_show_candidate_checkboxes
     )
     if show_candidates:
+        from ..proofreading.text_helpers import candidate_source_xy
         for cand in self.ocr_review_candidates:
+            xy = candidate_source_xy(cand)
+            if xy is None:
+                continue
+            cx_source, cy_source = xy
             try:
                 col = max(0, min(len(geometry.column_starts) - 1, int(cand.get("column", 0))))
-                cy_source = int(cand.get("source_y", 0))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 continue
             if cy_source <= 0:
                 continue
-            cx_source = int(cand.get("source_x", 0))
             _cand_u, cand_v = geometry.source_to_canonical(cx_source, cy_source)
             control_source = geometry.canonical_to_source(
                 geometry.x_at(col, cand_v) + round(geometry.column_widths[col] * 0.955),
@@ -261,7 +264,7 @@ def redraw(self, deps: MainCanvasRenderDeps) -> None:
             conf = cand.get("confidence")
             try:
                 conf_value = float(conf) if conf is not None else None
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 conf_value = None
             is_original_y = str(cand.get("position_variant", "refined")) in {"original", "anchor"}
             bg = "#d9ecff" if is_original_y else self._confidence_bg(conf_value)

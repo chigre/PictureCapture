@@ -358,16 +358,48 @@ def _distance(entry: Entry, row: dict[str, Any]) -> float:
         return 1e9
 
 
-def _match_row(entry: Entry, rows: list[dict[str, Any]], used: set[int]) -> dict[str, Any] | None:
+def _row_position_index(rows):
+    # Small sidecars already have a bounded scan; avoid index setup there.
+    if len(rows) < 32:
+        return None
+    cells = {}
+    for idx, row in enumerate(rows):
+        try:
+            x, y = int(row.get("x", 0)), int(row.get("y", 0))
+        except (TypeError, ValueError, OverflowError):
+            continue
+        cells.setdefault((x // 25, y // 25), []).append(idx)
+    return cells
+
+
+def _nearby_row_indices(entry, cells):
+    try:
+        x, y = int(entry.x), int(entry.y)
+    except (TypeError, ValueError, OverflowError):
+        return ()
+    # A Manhattan distance <= 24 requires both axis distances <= 24.
+    # Visit original source order, not cell order, to preserve exact ties
+    # and the original first-match short circuit.
+    return sorted(
+        idx
+        for col in range((x - 24) // 25, (x + 24) // 25 + 1)
+        for row in range((y - 24) // 25, (y + 24) // 25 + 1)
+        for idx in cells.get((col, row), ())
+    )
+
+
+def _match_row(entry: Entry, rows: list[dict[str, Any]], used: set[int], *, cells=None) -> dict[str, Any] | None:
     # The first exact coordinate match wins, including duplicate rows.
     # For moved entries, track the first nearest unused row in the same
     # inventory order. No full candidate list or later-distance scan is
     # needed once the minimum possible distance (zero) is reached.
     best_index = None
     best_distance = float("inf")
-    for idx, row in enumerate(rows):
+    indices = range(len(rows)) if cells is None else _nearby_row_indices(entry, cells)
+    for idx in indices:
         if idx in used:
             continue
+        row = rows[idx]
         distance = _distance(entry, row)
         if distance == 0:
             used.add(idx)
@@ -409,9 +441,10 @@ def apply_classification_sidecar(entries: Iterable[Entry], pdic_path: Path) -> N
 
 def _apply_classification_sidecar_locked(entries: Iterable[Entry], pdic_path: Path) -> None:
     rows = _read_sidecar(classification_sidecar_path(pdic_path))
+    cells = _row_position_index(rows)
     used: set[int] = set()
     for entry in entries:
-        row = _match_row(entry, rows, used)
+        row = _match_row(entry, rows, used, cells=cells)
         if row is None:
             get_entry_classification(entry)
             continue
@@ -449,11 +482,12 @@ def write_classification_sidecar(entries: Iterable[Entry], pdic_path: Path) -> b
 def _write_classification_sidecar_locked(entries: Iterable[Entry], pdic_path: Path) -> bool:
     path = classification_sidecar_path(pdic_path)
     old_rows = _read_sidecar(path)
+    cells = _row_position_index(old_rows)
     used: set[int] = set()
     output: list[dict[str, Any]] = []
     for entry in entries:
         meta = get_entry_classification(entry)
-        old = _match_row(entry, old_rows, used)
+        old = _match_row(entry, old_rows, used, cells=cells)
         if old is not None:
             old_meta = _meta_from_row(old)
             if old_meta.manual_override and not meta.manual_override:

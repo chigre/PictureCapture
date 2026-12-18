@@ -243,6 +243,7 @@ def candidate_render_scope():
 
 def _candidate_for_entry(self, deps: MainEntryActionsDeps, entry: WordEntry) -> dict | None:
     """Find the OCR review candidate corresponding to a visible headword row."""
+    from ..proofreading.text_helpers import candidate_source_xy
     candidates = self.ocr_review_candidates
     if entry.candidate_id:
         state = _candidate_render_indexes.get()
@@ -264,20 +265,19 @@ def _candidate_for_entry(self, deps: MainEntryActionsDeps, entry: WordEntry) -> 
         if index is not None:
             match = index.get(entry.candidate_id)
             if match is not None:
-                return match
+                return match if candidate_source_xy(match, default_x=entry.x, default_y=entry.y) is not None else None
         else:
             for candidate in candidates:
-                if str(candidate.get("candidate_id", "")) == entry.candidate_id:
-                    return candidate
+                if isinstance(candidate, dict) and str(candidate.get("candidate_id", "")) == entry.candidate_id:
+                    return candidate if candidate_source_xy(candidate, default_x=entry.x, default_y=entry.y) is not None else None
     tolerance = max(6, round(self._quick_geometry_value("character_height") * 0.55))
     best = None
     best_score = float("inf")
     for candidate in candidates:
-        try:
-            dx = abs(int(candidate.get("source_x", entry.x)) - entry.x)
-            dy = abs(int(candidate.get("source_y", entry.y)) - entry.y)
-        except (TypeError, ValueError):
+        xy = candidate_source_xy(candidate, default_x=entry.x, default_y=entry.y)
+        if xy is None:
             continue
+        dx, dy = abs(xy[0] - entry.x), abs(xy[1] - entry.y)
         if dx <= 20 and dy <= tolerance:
             score = dy + dx * 0.1
             if best is None or score < best_score:

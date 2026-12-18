@@ -11,7 +11,9 @@ from typing import TYPE_CHECKING
 from copy import deepcopy
 from pathlib import Path
 
+from ..ocr.entry_metadata_matching import match_entry_metadata
 from ..proofreading.candidate_delete import _load_unambiguous_json
+from ..proofreading.text_helpers import candidate_source_xy
 from ..proofreading.transactions import _atomic_bytes, _bytes_or_absent
 from .page_load_payload import ocr_mapping_rows, read_optional_page_ocr
 
@@ -271,7 +273,7 @@ def _queue_proofreading_candidate_evidence(self, deps: ReviewSelectionDeps, cand
             str(cand.get("word", "")),
             int(cand.get("source_x", 0)), int(cand.get("source_y", 0)),
         )
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, OverflowError):
         return
     if override is None:
         return
@@ -465,10 +467,9 @@ def _owned_entry_for_candidate(self, cand: dict):
         return owners[0]
     # No verified owner: do not create a second Entry at an occupied
     # coordinate under a different/legacy blank candidate_id.
-    try:
-        xy = (int(cand.get("source_x", 0)), int(cand.get("source_y", 0)))
-    except (TypeError, ValueError) as exc:
-        raise RuntimeError("候选缺少可信原图 X/Y") from exc
+    xy = candidate_source_xy(cand)
+    if xy is None:
+        raise RuntimeError("候选缺少可信原图 X/Y")
     if any((int(row.x), int(row.y)) == xy for row in self.entries):
         raise RuntimeError("候选原图坐标已由其他或无主词头占用")
     return None
@@ -496,6 +497,8 @@ def set_candidate_selected(self, deps: ReviewSelectionDeps, cand: dict, selected
         and str(row.get("position_group_id", "")) == group
     ]
     try:
+        if any(candidate_source_xy(row) is None for row in (cand, *siblings)):
+            raise RuntimeError("候选缺少可信原图 X/Y")
         if not _manual_override_preflight(self, cand):
             return False
         for sibling in siblings:
@@ -562,7 +565,7 @@ def set_candidate_selected(self, deps: ReviewSelectionDeps, cand: dict, selected
         page = getattr(self, "current_page", None)
         if page is not None:
             verify_pending_manual_source(self, page.stem)
-    except (OSError, ValueError, TypeError, RuntimeError, AttributeError) as exc:
+    except (OSError, ValueError, TypeError, OverflowError, RuntimeError, AttributeError) as exc:
         _restore_pending_manual(self, pending_before)
         _restore_pending_evidence(self, evidence_before)
         self.status_var.set(f"候选未更改：人工选择未能完整暂存，{exc}")
@@ -663,6 +666,14 @@ def apply_candidate_choice(
     if self.__dict__.get("_deferred_save_uncertain", False):
         self.status_var.set("候选未更改：先前 PDIC/人工选择保存不确定，请重开页面核对。")
         return
+    # Preserve the raw candidate inventory: a malformed duplicate is still
+    # a duplicate and cannot authorize an otherwise irreversible manual choice.
+    cid = str(cand.get("candidate_id") or "")
+    if not cid or sum(str(row.get("candidate_id") or "") == cid
+                      for row in getattr(self, "ocr_review_candidates", ())
+                      if isinstance(row, dict)) != 1:
+        self.status_var.set("候选未更改：候选 ID 缺失或归属不唯一。")
+        return
     try:
         if not _manual_override_preflight(self, cand):
             return
@@ -697,7 +708,7 @@ def apply_candidate_choice(
             parser_score=(float(updated.get("score")) if updated.get("score") is not None else None),
             manually_selected=True,
         )
-    except (OSError, ValueError, TypeError, RuntimeError, AttributeError) as exc:
+    except (OSError, ValueError, TypeError, OverflowError, RuntimeError, AttributeError) as exc:
         self.status_var.set(f"候选未更改：OCR 替代来源无效，{exc}")
         return
 
@@ -722,7 +733,7 @@ def apply_candidate_choice(
             cand, selected=True, word=word, engine=engine, defer=True,
         )
         verify_pending_manual_source(self, page.stem)
-    except (OSError, ValueError, TypeError, RuntimeError, AttributeError) as exc:
+    except (OSError, ValueError, TypeError, OverflowError, RuntimeError, AttributeError) as exc:
         _restore_pending_manual(self, pending_before)
         self.status_var.set(f"候选未更改：人工决定未完成暂存，{exc}")
         return
@@ -860,27 +871,7 @@ def _restore_entry_ocr_metadata(self, deps: ReviewSelectionDeps, payload: dict |
         return
     if not meta:
         return
-    used: set[int] = set()
-    for entry in self.entries:
-        best = None
-        best_distance = None
-        for i, item in enumerate(meta):
-            if i in used:
-                continue
-            try:
-                x = int(item.get("x", entry.x)); y = int(item.get("y", entry.y))
-            except (TypeError, ValueError):
-                continue
-            if abs(x - entry.x) > 12:
-                continue
-            word = str(item.get("word", ""))
-            word_penalty = 0 if not entry.word or not word or entry.word.casefold() == word.casefold() else 12
-            distance = abs(y - entry.y) + word_penalty
-            if distance <= 18 and (best_distance is None or distance < best_distance):
-                best = (i, item); best_distance = distance
-        if best is None:
-            continue
-        i, item = best; used.add(i)
+    for entry, item in match_entry_metadata(self.entries, meta):
         value = item.get("confidence")
         try:
             entry.confidence = float(value) if value is not None else None
