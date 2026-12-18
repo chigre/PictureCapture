@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
+from threading import Event
 from tkinter import TclError
 from typing import TYPE_CHECKING
 
@@ -624,6 +625,14 @@ def _build(self, deps: ReviewWorkspaceDeps) -> None:
     self.refresh_wordslist_display()
 
 
+def retire_review_render(view):
+    """Cancel only the private read-only crop worker owned by this view."""
+    cancel = getattr(view, "_review_render_cancel", None)
+    if cancel is not None:
+        cancel.set()
+        view._review_render_cancel = None
+
+
 def _request_render_rows(
     self, deps: ReviewWorkspaceDeps, *, focus_index: int | None = None, reset_scroll: bool = False,
 ) -> None:
@@ -677,11 +686,19 @@ def _request_render_rows(
         (id(source), int(entry.x), int(entry.y), str(entry.word))
         for source, entry in zip(source_entries, ordered_snapshot)
     )
+    cancel = Event()
+    prior_cancel = getattr(self, "_review_render_cancel", None)
 
     def worker():
+        if cancel.is_set():
+            return None
         # Decode exactly the bytes whose digest travels with the crops.
         source_bytes = _read_crop_source_bytes(page)
+        if cancel.is_set():
+            return None
         source_digest = sha256(source_bytes).digest()
+        if cancel.is_set():
+            return None
         with BytesIO(source_bytes) as snapshot, Image.open(snapshot) as opened:
             image = normalize_owned_decoder_rgb(opened, normalize_page_rgb)
         del source_bytes
@@ -689,12 +706,16 @@ def _request_render_rows(
         transferred = False
         try:
             try:
+                if cancel.is_set():
+                    return None
                 review_settings, geometry = _review_crop_context(
                     image, settings, viewer_width, page_index,
                 )
                 # Every editor row uses the visible text length, not obsolete
                 # regular/oversized classification or OCR-detected glyph height.
                 for index, entry in enumerate(ordered_snapshot):
+                    if cancel.is_set():
+                        return None
                     next_entry = (
                         ordered_snapshot[index + 1]
                         if index + 1 < len(ordered_snapshot) else None
@@ -711,6 +732,8 @@ def _request_render_rows(
                         crops[-1] = converted
             finally:
                 image.close()
+            if cancel.is_set():
+                return None
             effective_zoom = review_zoom
             if requested_auto_zoom and crops:
                 widest_crop = max(crop.width for crop in crops)
@@ -720,6 +743,8 @@ def _request_render_rows(
             # Replace independent crops one at a time: avoid holding both complete
             # unscaled and scaled page crop lists, or copying unchanged pixels.
             for index, crop in enumerate(crops):
+                if cancel.is_set():
+                    return None
                 size = (
                     max(1, round(crop.width * effective_zoom)),
                     max(1, round(crop.height * effective_zoom)),
@@ -731,7 +756,11 @@ def _request_render_rows(
             # Keep the independent full-content verification after crop
             # generation, but finish it in the same worker. An additional
             # worker round-trip only delays the final Tk ownership check.
+            if cancel.is_set():
+                return None
             witness = source_file_digest(page, stamp=source_file_stamp)
+            if cancel.is_set():
+                return None
             if witness[1] != source_digest:
                 raise OSError("源图已变化，请重新加载页面后重试")
             transferred = True
@@ -803,8 +832,12 @@ def _request_render_rows(
         return True
 
     def done(payload) -> None:
+        if getattr(self, "_review_render_cancel", None) is cancel:
+            self._review_render_cancel = None
+        if payload is None:
+            return
         crops, effective_zoom, witness = payload
-        if not owner_is_current():
+        if cancel.is_set() or not owner_is_current():
             for crop in crops:
                 crop.close()
             return
@@ -830,6 +863,10 @@ def _request_render_rows(
             self.focus_index(min(target_focus, len(self.editors) - 1))
 
     def failed(exc, detail) -> None:
+        if getattr(self, "_review_render_cancel", None) is cancel:
+            self._review_render_cancel = None
+        if cancel.is_set():
+            return
         if detail:
             print(detail)
         try:
@@ -873,11 +910,20 @@ def _request_render_rows(
     # the user may explicitly request the crops again after the failure.
     def launch(work, on_done) -> None:
         try:
-            self.parent._start_ui_worker(
+            generation = self.parent._start_ui_worker(
                 self._review_render_worker_key, work, on_done, failed,
             )
         except (OSError, RuntimeError, tk.TclError) as exc:
             failed(exc, "")
+            return
+        if isinstance(generation, int) and generation < 0:
+            failed(RuntimeError("校对裁剪后台任务未能启动"), "")
+            return
+        # Only retire the old generation after the replacement actually
+        # started. Failed thread launch restores the previous worker.
+        self._review_render_cancel = cancel
+        if prior_cancel is not None:
+            prior_cancel.set()
 
     launch(worker, done)
 

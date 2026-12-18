@@ -190,3 +190,32 @@ def test_plain_worker_does_not_capture_ui_owner():
         for thread in threads:
             thread.join(5)
     assert delivery.get_nowait() == ("done", "example", 1, "done", None, None)
+
+
+@pytest.mark.parametrize("row_height", [False, True])
+@pytest.mark.parametrize("owned", [False, True])
+def test_review_render_results_release_only_pixels_never_delivered_to_an_owner(row_height, owned):
+    from PIL import Image
+
+    app = worker_app()
+    key = "review-render-1-height-0" if row_height else "review-render-1"
+    image = Image.new("RGB", (8, 8), "white")
+    result = image if row_height else ([image, image], 1.0, object())
+    calls = []
+    token = (key, 1)
+    app._ui_worker_generations[key] = 1 if owned else 2
+    app._ui_worker_active.add(token)
+    if owned:
+        app._ui_worker_handlers[token] = (calls.append, None)
+    app._ui_worker_queue.put(("done", key, 1, result, None, None))
+    try:
+        runtime.poll_ui_worker_queue(app, deps=dict(queue=queue, tk=Tk, traceback=traceback))
+        if owned:
+            assert len(calls) == 1 and calls[0] is result
+            assert image.getpixel((0, 0)) == (255, 255, 255)
+        else:
+            assert not calls
+            with pytest.raises(ValueError, match="closed"):
+                image.getpixel((0, 0))
+    finally:
+        image.close()

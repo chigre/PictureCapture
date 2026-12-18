@@ -160,12 +160,13 @@ def poll_ui_worker_queue(self, *, deps: dict[str, Any]) -> None:
         self._ui_worker_active.discard(token)
         self._ui_worker_close_wait.discard(token)
         handler = self._ui_worker_handlers.pop(token, None)
+        owned = (
+            not self._ui_close_requested
+            and generation == self._ui_worker_generations.get(key)
+            and handler is not None
+        )
         try:
-            if (
-                not self._ui_close_requested
-                and generation == self._ui_worker_generations.get(key)
-                and handler is not None
-            ):
+            if owned:
                 on_done, on_error = handler
                 try:
                     if kind == "done":
@@ -188,6 +189,9 @@ def poll_ui_worker_queue(self, *, deps: dict[str, Any]) -> None:
             if kind == "done" and key in {"page-load", "project-load"}:
                 from .page_load_payload import release_page_worker_result
                 release_page_worker_result(key, result, getattr(self, "image", None))
+            elif kind == "done" and not owned and key.startswith("review-render-"):
+                from .review_trace_lifecycle import release_discarded_review_render
+                release_discarded_review_render(result)
 
     if self._ui_close_requested and not self._ui_worker_close_wait:
         try:

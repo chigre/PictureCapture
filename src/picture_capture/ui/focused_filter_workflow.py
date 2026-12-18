@@ -283,6 +283,8 @@ def run_focused_filter(self, deps: FocusedFilterDeps) -> None:
     self.review_mode_var.set("filter")
     self._filter_rows_active = True
     self._set_filter_navigation(True)
+    from .review_workspace_workflow import retire_review_render
+    retire_review_render(self)
     self.parent._invalidate_ui_worker(self._review_render_worker_key)
     # An old initial scan or prefetched crop must not publish in a new epoch.
     self.parent._invalidate_ui_worker(f"focused-filter-scan-{id(self)}")

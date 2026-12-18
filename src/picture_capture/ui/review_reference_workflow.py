@@ -5,6 +5,7 @@ ReviewWindow delegates without importing the heavyweight GUI shell.
 from __future__ import annotations
 
 import re
+from threading import Event
 import unicodedata as _stdlib_unicodedata
 from bisect import bisect_left
 from dataclasses import dataclass
@@ -94,10 +95,12 @@ def _fold_reference_key(unicodedata, key: str) -> str:
     return "".join(ch for ch in text if not unicodedata.combining(ch) and ch.isalnum())
 
 
-def _reuse_reference_spellings(reference_words, unicodedata):
+def _reuse_reference_spellings(reference_words, unicodedata, cancelled=None):
     """Index canonical spellings without retaining identical string copies."""
     keys, exact, positions = [], {}, {}
     for i, word in enumerate(reference_words):
+        if cancelled is not None and (i & 1023) == 0 and cancelled():
+            return None
         # Stored exact keys are stripped/casefolded and idempotent.
         # An exact raw hit can reuse the earlier folded key directly.
         occurrences = positions.get(word)
@@ -121,16 +124,23 @@ def _reuse_reference_spellings(reference_words, unicodedata):
     return keys, exact, positions
 
 
-def _build_reference_indices(reference_words, deps: ReviewReferenceDeps):
-    """Pure indexing work; do not read or write Tk from the worker."""
+def _build_reference_indices(reference_words, deps: ReviewReferenceDeps, *, cancelled=None):
+    """Pure indexing work; terminate retired sources without touching Tk."""
+    if cancelled is not None and cancelled():
+        return None
     unicodedata = deps.unicodedata
     if _reference_reuse_enabled(reference_words, unicodedata):
-        keys, exact, positions = _reuse_reference_spellings(reference_words, unicodedata)
+        result = _reuse_reference_spellings(reference_words, unicodedata, cancelled)
+        if result is None:
+            return None
+        keys, exact, positions = result
     else:
         # Preserve the ordinary path exactly for other scripts, small
-        # dictionaries and injected normalizers; no extra per-word probe.
+        # dictionaries and injected normalizers; no extra spelling probe.
         keys, exact, positions = [], {}, {}
         for i, word in enumerate(reference_words):
+            if cancelled is not None and (i & 1023) == 0 and cancelled():
+                return None
             key = word.strip().casefold()
             occurrences = positions.get(key)
             if occurrences is None:
@@ -141,6 +151,8 @@ def _build_reference_indices(reference_words, deps: ReviewReferenceDeps):
             else:
                 keys.append(keys[occurrences[0]])
                 occurrences.append(i)
+    if cancelled is not None and cancelled():
+        return None
     # Keep the lightweight folded order. Chinese pinyin stays on-demand.
     if keys and all(keys[i - 1] <= keys[i] for i in range(1, len(keys))):
         sorted_keys = keys
@@ -148,7 +160,20 @@ def _build_reference_indices(reference_words, deps: ReviewReferenceDeps):
     else:
         sorted_positions = sorted(range(len(keys)), key=keys.__getitem__)
         sorted_keys = [keys[i] for i in sorted_positions]
+    if cancelled is not None and cancelled():
+        return None
     return keys, exact, positions, sorted_keys, sorted_positions
+
+
+def retire_reference_index(view):
+    """Cancel only the view's outstanding derived index, not its word data."""
+    event = getattr(view, "_reference_index_cancel", None)
+    if event is not None:
+        event.set()
+        view._reference_index_cancel = None
+        view._reference_index_token = object()
+        view._reference_index_pending = False
+        view._reference_pending_words = None
 
 
 def refresh_wordslist_display(self, deps: ReviewReferenceDeps) -> None:
@@ -175,6 +200,7 @@ def refresh_wordslist_display(self, deps: ReviewReferenceDeps) -> None:
         reveal_current()
         return
 
+    retire_reference_index(self)
     token = self._reference_index_token = object()
     self._reference_index_words = None
     self._reference_index_pending = False
@@ -191,8 +217,9 @@ def refresh_wordslist_display(self, deps: ReviewReferenceDeps) -> None:
         return True
 
     def apply(indices):
-        if not still_current():
+        if indices is None or not still_current():
             return
+        self._reference_index_cancel = None
         self._reference_index_pending = False
         self._reference_pending_words = None
         (
@@ -205,6 +232,7 @@ def refresh_wordslist_display(self, deps: ReviewReferenceDeps) -> None:
 
     worker = getattr(self.parent, "_start_ui_worker", None)
     if len(words) >= 20_000 and callable(worker):
+        cancel = self._reference_index_cancel = Event()
         self._reference_index_pending = True
         self._reference_pending_words = words
         self.word_window_var.set(f"{path_name} | 正在准备参考索引… {len(words)} 条")
@@ -215,13 +243,16 @@ def refresh_wordslist_display(self, deps: ReviewReferenceDeps) -> None:
 
         def failed(_error, _detail):
             if self.winfo_exists() and still_current():
+                cancel.set()
+                self._reference_index_cancel = None
                 self._reference_index_pending = False
                 self._reference_pending_words = None
                 self.word_window_var.set(f"{path_name} | 参考索引未能建立；不影响校对")
 
         try:
             generation = worker(f"review-reference-index-{id(self)}",
-                                lambda: _build_reference_indices(words, deps), done, failed)
+                                lambda: _build_reference_indices(words, deps, cancelled=cancel.is_set),
+                                done, failed)
         except (OSError, RuntimeError, deps.tk.TclError) as exc:
             failed(exc, None)
         else:

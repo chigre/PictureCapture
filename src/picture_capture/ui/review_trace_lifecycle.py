@@ -48,6 +48,20 @@ def cancel_review_after_callbacks(review) -> None:
             continue
 
 
+def release_discarded_review_render(result) -> None:
+    """Close private crop pixels whose generation never reached a Tk owner."""
+    from PIL.Image import Image
+
+    if isinstance(result, Image):
+        result.close()  # independent row-height crop
+    elif isinstance(result, tuple) and len(result) == 3 and isinstance(result[0], list):
+        # Full rendering owns an independent list of crops. This is called
+        # only if the generation handler was never invoked, so none can
+        # have been adopted by the visible Review window.
+        for crop in {id(item): item for item in result[0] if isinstance(item, Image)}.values():
+            crop.close()
+
+
 def dispose_closed_review_resources(review) -> None:
     """Drop private Tk handles on the UI thread, even if a worker holds review.
 

@@ -46,7 +46,9 @@ def test_large_index_schedules_without_blocking_or_publishing_stale_source():
     owner.refresh_wordslist_display(review, deps)
     _, first, old_done, _ = jobs[0]
     _, second, current_done, _ = jobs[1]
-    old_done(first())
+    old_result = first()
+    assert old_result is None  # superseded work must stop, not just discard publication
+    old_done(old_result)
     assert review.word_exact_index == {} and review._reference_index_pending
     review.vars[0].set("new")
     current_done(second())
@@ -82,3 +84,26 @@ def test_reference_fast_key_matches_legacy_normalization_for_supported_and_other
     )
     deps = SimpleNamespace(unicodedata=unicodedata)
     assert all(owner._wordslist_lookup_key(deps, word) == old_key(word) for word in samples)
+
+def test_reference_worker_cancellation_before_and_during_indexing():
+    class CountingWords(list):
+        consumed = 0
+
+        def __iter__(self):
+            for word in super().__iter__():
+                self.consumed += 1
+                yield word
+
+    deps = SimpleNamespace(unicodedata=unicodedata)
+    words = CountingWords(f"字典詞{i:06d}" for i in range(100_000))
+    assert owner._build_reference_indices(words, deps, cancelled=lambda: True) is None
+    assert words.consumed == 0
+    checks = 0
+
+    def cancel_after_chunk():
+        nonlocal checks
+        checks += 1
+        return checks >= 3
+
+    assert owner._build_reference_indices(words, deps, cancelled=cancel_after_chunk) is None
+    assert 0 < words.consumed <= 1025

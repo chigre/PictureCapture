@@ -33,7 +33,7 @@ def _normalize_and_notify(opened, after_read):
     return pixels
 
 
-def _start(page: Path, *, after_read=None, auto_zoom=False):
+def _start(page: Path, *, after_read=None, auto_zoom=False, defer=False):
     row = Entry()
     rows = [row, Entry(x=24)] if auto_zoom else [row]
     callbacks, rendered, retried, errors = [], [], [], []
@@ -66,6 +66,8 @@ def _start(page: Path, *, after_read=None, auto_zoom=False):
     )
     flow._request_render_rows(review, deps, focus_index=0)
     assert len(callbacks) == 1
+    if defer:
+        return review, deps, callbacks
     # Execute the real crop worker against the original red synthetic image.
     try:
         payload = callbacks[0][0]()
@@ -196,3 +198,58 @@ def test_render_callback_rechecks_source_after_worker_verification(tmp_path, mon
     for crop in deliver.crops:
         with pytest.raises(ValueError, match="closed image"):
             crop.getpixel((0, 0))
+
+def test_superseded_review_crop_worker_does_not_read_source(tmp_path, monkeypatch):
+    page = tmp_path / "page.bmp"
+    _write_bmp(page, (255, 0, 0))
+    review, deps, callbacks = _start(page, defer=True)
+    flow._request_render_rows(review, deps, focus_index=0)
+    assert len(callbacks) == 2
+    read = flow._read_crop_source_bytes
+    reads = []
+    monkeypatch.setattr(flow, "_read_crop_source_bytes",
+                        lambda path: reads.append(path) or read(path))
+    assert callbacks[0][0]() is None
+    assert reads == []
+    result = callbacks[1][0]()
+    assert reads == [page] and result[0][0].getpixel((0, 0)) == (255, 0, 0)
+    for crop in result[0]:
+        crop.close()
+
+
+def test_retired_crop_worker_closes_partial_pixels(tmp_path, monkeypatch):
+    page = tmp_path / "page.bmp"
+    _write_bmp(page, (255, 0, 0))
+    review, _, callbacks = _start(page, auto_zoom=True, defer=True)
+    cropped = []
+    original = Image.Image.crop
+
+    def retire_after_first(image, box):
+        result = original(image, box)
+        cropped.append(result)
+        flow.retire_review_render(review)
+        return result
+
+    monkeypatch.setattr(Image.Image, "crop", retire_after_first)
+    assert callbacks[0][0]() is None
+    assert len(cropped) == 1
+    with pytest.raises(ValueError, match="closed"):
+        cropped[0].getpixel((0, 0))
+
+
+def test_failed_replacement_launch_does_not_retire_previous_valid_crop(tmp_path):
+    page = tmp_path / "page.bmp"
+    _write_bmp(page, (255, 0, 0))
+    review, deps, callbacks = _start(page, defer=True)
+    previous = review._review_render_cancel
+
+    def fail(*_args):
+        raise RuntimeError("synthetic launch refusal")
+
+    review.parent._start_ui_worker = fail
+    flow._request_render_rows(review, deps, focus_index=0)
+    assert review._review_render_cancel is previous and not previous.is_set()
+    result = callbacks[0][0]()
+    assert result[0][0].getpixel((0, 0)) == (255, 0, 0)
+    for crop in result[0]:
+        crop.close()

@@ -67,10 +67,14 @@ def retire_review_prefetch(view):
 
 
 def bind_review_prefetch_retirement(view):
-    """Stop prefetch for native window destruction, not child-row removal."""
+    """Stop derived work for native window destruction, not child-row removal."""
     def on_destroy(event):
         if event.widget is view:
             retire_review_prefetch(view)
+            from .review_reference_workflow import retire_reference_index
+            from .review_workspace_workflow import retire_review_render
+            retire_reference_index(view)
+            retire_review_render(view)
 
     view.bind("<Destroy>", on_destroy, add="+")
 
@@ -80,6 +84,10 @@ def _finish_close_review(self, deps: ReviewPageDeps) -> None:
     if self.parent.review_window is self:
         self.parent.review_window = None
     retire_review_prefetch(self)
+    from .review_reference_workflow import retire_reference_index
+    from .review_workspace_workflow import retire_review_render
+    retire_reference_index(self)
+    retire_review_render(self)
     self.parent._invalidate_ui_worker(self._review_render_worker_key)
     self.parent._invalidate_ui_worker(f"review-reference-index-{id(self)}")
     self.parent._invalidate_ui_worker(f"focused-filter-scan-{id(self)}")
