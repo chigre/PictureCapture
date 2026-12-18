@@ -758,7 +758,7 @@ def _page_metadata(self, deps: PageIndexDeps, index: int) -> str:
     if not self.project or not (0 <= index < len(self.project.images)):
         return ""
     page = self.project.images[index]
-    if index == self.current_index and self.current_page is not None:
+    if index == self.current_index and self.current_page == page:
         return str(len(self.entries))
     try:
         path = pdic_path(page)
@@ -789,11 +789,12 @@ def _page_illustration_count_text(self, deps: PageIndexDeps, index: int) -> str:
         return ""
     current_index = self.__dict__.get("current_index", -1)
     current_page = self.__dict__.get("current_page")
-    if index == current_index and current_page is not None:
+    page = self.project.images[index]
+    if index == current_index and current_page == page:
         count = len(self.__dict__.get("polygons", []))
     else:
         try:
-            path = self._ppp_read_path(self.project.images[index])
+            path = self._ppp_read_path(page)
             count = count_ppp_regions(path) if read_ppp is _canonical_read_ppp else len(read_ppp(path))
         except (AttributeError, OSError, TypeError, ValueError):
             count = 0
@@ -804,21 +805,35 @@ def _update_page_row(self, deps: PageIndexDeps, index: int) -> None:
     Path = deps.Path
     if not self.project or not hasattr(self, "page_list") or not (0 <= index < len(self.project.images)):
         return
+    project = self.project
+    page = project.images[index]
+    tree = self.page_list
+    generation = self.__dict__.get("_page_meta_generation")
     iid = str(index)
-    if not self.page_list.exists(iid):
+    if not tree.exists(iid):
         return
-    old_values = tuple(self.page_list.item(iid, "values"))
+    old_values = tuple(tree.item(iid, "values"))
     section = self._page_section_count_text(index)
     lined = self._page_metadata(index)
     fill_status = self._word_fill_status_text(index)
     illustrations = self._page_illustration_count_text(index)
-    page = self.project.images[index]
-    page_stem = str(getattr(page, "stem", Path(str(page.name)).stem))
+    try:
+        stem = page.stem
+    except AttributeError:
+        stem = Path(str(page.name)).stem
+    page_stem = str(stem)
     bookmark = "●" if page_stem in self._bookmark_stems() else ""
+    # Metadata collaborators may enter an alternate project or reseed the
+    # list. Never publish an old page's values into the same numeric IID.
+    if (self.project is not project or self.page_list is not tree
+            or self.__dict__.get("_page_meta_generation") != generation
+            or not 0 <= index < len(project.images)
+            or project.images[index] != page or not tree.exists(iid)):
+        return
     new_values = (bookmark, page_stem, section, lined, fill_status, illustrations)
     changed = tuple(map(str, old_values)) != new_values
     if changed:
-        self.page_list.item(iid, values=new_values)
+        tree.item(iid, values=new_values)
     # Avoid Tk's __getattr__ when the shell is not initialized.
     mini = self.__dict__.get("workspace_mini_page_list")
     if mini is not None and mini.exists(iid):
@@ -880,8 +895,9 @@ def _refresh_page_metadata_step(self, deps: PageIndexDeps, generation: int, star
         and not getattr(review, "vars", ()) and render_key
         and callable(worker_active) and worker_active(render_key)
     )
+    project = self.project
     deadline = monotonic() + (0.002 if interactive else 0.006)
-    limit = min(len(self.project.images), start + (1 if interactive else 8))
+    limit = min(len(project.images), start + (1 if interactive else 8))
     next_index = start
     state = self.__dict__.get("_page_meta_directory_index")
     if start == 0 or state is None or state[0] != generation:
@@ -889,12 +905,14 @@ def _refresh_page_metadata_step(self, deps: PageIndexDeps, generation: int, star
         self._page_meta_directory_index = state
     try:
         with casefold_lookup_scope(state[1]):
-            while next_index < limit and generation == self._page_meta_generation:
+            while (next_index < limit and generation == self._page_meta_generation
+                   and self.project is project):
                 self._update_page_row(next_index)
                 next_index += 1
                 if monotonic() >= deadline:
                     break
-        if generation == self._page_meta_generation and next_index < len(self.project.images):
+        if (generation == self._page_meta_generation and self.project is project
+                and next_index < len(project.images)):
             self._page_meta_job = self.after(
                 48 if interactive else 12,
                 lambda g=generation, s=next_index: self._refresh_page_metadata_step(g, s),
