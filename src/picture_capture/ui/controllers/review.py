@@ -1,13 +1,75 @@
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
+from contextlib import contextmanager
+from contextvars import ContextVar
 import tkinter as tk
 from tkinter import messagebox
 from typing import Any
 
 from ...lexicon.collation import LATIN_ORDER, collation_key, display_key, profile_label
 from ...io.formats import pdic_path, read_pdic
+from ...models import Entry
 from ...proofreading.text_helpers import candidate_source_xy
 from ..page_load_payload import ocr_mapping_rows, read_optional_page_ocr
+
+
+_candidate_selection_state = ContextVar("candidate_selection_state", default=None)
+
+
+@contextmanager
+def candidate_selection_scope(app):
+    """Own an index for one synchronous checkbox render, not across edits."""
+    token = _candidate_selection_state.set([app, None])
+    try:
+        yield
+    finally:
+        _candidate_selection_state.reset(token)
+
+
+def _build_candidate_selection_index(entries):
+    if type(entries) is not list or len(entries) < 64:
+        return None
+    rows, ids = [], {}
+    for ordinal, entry in enumerate(entries):
+        if (type(entry) is not Entry or type(entry.x) is not int
+                or type(entry.y) is not int or type(entry.candidate_id) is not str):
+            return None
+        rows.append((entry.x, ordinal, entry))
+        if entry.candidate_id:
+            ids.setdefault(entry.candidate_id, (ordinal, entry))
+    rows.sort(key=lambda row: (row[0], row[1]))
+    return tuple(row[0] for row in rows), rows, ids
+
+
+def _indexed_candidate_scan(index, cid, x):
+    xs, rows, ids = index
+    hit = ids.get(cid)
+    lo = bisect_left(xs, x - 12)
+    hi = bisect_right(xs, x + 12)
+    # An earlier geometric match must still win over a later exact ID.
+    # Entries after the first matching ID are never visited by the old scan.
+    if hit is None:
+        nearby = [(ordinal, entry) for _, ordinal, entry in rows[lo:hi]]
+    else:
+        nearby = [(ordinal, entry) for _, ordinal, entry in rows[lo:hi] if ordinal < hit[0]]
+    nearby.sort(key=lambda pair: pair[0])
+    if hit is not None:
+        nearby.append(hit)
+    return (entry for _, entry in nearby)
+
+
+def _candidate_entry_scan(app, cid, x):
+    entries = app.entries
+    state = _candidate_selection_state.get()
+    if state is None or state[0] is not app or type(x) is not int or type(entries) is not list:
+        return entries
+    cached = state[1]
+    if cached is None or cached[0] is not entries or cached[1] != len(entries):
+        cached = (entries, len(entries), _build_candidate_selection_index(entries))
+        state[1] = cached
+    index = cached[2]
+    return entries if index is None else _indexed_candidate_scan(index, cid, x)
 
 
 class ReviewController:
@@ -68,7 +130,7 @@ class ReviewController:
             return None
         x, y = xy
         tolerance = None
-        for entry in app.entries:
+        for entry in _candidate_entry_scan(app, cid, x):
             if cid and entry.candidate_id == cid:
                 return entry
             if abs(entry.x - x) <= 12:

@@ -238,45 +238,47 @@ def redraw(self, deps: MainCanvasRenderDeps) -> None:
     )
     if show_candidates:
         from ..proofreading.text_helpers import candidate_source_xy
-        for cand in self.ocr_review_candidates:
-            xy = candidate_source_xy(cand)
-            if xy is None:
-                continue
-            cx_source, cy_source = xy
-            try:
-                col = max(0, min(len(geometry.column_starts) - 1, int(cand.get("column", 0))))
-            except (TypeError, ValueError, OverflowError):
-                continue
-            if cy_source <= 0:
-                continue
-            _cand_u, cand_v = geometry.source_to_canonical(cx_source, cy_source)
-            control_source = geometry.canonical_to_source(
-                geometry.x_at(col, cand_v) + round(geometry.column_widths[col] * 0.955),
-                cand_v,
-            )
-            cx = control_source[0] * self.view_scale
-            cy = control_source[1] * self.view_scale
-            cid = str(cand.get("candidate_id", ""))
-            if not cid:
-                continue
-            var = tk.BooleanVar(value=self._candidate_is_selected(cand))
-            self.candidate_check_vars[cid] = var
-            conf = cand.get("confidence")
-            try:
-                conf_value = float(conf) if conf is not None else None
-            except (TypeError, ValueError, OverflowError):
-                conf_value = None
-            is_original_y = str(cand.get("position_variant", "refined")) in {"original", "anchor"}
-            bg = "#d9ecff" if is_original_y else self._confidence_bg(conf_value)
-            outline = "#1976d2" if is_original_y else ("#d84315" if cand.get("issue_types") else "#9e9e9e")
-            check = tk.Checkbutton(
-                self.canvas, variable=var, bg=bg, activebackground=bg,
-                selectcolor=bg, bd=0, highlightthickness=1,
-                highlightbackground=outline,
-                command=lambda c=cid, v=var: self.candidate_checkbox_changed(c, v),
-            )
-            self.overlay_widgets.append(check)
-            self.canvas.create_window(cx, cy, window=check, anchor="nw")
+        from .controllers.review import candidate_selection_scope
+        with candidate_selection_scope(self):
+            for cand in self.ocr_review_candidates:
+                xy = candidate_source_xy(cand)
+                if xy is None:
+                    continue
+                cx_source, cy_source = xy
+                try:
+                    col = max(0, min(len(geometry.column_starts) - 1, int(cand.get("column", 0))))
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if cy_source <= 0:
+                    continue
+                _cand_u, cand_v = geometry.source_to_canonical(cx_source, cy_source)
+                control_source = geometry.canonical_to_source(
+                    geometry.x_at(col, cand_v) + round(geometry.column_widths[col] * 0.955),
+                    cand_v,
+                )
+                cx = control_source[0] * self.view_scale
+                cy = control_source[1] * self.view_scale
+                cid = str(cand.get("candidate_id", ""))
+                if not cid:
+                    continue
+                var = tk.BooleanVar(value=self._candidate_is_selected(cand))
+                self.candidate_check_vars[cid] = var
+                conf = cand.get("confidence")
+                try:
+                    conf_value = float(conf) if conf is not None else None
+                except (TypeError, ValueError, OverflowError):
+                    conf_value = None
+                is_original_y = str(cand.get("position_variant", "refined")) in {"original", "anchor"}
+                bg = "#d9ecff" if is_original_y else self._confidence_bg(conf_value)
+                outline = "#1976d2" if is_original_y else ("#d84315" if cand.get("issue_types") else "#9e9e9e")
+                check = tk.Checkbutton(
+                    self.canvas, variable=var, bg=bg, activebackground=bg,
+                    selectcolor=bg, bd=0, highlightthickness=1,
+                    highlightbackground=outline,
+                    command=lambda c=cid, v=var: self.candidate_checkbox_changed(c, v),
+                )
+                self.overlay_widgets.append(check)
+                self.canvas.create_window(cx, cy, window=check, anchor="nw")
     show_shapes = bool(self.polygon_var.get() or self.polygon_draw_var.get())
     show_labels = bool(self.settings.show_illustration_labels)
     numbered_labels = (
