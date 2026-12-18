@@ -6,6 +6,9 @@ Only exclusively review-owned variables may be passed to these helpers.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 import tkinter as tk
 
 
@@ -60,6 +63,45 @@ def release_discarded_review_render(result) -> None:
         # have been adopted by the visible Review window.
         for crop in {id(item): item for item in result[0] if isinstance(item, Image)}.values():
             crop.close()
+
+
+@dataclass
+class _CropDelivery:
+    review: object
+    crops: list
+    offered: bool = False
+    entered: bool = False
+    adopted: bool = False
+
+
+_crop_delivery = ContextVar("review_crop_delivery", default=None)
+
+
+@contextmanager
+def owned_review_crop_delivery(review, crops):
+    """Release private worker pixels if the native renderer refuses adoption.
+
+    Public render_rows callers can supply borrowed pixels, and alternate
+    renderers can retain their argument without using the native display
+    list. Neither is implicitly owned by this protocol. Nested deliveries
+    have independent witnesses; nothing persists beyond the callback.
+    """
+    delivery = _CropDelivery(review, crops)
+    token = _crop_delivery.set(delivery)
+    try:
+        yield delivery
+    finally:
+        _crop_delivery.reset(token)
+        if not delivery.offered or (delivery.entered and not delivery.adopted):
+            release_discarded_review_render((crops, None, None))
+
+
+def note_review_crop_delivery(review, crops, *, adopted=False):
+    delivery = _crop_delivery.get()
+    if delivery is not None and delivery.review is review and delivery.crops is crops:
+        delivery.entered = True
+        if adopted:
+            delivery.adopted = True
 
 
 def dispose_closed_review_resources(review) -> None:

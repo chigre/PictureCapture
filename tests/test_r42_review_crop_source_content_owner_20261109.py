@@ -253,3 +253,57 @@ def test_failed_replacement_launch_does_not_retire_previous_valid_crop(tmp_path)
     assert result[0][0].getpixel((0, 0)) == (255, 0, 0)
     for crop in result[0]:
         crop.close()
+
+
+@pytest.mark.parametrize("reason", ["filter", "missing_image", "cardinality", "exception"])
+def test_native_refusal_releases_worker_crops_and_does_not_focus_old_rows(tmp_path, reason):
+    from threading import Event
+    page = tmp_path / "page.bmp"
+    _write_bmp(page, (255, 0, 0))
+    review, deps, callbacks = _start(page, defer=True)
+    for name in ("_entry_font_spec", "_review_editor_font_size", "resolve_content_font_family",
+                 "_focused_review_is_single_character", "simplified_entry_key"):
+        setattr(deps, name, lambda *_: None)
+    payload = callbacks[0][0]()
+    old = Image.new("RGB", (1, 1), "blue")
+    review._review_display_crops = [old]
+    review.editors = [object()]
+    review.focus_index = lambda *_: pytest.fail("refused render changed existing focus")
+    review._reset_rows_scroll_top = lambda: pytest.fail("refused render changed scroll")
+    gate = Event()
+    review._initial_crop_priority = (gate, 0)
+    original_order = review.parent._ordered_entries_reading_order
+
+    def refuse(**kw):
+        # Reproduce a change during the delivery call, AFTER the worker
+        # freshness and owner checks. Real renderer must enter and refuse.
+        if reason == "filter":
+            review._filter_rows_active = True
+        elif reason == "missing_image":
+            review.parent.image = None
+        elif reason == "cardinality":
+            review.parent._ordered_entries_reading_order = lambda: []
+        else:
+            def fail():
+                raise RuntimeError("injected native render error")
+            review.parent._ordered_entries_reading_order = fail
+        try:
+            flow.render_rows(review, deps, **kw)
+        finally:
+            review.parent._ordered_entries_reading_order = original_order
+
+    review.render_rows = refuse
+    try:
+        if reason == "exception":
+            with pytest.raises(RuntimeError, match="injected native render error"):
+                callbacks[0][1](payload)
+        else:
+            callbacks[0][1](payload)
+        assert review._review_display_crops == [old]
+        assert old.getpixel((0, 0)) == (0, 0, 255)
+        assert gate.is_set()
+        for crop in payload[0]:
+            with pytest.raises(ValueError, match="closed"):
+                crop.getpixel((0, 0))
+    finally:
+        old.close()
