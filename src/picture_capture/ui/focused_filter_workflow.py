@@ -17,6 +17,8 @@ from ..proofreading.focused_pdic_updates import _exact_page_coordinate
 from ..proofreading.focused_visible_owner import unique_focused_visible_targets
 from .readonly_worker_launch import dispatch_readonly_ui_worker
 from .focused_crop_session_owner import accept_crop_terminal
+from .focused_crop_cache import store_focused_crop_payload
+from .review_wheel_bindings import bind_review_wheel_widgets
 from .focused_scan_source_owner import _focused_scan_target_source_signature
 from ..proofreading.focused_crop_source_fingerprint import (
     focused_crop_source_witness, focused_save_source_from_crop_witness,
@@ -1046,11 +1048,7 @@ def _prepare_filter_batch_payload(
 
 
 def _cache_filter_batch_payload(self, deps: FocusedFilterDeps, cache_key: tuple[int, tuple], payload: tuple) -> None:
-    self._filter_batch_render_cache.pop(cache_key, None)
-    self._filter_batch_render_cache[cache_key] = payload
-    while len(self._filter_batch_render_cache) > 4:
-        oldest = next(iter(self._filter_batch_render_cache))
-        self._filter_batch_render_cache.pop(oldest, None)
+    store_focused_crop_payload(self._filter_batch_render_cache, cache_key, payload)
 
 def _apply_filter_batch_payload(
     self, deps: FocusedFilterDeps, batch_index: int, cache_key: tuple[int, tuple], payload: tuple,
@@ -1603,9 +1601,7 @@ def _render_filter_batch(
         editor.bind("<Return>", lambda _event, i=index: self._focus_filter_index(i + 1))
         editor.bind("<Up>", lambda _event, i=index: self._focus_filter_index(i - 1))
         editor.bind("<Down>", lambda _event, i=index: self._focus_filter_index(i + 1))
-        editor.bind("<MouseWheel>", self.scroll_rows)
-        editor.bind("<Button-4>", lambda e: self.scroll_rows_linux(-1))
-        editor.bind("<Button-5>", lambda e: self.scroll_rows_linux(1))
+        bind_review_wheel_widgets(self, editor, stable_host=self.rows)
     self.rows.columnconfigure(0, weight=1)
     self.filter_active_local_index = 0
     if self.filter_editors:
