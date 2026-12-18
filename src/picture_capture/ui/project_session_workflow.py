@@ -13,7 +13,12 @@ from dataclasses import dataclass
 from tkinter import TclError
 from .controller_lifecycle import get_or_create_controller
 from .page_load_freshness import PageSourceChanged, decode_observed_page, page_load_source_stamp
-from .page_load_payload import PageLoadPayload, ocr_mapping_rows, prepare_page_display, read_observed_pdic, read_observed_ppp, read_observed_sections, read_optional_page_ocr
+from .page_load_payload import (
+    PageLoadPayload, adopt_observed_sections, adopt_project_words, ocr_mapping_rows,
+    prepare_observed_sections, prepare_page_display, read_observed_pdic, read_observed_ppp,
+    read_observed_sections, read_optional_page_ocr,
+)
+from .page_index_seed import insert_page_rows
 from .project_switch_guard import prepare_project_switch, verify_project_page_ready
 from typing import TYPE_CHECKING
 
@@ -542,15 +547,17 @@ def _populate_project_page_rows(self, project) -> None:
             if children:
                 tree.delete(*children)
     bookmarks = self._bookmark_stems()
+    rows = []
     for index, page in enumerate(project.images):
         # Blank SECTION means not loaded yet, not an authoritative zero.
         values = (
             "●" if page.stem in bookmarks else "",
             page.stem, "", "", self._word_fill_status_text(index), "",
         )
-        self.page_list.insert("", "end", iid=str(index), values=values)
-        if mini is not None:
-            mini.insert("", "end", iid=str(index), values=values)
+        rows.append((str(index), values))
+    insert_page_rows(self.page_list, rows)
+    if mini is not None:
+        insert_page_rows(mini, rows)
 
 
 def _startup_preset_fit(app):
@@ -703,6 +710,7 @@ def _load_project(
             _project_templates.apply_parameters_to_project(project, parameter_template_root)
         if not project.images:
             raise ValueError("目录中没有 tif/tiff/png/jpg/jpeg/bmp 图片")
+        project_words = set(project.words)
         suffix = self._normalize_suffix(requested_suffix) if requested_suffix else self._normalize_suffix(project.settings.image_suffix)
         matching = [page for page in project.images if page.suffix.lower() == suffix]
         if matching:
@@ -745,6 +753,9 @@ def _load_project(
         try:
             entries = read_observed_pdic(pdic_path(page), before, reader=read_pdic)
             polygons = read_observed_ppp(ppp_read_path_for_image(page), before, reader=read_ppp)
+            sections = prepare_observed_sections(
+                page, before, source_size=image.size, reader=deps.read_page_sections,
+            )
             cache_path = ocr_cache_root(project.root) / f"{page.stem}.json"
             ocr_payload = read_optional_page_ocr(cache_path, json_module=json)
             if startup_fit is not None:
@@ -768,7 +779,8 @@ def _load_project(
                 "page_load_source_stamp": before if before == after else None,
                 "project_root": str(project.root), "index": selected_index, "image": image,
                 "source_dpi": source_dpi,
-                "entries": entries, "polygons": polygons,
+                "entries": entries, "polygons": polygons, "sections": sections,
+                "project_words_source": project.words, "project_words": project_words,
                 "ocr_payload": ocr_payload,
                 "display_size": display_size, "display_image": display_image,
                 "view_scale": view_scale, "appearance_mode": appearance_mode,
@@ -877,7 +889,7 @@ def _load_project(
         self._display_geometry_cache_key = None
         self.project = project
         self.__dict__.pop("_review_save_warning_state", None)
-        self._project_words = set(project.words)
+        self._project_words = adopt_project_words(project, payload)
         self.settings = project.settings
         previews = self.__dict__.get("_page_thumbnails")
         if previews is not None:
@@ -1229,8 +1241,8 @@ def load_page(
         if use_preloaded:
             source_dpi = preloaded.get("source_dpi")
             next_image = preloaded["image"]
-            next_sections = read_observed_sections(
-                target_page, expected if stamped_payload else None,
+            next_sections = adopt_observed_sections(
+                preloaded, target_page, expected if stamped_payload else None,
                 source_size=next_image.size, reader=read_page_sections,
             )
             next_entries = list(preloaded.get("entries") or [])

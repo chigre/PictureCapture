@@ -123,6 +123,7 @@ def _trial(project: Path, mode: str, reference_words: int, checkout: Path,
     if not Path(picture_capture.__file__).resolve().is_relative_to(package_root):
         raise RuntimeError("benchmark did not import the specified package root")
     module = build_application()
+    import_seconds = perf_counter() - start
     session_path = module.PictureCaptureApp._default_session_state_path()
     if not session_path.resolve().is_relative_to(home):
         raise RuntimeError("refusing to write outside the synthetic home")
@@ -149,7 +150,9 @@ def _trial(project: Path, mode: str, reference_words: int, checkout: Path,
             fit_times.append(perf_counter() - then)
 
     with patch.object(module.PictureCaptureApp, fit_name, measured_fit):
+        constructor_start = perf_counter()
         app = module.PictureCaptureApp()
+        constructor_done = perf_counter()
         try:
             _pump_until(app, lambda: app.current_page == source and app.image is not None
                         and not app._ui_worker_key_active("project-load"),
@@ -165,6 +168,7 @@ def _trial(project: Path, mode: str, reference_words: int, checkout: Path,
                             if round(app.view_scale * y) < app.canvas.winfo_height()), None)
             if click_y is None or click_x >= app.canvas.winfo_width():
                 raise RuntimeError("display is too small for a visible benchmark marker")
+            marker_dispatch = perf_counter()
             app.canvas.event_generate("<Button-1>", x=click_x, y=click_y, state=0)
             if len(app.entries) != initial + 1:
                 raise RuntimeError("actual marker event did not create one marker")
@@ -173,6 +177,7 @@ def _trial(project: Path, mode: str, reference_words: int, checkout: Path,
             review_click = perf_counter()
             next(b for b in app.workspace_header_shortcut_buttons if b.cget("text") == "校").invoke()
             review = app.review_window
+            review_constructed = perf_counter()
             _pump_until(app, lambda: bool(review.vars and review.simplified_vars)
                         and len(review.vars) == initial + 1,
                         seconds=35, description="Review editors")
@@ -247,6 +252,18 @@ def _trial(project: Path, mode: str, reference_words: int, checkout: Path,
                 "startup_to_editable_seconds": editable - start,
                 "startup_to_reference_index_seconds": indexed - start,
                 "native_fit_seconds": fit_times,
+                # Disjoint wall-clock intervals, not nested CPU attribution.
+                "phase_seconds": {
+                    "application_import": import_seconds,
+                    "main_window_constructor": constructor_done - constructor_start,
+                    "session_restore_after_constructor": ready - constructor_done,
+                    "preset_settle_and_marker_setup": marker_dispatch - ready,
+                    "first_marker_event": marker - marker_dispatch,
+                    "review_window_invoke": review_constructed - review_click,
+                    "review_rows_wait": editable - review_constructed,
+                    "review_first_input": accepted - editable,
+                    "remaining_reference_wait_and_restore": indexed - accepted,
+                },
                 "rows": rows, "crop_sha256": digest.hexdigest(), "source_sha256": source_hash,
                 "main_display_sha256": display_digest.hexdigest(),
                 "reference_sha256": reference_digest.hexdigest(),
@@ -287,13 +304,23 @@ def _summarize(samples: list[dict], mode: str, labels) -> dict:
     metrics = ("ready_seconds", "settled_marker_seconds", "startup_to_editable_seconds",
                "review_from_marker_seconds", "startup_to_reference_index_seconds",
                "review_from_click_to_accepted_input_seconds", "startup_to_accepted_input_seconds")
-    return {"exact_output_parity": True, "first_fresh_process": {
+    summary = {"exact_output_parity": True, "first_fresh_process": {
         label: {key: next(r[key] for r in samples if r["case"] == label) for key in metrics}
         for label in labels
     }, **{
         label: {key: statistics.median(r[key] for r in samples if r["case"] == label)
                 for key in metrics} for label in labels
     }}
+    if all("phase_seconds" in row for row in samples):
+        summary["phase_medians_seconds"] = {
+            label: {
+                name: statistics.median(row["phase_seconds"][name] for row in samples
+                                        if row["case"] == label)
+                for name in reference["phase_seconds"]
+            }
+            for label in labels
+        }
+    return summary
 
 
 def _run(args) -> dict:

@@ -18,7 +18,10 @@ from PIL import Image
 
 from ..appearance import themed_display_image
 from ..page_load_freshness import decode_observed_page, page_load_source_stamp
-from ..page_load_payload import PageLoadPayload, prepare_page_display, read_observed_pdic, read_observed_ppp, read_optional_page_ocr
+from ..page_load_payload import (
+    PageLoadPayload, prepare_observed_sections, prepare_page_display,
+    read_observed_pdic, read_observed_ppp, read_optional_page_ocr,
+)
 from ...io.formats import pdic_path
 from ...preprocess.analysis_image import normalize_page_rgb
 from ...preprocess.page_pixels import decoder_has_normalized_gray_pixels, normalize_owned_decoder_rgb
@@ -159,7 +162,10 @@ class PageController:
             if not owns_request():
                 image.close()
                 return None
-            # SECTION is read at install time after source revalidation.
+            sections = prepare_observed_sections(page, before, source_size=image.size)
+            if not owns_request():
+                image.close()
+                return None
             cache_path = ocr_cache_root(project_root) / f"{page.stem}.json"
             ocr_payload = read_optional_page_ocr(cache_path, json_module=json)
             display_size = (
@@ -194,6 +200,7 @@ class PageController:
                 "source_dpi": source_dpi,
                 "entries": entries,
                 "polygons": polygons,
+                "sections": sections,
                 "ocr_payload": ocr_payload,
                 "display_size": display_size,
                 "display_image": display_image,

@@ -47,6 +47,34 @@ def read_observed_sections(page, expected, *, source_size, reader):
     return parse_page_sections_bytes(page, data, source_size=source_size)
 
 
+def prepare_observed_sections(page, expected, *, source_size, reader=None):
+    """Stage native SECTION parsing off Tk; alternate readers keep their seam."""
+    from ..persistence.page_sections import read_page_sections
+
+    if expected is None or (reader is not None and reader is not read_page_sections):
+        return None
+    return read_observed_sections(page, expected, source_size=source_size, reader=read_page_sections)
+
+
+def adopt_observed_sections(payload, page, expected, *, source_size, reader):
+    """Reuse only our stamped native payload; the caller still checks freshness."""
+    from ..persistence.page_sections import read_page_sections
+
+    if (isinstance(payload, PageLoadPayload) and expected is not None
+            and reader is read_page_sections and payload.get("sections") is not None):
+        return list(payload["sections"])
+    return read_observed_sections(page, expected, source_size=source_size, reader=reader)
+
+
+def adopt_project_words(project, payload):
+    """Transfer the privately prepared membership set, or build a legacy one."""
+    if (isinstance(payload, PageLoadPayload)
+            and payload.get("project_words_source") is project.words
+            and isinstance(payload.get("project_words"), set)):
+        return payload["project_words"]
+    return set(project.words)
+
+
 def ocr_mapping_rows(value) -> list[dict]:
     """An optional cache contains JSON arrays of objects, not arbitrary iterables."""
     return [row for row in value if isinstance(row, dict)] if isinstance(value, list) else []
