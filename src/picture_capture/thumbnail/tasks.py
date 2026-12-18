@@ -26,6 +26,15 @@ class ThumbnailResult:
     image: object | None
     error: str | None = None
     cancelled: bool = False
+    # Native task results transfer private decoded pixels to their collector.
+    # Externally constructed results default to the historical borrowed contract.
+    owns_image: bool = False
+
+
+def release_owned_thumbnail(result: ThumbnailResult) -> None:
+    if (type(result) is ThumbnailResult and result.owns_image
+            and isinstance(result.image, Image.Image)):
+        result.image.close()
 
 
 class ThumbnailTasks:
@@ -62,7 +71,7 @@ class ThumbnailTasks:
         def finished(fut: Future) -> None:
             try:
                 image = fut.result()
-                result = ThumbnailResult(ticket, page_index, identity, image)
+                result = ThumbnailResult(ticket, page_index, identity, image, owns_image=True)
             except CancelledError:
                 result = ThumbnailResult(ticket, page_index, identity, None, "cancelled", cancelled=True)
             except BaseException as exc:
@@ -81,8 +90,7 @@ class ThumbnailTasks:
                     self._completed.put(result)
                     return
             # Shutdown has no future consumer for this private worker result.
-            if isinstance(result.image, Image.Image):
-                result.image.close()
+            release_owned_thumbnail(result)
 
         future.add_done_callback(finished)
         return ticket
@@ -114,8 +122,7 @@ class ThumbnailTasks:
         # Completion either queued before closure or observes _closed above.
         # Only uncollected images still belong to this task owner.
         for result in self.collect():
-            if isinstance(result.image, Image.Image):
-                result.image.close()
+            release_owned_thumbnail(result)
         self._futures.clear()
 
 
