@@ -622,7 +622,7 @@ def _build(self, deps: ReviewWorkspaceDeps) -> None:
     self.word_list.pack(fill="both", expand=True, pady=(4, 0))
     self._configure_word_list_appearance()
     self.word_list.bind("<ButtonRelease-1>", self.use_selected_word)
-    self.refresh_wordslist_display()
+    # Initial reference indexing starts after the first crop is dispatched.
 
 
 def retire_review_render(view):

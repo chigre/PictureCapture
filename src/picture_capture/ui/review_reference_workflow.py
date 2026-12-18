@@ -166,17 +166,30 @@ def _build_reference_indices(reference_words, deps: ReviewReferenceDeps, *, canc
 
 
 def retire_reference_index(view):
-    """Cancel only the view's outstanding derived index, not its word data."""
+    """Retire the view's derived index without changing the project's words."""
     event = getattr(view, "_reference_index_cancel", None)
     if event is not None:
         event.set()
-        view._reference_index_cancel = None
-        view._reference_index_token = object()
-        view._reference_index_pending = False
-        view._reference_pending_words = None
+    view._reference_index_cancel = None
+    view._reference_index_token = object()
+    view._reference_index_pending = False
+    view._reference_pending_words = None
+    view._reference_index_words = None
+    # A closed window may remain reachable from an in-flight neighbor worker.
+    # Drop index references now rather than retaining an entire dictionary
+    # until that worker returns. Replace containers, never clear an aliased
+    # list/dictionary or mutate the shared ProjectState.words source.
+    view.word_keys, view.word_exact_index, view.word_exact_indices = [], {}, {}
+    view.sorted_word_keys, view.sorted_word_indices = [], []
+    view.word_sort_key_cache = {}
+    view._previous_reference_base_cache = None
 
 
 def refresh_wordslist_display(self, deps: ReviewReferenceDeps) -> None:
+    # Native destruction/close can leave queued focus or reload callbacks.
+    # A retired view cannot reacquire the reference source or launch work.
+    if getattr(self, "_prefetch_closed", False):
+        return
     project = self.parent.project
     words = project.words if project else []
     if (getattr(self, "_reference_index_pending", False)
@@ -201,13 +214,7 @@ def refresh_wordslist_display(self, deps: ReviewReferenceDeps) -> None:
         return
 
     retire_reference_index(self)
-    token = self._reference_index_token = object()
-    self._reference_index_words = None
-    self._reference_index_pending = False
-    self._reference_pending_words = None
-    self.word_keys, self.word_exact_index, self.word_exact_indices = [], {}, {}
-    self.sorted_word_keys, self.sorted_word_indices = [], []
-    self.word_sort_key_cache = {}
+    token = self._reference_index_token
 
     def still_current():
         if self._reference_index_token is not token or self.parent.project is not project:
@@ -578,7 +585,8 @@ def _infer_reference_target(self, deps: ReviewReferenceDeps, active_index: int, 
 
 
 def locate_reference_word(self, deps: ReviewReferenceDeps, word: str, active_index: int | None = None) -> None:
-    if (getattr(self, "_reference_index_pending", False)
+    if (getattr(self, "_prefetch_closed", False)
+            or getattr(self, "_reference_index_pending", False)
             or not self.parent.project or not self.parent.project.words):
         return
     words = self.parent.project.words

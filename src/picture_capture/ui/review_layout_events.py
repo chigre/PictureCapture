@@ -139,19 +139,32 @@ def _initialize_review_layout_and_rows(self, *, deps: dict[str, Any]) -> None:
             return
     except tk.TclError:
         return
-    self._fit_review_left_pane_to_toolbar()
     try:
-        self.update_idletasks()
-    except tk.TclError:
-        return
-    if self._review_auto_zoom_job is not None:
+        self._fit_review_left_pane_to_toolbar()
         try:
-            self.after_cancel(self._review_auto_zoom_job)
+            self.update_idletasks()
         except tk.TclError:
-            pass
-        self._review_auto_zoom_job = None
-    self._review_auto_zoom_width = self._review_image_area_width()
-    self._request_render_rows(focus_index=0)
+            return
+        if self._review_auto_zoom_job is not None:
+            try:
+                self.after_cancel(self._review_auto_zoom_job)
+            except tk.TclError:
+                pass
+            self._review_auto_zoom_job = None
+        self._review_auto_zoom_width = self._review_image_area_width()
+        # The reference index can contain hundreds of thousands of rows and
+        # compete for Python CPU while the first pane is being realized.
+        # Give the interactive crop its first dispatch/poll reservation.
+        self._request_render_rows(focus_index=0)
+    finally:
+        # Independent reference lookup remains available even after an
+        # unsuccessful layout or crop attempt, provided the view is live.
+        try:
+            alive = self.winfo_exists()
+        except tk.TclError:
+            alive = False
+        if alive:
+            self.refresh_wordslist_display()
 
 def _review_image_area_width(self, canvas_width: int | None = None, *, deps: dict[str, Any]) -> int:
     tk = deps["tk"]
