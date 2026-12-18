@@ -3739,7 +3739,11 @@ def test_v293_all_primary_page_loaders_use_alpha_safe_normalization():
     paddle_text = (package / "paddle_headwords/__init__.py").read_text(encoding="utf-8")
 
     sync_decode = project_session.index("next_image, source_dpi, _ = decode_observed_page(")
-    sync_block = project_session[sync_decode:project_session.index("next_sections = read_page_sections", sync_decode)]
+    section_read = project_session.index("next_sections = read_observed_sections(", sync_decode)
+    sync_block = project_session[sync_decode:section_read]
+    assert "source_size=next_image.size, reader=read_page_sections" in project_session[
+        section_read:project_session.index("next_entries = ", section_read)
+    ]
     normalize_call = "normalize=lambda opened: normalize_owned_decoder_rgb(opened, normalize_page_rgb)"
     assert normalize_call in sync_block
     assert sync_decode < project_session.index("self.image = next_image")

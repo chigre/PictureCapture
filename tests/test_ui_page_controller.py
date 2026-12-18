@@ -184,8 +184,8 @@ def test_async_page_payload_keeps_worker_theme_after_live_appearance_change(tmp_
     first, target = tmp_path / "001.png", tmp_path / "002.png"
     Image.new("RGB", (24, 32), "white").save(target)
     before = target.read_bytes()
-    for name in ("read_pdic", "read_ppp"):
-        monkeypatch.setattr(owner, name, lambda _path: [])
+    monkeypatch.setattr(owner, "read_observed_pdic", lambda _path, _expected: [])
+    monkeypatch.setattr(owner, "read_observed_ppp", lambda _path, _expected: [])
     monkeypatch.setattr(owner, "ocr_cache_root", lambda root: root)
     monkeypatch.setattr(owner, "ppp_read_path_for_image", lambda path: path.with_suffix(".ppp"))
     for produced, live in (("dark", "dark"), ("dark", "light"), ("light", "dark")):
@@ -356,12 +356,12 @@ def test_async_worker_stamps_sources_before_and_after_decode(tmp_path, monkeypat
     pdic.write_bytes(b"old")
     monkeypatch.setattr(owner, "pdic_path", lambda _: pdic)
 
-    def read(path):
+    def read(path, _expected):
         if changed:
             path.write_bytes(b"new longer record")
         return []
 
-    monkeypatch.setattr(owner, "read_pdic", read)
+    monkeypatch.setattr(owner, "read_observed_pdic", read)
     assert controller.request_page_load(1)
     payload = jobs[0][1]()
     try:
@@ -541,8 +541,8 @@ def test_superseded_page_worker_skips_remaining_sidecar_reads(tmp_path, monkeypa
         pytest.fail("obsolete page must not prepare a themed display")
 
     monkeypatch.setattr(owner, "normalize_page_rgb", normalize)
-    monkeypatch.setattr(owner, "read_pdic", read("pdic"))
-    monkeypatch.setattr(owner, "read_ppp", read("ppp"))
+    monkeypatch.setattr(owner, "read_observed_pdic", read("pdic"))
+    monkeypatch.setattr(owner, "read_observed_ppp", read("ppp"))
     monkeypatch.setattr(owner, "read_optional_page_ocr", lambda *_args, **_kwargs: read("ocr")())
     monkeypatch.setattr(owner, "themed_display_image", forbidden)
     assert controller.request_page_load(1)
@@ -965,3 +965,112 @@ def test_async_page_worker_rejects_target_retargeted_after_observation(tmp_path,
     failed(OSError("源图变化"), "")
     assert not loaded and errors and selections == [0]
     assert app._pending_page_index is None
+
+
+@pytest.mark.parametrize("kind", ["pdic", "ppp"])
+def test_async_page_worker_refuses_transient_primary_route_before_adoption(tmp_path, monkeypatch, kind):
+    """A successful stat before/after cannot authorize a different opened PDIC."""
+    from PIL import Image
+    from picture_capture.ui.controllers import page as owner
+
+    controller, app, jobs, loaded, errors, selections = _async_navigation_scene(tmp_path)
+    page = app.project.images[1]
+    with Image.new("RGB", (12, 16), "white") as image:
+        image.save(page)
+    pdic = owner.pdic_path(page) if kind == "pdic" else owner.ppp_read_path_for_image(page)
+    pdic.parent.mkdir(parents=True, exist_ok=True)
+    a, b = tmp_path / "source-a.data", tmp_path / "source-b.data"
+    if kind == "pdic":
+        a.write_text("原詞#3#4#25#25#001#@#@\n", encoding="utf-8")
+        b.write_text("另一詞#5#6#42#38#001#@#@\n", encoding="utf-8")
+    else:
+        a.write_text("1\tA\t|1,2|3,4|5,6\n", encoding="utf-8")
+        b.write_text("1\tB\t|4,5|6,7|8,9\n", encoding="utf-8")
+    linked = True
+    try:
+        pdic.symlink_to(a)
+    except (OSError, NotImplementedError):
+        # Windows may forbid symlink creation; still supply a real, distinct
+        # file handle at the same data-read seam without changing the path.
+        linked = False
+        pdic.write_bytes(a.read_bytes())
+    before = pdic.stat()
+    original = Path.open
+    opened_other = []
+    def retarget(path, *args, **kwargs):
+        import sys
+        if path != pdic or sys._getframe(1).f_code.co_name in {
+            "page_load_source_stamp", "_prefetch_section_content_digest",
+        }:
+            return original(path, *args, **kwargs)
+        if not linked:
+            opened_other.append(True)
+            return original(b, *args, **kwargs)
+        pdic.unlink()
+        pdic.symlink_to(b)
+        try:
+            stream = original(path, *args, **kwargs)
+            opened_other.append(True)
+            return stream
+        finally:
+            pdic.unlink()
+            pdic.symlink_to(a)
+    monkeypatch.setattr(Path, "open", retarget)
+    assert controller.request_page_load(1)
+    _, worker, _, failed = jobs[0]
+    try:
+        payload = worker()
+    except OSError as error:
+        failed(error, "")
+        assert opened_other and not loaded and errors and selections == [0]
+        assert app._pending_page_index is None
+    else:
+        try:
+            assert False, (
+                "worker must reject a primary handle unlike its observation, not accept "
+                + repr((payload["entries"], payload["polygons"]))
+            )
+        finally:
+            payload.release_unadopted()
+    assert pdic.stat().st_ino == before.st_ino and (not linked or pdic.resolve() == a)
+
+
+def test_observed_pdic_retains_manual_classification_and_normal_missing_sidecar(tmp_path):
+    import json
+    from PIL import Image
+    from picture_capture.io.formats import pdic_path
+    from picture_capture.persistence.project_storage import ppp_read_path_for_image, ocr_cache_root
+    from picture_capture.proofreading.classification import (
+        SIDECAR_FORMAT, classification_sidecar_path, get_entry_classification,
+    )
+    from picture_capture.ui.page_load_freshness import PageSourceChanged, page_load_source_stamp
+    from picture_capture.ui.page_load_payload import read_observed_pdic
+
+    page = tmp_path / "001.png"
+    with Image.new("RGB", (12, 16), "white") as image:
+        image.save(page)
+    pdic = pdic_path(page)
+    observe = lambda: page_load_source_stamp(
+        page, tmp_path, pdic_path=pdic_path, ppp_read_path=ppp_read_path_for_image, ocr_root=ocr_cache_root,
+    )
+    missing = observe()
+    assert read_observed_pdic(pdic, missing) == []
+    pdic.parent.mkdir(parents=True, exist_ok=True)
+    # Legacy encoding and supplementary Han are decoded by the canonical parser.
+    pdic.write_bytes("啁�𠯩#3#4#25#25#001#@#@\n".encode("utf-16"))
+    with pytest.raises(PageSourceChanged):
+        read_observed_pdic(pdic, missing)
+    sidecar = classification_sidecar_path(pdic)
+    sidecar.parent.mkdir(parents=True, exist_ok=True)
+    sidecar.write_text(json.dumps({"format": SIDECAR_FORMAT, "entries": [{
+        "word": "啁�𠯩", "x": 3, "y": 4, "entry_scale": "oversized",
+        "entry_source": "manual", "manual_override": True, "detected_head_height": 27,
+    }]}), encoding="utf-8")
+    seen = observe()
+    [entry] = read_observed_pdic(pdic, seen)
+    assert (entry.word, entry.x, entry.y) == ("啁�𠯩", 3, 4)
+    meta = get_entry_classification(entry)
+    assert meta.manual_override and meta.entry_scale == "oversized" and meta.detected_head_height == 27
+    pdic.unlink()
+    with pytest.raises(PageSourceChanged):
+        read_observed_pdic(pdic, seen)

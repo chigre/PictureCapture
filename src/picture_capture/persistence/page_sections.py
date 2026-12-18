@@ -223,6 +223,23 @@ def read_page_sections(image_path: Path) -> list[PageSection]:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, TypeError):
         return []
+    return _parse_page_sections_payload(image_path, payload)
+
+
+def parse_page_sections_bytes(
+    image_path: Path, data: bytes | None, *, source_size: tuple[int, int],
+) -> list[PageSection]:
+    """Parse an observed SECTION snapshot; use its already decoded scan size."""
+    if data is None:
+        return []
+    try:
+        payload = json.loads(data.decode("utf-8"))
+    except (OSError, ValueError, TypeError):
+        return []
+    return _parse_page_sections_payload(image_path, payload, fallback_size=source_size)
+
+
+def _parse_page_sections_payload(image_path: Path, payload, *, fallback_size=None) -> list[PageSection]:
     if not isinstance(payload, dict):
         return []
     rows = payload.get("sections")
@@ -241,8 +258,11 @@ def read_page_sections(image_path: Path) -> list[PageSection]:
             int(payload.get("source_height") or 0),
         )
         if source_size[0] <= 0 or source_size[1] <= 0:
-            with Image.open(image_path) as opened:
-                source_size = ImageOps.exif_transpose(opened).size
+            if fallback_size is not None:
+                source_size = fallback_size
+            else:
+                with Image.open(image_path) as opened:
+                    source_size = ImageOps.exif_transpose(opened).size
         transform = LayoutTransform(
             str(payload.get("layout_transform_internal") or "identity")
         )

@@ -33,7 +33,7 @@ def page_load_source_stamp(page, root, *, pdic_path, ppp_read_path, ocr_root, in
                 continue
             if not stat.S_ISREG(info.st_mode):
                 return None
-            if index == 0 and os.name == "nt":
+            if index < 4 and os.name == "nt":
                 # Windows st_ctime is creation time, not change time.
                 # Compare the same handle-level witness the decoder uses.
                 with path.open("rb") as source:
@@ -83,3 +83,39 @@ def decode_observed_page(page, expected, *, open_image, normalize, dpi, grayscal
         if image is not None:
             image.close()
         raise
+
+
+
+def read_observed_primary_bytes(path, expected, index, description):
+    """Read exactly the primary sidecar witnessed before page preparation."""
+    path = Path(path)
+    changed = f"{description}文件在后台加载期间变化或无法核验，请重新加载页面后重试。"
+    if expected is None or expected[index][0] != str(path):
+        raise PageSourceChanged(changed)
+    identity = expected[index][1:]
+    try:
+        source = path.open("rb")
+    except FileNotFoundError as error:
+        if identity == (None,):
+            return None
+        raise PageSourceChanged(changed) from error
+    with source:
+        if source_file_stamp(source) != identity:
+            raise PageSourceChanged(changed)
+        data = source.read()
+        if len(data) != identity[2] or source_file_stamp(source) != identity:
+            raise PageSourceChanged(changed)
+    return data
+
+
+
+def read_observed_pdic_bytes(path, expected):
+    return read_observed_primary_bytes(path, expected, 1, "词条")
+
+
+def read_observed_ppp_bytes(path, expected):
+    return read_observed_primary_bytes(path, expected, 2, "PPP")
+
+
+def read_observed_section_bytes(path, expected):
+    return read_observed_primary_bytes(path, expected, 3, "SECTION")

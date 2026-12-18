@@ -835,7 +835,27 @@ def _wait_for_native_page_tree(root, tree, iid):
 @pytest.mark.parametrize("rows", [0, 1, 5, 100])
 @pytest.mark.parametrize("height", [90, 240, 800])
 @pytest.mark.parametrize("scroll", [0.0, 0.5, 1.0])
-def test_native_page_viewport_matches_dense_hit_tests(create_native_tk, rows, height, scroll):
+def test_native_page_viewport_matches_dense_hit_tests(rows, height, scroll):
+    """Each real Tk root gets a fresh process, as in ordinary launches.
+
+    macOS Aqua crashed in root.update after many root create/destroy cycles
+    in one long pytest process. Retain all 36 cases and every pixel oracle;
+    isolate the native interpreter lifetime rather than retrying a crash.
+    """
+    import subprocess
+    import sys
+
+    result = subprocess.run(
+        [sys.executable, str(Path(__file__).resolve()), "--native-viewport",
+         str(rows), str(height), str(scroll)],
+        capture_output=True, text=True, timeout=30,
+    )
+    if result.returncode == 77 and sys.platform.startswith("linux"):
+        pytest.skip(result.stderr.strip())
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def _exercise_native_page_viewport(create_native_tk, rows, height, scroll):
     from tkinter import ttk
     from picture_capture.ui.page_list_grid import page_grid_segments
     from picture_capture.ui.page_thumbnails import visible_page_iids
@@ -923,3 +943,26 @@ def test_native_short_page_list_avoids_blank_tail_queries(create_native_tk, monk
         assert not any(tail + 8 < y < h - 1 for y in queries)
     finally:
         root.destroy()
+
+
+
+if __name__ == "__main__":
+    import sys
+    import tkinter as tk
+
+    assert len(sys.argv) == 5 and sys.argv[1] == "--native-viewport"
+
+    def create():
+        try:
+            return tk.Tk()
+        except tk.TclError as exc:
+            message = str(exc).lower()
+            if sys.platform.startswith("linux") and (
+                "no display name and no $display environment variable" in message
+                or "couldn't connect to display" in message
+            ):
+                print(exc, file=sys.stderr)
+                raise SystemExit(77) from exc
+            raise
+
+    _exercise_native_page_viewport(create, int(sys.argv[2]), int(sys.argv[3]), float(sys.argv[4]))

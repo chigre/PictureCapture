@@ -159,14 +159,16 @@ def test_preloaded_page_section_snapshot_is_rechecked_before_sorting():
     start = source.index("def load_page(")
     end = len(source)
     block = source[start:end]
-    assert "next_sections = read_page_sections(target_page)" in block
+    assert "next_sections = read_observed_sections(" in block
+    assert "target_page, expected if stamped_payload else None" in block
+    assert "source_size=next_image.size, reader=read_page_sections" in block
     assert "self.page_sections = next_sections" in block
-    assert block.index("next_sections = read_page_sections(target_page)") < block.index(
+    assert block.index("next_sections = read_observed_sections(") < block.index(
         "self.page_sections = next_sections"
     ) < block.index("self._sort_entries_reading_order()")
     # Neither the stale preloaded sections nor a failed read may be published.
     assert 'self.page_sections = list(preloaded.get("page_sections") or [])' not in block
-    assert block.index("next_sections = read_page_sections(target_page)") < block.index(
+    assert block.index("next_sections = read_observed_sections(") < block.index(
         "self.current_page = target_page"
     )
 

@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 
 from ..runtime.source_file_stamp import source_file_digest, source_file_stamp
 from .page_load_freshness import decode_observed_page, page_load_source_stamp
-from .page_load_payload import prepare_page_display, read_optional_page_ocr
+from .page_load_payload import prepare_page_display, read_observed_pdic, read_observed_ppp, read_observed_sections, read_optional_page_ocr
 from .appearance import normalize_appearance_mode, themed_display_image
 from .overlay_layout_helpers import review_auto_fit_zoom
 from PIL import Image as _PillowImage
@@ -866,7 +866,7 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
                     pixel_bytes += display_bytes
                 if pixel_bytes > _REVIEW_PREFETCH_PAGE_BYTES:
                     return
-                entries = read_pdic(pdic_path(page_path))
+                entries = read_observed_pdic(pdic_path(page_path), expected_stamp, reader=read_pdic)
                 effective_settings = effective_page_settings(
                     local_settings, image.size, page_index,
                 )
@@ -882,9 +882,9 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
                     analysis_image = None
                 if not still_needed():
                     return
-                sections = read_page_sections(page_path)
+                sections = read_observed_sections(page_path, expected_stamp, source_size=image.size, reader=read_page_sections)
                 entries = sort_entries_reading_order(entries, geometry, sections)
-                polygons = read_ppp(local_ppp_path)
+                polygons = read_observed_ppp(local_ppp_path, expected_stamp, reader=read_ppp)
                 cache_path = ocr_cache_root(Path(local_project_root)) / f"{page_path.stem}.json"
                 ocr_payload = read_optional_page_ocr(cache_path, json_module=json)
 

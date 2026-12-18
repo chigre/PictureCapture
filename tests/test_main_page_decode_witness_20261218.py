@@ -193,3 +193,78 @@ def test_bound_decoder_preserves_nontrivial_scan_normalization(tmp_path, format_
     finally:
         actual.close()
         prior.close()
+
+
+@pytest.mark.parametrize("kind", ["pdic", "ppp"])
+def test_project_startup_rejects_primary_retarget_before_commit(tmp_path, monkeypatch, kind):
+    from picture_capture import app as app_module
+
+    root = tmp_path / "project"
+    root.mkdir()
+    page = root / "001.png"
+    with Image.new("RGB", (12, 16), "white") as image:
+        image.save(page)
+    deps = app_module._project_session_deps()
+    # Bootstrap managed storage before placing sidecars, so both observations
+    # select the same real route as production.
+    deps.ProjectState.open(root)
+    pdic = deps.pdic_path(page) if kind == "pdic" else deps.ppp_read_path_for_image(page)
+    pdic.parent.mkdir(parents=True, exist_ok=True)
+    a, b = tmp_path / "one.data", tmp_path / "two.data"
+    if kind == "pdic":
+        a.write_text("原#3#4#25#25#001#@#@\n", encoding="utf-8")
+        b.write_text("另#5#6#42#38#001#@#@\n", encoding="utf-8")
+    else:
+        a.write_text("1\tA\t|1,2|3,4|5,6\n", encoding="utf-8")
+        b.write_text("1\tB\t|4,5|6,7|8,9\n", encoding="utf-8")
+    linked = True
+    try:
+        pdic.symlink_to(a)
+    except (OSError, NotImplementedError):
+        # Windows may forbid symlink creation; still supply a real, distinct
+        # file handle at the same data-read seam without changing the path.
+        linked = False
+        pdic.write_bytes(a.read_bytes())
+    jobs, statuses, errors = [], [], []
+    app = SimpleNamespace(
+        project=None, _batch_active=False, _ui_worker_key_active=lambda _: False,
+        _preprocess_mode_active=lambda: False, review_window=None,
+        _flush_deferred_page_save=lambda: None,
+        canvas=SimpleNamespace(winfo_width=lambda: 900), appearance_mode="light",
+        status_var=SimpleNamespace(set=statuses.append),
+        _normalize_suffix=lambda suffix: suffix.lower(),
+        _start_ui_worker=lambda *args, **kwargs: jobs.append(args) or 1,
+        show_error=lambda *args: errors.append(args),
+    )
+    original = Path.open
+    swaps = []
+    def retarget(path, *args, **kwargs):
+        import sys
+        if path != pdic or sys._getframe(1).f_code.co_name in {
+            "page_load_source_stamp", "_prefetch_section_content_digest",
+        }:
+            return original(path, *args, **kwargs)
+        if not linked:
+            swaps.append(True)
+            return original(b, *args, **kwargs)
+        pdic.unlink()
+        pdic.symlink_to(b)
+        try:
+            stream = original(path, *args, **kwargs)
+            swaps.append(True)
+            return stream
+        finally:
+            pdic.unlink()
+            pdic.symlink_to(a)
+    monkeypatch.setattr(Path, "open", retarget)
+    session._load_project(app, deps, root, requested_suffix=".png")
+    assert len(jobs) == 1
+    try:
+        result = jobs[0][1]()
+    except OSError as error:
+        jobs[0][3](error, "")
+        assert errors and ("词条文件" if kind == "pdic" else "PPP") in str(errors[0][1])
+    else:
+        result[2].release_unadopted()
+        pytest.fail("startup accepted primary sidecar from a different file handle")
+    assert swaps and app.project is None and (not linked or pdic.resolve() == a)

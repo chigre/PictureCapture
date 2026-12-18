@@ -14,6 +14,39 @@ from PIL import Image
 from .rgb_resize import resize_rgb_channels
 
 
+def read_observed_pdic(path, expected, *, reader=None):
+    """Read the native GUI snapshot, retaining explicit alternate I/O seams."""
+    from ..io.gui_io import parse_pdic_snapshot, read_pdic
+    from .page_load_freshness import read_observed_pdic_bytes
+
+    if reader is not None and reader is not read_pdic:
+        # Embedders may supply a non-filesystem reader. Its result still goes
+        # through the caller's before/after source observations.
+        return reader(path)
+    return parse_pdic_snapshot(path, read_observed_pdic_bytes(path, expected))
+
+
+def read_observed_ppp(path, expected, *, reader=None):
+    from ..io.formats import parse_ppp_bytes, read_ppp
+    from .page_load_freshness import read_observed_ppp_bytes
+
+    if reader is not None and reader is not read_ppp:
+        return reader(path)
+    data = read_observed_ppp_bytes(path, expected)
+    return [] if data is None else parse_ppp_bytes(data)
+
+
+def read_observed_sections(page, expected, *, source_size, reader):
+    from ..persistence.page_sections import parse_page_sections_bytes, read_page_sections
+    from ..persistence.project_storage import page_sections_read_path_for_image
+    from .page_load_freshness import read_observed_section_bytes
+
+    if reader is not read_page_sections or expected is None:
+        return reader(page)
+    data = read_observed_section_bytes(page_sections_read_path_for_image(page), expected)
+    return parse_page_sections_bytes(page, data, source_size=source_size)
+
+
 def ocr_mapping_rows(value) -> list[dict]:
     """An optional cache contains JSON arrays of objects, not arbitrary iterables."""
     return [row for row in value if isinstance(row, dict)] if isinstance(value, list) else []

@@ -18,8 +18,8 @@ from PIL import Image
 
 from ..appearance import themed_display_image
 from ..page_load_freshness import decode_observed_page, page_load_source_stamp
-from ..page_load_payload import PageLoadPayload, prepare_page_display, read_optional_page_ocr
-from ...io.formats import pdic_path, read_pdic, read_ppp
+from ..page_load_payload import PageLoadPayload, prepare_page_display, read_observed_pdic, read_observed_ppp, read_optional_page_ocr
+from ...io.formats import pdic_path
 from ...preprocess.analysis_image import normalize_page_rgb
 from ...preprocess.page_pixels import decoder_has_normalized_gray_pixels, normalize_owned_decoder_rgb
 from ...preprocess.image_metadata_status import image_dpi
@@ -151,11 +151,11 @@ class PageController:
                 raise
 
         def prepare_payload(image, source_dpi, before, grayscale):
-            entries = read_pdic(pdic_path(page))
+            entries = read_observed_pdic(pdic_path(page), before)
             if not owns_request():
                 image.close()
                 return None
-            polygons = read_ppp(ppp_read_path_for_image(page))
+            polygons = read_observed_ppp(ppp_read_path_for_image(page), before)
             if not owns_request():
                 image.close()
                 return None

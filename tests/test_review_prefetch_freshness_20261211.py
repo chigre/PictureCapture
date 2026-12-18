@@ -631,3 +631,271 @@ def test_sync_main_refuses_replaced_pdic_after_staging_primary_files(scene, monk
     assert scene.app.image is old_image and scene.app.current_page == old_page
     assert scene.selections == [0] and "请重新切换" in scene.statuses[-1]
     assert "字" in pdic.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("route", ["review-neighbor", "sync-main"])
+def test_primary_pdic_handle_retarget_does_not_replace_live_page(scene, monkeypatch, route):
+    from picture_capture import app as app_module
+    from picture_capture.proofreading import transactions
+
+    deps = app_module._project_session_deps()
+    pdic = deps.pdic_path(scene.target)
+    pdic.parent.mkdir(parents=True, exist_ok=True)
+    pdic.unlink(missing_ok=True)
+    a, b = scene.target.parent / "source-a.data", scene.target.parent / "source-b.data"
+    a.write_text("原#3#4#15#13#002#001#@\n", encoding="utf-8")
+    b.write_text("另#5#6#25#20#002#001#@\n", encoding="utf-8")
+    linked = True
+    try:
+        pdic.symlink_to(a)
+    except (OSError, NotImplementedError):
+        # Windows may forbid symlink creation; still supply a real, distinct
+        # file handle at the same data-read seam without changing the path.
+        linked = False
+        pdic.write_bytes(a.read_bytes())
+    real_open = Path.open
+    swaps = []
+    def retarget(path, *args, **kwargs):
+        import sys
+        if path != pdic or sys._getframe(1).f_code.co_name in {
+            "page_load_source_stamp", "_prefetch_section_content_digest",
+        }:
+            return real_open(path, *args, **kwargs)
+        if not linked:
+            swaps.append(True)
+            return real_open(b, *args, **kwargs)
+        pdic.unlink()
+        pdic.symlink_to(b)
+        try:
+            stream = real_open(path, *args, **kwargs)
+            swaps.append(True)
+            return stream
+        finally:
+            pdic.unlink()
+            pdic.symlink_to(a)
+    monkeypatch.setattr(Path, "open", retarget)
+    old_image, old_page = scene.app.image, scene.app.current_page
+    if route == "review-neighbor":
+        scene.deps.pdic_path = deps.pdic_path
+        scene.deps.read_pdic = deps.read_pdic
+        warm(scene)
+        payload = scene.review._prefetched_pages.pop(1, None)
+        try:
+            assert payload is None, "stale PDIC must not enter the neighbor cache"
+        finally:
+            if payload is not None:
+                lifecycle._release_prefetch_pixels(payload)
+    else:
+        monkeypatch.setattr(transactions, "_marker_present", lambda *_: False)
+        monkeypatch.setattr(transactions, "recover_pending_for_page", lambda *a, **kw: True)
+        scene.app._ppp_read_path = deps.ppp_read_path_for_image
+        scene.app._auxiliary_controller = SimpleNamespace(
+            load_page=lambda _: pytest.fail("stale PDIC must not be committed")
+        )
+        assert session.load_page(scene.app, deps, 1, skip_current_save=True) is False
+        assert "请重新切换" in scene.statuses[-1]
+    assert swaps and (not linked or pdic.resolve() == a)
+    assert scene.app.image is old_image and scene.app.current_page == old_page
+
+
+@pytest.mark.parametrize("route", ["review-neighbor", "sync-main"])
+@pytest.mark.parametrize("kind", ["ppp", "section"])
+def test_geometry_sidecar_handle_swap_never_reaches_live_page(scene, monkeypatch, route, kind):
+    from picture_capture import app as app_module
+    from picture_capture.proofreading import transactions
+    from picture_capture.persistence.page_sections import PageSection, write_page_sections
+
+    deps = app_module._project_session_deps()
+    pdic = deps.pdic_path(scene.target)
+    pdic.parent.mkdir(parents=True, exist_ok=True)
+    pdic.write_text("原#3#4#15#13#002#001#@\n", encoding="utf-8")
+    a, b = scene.target.parent / "geometry-a.data", scene.target.parent / "geometry-b.data"
+    if kind == "ppp":
+        sidecar = deps.ppp_read_path_for_image(scene.target)
+        sidecar.parent.mkdir(parents=True, exist_ok=True)
+        a.write_text("1\tA\t|1,2|3,4|5,6\n", encoding="utf-8")
+        b.write_text("1\tB\t|4,5|6,7|8,9\n", encoding="utf-8")
+        sidecar.unlink(missing_ok=True)
+    else:
+        sidecar = write_page_sections(scene.target, [PageSection(2, 7)],
+                                      canonical_width=20, canonical_height=30)
+        sidecar.replace(a)
+        assert write_page_sections(scene.target, [PageSection(10, 20)],
+                                   canonical_width=20, canonical_height=30) == sidecar
+        sidecar.replace(b)
+    linked = True
+    try:
+        sidecar.symlink_to(a)
+    except (OSError, NotImplementedError):
+        # Windows may forbid symlink creation; still supply a real, distinct
+        # file handle at the same data-read seam without changing the path.
+        linked = False
+        sidecar.write_bytes(a.read_bytes())
+    real_open = Path.open
+    swaps = []
+    def retarget(path, *args, **kwargs):
+        import sys
+        if path != sidecar or sys._getframe(1).f_code.co_name in {
+            "page_load_source_stamp", "_prefetch_section_content_digest",
+        }:
+            return real_open(path, *args, **kwargs)
+        if not linked:
+            swaps.append(True)
+            return real_open(b, *args, **kwargs)
+        sidecar.unlink()
+        sidecar.symlink_to(b)
+        try:
+            stream = real_open(path, *args, **kwargs)
+            swaps.append(True)
+            return stream
+        finally:
+            sidecar.unlink()
+            sidecar.symlink_to(a)
+    monkeypatch.setattr(Path, "open", retarget)
+    old_image, old_page = scene.app.image, scene.app.current_page
+    if route == "review-neighbor":
+        scene.deps.pdic_path = deps.pdic_path
+        scene.deps.read_pdic = deps.read_pdic
+        scene.deps.ppp_read_path_for_image = deps.ppp_read_path_for_image
+        scene.deps.read_ppp = deps.read_ppp
+        scene.deps.read_page_sections = deps.read_page_sections
+        warm(scene)
+        payload = scene.review._prefetched_pages.pop(1, None)
+        try:
+            assert payload is None, "wrong geometry must not enter the neighbor cache"
+        finally:
+            if payload is not None:
+                lifecycle._release_prefetch_pixels(payload)
+    else:
+        monkeypatch.setattr(transactions, "_marker_present", lambda *_: False)
+        monkeypatch.setattr(transactions, "recover_pending_for_page", lambda *a, **kw: True)
+        scene.app._ppp_read_path = deps.ppp_read_path_for_image
+        scene.app._auxiliary_controller = SimpleNamespace(
+            load_page=lambda _: pytest.fail("wrong geometry must not be committed")
+        )
+        assert session.load_page(scene.app, deps, 1, skip_current_save=True) is False
+        assert "请重新切换" in scene.statuses[-1]
+    assert swaps and (not linked or sidecar.resolve() == a)
+    assert scene.app.image is old_image and scene.app.current_page == old_page
+
+
+def test_stamped_preloaded_section_handle_rechecked_at_main_install(scene, monkeypatch):
+    """The actual SECTION bytes are bound at Main install, not taken from cache."""
+    from picture_capture import app as app_module
+    from picture_capture.proofreading import transactions
+    from picture_capture.persistence.page_sections import PageSection, write_page_sections
+
+    deps = app_module._project_session_deps()
+    pdic = deps.pdic_path(scene.target)
+    pdic.parent.mkdir(parents=True, exist_ok=True)
+    pdic.write_text("原#3#4#15#13#002#001#@\n", encoding="utf-8")
+    scene.deps.pdic_path = deps.pdic_path
+    scene.deps.read_pdic = deps.read_pdic
+    scene.deps.ppp_read_path_for_image = deps.ppp_read_path_for_image
+    scene.deps.read_ppp = deps.read_ppp
+    scene.deps.ocr_cache_root = deps.ocr_cache_root
+    scene.deps.read_page_sections = deps.read_page_sections
+    sidecar = write_page_sections(scene.target, [PageSection(2, 7)],
+                                  canonical_width=20, canonical_height=30)
+    a, b = scene.target.parent / "section-a.data", scene.target.parent / "section-b.data"
+    sidecar.replace(a)
+    assert write_page_sections(scene.target, [PageSection(10, 20)],
+                               canonical_width=20, canonical_height=30) == sidecar
+    sidecar.replace(b)
+    linked = True
+    try:
+        sidecar.symlink_to(a)
+    except (OSError, NotImplementedError):
+        # Windows may forbid symlink creation; still supply a real, distinct
+        # file handle at the same data-read seam without changing the path.
+        linked = False
+        sidecar.write_bytes(a.read_bytes())
+    warm(scene)
+    payload = lifecycle._take_prefetched_page(scene.review, scene.deps, 1)
+    assert payload is not None
+    old_image, old_page = scene.app.image, scene.app.current_page
+    real_open = Path.open
+    swaps = []
+    def retarget(path, *args, **kwargs):
+        import sys
+        if path != sidecar or sys._getframe(1).f_code.co_name in {
+            "page_load_source_stamp", "_prefetch_section_content_digest",
+        }:
+            return real_open(path, *args, **kwargs)
+        if not linked:
+            swaps.append(True)
+            return real_open(b, *args, **kwargs)
+        sidecar.unlink()
+        sidecar.symlink_to(b)
+        try:
+            stream = real_open(path, *args, **kwargs)
+            swaps.append(True)
+            return stream
+        finally:
+            sidecar.unlink()
+            sidecar.symlink_to(a)
+    monkeypatch.setattr(Path, "open", retarget)
+    monkeypatch.setattr(transactions, "_marker_present", lambda *_: False)
+    monkeypatch.setattr(transactions, "recover_pending_for_page", lambda *a, **kw: True)
+    scene.app._auxiliary_controller = SimpleNamespace(
+        load_page=lambda _: pytest.fail("stale geometry must not be committed")
+    )
+    try:
+        assert session.load_page(scene.app, deps, 1, preloaded=payload, skip_current_save=True) is False
+        assert swaps and "请重新切换" in scene.statuses[-1]
+        assert scene.app.image is old_image and scene.app.current_page == old_page
+    finally:
+        lifecycle._release_prefetch_pixels(payload)
+
+
+def test_observed_geometry_legacy_encoding_and_section_size_match_native_readers(tmp_path, monkeypatch):
+    import json
+    from picture_capture.io.formats import pdic_path, read_ppp, parse_ppp_bytes
+    from picture_capture.persistence.project_storage import (
+        ocr_cache_root, ppp_read_path_for_image, page_sections_read_path_for_image,
+    )
+    from picture_capture.persistence.page_sections import (
+        PageSection, read_page_sections, write_page_sections, parse_page_sections_bytes,
+    )
+    from picture_capture.ui.page_load_freshness import PageSourceChanged, page_load_source_stamp
+    from picture_capture.ui.page_load_payload import read_observed_ppp, read_observed_sections
+
+    page = tmp_path / "001.png"
+    with Image.new("RGB", (20, 30), "white") as image:
+        image.save(page)
+    ppp = ppp_read_path_for_image(page)
+    observe = lambda: page_load_source_stamp(
+        page, tmp_path, pdic_path=pdic_path, ppp_read_path=ppp_read_path_for_image,
+        ocr_root=ocr_cache_root,
+    )
+    missing = observe()
+    assert read_observed_ppp(ppp, missing) == []
+    assert read_observed_sections(page, missing, source_size=(20, 30), reader=read_page_sections) == []
+    ppp.parent.mkdir(parents=True, exist_ok=True)
+    raw_ppp = "1\t插圖𠯩\t|1,2|3,4|5,6\n".encode("utf-16")
+    ppp.write_bytes(raw_ppp)
+    with pytest.raises(PageSourceChanged):
+        read_observed_ppp(ppp, missing)
+    section = write_page_sections(page, [PageSection(2, 8)], canonical_width=20, canonical_height=30)
+    with pytest.raises(PageSourceChanged):
+        read_observed_sections(page, missing, source_size=(20, 30), reader=read_page_sections)
+    # Older SECTION files need image dimensions. Bound reading already
+    # owns the orientation-correct image, and must not reopen another scan.
+    payload = json.loads(section.read_text(encoding="utf-8"))
+    payload.pop("source_width", None)
+    payload.pop("source_height", None)
+    raw_section = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    section.write_bytes(raw_section)
+    expected_sections = read_page_sections(page)
+    expected_ppp = read_ppp(ppp)
+    assert expected_sections == [PageSection(2, 8)]
+    assert expected_ppp[0].label == "插圖𠯩" and expected_ppp[0].points == [(1, 2), (3, 4), (5, 6)]
+    seen = observe()
+    monkeypatch.setattr(Image, "open", lambda *_args, **_kw: pytest.fail("bound SECTION must not reopen scan"))
+    assert read_observed_ppp(ppp, seen) == parse_ppp_bytes(raw_ppp) == expected_ppp
+    assert read_observed_sections(page, seen, source_size=(20, 30), reader=read_page_sections) == expected_sections
+    assert parse_page_sections_bytes(page, raw_section, source_size=(20, 30)) == expected_sections
+    assert parse_page_sections_bytes(page, b"not JSON", source_size=(20, 30)) == []
+    section.unlink()
+    with pytest.raises(PageSourceChanged):
+        read_observed_sections(page, seen, source_size=(20, 30), reader=read_page_sections)

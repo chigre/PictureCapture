@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from tkinter import TclError
 from .controller_lifecycle import get_or_create_controller
 from .page_load_freshness import PageSourceChanged, decode_observed_page, page_load_source_stamp
-from .page_load_payload import PageLoadPayload, ocr_mapping_rows, prepare_page_display, read_optional_page_ocr
+from .page_load_payload import PageLoadPayload, ocr_mapping_rows, prepare_page_display, read_observed_pdic, read_observed_ppp, read_observed_sections, read_optional_page_ocr
 from .project_switch_guard import prepare_project_switch, verify_project_page_ready
 from typing import TYPE_CHECKING
 
@@ -743,8 +743,8 @@ def _load_project(
         display_image = None
         transferred = False
         try:
-            entries = read_pdic(pdic_path(page))
-            polygons = read_ppp(ppp_read_path_for_image(page))
+            entries = read_observed_pdic(pdic_path(page), before, reader=read_pdic)
+            polygons = read_observed_ppp(ppp_read_path_for_image(page), before, reader=read_ppp)
             cache_path = ocr_cache_root(project.root) / f"{page.stem}.json"
             ocr_payload = read_optional_page_ocr(cache_path, json_module=json)
             if startup_fit is not None:
@@ -1229,7 +1229,10 @@ def load_page(
         if use_preloaded:
             source_dpi = preloaded.get("source_dpi")
             next_image = preloaded["image"]
-            next_sections = read_page_sections(target_page)
+            next_sections = read_observed_sections(
+                target_page, expected if stamped_payload else None,
+                source_size=next_image.size, reader=read_page_sections,
+            )
             next_entries = list(preloaded.get("entries") or [])
             next_polygons = list(preloaded.get("polygons") or [])
             if stamped_payload and expected != observe_target(deps.ppp_read_path_for_image):
@@ -1245,9 +1248,11 @@ def load_page(
                 normalize=lambda opened: normalize_owned_decoder_rgb(opened, normalize_page_rgb),
                 grayscale=lambda _opened: False,
             )
-            next_sections = read_page_sections(target_page)
-            next_entries = read_pdic(pdic_path(target_page))
-            next_polygons = read_ppp(self._ppp_read_path(target_page))
+            next_sections = read_observed_sections(
+                target_page, expected, source_size=next_image.size, reader=read_page_sections,
+            )
+            next_entries = read_observed_pdic(pdic_path(target_page), expected, reader=read_pdic)
+            next_polygons = read_observed_ppp(self._ppp_read_path(target_page), expected, reader=read_ppp)
             if expected != observe_target(self._ppp_read_path, include_ocr=False):
                 raise PageSourceChanged("目标页面文件在读取期间变化")
     except (OSError, RuntimeError, ValueError) as error:

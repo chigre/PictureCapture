@@ -256,10 +256,19 @@ def read_picdic_index_records(path: Path, fallback_page: str = "") -> list[str]:
 
 
 def read_ppp(path: Path) -> list[PolygonRegion]:
-    regions: list[PolygonRegion] = []
     if not path.exists():
-        return regions
-    for raw in read_text_detected(path)[0].splitlines():
+        return []
+    return _parse_ppp_text(read_text_detected(path)[0])
+
+
+def parse_ppp_bytes(data: bytes) -> list[PolygonRegion]:
+    """Parse the exact captured PPP bytes with the legacy encoding policy."""
+    return _parse_ppp_text(decode_text_bytes(data)[0])
+
+
+def _parse_ppp_text(text: str) -> list[PolygonRegion]:
+    regions: list[PolygonRegion] = []
+    for raw in text.splitlines():
         if not raw.strip():
             continue
         fields = raw.split("\t")
