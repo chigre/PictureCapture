@@ -1130,18 +1130,20 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
             simplified_search_button.configure(state="disabled")
         editor.bind("<FocusIn>", lambda _e, i=index: self.set_active(i))
         editor.bind("<KeyPress-grave>", lambda _e, i=index: self.delete_review_entry(i))
-        bind_headword_keyboard(editor, self.parent._entry_keypress_batch_guard)
-        editor.bind("<<Paste>>", lambda _e: None if self.parent._claim_page_for_manual_edit() else "break")
-        editor.bind("<<Cut>>", lambda _e: None if self.parent._claim_page_for_manual_edit() else "break")
+        bind_headword_keyboard(
+            editor, self.parent._entry_keypress_batch_guard,
+            clipboard_guard=lambda _e: None if self.parent._claim_page_for_manual_edit() else "break",
+        )
         editor.bind("<KeyRelease>", lambda e, i=index: self.on_key(e, i))
         editor.bind("<Return>", lambda _e, i=index: self.focus_index(i + 1))
         editor.bind("<Up>", lambda _e, i=index: self.focus_index(i - 1))
         editor.bind("<Down>", lambda _e, i=index: self.focus_index(i + 1))
         simplified_editor.bind("<FocusIn>", lambda _e, i=index: self._focus_simplified_editor(i))
         simplified_editor.bind("<KeyPress-grave>", lambda _e, i=index: self.delete_review_entry(i))
-        bind_headword_keyboard(simplified_editor, self.parent._entry_keypress_batch_guard)
-        simplified_editor.bind("<<Paste>>", lambda _e, i=index: self._claim_simplified_clipboard_edit(i))
-        simplified_editor.bind("<<Cut>>", lambda _e, i=index: self._claim_simplified_clipboard_edit(i))
+        bind_headword_keyboard(
+            simplified_editor, self.parent._entry_keypress_batch_guard,
+            clipboard_guard=lambda _e, i=index: self._claim_simplified_clipboard_edit(i),
+        )
         simplified_editor.bind("<KeyRelease>", lambda e, i=index: self.on_simplified_key(e, i))
         # IME/text-service and native menu edits may not emit KeyRelease.
         simplified_editor.bind("<FocusOut>", lambda e, i=index: self.on_simplified_key(e, i))

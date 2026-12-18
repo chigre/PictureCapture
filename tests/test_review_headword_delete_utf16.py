@@ -1,4 +1,5 @@
 import os
+import json
 import subprocess
 import sys
 import tkinter as tk
@@ -83,6 +84,7 @@ def test_vertical_split_native_prefix_representations(prefix, action):
 # map, and one-event delivery requirements as the original regression.
 _NATIVE_KEY_SCRIPT = r"""
 import faulthandler
+import json
 import sys
 # Keep the existing 30-second parent timeout; show the native call where
 # an intermittent runner stall occurs rather than hiding it with a retry.
@@ -107,8 +109,20 @@ try:
     utf16 = int(root.tk.call("string", "length", word)) > len(word)
     widget.pack()
     seen = []
-    bind_headword_keyboard(widget, lambda event: seen.append(event.keysym))
-    if position == "before":
+    edit_case = key in ("a", "Cut", "Paste", "BlockedCut", "BlockedPaste")
+    clipboard_action = key.removeprefix("Blocked") in ("Cut", "Paste")
+
+    def clipboard_guard(_event):
+        seen.append(key)
+        return "break" if key.startswith("Blocked") else None
+
+    bind_headword_keyboard(widget, lambda event: seen.append(event.keysym),
+                           clipboard_guard=clipboard_guard)
+    if edit_case:
+        cursor = 2 if utf16 and position.startswith("half") else (3 if utf16 else 2)
+        root.clipboard_clear()
+        root.clipboard_append("甲")
+    elif position == "before":
         cursor = 1
     elif position == "after":
         cursor = 3 if utf16 else 2
@@ -119,6 +133,9 @@ try:
     widget.icursor(cursor)
     if position == "selection":
         widget.selection_range(1 if not utf16 else 2, 2 if not utf16 else 3)
+    elif edit_case and position.endswith("selection"):
+        first = 2 if utf16 and position.startswith("half") else 1
+        widget.selection_range(first, 3 if utf16 else 2)
 
     # Aqua's update() drains the entire native event queue, including
     # unrelated focus/window events. A runner has stalled here before the
@@ -148,7 +165,10 @@ try:
             root.after(10, wait_for_focus)
             return
         phase = "waiting for key delivery"
-        widget.event_generate("<KeyPress>", keysym=key, when="tail")
+        if clipboard_action:
+            widget.event_generate(f"<<{key.removeprefix('Blocked')}>>", when="tail")
+        else:
+            widget.event_generate("<KeyPress>", keysym=key, when="tail")
         root.after(10, wait_for_key)
 
     def wait_for_key():
@@ -168,7 +188,10 @@ try:
         raise errors[0]
     assert phase == "key delivered", phase
     assert seen == [key]
-    assert widget.get() == word[0] + word[2:], ascii(widget.get())
+    if edit_case:
+        print(json.dumps({"value": widget.get(), "clipboard": root.clipboard_get()}))
+    else:
+        assert widget.get() == word[0] + word[2:], ascii(widget.get())
 finally:
     root.destroy()
     faulthandler.cancel_dump_traceback_later()
@@ -189,6 +212,7 @@ def _assert_native_key(kind, key, position, word):
         detail = (exc.stderr or b"").decode("utf-8", errors="replace")
         pytest.fail(f"Native Tk key test exceeded 30 seconds:\n{detail}", pytrace=False)
     assert result.returncode == 0, result.stdout + result.stderr
+    return result.stdout
 
 
 @pytest.mark.parametrize("vertical", [False, True])
@@ -209,3 +233,37 @@ def test_headword_editor_removes_complete_reported_character(kind, key, position
 
 def test_unbound_entry_keeps_following_character():
     _assert_native_key("unbound", "BackSpace", "after", "詞𠀋尾")
+
+@pytest.mark.parametrize("kind", ["bound", "vertical", "unbound"])
+@pytest.mark.parametrize("key", ["a", "Cut", "Paste"])
+def test_split_selection_matches_native_whole_scalar_edit(kind, key):
+    # Paste selection conventions differ between Tk platforms. Compare the
+    # same native action from a valid full-character selection, not an
+    # invented platform-independent replacement policy.
+    full = json.loads(_assert_native_key(kind, key, "full-selection", "啁𠯩尾"))
+    half = json.loads(_assert_native_key(kind, key, "half-selection", "啁𠯩尾"))
+    if key == "a":
+        assert full == {"value": "啁a尾", "clipboard": "甲"}
+    elif key == "Cut":
+        assert full == {"value": "啁尾", "clipboard": "𠯩"}
+    else:
+        assert full["value"] in ("啁甲尾", "啁𠯩甲尾")
+        assert full["clipboard"] == "甲"
+    assert half == full
+
+
+@pytest.mark.parametrize("kind", ["bound", "vertical", "unbound"])
+@pytest.mark.parametrize("key", ["a", "Paste"])
+def test_split_caret_inserts_without_splitting_characters(kind, key):
+    full = json.loads(_assert_native_key(kind, key, "full-caret", "啁𠯩尾"))
+    half = json.loads(_assert_native_key(kind, key, "half-caret", "啁𠯩尾"))
+    assert full == {"value": "啁𠯩" + ("a" if key == "a" else "甲") + "尾",
+                    "clipboard": "甲"}
+    assert half == full
+
+
+@pytest.mark.parametrize("kind", ["bound", "vertical", "unbound"])
+@pytest.mark.parametrize("key", ["BlockedCut", "BlockedPaste"])
+def test_clipboard_edit_guard_still_rejects_mutation(kind, key):
+    result = json.loads(_assert_native_key(kind, key, "half-selection", "啁𠯩尾"))
+    assert result == {"value": "啁𠯩尾", "clipboard": "甲"}

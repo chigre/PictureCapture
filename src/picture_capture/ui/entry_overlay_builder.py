@@ -173,9 +173,10 @@ def draw_entry_overlay(
         else:
             editor.configure(state="disabled", disabledforeground="#555555")
     editor.bind("<FocusOut>", lambda _e, e=entry, w=editor: self.update_entry(e, w))
-    bind_headword_keyboard(editor, self._entry_keypress_batch_guard)
-    editor.bind("<<Paste>>", lambda _e: None if self._claim_page_for_manual_edit() else "break")
-    editor.bind("<<Cut>>", lambda _e: None if self._claim_page_for_manual_edit() else "break")
+    bind_headword_keyboard(
+        editor, self._entry_keypress_batch_guard,
+        clipboard_guard=lambda _e: None if self._claim_page_for_manual_edit() else "break",
+    )
     editor.bind(
         "<KeyRelease>",
         lambda _e, e=entry, w=editor: self._style_entry_editor(w, e, w.get().strip()),

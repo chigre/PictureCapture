@@ -11,6 +11,7 @@ from dataclasses import dataclass, asdict
 from pathlib import Path
 from typing import Any, Iterable
 import json
+import math
 import os
 import tempfile
 import threading
@@ -353,7 +354,7 @@ def _read_sidecar(path: Path) -> list[dict[str, Any]]:
 def _distance(entry: Entry, row: dict[str, Any]) -> float:
     try:
         return abs(int(entry.x) - int(row.get("x", 0))) + abs(int(entry.y) - int(row.get("y", 0)))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 1e9
 
 
@@ -382,10 +383,19 @@ def _match_row(entry: Entry, rows: list[dict[str, Any]], used: set[int]) -> dict
 
 
 def _meta_from_row(row: dict[str, Any]) -> EntryClassification:
+    # Height is optional observed geometry, not a coordinate or a manual
+    # classification. A corrupt observation must not block reading or
+    # saving the authoritative headwords or discard a valid manual scale.
+    try:
+        height = float(row.get("detected_head_height") or 0.0)
+    except (TypeError, ValueError, OverflowError):
+        height = 0.0
+    if not math.isfinite(height):
+        height = 0.0
     return EntryClassification(
         entry_source=str(row.get("entry_source") or "unknown"),
         entry_scale=str(row.get("entry_scale") or "regular"),
-        detected_head_height=float(row.get("detected_head_height") or 0.0),
+        detected_head_height=height,
         manual_override=bool(row.get("manual_override", False)),
         auto_entry_source=str(row.get("auto_entry_source") or row.get("entry_source") or "unknown"),
         auto_entry_scale=str(row.get("auto_entry_scale") or row.get("entry_scale") or "regular"),

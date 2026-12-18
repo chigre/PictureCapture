@@ -1,4 +1,4 @@
-"""Make Tk 8.6 Delete/Backspace atomic for supplementary headword characters."""
+"""Preserve supplementary headword scalars during native Tk 8.6 edits."""
 
 from bisect import bisect_left, bisect_right
 import tkinter as tk
@@ -24,24 +24,24 @@ def _scalar_delete_span(offsets, caret, selection, *, backward):
     return bisect_right(offsets, start) - 1, bisect_left(offsets, end)
 
 
-def _delete_utf16_split(widget, *, backward: bool) -> bool:
-    """Return False for native scalar-indexed widgets (e.g. Tk 9)."""
+def _utf16_edit_state(widget):
+    """Read logical text and positions only for UTF-16-indexed headword widgets."""
     vertical = isinstance(widget, tk.Text)
     if str(widget.cget("state")) != "normal":
-        return False
+        return None
     original = widget.get("1.0", "end-1c") if vertical else widget.get()
     if not any(ord(char) > 0xFFFF for char in original):
-        return False
+        return None
     offsets = _utf16_offsets(original)
     end = offsets[-1]
     # Tk 8.6 Text can change its reported line length when a mark itself
     # splits a non-BMP character. Inspect Tcl's representation of the
     # unsplit value instead of trusting that mutable Text index.
     if int(widget.tk.call("string", "length", original)) != end:
-        return False
+        return None
     if vertical:
         if "\n" in original:
-            return False   # this adapter is only for single-headword Text
+            return None   # this adapter is only for single-headword Text
         # Windows Tk returns a UTF-16 surrogate when a Text mark lies
         # inside a supplementary character; some Unix builds instead
         # return truncated UTF-8 bytes as surrogate escapes. Both are
@@ -76,10 +76,24 @@ def _delete_utf16_split(widget, *, backward: bool) -> bool:
     else:
         caret = widget.index("insert")
         selection = (widget.index("sel.first"), widget.index("sel.last")) if widget.selection_present() else None
-    if caret is None or not 0 <= caret <= end:
+    return original, offsets, caret, selection
+
+
+def _valid_edit_positions(offsets, caret, selection):
+    return (caret is not None and 0 <= caret <= offsets[-1]
+            and (selection is None or (None not in selection
+                 and 0 <= selection[0] <= selection[1] <= offsets[-1])))
+
+
+def _delete_utf16_split(widget, *, backward: bool) -> bool:
+    """Return False for native scalar-indexed widgets (e.g. Tk 9)."""
+    state = _utf16_edit_state(widget)
+    if state is None:
+        return False
+    original, offsets, caret, selection = state
+    if not _valid_edit_positions(offsets, caret, selection):
         return True
-    if selection is not None and (None in selection or not 0 <= selection[0] <= selection[1] <= end):
-        return True
+    vertical = isinstance(widget, tk.Text)
     span = _scalar_delete_span(offsets, caret, selection, backward=backward)
     if span is None:
         return True
@@ -107,15 +121,60 @@ def _delete_utf16_split(widget, *, backward: bool) -> bool:
     return True
 
 
-def bind_headword_keyboard(widget, may_edit) -> None:
-    """Keep the batch guard and native shortcuts; fix plain Delete/Backspace."""
+def _prepare_native_edit(widget) -> bool:
+    """Repair split marks before native insertion/cut/paste; True blocks ambiguity."""
+    state = _utf16_edit_state(widget)
+    if state is None:
+        return False
+    original, offsets, caret, selection = state
+    if not _valid_edit_positions(offsets, caret, selection):
+        return True
+    fixed_caret = offsets[bisect_left(offsets, caret)]
+    fixed_selection = None if selection is None else (
+        offsets[bisect_right(offsets, selection[0]) - 1],
+        offsets[bisect_left(offsets, selection[1])],
+    )
+    if fixed_caret == caret and fixed_selection == selection:
+        return False
+    if isinstance(widget, tk.Text):
+        # Merely moving a split Text mark does not restore its original
+        # character segmentation on Tk 8.6. Rebuild the identical logical
+        # value first, then set whole-scalar marks on that clean value.
+        widget.replace("1.0", "end-1c", original)
+        widget.tag_remove("sel", "1.0", "end")
+        widget.mark_set("insert", f"1.{fixed_caret}")
+        if fixed_selection:
+            widget.tag_add("sel", f"1.{fixed_selection[0]}", f"1.{fixed_selection[1]}")
+    else:
+        widget.icursor(fixed_caret)
+        if fixed_selection:
+            widget.selection_range(*fixed_selection)
+        else:
+            widget.selection_clear()
+    # Class bindings retain the platform's own cut, paste and input behavior.
+    return False
+
+
+def bind_headword_keyboard(widget, may_edit, *, clipboard_guard=None) -> None:
+    """Keep edit ownership guards and native shortcuts; protect split scalars."""
     def on_key(event):
         decision = may_edit(event)
         if decision is not None:
             return decision
-        if event.keysym not in ("Delete", "BackSpace") or event.state & (0x1 | 0x4 | 0x8 | 0x20000):
-            return None
-        if _delete_utf16_split(widget, backward=event.keysym == "BackSpace"):
-            return "break"
+        if event.keysym in ("Delete", "BackSpace") and not event.state & (0x1 | 0x4 | 0x8 | 0x20000):
+            if _delete_utf16_split(widget, backward=event.keysym == "BackSpace"):
+                return "break"
+        elif getattr(event, "char", "").isprintable():
+            if _prepare_native_edit(widget):
+                return "break"
         return None
+
+    def on_clipboard(event):
+        decision = clipboard_guard(event) if clipboard_guard is not None else None
+        if decision is not None:
+            return decision
+        return "break" if _prepare_native_edit(widget) else None
+
     widget.bind("<KeyPress>", on_key)
+    widget.bind("<<Cut>>", on_clipboard)
+    widget.bind("<<Paste>>", on_clipboard)

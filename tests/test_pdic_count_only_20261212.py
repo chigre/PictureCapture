@@ -88,8 +88,7 @@ def test_invalid_classification_does_not_hide_valid_page_count(tmp_path):
         {"x": 12, "y": 34, "detected_head_height": "unreadable"}
     ]}), encoding="utf-8")
     before = path.read_bytes(), sidecar.read_bytes()
-    with pytest.raises(ValueError):
-        module.read_pdic(path)
+    assert len(module.read_pdic(path)) == 2
 
     app = SimpleNamespace(project=SimpleNamespace(images=[path]), current_index=-1, current_page=None)
     deps = SimpleNamespace(read_pdic=module.read_pdic, pdic_path=lambda p: p)
