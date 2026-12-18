@@ -17,7 +17,8 @@ from .simplified_review import (
     entry_key, parse_records_with_collisions, serialize_records_text,
 )
 from .save_notices import (
-    AUXILIARY_WARNING, ReviewSaveSourceChanged, add_review_save_warning,
+    AUXILIARY_WARNING, MAIN_EDITOR_PENDING_WARNING, ReviewEditorTextConflict,
+    ReviewSaveSourceChanged, add_review_save_warning,
     flush_optional_proofreading_evidence,
     manual_selection_pending, reset_review_save_warnings, review_save_warning_suffix,
 )
@@ -176,7 +177,13 @@ def _finish_review_side_effects(
         attempt(update_original, variable, before, word)
     for index, original, record in chosen:
         attempt(update_simplified, index, original, record)
-    attempt(reconcile, app, rendered_entries)
+    try:
+        reconcile(app, rendered_entries)
+    except ReviewEditorTextConflict:
+        add_review_save_warning(app, MAIN_EDITOR_PENDING_WARNING)
+        failed = True
+    except Exception:
+        failed = True
 
     def flush(name):
         callback = getattr(app, name, None)
@@ -321,6 +328,8 @@ def direct_save_review(review: Any, *, delete_entry=None) -> bool:
     page = app.current_page
     originals = tuple(review.vars)
     live = tuple(app.entries)
+    from .main_editor_sync import capture_review_main_editor_witness
+    main_before = capture_review_main_editor_witness(app, rows)
     path = pdic_path(page)
     sidecar = simplified_review_path_for_image(page)
     marker = _recovery_path(page)
@@ -432,7 +441,7 @@ def direct_save_review(review: Any, *, delete_entry=None) -> bool:
     reset_review_save_warnings(app, auxiliary_failed=False)
     auxiliary_failed = _finish_review_side_effects(
         review, chosen, [row for row in rows if row is not delete_entry],
-        reconcile_main_editors_after_review,
+        lambda parent, entries: reconcile_main_editors_after_review(parent, entries, main_before),
         canonical_editors=canonical_editors, simplified_before=simplified_before,
     )
     if auxiliary_failed:

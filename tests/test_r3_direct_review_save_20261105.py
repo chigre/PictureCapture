@@ -903,3 +903,48 @@ def test_committed_delete_repaints_only_the_exact_surviving_editors(tmp_path, la
     else:
         render_rows(review, deps, [object()])
         assert len(review.vars) == 2
+
+
+@pytest.mark.parametrize("during_publication", ["unchanged", "new_input", "new_widget", "already_equal"])
+def test_direct_save_preserves_main_editor_revision_during_publication(tmp_path, monkeypatch, during_publication):
+    from picture_capture.proofreading.save_notices import MAIN_EDITOR_PENDING_WARNING
+
+    page, sidecar, row, review = case(tmp_path, original="啁𠯩")
+    app = review.parent
+
+    class Editor:
+        def __init__(self, value):
+            self.value = value
+        def get(self):
+            return self.value
+        def delete(self, *_):
+            self.value = ""
+        def insert(self, _, value):
+            self.value = value
+
+    editor = Editor(row.word)
+    app.entry_editor_bindings = [(editor, row)]
+    native_publish = direct_review_save._publish
+
+    def publish(path, content):
+        native_publish(path, content)
+        if path != pdic_path(page):
+            return
+        if during_publication == "new_input":
+            editor.value = "新增𠯩"
+        elif during_publication == "new_widget":
+            app.entry_editor_bindings = [(Editor("新编辑框𠯩"), row)]
+        elif during_publication == "already_equal":
+            editor.value = "啁𠯩"
+
+    monkeypatch.setattr(direct_review_save, "_publish", publish)
+    assert direct_review_save.direct_save_review(review) is True
+    assert read_pdic(pdic_path(page))[0].word == "啁𠯩"
+    assert row.word == "啁𠯩"
+    current_editor = app.entry_editor_bindings[0][0]
+    expected = {"unchanged": "啁𠯩", "new_input": "新增𠯩",
+                "new_widget": "新编辑框𠯩", "already_equal": "啁𠯩"}
+    assert current_editor.get() == expected[during_publication]
+    assert (MAIN_EDITOR_PENDING_WARNING in app.status_var.get()) == (
+        during_publication in {"new_input", "new_widget"}
+    )

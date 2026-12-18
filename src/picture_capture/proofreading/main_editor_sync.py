@@ -237,23 +237,59 @@ def bind_review_word_preview(review: Any, index: int) -> None:
     var.trace_add("write", on_change)
 
 
-def reconcile_main_editors_after_review(app: Any, rendered_entries: list[Any]) -> None:
-    """Update only widgets whose Entry object was saved by ReviewWindow."""
+def capture_review_main_editor_witness(app: Any, rendered_entries):
+    """Capture only the main widgets eligible for this ordinary Review save."""
+    project = app.__dict__.get("project")
+    page = app.__dict__.get("current_page")
     saved_ids = {id(entry) for entry in rendered_entries}
+    captured = {}
+    for editor, entry in tuple(getattr(app, "entry_editor_bindings", ())):
+        if id(entry) not in saved_ids or _editor_destroyed(editor):
+            continue
+        try:
+            value = str(editor.get())
+        except (tk.TclError, RuntimeError, ValueError):
+            continue
+        captured[id(editor)] = (editor, entry, value)
+    return project, page, captured
+
+
+def reconcile_main_editors_after_review(app: Any, rendered_entries: list[Any], before=None) -> None:
+    """Update saved widgets, preserving newer input during ordinary publication.
+
+    The optional witness is captured before the ordinary Review writer runs.
+    Existing explicit history restoration retains its established contract.
+    """
+    saved_ids = {id(entry) for entry in rendered_entries}
+    if before is not None:
+        project, page, captured = before
+        if app.__dict__.get("project") is not project or app.__dict__.get("current_page") != page:
+            raise ReviewEditorTextConflict("主界面已切换；未覆盖当前编辑框")
+    conflict = False
     for editor, entry in tuple(getattr(app, "entry_editor_bindings", ())):
         if id(entry) not in saved_ids:
+            continue
+        if before is not None and _editor_destroyed(editor):
             continue
         expected = str(entry.word)
         try:
             existing = str(editor.get())
             if existing == expected:
                 continue
+            if before is not None:
+                old = captured.get(id(editor))
+                if old is None or old[0] is not editor or old[1] is not entry or old[2] != existing:
+                    conflict = True
+                    continue
             editor.delete(0, "end")
             editor.insert(0, expected)
-        except (tk.TclError, RuntimeError):
-            # Already destroyed during navigation, or a transient Tk update.
-            continue
-
+            if before is not None and str(editor.get()) != expected:
+                conflict = True
+        except (tk.TclError, RuntimeError, ValueError):
+            if before is not None and not _editor_destroyed(editor):
+                conflict = True
+    if conflict:
+        raise ReviewEditorTextConflict("主界面存在新输入或未确认编辑框；未覆盖，请核对后再保存")
 
 
 def _main_editors_by_entry(bindings):

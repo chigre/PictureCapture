@@ -6,6 +6,7 @@ Never overwrite a changed file or claim cross-file OS atomicity.
 """
 from __future__ import annotations
 
+from collections import Counter
 from contextlib import contextmanager
 from typing import Any
 
@@ -83,27 +84,55 @@ def _restore_editor_state(items):
             pass
 
 
+def _entry_structure(entries):
+    """Ignore permitted sort order, not entry identity or marker changes."""
+    return Counter(
+        (id(entry), getattr(entry, "x", None), getattr(entry, "y", None))
+        for entry in entries
+    )
+
+
 @contextmanager
 def protect_app_pdic_commit(app: Any):
     """Rollback pre-publication mutations; quarantine ambiguous post-write errors."""
     page = app.current_page
     path = pdic_path(page)
     before = _bytes_or_absent(path)
-    entries = tuple(app.entries)
+    project = app.__dict__.get("project")
+    image = app.__dict__.get("image")
+    page_index = app.__dict__.get("current_index")
+    entry_list = app.entries
+    entries = tuple(entry_list)
+    structure = _entry_structure(entries)
     words = tuple((entry, str(entry.word)) for entry in entries)
     editors = _editor_state(app)
+
+    def same_owner():
+        return (
+            app.current_page == page
+            and app.__dict__.get("project") is project
+            and app.__dict__.get("image") is image
+            and app.__dict__.get("current_index") == page_index
+            and app.entries is entry_list
+        )
+
+    def same_structure():
+        return same_owner() and _entry_structure(app.entries) == structure
+
     try:
         yield
     except BaseException:
-        disk_unchanged = _verified_same_disk_snapshot(app, page, path, before)
-        if disk_unchanged and len(app.entries) == len(entries) and all(
+        # Equal disk bytes do not authorize replacing newer marker objects,
+        # moved coordinates or a reopened project's entry list.
+        disk_unchanged = same_structure() and _verified_same_disk_snapshot(app, page, path, before)
+        if disk_unchanged and same_structure() and len(app.entries) == len(entries) and all(
             live is old and str(live.word) == word
             for live, (old, word) in zip(app.entries, words)
         ):
             # A rejected editor preflight did not mutate either model or disk.
             # Leave human input untouched and allow a normal retry.
             raise
-        if disk_unchanged and _live_editors_unchanged(app, editors):
+        if disk_unchanged and _live_editors_unchanged(app, editors) and same_structure():
             app.entries[:] = entries
             for entry, word in words:
                 entry.word = word
