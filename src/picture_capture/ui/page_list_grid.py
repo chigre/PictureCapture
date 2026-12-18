@@ -82,7 +82,7 @@ def page_grid_segments(tree: Any) -> list[tuple[int, int, int, int]]:
             displayed = tuple(
                 str(item) for item in tree.tk.splitlist(tree.cget("displaycolumns"))
             )
-            if not displayed or displayed == ("#all",):
+            if displayed == ("#all",) or (not displayed and not native_rows):
                 displayed = tuple(
                     str(item) for item in tree.tk.splitlist(tree.cget("columns"))
                 )

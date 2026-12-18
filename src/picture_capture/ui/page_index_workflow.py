@@ -259,11 +259,39 @@ def _update_page_list_sort_headings(self, deps: PageIndexDeps) -> None:
         self.page_list.heading(column, text=label + (arrow if column == active else ""))
 
 
+def _snapshot_page_list_rows(tree, deps):
+    """Read the live flat native index in one Tcl call, with legacy fallback."""
+    tree_class = getattr(getattr(deps, "ttk", None), "Treeview", None)
+    if (type(tree) is tree_class and "item" not in vars(tree)
+            and "get_children" not in vars(tree) and tree.tk.wantobjects()):
+        try:
+            raw = tree.tk.call(
+                "apply", (("widget",),
+                           "set rows {}; foreach iid [$widget children {}] {"
+                           "lappend rows [list $iid [$widget item $iid -values]]"
+                           "}; return $rows"),
+                str(tree),
+            )
+            if raw == "":
+                return []
+            if isinstance(raw, tuple):
+                rows = []
+                for iid, values in raw:
+                    if type(iid) is not str or not (isinstance(values, tuple) or values == ""):
+                        break
+                    rows.append((iid, tuple(values)))
+                else:
+                    return rows
+        except (deps.tk.TclError, TypeError, ValueError):
+            pass
+    return [(iid, tuple(tree.item(iid, "values"))) for iid in tree.get_children("")]
+
+
 def _apply_page_list_sort(self, deps: PageIndexDeps, *, ensure_current_visible: bool = False) -> None:
     _sorted_page_list_rows = deps._sorted_page_list_rows
     if not hasattr(self, "page_list") or not self._page_list_sort_column:
         return
-    rows = [(iid, tuple(self.page_list.item(iid, "values"))) for iid in self.page_list.get_children("")]
+    rows = _snapshot_page_list_rows(self.page_list, deps)
     ordered = _sorted_page_list_rows(
         rows, self._page_list_sort_column, self._page_list_sort_descending
     )
@@ -333,6 +361,15 @@ def _page_list_column_at(self, deps: PageIndexDeps, x: int) -> str | None:
         display_index = int(token.lstrip("#")) - 1
     except ValueError:
         return None
+    tree_class = getattr(getattr(deps, "ttk", None), "Treeview", None)
+    if type(self.page_list) is tree_class:
+        if display_index < 0:
+            return None
+        try:
+            # Tk resolves named, numeric and reordered display columns.
+            return str(self.page_list.column(token, "id")) or None
+        except deps.tk.TclError:
+            return None
     raw = self.page_list.cget("displaycolumns")
     display = tuple(self.tk.splitlist(raw))
     if not display or display == ("#all",):
