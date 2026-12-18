@@ -920,7 +920,13 @@ def _prepare_filter_batch_payload(
 
 
 def _cache_filter_batch_payload(self, deps: FocusedFilterDeps, cache_key: tuple[int, tuple], payload: tuple) -> None:
-    store_focused_crop_payload(self._filter_batch_render_cache, cache_key, payload)
+    """Publish to this Review owner's optional cache, not to the active editor.
+
+    The caller retains responsibility for source freshness and row admission.
+    Cache eviction only drops references; direct paint may still own the result.
+    """
+    cache = self._filter_batch_render_cache
+    store_focused_crop_payload(cache, cache_key, payload)
 
 def _apply_filter_batch_payload(
     self, deps: FocusedFilterDeps, batch_index: int, cache_key: tuple[int, tuple], payload: tuple,
