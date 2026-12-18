@@ -7,6 +7,14 @@ from __future__ import annotations
 from typing import Any
 
 
+def _worker_poll_delay(handlers, fallback: int) -> int:
+    """Deliver interactive page/crop results quickly; leave bulk jobs alone."""
+    for key, _generation in handlers:
+        if key in {"project-load", "page-load"} or key.startswith("review-render-"):
+            return 15
+    return fallback
+
+
 def start_ui_worker(
     self, key: str, worker, on_done, on_error=None, *, wait_on_close: bool = False,
     deps: dict[str, Any],
@@ -81,7 +89,8 @@ def start_ui_worker(
         # can still service a restored same-key worker, or harmlessly drain
         # once when this was the only attempted worker.
         if self._ui_worker_poll_job is None:
-            self._ui_worker_poll_job = self.after(40, self._poll_ui_worker_queue)
+            delay = _worker_poll_delay(self._ui_worker_handlers, 40)
+            self._ui_worker_poll_job = self.after(delay, self._poll_ui_worker_queue)
         threading.Thread(
             target=runner, name=f"PictureCapture-{key}-{generation}", daemon=True,
         ).start()
@@ -191,7 +200,8 @@ def poll_ui_worker_queue(self, *, deps: dict[str, Any]) -> None:
         (self._ui_worker_handlers or self._ui_worker_close_wait or self._ui_worker_active)
         and not self._ui_worker_shutdown
     ):
-        if not schedule_ui_worker_poll(self, 8 if processed >= 48 else 60):
+        delay = 8 if processed >= 48 else _worker_poll_delay(self._ui_worker_handlers, 60)
+        if not schedule_ui_worker_poll(self, delay):
             _handle_poll_registration_failure(self)
 
 

@@ -728,8 +728,14 @@ def _request_render_rows(
                     resized = crop.resize(size, Image.Resampling.LANCZOS)
                     crop.close()
                     crops[index] = resized
+            # Keep the independent full-content verification after crop
+            # generation, but finish it in the same worker. An additional
+            # worker round-trip only delays the final Tk ownership check.
+            witness = source_file_digest(page, stamp=source_file_stamp)
+            if witness[1] != source_digest:
+                raise OSError("源图已变化，请重新加载页面后重试")
             transferred = True
-            return crops, effective_zoom, source_digest
+            return crops, effective_zoom, witness
         finally:
             if not transferred:
                 for crop in crops:
@@ -797,39 +803,31 @@ def _request_render_rows(
         return True
 
     def done(payload) -> None:
+        crops, effective_zoom, witness = payload
         if not owner_is_current():
+            for crop in crops:
+                crop.close()
             return
-        crops, effective_zoom, source_digest = payload
-
-        def verify_source():
-            witness = source_file_digest(page, stamp=source_file_stamp)
-            if witness[1] != source_digest:
+        try:
+            # A timestamp-preserving rewrite can survive even the
+            # change-time check. Verify the complete bytes before paint.
+            if source_file_digest(page, stamp=source_file_stamp) != witness:
                 raise OSError("源图已变化，请重新加载页面后重试")
-            return witness
-
-        def verified(witness) -> None:
-            if not owner_is_current():
-                return
-            try:
-                # A timestamp-preserving rewrite can survive even the
-                # change-time check. Verify the complete bytes before paint.
-                if source_file_digest(page, stamp=source_file_stamp) != witness:
-                    raise OSError("源图已变化，请重新加载页面后重试")
-            except OSError as exc:
-                failed(exc, "")
-                return
-            if requested_auto_zoom:
-                self.review_zoom = max(0.01, float(effective_zoom))
-                self.review_zoom_var.set(f"自动 {_format_layout_percent(self.review_zoom * 100.0)}%")
-                self.parent.settings.review_zoom_percent = 0.0
-            target_focus = self._review_render_focus_index
-            self.render_rows(preloaded_crops=crops)
-            if reset_scroll:
-                self._reset_rows_scroll_top()
-            if self.editors:
-                self.focus_index(min(target_focus, len(self.editors) - 1))
-
-        launch(verify_source, verified)
+        except OSError as exc:
+            for crop in crops:
+                crop.close()
+            failed(exc, "")
+            return
+        if requested_auto_zoom:
+            self.review_zoom = max(0.01, float(effective_zoom))
+            self.review_zoom_var.set(f"自动 {_format_layout_percent(self.review_zoom * 100.0)}%")
+            self.parent.settings.review_zoom_percent = 0.0
+        target_focus = self._review_render_focus_index
+        self.render_rows(preloaded_crops=crops)
+        if reset_scroll:
+            self._reset_rows_scroll_top()
+        if self.editors:
+            self.focus_index(min(target_focus, len(self.editors) - 1))
 
     def failed(exc, detail) -> None:
         if detail:

@@ -93,22 +93,19 @@ def test_async_crop_with_changed_live_editor_text_is_rejected_and_requeued(tmp_p
 
 def test_async_crop_with_unchanged_live_editor_text_is_accepted(tmp_path):
     _view, _text, rendered, retried, deliver, observed = _case(tmp_path)
-    deliver()
     assert not rendered
-    _, verify, verified, _ = observed[1]
-    verified(verify())
+    deliver()
+    assert len(observed) == 1
     assert len(rendered) == 1
     assert retried == []
 
 
 def test_async_crop_rechecks_live_editor_text_after_source_verification(tmp_path):
     _view, text, rendered, retried, deliver, observed = _case(tmp_path)
-    deliver()
     assert not rendered
-    _, verify, verified, _ = observed[1]
-    result = verify()
-    text.set("new unsaved edit")
-    verified(result)
+    text.set("new unsaved edit after worker verification")
+    deliver()
+    assert len(observed) == 1
     assert rendered == []
     assert len(retried) == 1
-    assert text.get() == "new unsaved edit"
+    assert text.get() == "new unsaved edit after worker verification"

@@ -67,28 +67,28 @@ def _start(page: Path, *, after_read=None, auto_zoom=False):
     flow._request_render_rows(review, deps, focus_index=0)
     assert len(callbacks) == 1
     # Execute the real crop worker against the original red synthetic image.
-    payload = callbacks[0][0]()
+    try:
+        payload = callbacks[0][0]()
+    except OSError as exc:
+        if after_read is None:
+            raise
+        # The combined worker detects a changed source before publishing any
+        # crop. Deliver the actual terminal error through its original owner.
+        def deliver_error(error=exc):
+            callbacks[0][2](error, "")
+        return rendered, retried, deliver_error, callbacks, errors
     assert payload[0][0].getpixel((0, 0)) == (255, 0, 0)
     if auto_zoom:
         assert payload[1] == pytest.approx(8 * 0.99 / 12)
         assert [crop.size for crop in payload[0]] == [(4, 8), (8, 8)]
     def deliver():
         callbacks[0][1](payload)
+    deliver.crops = payload[0]
     return rendered, retried, deliver, callbacks, errors
 
 
 def _write_bmp(page: Path, rgb):
     Image.new("RGB", (12, 12), rgb).save(page, format="BMP")
-
-
-def _deliver_worker(callback):
-    work, done, failed = callback
-    try:
-        payload = work()
-    except OSError as exc:
-        failed(exc, "")
-    else:
-        done(payload)
 
 
 def test_same_path_same_size_same_mtime_changed_pixels_reject_old_crop(tmp_path):
@@ -102,10 +102,9 @@ def test_same_path_same_size_same_mtime_changed_pixels_reject_old_crop(tmp_path)
     assert page.read_bytes() != original
     assert page.stat().st_size == stamp.st_size
     assert page.stat().st_mtime_ns == stamp.st_mtime_ns
+    assert not rendered, "crop was rendered before final verification"
     deliver()
-    assert not rendered, "crop was rendered before verification"
-    assert len(callbacks) == 2
-    _deliver_worker(callbacks[1])
+    assert len(callbacks) == 1
     assert not rendered, "old crop pixels were painted after source content changed"
     assert errors and not retried
 
@@ -121,18 +120,37 @@ def test_same_path_unchanged_pixels_accept_crop(tmp_path, monkeypatch, auto_zoom
         return original_resize(image, size, *args, **kwargs)
 
     monkeypatch.setattr(Image.Image, "resize", no_same_size_copy)
+    real_digest = flow.source_file_digest
+    content_checks = []
+    def observed_digest(*args, **kwargs):
+        result = real_digest(*args, **kwargs)
+        content_checks.append(result)
+        return result
+    monkeypatch.setattr(flow, "source_file_digest", observed_digest)
     rendered, retried, deliver, callbacks, errors = _start(page, auto_zoom=auto_zoom)
-    deliver()
-    assert len(callbacks) == 2, "crop must be verified asynchronously before rendering"
+    assert len(content_checks) == 1, "crop worker must independently verify the source bytes"
     assert not rendered, "unverified crop was painted"
-    verification_payload = callbacks[1][0]()
-    callbacks[1][1](verification_payload)
-    assert len(rendered) == 1, "unchanged source must render after verification"
+    deliver()
+    assert len(callbacks) == 1, "verification must not create another Tk-worker round-trip"
+    assert len(content_checks) == 2 and content_checks[0] == content_checks[1]
+    assert len(rendered) == 1, "unchanged source must render after both content checks"
     assert not retried and not errors
     assert [crop.size for crop in rendered[0]["preloaded_crops"]] == ([(4, 8), (8, 8)] if auto_zoom else [(12, 12)])
 
 
-def test_source_replaced_while_worker_is_cropping_reject_old_pixels(tmp_path):
+@pytest.mark.parametrize("stable_metadata", [False, True])
+def test_source_replaced_while_worker_is_cropping_reject_old_pixels(tmp_path, monkeypatch, stable_metadata):
+    if stable_metadata:
+        monkeypatch.setattr(flow, "source_file_stamp", lambda stream: (1, 2, 486, 3, 4))
+    actual_crop = Image.Image.crop
+    private_crops = []
+
+    def tracked_crop(image, *args, **kwargs):
+        result = actual_crop(image, *args, **kwargs)
+        private_crops.append(result)
+        return result
+
+    monkeypatch.setattr(Image.Image, "crop", tracked_crop)
     page = tmp_path / "page.bmp"
     _write_bmp(page, (255, 0, 0))
     original = page.read_bytes()
@@ -147,17 +165,20 @@ def test_source_replaced_while_worker_is_cropping_reject_old_pixels(tmp_path):
     assert page.read_bytes() != original
     assert page.stat().st_size == stamp.st_size
     assert page.stat().st_mtime_ns == stamp.st_mtime_ns
+    assert not rendered, "worker must not publish an unverifiable crop"
     deliver()
-    assert not rendered, "crop was rendered before verification"
-    assert len(callbacks) == 2
-    _deliver_worker(callbacks[1])
+    assert len(callbacks) == 1
     assert not rendered, "worker crop from pre-replacement pixels was painted"
     assert errors and not retried
+    assert private_crops
+    for crop in private_crops:
+        with pytest.raises(ValueError, match="closed image"):
+            crop.getpixel((0, 0))
 
 
 @pytest.mark.parametrize("stable_metadata", [False, True])
-def test_verification_worker_rechecks_source_after_its_own_read(tmp_path, monkeypatch, stable_metadata):
-    """A second async content check must not authorize an obsolete crop."""
+def test_render_callback_rechecks_source_after_worker_verification(tmp_path, monkeypatch, stable_metadata):
+    """A verified worker result must not authorize an obsolete crop."""
     if stable_metadata:
         # Some filesystems expose equal metadata across a rewrite and mtime reset.
         monkeypatch.setattr(flow, "source_file_stamp", lambda stream: (1, 2, 486, 3, 4))
@@ -165,12 +186,13 @@ def test_verification_worker_rechecks_source_after_its_own_read(tmp_path, monkey
     _write_bmp(page, (255, 0, 0))
     stamp = page.stat()
     rendered, retried, deliver, callbacks, errors = _start(page)
-    deliver()
-    assert len(callbacks) == 2, "crop callback must schedule nonblocking source verification"
-    assert not rendered, "crop was rendered before asynchronous verification"
-    verification_payload = callbacks[1][0]()
+    assert len(callbacks) == 1, "crop worker verifies content before returning"
+    assert not rendered, "crop was rendered before final source verification"
     _write_bmp(page, (0, 0, 255))
     os.utime(page, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
-    callbacks[1][1](verification_payload)
+    deliver()
     assert not rendered, "source changed after verification read; stale crop was rendered"
     assert errors and not retried
+    for crop in deliver.crops:
+        with pytest.raises(ValueError, match="closed image"):
+            crop.getpixel((0, 0))
