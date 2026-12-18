@@ -696,3 +696,99 @@ def test_optional_ocr_reader_keeps_valid_metadata_when_candidate_collection_is_i
     result = read_optional_page_ocr(cache)
     assert result["review_candidates"] == []
     assert result["final_entries"] == [metadata]
+
+
+@pytest.mark.parametrize("mode", ["1", "L", "LA", "RGB", "RGBA", "P"])
+@pytest.mark.parametrize("appearance", ["light", "dark"])
+def test_navigation_resizes_only_one_channel_for_proven_gray_source(tmp_path, monkeypatch, mode, appearance):
+    import numpy as np
+    from PIL import Image
+    from picture_capture.preprocess.page_pixels import normalize_page_rgb
+    from picture_capture.ui.appearance import themed_display_image
+
+    controller, app, jobs, *_ = _async_navigation_scene(tmp_path)
+    app.view_scale = 0.5
+    app.appearance_mode = appearance
+    source_path = app.project.images[1]
+    with Image.fromarray(np.random.default_rng(573).integers(0, 256, (86, 94, 4), dtype=np.uint8)) as rgba:
+        with rgba.convert(mode) as source:
+            if mode == "P":
+                source.info["transparency"] = 0
+            source.save(source_path)
+    with Image.open(source_path) as decoder, normalize_page_rgb(decoder) as expected_source:
+        with expected_source.resize((47, 43), Image.Resampling.LANCZOS) as scaled:
+            expected = themed_display_image(scaled, appearance)
+            expected_pixels = expected.tobytes()
+            expected_info = expected.info.copy()
+            if expected is not scaled:
+                expected.close()
+        expected_source_pixels = expected_source.tobytes()
+    original_resize = Image.Image.resize
+    resized_modes = []
+
+    def observe(image, *args, **kwargs):
+        if image.size == (94, 86):
+            resized_modes.append(image.mode)
+        return original_resize(image, *args, **kwargs)
+
+    monkeypatch.setattr(Image.Image, "resize", observe)
+    assert controller.request_page_load(1)
+    payload = jobs[0][1]()
+    try:
+        assert payload["image"].tobytes() == expected_source_pixels
+        assert payload["display_image"].tobytes() == expected_pixels
+        assert payload["display_image"].info == expected_info
+        assert resized_modes == (["L"] if mode in {"1", "L", "LA"} else ["RGB"])
+    finally:
+        payload.release_unadopted()
+
+
+def test_grayscale_decoder_does_not_authorize_injected_color_normalizer(tmp_path, monkeypatch):
+    from PIL import Image
+    from picture_capture.ui.controllers import page as owner
+
+    controller, app, jobs, *_ = _async_navigation_scene(tmp_path)
+    app.view_scale = 0.5
+    with Image.new("L", (94, 86), 150) as gray:
+        gray.save(app.project.images[1])
+    monkeypatch.setattr(owner, "normalize_page_rgb", lambda _: Image.new("RGB", (94, 86), (12, 80, 150)))
+    assert controller.request_page_load(1)
+    payload = jobs[0][1]()
+    try:
+        assert payload["display_image"].getpixel((0, 0)) == (12, 80, 150)
+    finally:
+        payload.release_unadopted()
+
+
+def test_gray_display_releases_owned_bands_when_theme_fails(monkeypatch):
+    from PIL import Image
+    from picture_capture.ui.page_load_payload import prepare_page_display
+
+    buffers = []
+    original_getchannel, original_resize = Image.Image.getchannel, Image.Image.resize
+
+    def getchannel(image, channel):
+        result = original_getchannel(image, channel)
+        buffers.append(result)
+        return result
+
+    def resize(image, *args, **kwargs):
+        result = original_resize(image, *args, **kwargs)
+        buffers.append(result)
+        return result
+
+    def fail_theme(resized, mode):
+        buffers.append(resized)
+        raise RuntimeError("theme failed")
+
+    monkeypatch.setattr(Image.Image, "getchannel", getchannel)
+    monkeypatch.setattr(Image.Image, "resize", resize)
+    with Image.new("RGB", (94, 86), (73, 73, 73)) as source:
+        with pytest.raises(RuntimeError, match="theme failed"):
+            prepare_page_display(source, (31, 29), "dark", theme=fail_theme,
+                                 resampling=Image.Resampling.LANCZOS, grayscale=True)
+        assert len(buffers) == 3
+        for buffer in buffers:
+            with pytest.raises(ValueError, match="closed image"):
+                buffer.getpixel((0, 0))
+        assert source.getpixel((0, 0)) == (73, 73, 73)

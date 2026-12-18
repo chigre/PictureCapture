@@ -11,7 +11,7 @@ The shared analysis_image owner re-exports the exact function objects.
 from collections.abc import Iterator
 
 import numpy as np
-from PIL import Image, ImageFilter, ImageOps
+from PIL import ExifTags, Image, ImageFilter, ImageOps
 
 
 def normalize_page_rgb(image: Image.Image) -> Image.Image:
@@ -24,7 +24,19 @@ def normalize_page_rgb(image: Image.Image) -> Image.Image:
 
     For ordinary opaque RGB pages, pixel values are preserved exactly.
     """
-    oriented = ImageOps.exif_transpose(image)
+    # Unrotated gray/alpha scans already detach their pixels during RGB
+    # conversion or white compositing. Avoid cloning a full scan before that
+    # operation. Keep the EXIF helper for every other mode/orientation; in
+    # particular converting indexed transparency can mutate the input palette.
+    oriented = None
+    if image.mode in {"1", "L", "LA", "RGBA"}:
+        image.load()  # Some decoders expose EXIF/alpha only after load.
+        if (image.mode in {"1", "L", "LA", "RGBA"}
+                and "transparency" not in image.info
+                and image.getexif().get(ExifTags.Base.Orientation, 1) == 1):
+            oriented = image
+    if oriented is None:
+        oriented = ImageOps.exif_transpose(image)
     transferred = False
     try:
         has_alpha = "A" in oriented.getbands() or "transparency" in oriented.info
@@ -71,6 +83,17 @@ def normalize_owned_decoder_rgb(opened: Image.Image, normalize_rgb_fn=normalize_
     finally:
         if normalized is not opened and isinstance(opened, Image.Image):
             opened.close()
+
+
+def decoder_has_normalized_gray_pixels(opened: Image.Image, normalize_rgb_fn) -> bool:
+    """Whether the canonical decoder normalization guarantees equal RGB bands.
+
+    Call after normalization: lazy decoders can change mode during load.
+    The decoded mode remains available after releasing the owned decoder.
+    Never infer monochrome pixels from RGB extrema or an injected converter.
+    """
+    return (normalize_rgb_fn is normalize_page_rgb and isinstance(opened, Image.Image)
+            and opened.mode in {"1", "L", "LA"})
 
 
 def _iter_box_sums(

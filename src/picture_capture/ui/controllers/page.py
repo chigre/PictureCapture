@@ -21,7 +21,7 @@ from ..page_load_freshness import page_load_source_stamp
 from ..page_load_payload import PageLoadPayload, prepare_page_display, read_optional_page_ocr
 from ...io.formats import pdic_path, read_pdic, read_ppp
 from ...preprocess.analysis_image import normalize_page_rgb
-from ...preprocess.page_pixels import normalize_owned_decoder_rgb
+from ...preprocess.page_pixels import decoder_has_normalized_gray_pixels, normalize_owned_decoder_rgb
 from ...preprocess.image_metadata_status import image_dpi
 from ...persistence.project_storage import ocr_cache_root, ppp_read_path_for_image
 
@@ -139,16 +139,17 @@ class PageController:
             with Image.open(page) as opened:
                 source_dpi = image_dpi(opened.info)
                 image = normalize_owned_decoder_rgb(opened, normalize_page_rgb)
+                grayscale = decoder_has_normalized_gray_pixels(opened, normalize_page_rgb)
             if not owns_request():
                 image.close()
                 return None
             try:
-                return prepare_payload(image, source_dpi, before)
+                return prepare_payload(image, source_dpi, before, grayscale)
             except BaseException:
                 image.close()
                 raise
 
-        def prepare_payload(image, source_dpi, before):
+        def prepare_payload(image, source_dpi, before, grayscale):
             entries = read_pdic(pdic_path(page))
             if not owns_request():
                 image.close()
@@ -171,7 +172,7 @@ class PageController:
             if prepare_display:
                 display_image = prepare_page_display(
                     image, display_size, appearance_mode, theme=themed_display_image,
-                    resampling=Image.Resampling.LANCZOS,
+                    resampling=Image.Resampling.LANCZOS, grayscale=grayscale,
                 )
             try:
                 after = observe_sources()

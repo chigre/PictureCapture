@@ -89,11 +89,21 @@ Python executable and source-path environment setting. The benchmark uses
 fresh subprocesses, temporary isolated profiles and a generated 1,000-page,
 360,000-reference project (no user scans or session data). It alternates
 baseline/candidate trials, times the actual restored project, settled
-marker click, editable Review and reference index, and rejects comparisons
-if source pixels, crop pixels, original marker coordinates, reference order
-or final viewport differ. The JSON includes individual timings and checkout
-revision/dirty-state metadata. `--pages` and `--reference-words` permit quick
-smaller tests; keep parameters identical in both arms. This is a synthetic
+marker click, the Review action through a successfully accepted native Tk
+keystroke, and reference index. It restores the synthetic text through the
+same keyboard path and rejects comparisons if source pixels, main Tk display
+pixels, crop pixels, original marker coordinates, reference order or final
+viewport differ.
+The JSON includes the first fresh-process observation separately from the
+overall medians, individual timings, package-source fingerprints, and
+checkout revision/dirty-state metadata. The fixture copy warms filesystem
+cache; this is not a cold-disk measurement, and excludes interpreter launch
+and synthetic session writes. `--pages` and `--reference-words` permit quick
+smaller tests; `--scan-mode L` or `--scan-mode RGBA` tests grayscale/alpha
+scans. For installed-wheel trials, pass the two exact checkout paths and
+`--baseline-installed` / `--candidate-installed` pointing to their installed
+package roots; package fingerprints are reported independently from checkout
+labels. Keep parameters and environment identical in both arms. This is a synthetic
 development performance measurement, not a replacement for production
 endurance, full platform CI or real-user GUI acceptance.
 

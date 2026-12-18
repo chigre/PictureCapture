@@ -8,7 +8,7 @@ the native static tooltip helper, with runtime patchpoint-compatible delegation.
 from __future__ import annotations
 
 from .section_draft import retry_sections, ready_for_transition
-from ..preprocess.page_pixels import normalize_owned_decoder_rgb
+from ..preprocess.page_pixels import decoder_has_normalized_gray_pixels, normalize_owned_decoder_rgb
 from dataclasses import dataclass
 from tkinter import TclError
 from .controller_lifecycle import get_or_create_controller
@@ -738,6 +738,7 @@ def _load_project(
         with Image.open(page) as opened:
             source_dpi = image_dpi(opened.info)
             image = normalize_owned_decoder_rgb(opened, normalize_page_rgb)
+            grayscale = decoder_has_normalized_gray_pixels(opened, normalize_page_rgb)
         display_image = None
         transferred = False
         try:
@@ -759,7 +760,7 @@ def _load_project(
             )
             display_image = prepare_page_display(
                 image, display_size, appearance_mode, theme=themed_display_image,
-                resampling=Image.Resampling.LANCZOS,
+                resampling=Image.Resampling.LANCZOS, grayscale=grayscale,
             )
             after = observe_sources(project, page)
             payload = PageLoadPayload({

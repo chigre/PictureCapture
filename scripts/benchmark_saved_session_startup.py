@@ -11,13 +11,15 @@ The benchmark creates and deletes its own synthetic project and user profile;
 it never opens a real project or modifies an existing user's session. Trials
 alternate A/B/B/A, use the same input pixels and check marker/crop parity.
 Run on an otherwise idle computer. Reported times start before importing the
-application in each fresh Python process; they exclude fixture creation and
-interpreter process spawning. No GPU, real scan, or real-user performance
-claim is implied.
+application in each fresh Python process; they exclude fixture creation,
+synthetic session preparation, source hashing and interpreter process spawning.
+Copying the fixture warms the OS cache, so these are not cold-disk timings.
+No GPU, real scan, or real-user performance claim is implied.
 """
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -36,7 +38,7 @@ WIDTH, HEIGHT = 3240, 4750
 FIXTURE_MARKER = ".pc-synthetic-startup-benchmark"
 
 
-def _fixture(root: Path, pages: int, reference_words: int) -> None:
+def _fixture(root: Path, pages: int, reference_words: int, scan_mode: str = "RGB") -> None:
     from PIL import Image, ImageDraw
     from picture_capture import __version__
     from picture_capture.io.formats import pdic_path, write_pdic
@@ -52,7 +54,8 @@ def _fixture(root: Path, pages: int, reference_words: int) -> None:
             y = 180 + 120 * j
             draw.rectangle((80, y, 250, y + 24), fill=(25, 25, 25))
             draw.rectangle((400, y, 2500, y + 12), fill=(50, 50, 50))
-        image.save(first)
+        with image.convert(scan_mode) as scan:
+            scan.save(first)
     ensure_project_storage(root, __version__)
     AppSettings(
         columns=1, layout_writing_mode="horizontal-tb", layout_columns_policy="fixed",
@@ -88,7 +91,7 @@ def _fixture(root: Path, pages: int, reference_words: int) -> None:
     (root / FIXTURE_MARKER).write_text("generated synthetic data only", encoding="utf-8")
 
 
-def _isolated_environment(home: Path, checkout: Path) -> dict[str, str]:
+def _isolated_environment(home: Path, checkout: Path, import_root: Path | None = None) -> dict[str, str]:
     env = dict(os.environ)
     env.update({
         "HOME": str(home), "USERPROFILE": str(home),
@@ -97,28 +100,33 @@ def _isolated_environment(home: Path, checkout: Path) -> dict[str, str]:
         "XDG_CONFIG_HOME": str(home / ".config"),
         "XDG_DATA_HOME": str(home / ".local" / "share"),
         "XDG_CACHE_HOME": str(home / ".cache"),
-        "PYTHONPATH": os.pathsep.join((str(checkout / "src"), str(Path(__file__).resolve().parent))),
+        "PYTHONPATH": os.pathsep.join((str(import_root or checkout / "src"), str(Path(__file__).resolve().parent))),
         "PYTHONIOENCODING": "utf-8",
     })
     return env
 
 
-def _trial(project: Path, mode: str, reference_words: int, checkout: Path) -> dict:
+def _trial(project: Path, mode: str, reference_words: int, checkout: Path,
+           import_root: Path | None = None, source_hash: str | None = None) -> dict:
     home = Path(os.environ["HOME"]).resolve()
     if (not (project / FIXTURE_MARKER).is_file() or not (home / FIXTURE_MARKER).is_file()
             or project.resolve().parent != home.parent):
         raise ValueError("only a generated synthetic fixture and isolated trial home are permitted")
+    if source_hash is None:
+        raise ValueError("a parent-computed source digest is required")
     start = perf_counter()
     import picture_capture
     from picture_capture.bootstrap.application import build_application
     from gui_project_roundtrip_smoke import _drain_fixture_readers, _pump_until
 
-    if not Path(picture_capture.__file__).resolve().is_relative_to(checkout / "src"):
-        raise RuntimeError("benchmark did not import the specified checkout")
+    package_root = (import_root or checkout / "src").resolve()
+    if not Path(picture_capture.__file__).resolve().is_relative_to(package_root):
+        raise RuntimeError("benchmark did not import the specified package root")
     module = build_application()
     session_path = module.PictureCaptureApp._default_session_state_path()
     if not session_path.resolve().is_relative_to(home):
         raise RuntimeError("refusing to write outside the synthetic home")
+    preparation_start = perf_counter()
     session_path.parent.mkdir(parents=True, exist_ok=True)
     session_path.write_text(json.dumps({
         "last_project": str(project), "last_page": "page-0000.png", "last_page_index": 0,
@@ -126,7 +134,9 @@ def _trial(project: Path, mode: str, reference_words: int, checkout: Path) -> di
         "appearance_mode": "light",
     }, ensure_ascii=False), encoding="utf-8")
     source = project / "page-0000.png"
-    source_hash = hashlib.sha256(source.read_bytes()).hexdigest()
+    # Exclude the artificial session write from launch latency. The parent
+    # already hashed the generated source, so do not pre-read it here.
+    start += perf_counter() - preparation_start
     fit_times = []
     fit_name = "fit_page_width" if mode == "maximized" else "fit_page_height"
     fit = getattr(module.PictureCaptureApp, fit_name)
@@ -160,12 +170,41 @@ def _trial(project: Path, mode: str, reference_words: int, checkout: Path) -> di
                 raise RuntimeError("actual marker event did not create one marker")
             marker = perf_counter()
             viewport = [app.canvas.winfo_width(), app.canvas.winfo_height()]
+            review_click = perf_counter()
             next(b for b in app.workspace_header_shortcut_buttons if b.cget("text") == "校").invoke()
             review = app.review_window
             _pump_until(app, lambda: bool(review.vars and review.simplified_vars)
                         and len(review.vars) == initial + 1,
                         seconds=35, description="Review editors")
             editable = perf_counter()
+            # Prove real Tk keyboard delivery, not merely widget construction.
+            # The first row is a nonempty visible synthetic headword. Restore
+            # its original text via the same key path before checking parity.
+            editor = review.editors[0]
+            original = review.vars[0].get()
+            editor.focus_force()
+            app.update()
+            editor.selection_clear()
+            editor.icursor("end")
+            editor.event_generate("<KeyPress>", keysym="x")
+            editor.event_generate("<KeyRelease>", keysym="x")
+            if editor.get() != original + "x" or review.vars[0].get() != original + "x":
+                raise RuntimeError("Review did not accept the first Tk keystroke")
+            accepted = perf_counter()
+            editor.event_generate("<KeyPress>", keysym="BackSpace")
+            editor.event_generate("<KeyRelease>", keysym="BackSpace")
+            if editor.get() != original or review.vars[0].get() != original:
+                raise RuntimeError("Review did not restore the synthetic headword via Tk")
+            _pump_until(app, lambda: len(review.word_keys) == reference_words,
+                        seconds=35, description="reference index")
+            indexed = perf_counter()
+            # All pixel/source parity instrumentation is outside the timed
+            # intervals, including the installed Tk main-canvas PhotoImage.
+            from PIL import ImageTk
+            with closing(ImageTk.getimage(app.photo)) as displayed:
+                display_digest = hashlib.sha256()
+                display_digest.update(str((displayed.size, displayed.mode)).encode("ascii"))
+                display_digest.update(displayed.tobytes())
             rows = [(v.get(), e.x, e.y) for v, e in zip(review.vars, review._bound_row_entries())]
             if rows != [(e.word, e.x, e.y) for e in app._ordered_entries_reading_order()]:
                 raise RuntimeError("Review rows differ from Main source coordinates")
@@ -175,9 +214,6 @@ def _trial(project: Path, mode: str, reference_words: int, checkout: Path) -> di
             for crop in review._review_display_crops:
                 digest.update(str((crop.size, crop.mode)).encode("ascii"))
                 digest.update(crop.tobytes())
-            _pump_until(app, lambda: len(review.word_keys) == reference_words,
-                        seconds=35, description="reference index")
-            indexed = perf_counter()
             reference_digest = hashlib.sha256()
             # Hash outside the timed interval, including stable tie order
             # and exact occurrences rather than just index cardinality.
@@ -201,14 +237,18 @@ def _trial(project: Path, mode: str, reference_words: int, checkout: Path) -> di
                 "mode": mode, "python": sys.version.split()[0],
                 "tk": str(app.tk.call("package", "provide", "Tk")),
                 "platform": platform.platform(),
+                "package_root": str(package_root),
                 "view_scale": app.view_scale, "viewport": viewport,
                 "ready_seconds": ready - start,
                 "settled_marker_seconds": marker - start,
                 "review_from_marker_seconds": editable - marker,
+                "review_from_click_to_accepted_input_seconds": accepted - review_click,
+                "startup_to_accepted_input_seconds": accepted - start,
                 "startup_to_editable_seconds": editable - start,
                 "startup_to_reference_index_seconds": indexed - start,
                 "native_fit_seconds": fit_times,
                 "rows": rows, "crop_sha256": digest.hexdigest(), "source_sha256": source_hash,
+                "main_display_sha256": display_digest.hexdigest(),
                 "reference_sha256": reference_digest.hexdigest(),
             }
         finally:
@@ -227,15 +267,30 @@ def _revision(checkout: Path) -> dict:
         return {"commit": None, "dirty": None}
 
 
+def _package_identity(root: Path, installed: bool) -> dict:
+    """Fingerprint executable package sources, independent of checkout labels."""
+    digest = hashlib.sha256()
+    package = root / "picture_capture"
+    for path in sorted(package.rglob("*.py"), key=lambda item: item.relative_to(package).as_posix()):
+        digest.update(path.relative_to(package).as_posix().encode("utf-8") + b"\0")
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return {"kind": "installed" if installed else "source", "root": str(root),
+            "python_source_sha256": digest.hexdigest()}
+
+
 def _summarize(samples: list[dict], mode: str, labels) -> dict:
     reference = samples[0]
-    parity_keys = ("rows", "crop_sha256", "source_sha256", "reference_sha256",
+    parity_keys = ("rows", "crop_sha256", "source_sha256", "main_display_sha256", "reference_sha256",
                    "view_scale", "viewport")
     if not all(all(r[key] == reference[key] for key in parity_keys) for r in samples):
         raise RuntimeError(f"Output parity failed for {mode}; timing comparison is invalid")
     metrics = ("ready_seconds", "settled_marker_seconds", "startup_to_editable_seconds",
-               "review_from_marker_seconds", "startup_to_reference_index_seconds")
-    return {"exact_output_parity": True, **{
+               "review_from_marker_seconds", "startup_to_reference_index_seconds",
+               "review_from_click_to_accepted_input_seconds", "startup_to_accepted_input_seconds")
+    return {"exact_output_parity": True, "first_fresh_process": {
+        label: {key: next(r[key] for r in samples if r["case"] == label) for key in metrics}
+        for label in labels
+    }, **{
         label: {key: statistics.median(r[key] for r in samples if r["case"] == label)
                 for key in metrics} for label in labels
     }}
@@ -247,15 +302,22 @@ def _run(args) -> dict:
     checkouts = {"candidate": candidate}
     if baseline is not None:
         checkouts = {"baseline": baseline, "candidate": candidate}
-    for checkout in checkouts.values():
-        if not (checkout / "src" / "picture_capture").is_dir():
-            raise ValueError(f"Not a PictureCapture source checkout: {checkout}")
+    import_roots = {
+        label: (getattr(args, label + "_installed") or checkout / "src").resolve()
+        for label, checkout in checkouts.items()
+    }
+    for root in import_roots.values():
+        if not (root / "picture_capture" / "__init__.py").is_file():
+            raise ValueError(f"Not a PictureCapture package root: {root}")
+    package_identities = {label: _package_identity(root, getattr(args, label + "_installed") is not None)
+                          for label, root in import_roots.items()}
     results = []
     summaries = {}
     with tempfile.TemporaryDirectory(prefix="pc-startup-benchmark-") as directory:
         base = Path(directory)
         fixture = base / "fixture"
-        _fixture(fixture, args.pages, args.reference_words)
+        _fixture(fixture, args.pages, args.reference_words, args.scan_mode)
+        source_hash = hashlib.sha256((fixture / "page-0000.png").read_bytes()).hexdigest()
         for mode in args.mode:
             if baseline is None:
                 sequence = ["candidate"] * args.repeats
@@ -278,8 +340,9 @@ def _run(args) -> dict:
                     result = subprocess.run(
                         [sys.executable, "-P", str(Path(__file__).resolve()), "--trial",
                          str(project), "--checkout", str(checkout), "--mode", mode,
-                         "--reference-words", str(args.reference_words)],
-                        cwd=home, env=_isolated_environment(home, checkout),
+                         "--reference-words", str(args.reference_words),
+                         "--import-root", str(import_roots[label]), "--source-hash", source_hash],
+                        cwd=home, env=_isolated_environment(home, checkout, import_roots[label]),
                         capture_output=True, text=True, encoding="utf-8",
                         timeout=150,
                     )
@@ -292,9 +355,11 @@ def _run(args) -> dict:
                     results.append(record)
             samples = [r for r in results if r["mode"] == mode]
             summaries[mode] = _summarize(samples, mode, checkouts)
-    return {"synthetic": True, "pages": args.pages, "image_size": [WIDTH, HEIGHT],
+    return {"synthetic": True, "filesystem_cache": "fixture copied; not cold-disk",
+            "scan_mode": args.scan_mode, "pages": args.pages, "image_size": [WIDTH, HEIGHT],
             "reference_words": args.reference_words, "repeats_per_case": args.repeats,
             "revisions": {label: _revision(checkout) for label, checkout in checkouts.items()},
+            "packages": package_identities,
             "summary": summaries, "trials": results}
 
 
@@ -302,6 +367,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", type=Path)
     parser.add_argument("--candidate", type=Path, default=Path(__file__).resolve().parents[1])
+    parser.add_argument("--baseline-installed", type=Path, help="installed package root for baseline")
+    parser.add_argument("--candidate-installed", type=Path, help="installed package root for candidate")
+    parser.add_argument("--scan-mode", choices=["RGB", "1", "L", "LA", "RGBA"], default="RGB")
     parser.add_argument("--mode", choices=MODES, action="append")
     parser.add_argument("--pages", type=int, default=1000)
     parser.add_argument("--reference-words", type=int, default=360000)
@@ -309,12 +377,17 @@ def main() -> int:
     parser.add_argument("--json", type=Path)
     parser.add_argument("--trial", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--checkout", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--import-root", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--source-hash", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.trial is not None:
-        print(json.dumps(_trial(args.trial, args.mode[0], args.reference_words, args.checkout),
+        print(json.dumps(_trial(args.trial, args.mode[0], args.reference_words, args.checkout,
+                                args.import_root, args.source_hash),
                          ensure_ascii=True))
         return 0
     args.mode = list(dict.fromkeys(args.mode or ["maximized"]))
+    if args.baseline_installed and not args.baseline:
+        parser.error("--baseline-installed requires --baseline for revision provenance")
     if args.pages < 1 or args.reference_words < 1 or args.repeats < 1:
         parser.error("pages, reference words and repeats must be positive")
     if args.baseline and args.repeats % 2:

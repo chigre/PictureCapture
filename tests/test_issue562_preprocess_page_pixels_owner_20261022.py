@@ -267,3 +267,80 @@ def test_owned_decoder_preserves_explicit_identity_transfer():
     assert pixels.normalize_owned_decoder_rgb(source, lambda value: value) is source
     assert source.getpixel((0, 0)) == (255, 255, 255)
     source.close()
+
+
+@pytest.mark.parametrize('mode', ['1', 'L', 'LA', 'RGBA'])
+@pytest.mark.parametrize('file_format', ['PNG', 'TIFF'])
+def test_unrotated_nonpalette_scan_normalizes_without_unused_source_copy(tmp_path, monkeypatch, mode, file_format):
+    """A conversion/composite already detaches pixels; do not clone the source first."""
+    path = tmp_path / f'scan.{file_format.lower()}'
+    with Image.fromarray(np.random.default_rng(157).integers(0, 256, (24, 37, 4), dtype=np.uint8)) as rgba:
+        with rgba.convert(mode) as original:
+            exif = original.getexif()
+            exif[274] = 1
+            original.save(path, format=file_format, exif=exif)
+    with Image.open(path) as reference:
+        with ImageOps.exif_transpose(reference) as oriented:
+            if 'A' in oriented.getbands():
+                with oriented.convert('RGBA') as overlay, Image.new('RGBA', overlay.size, 'white') as white:
+                    with Image.alpha_composite(white, overlay) as combined:
+                        expected = combined.convert('RGB')
+            else:
+                expected = oriented.convert('RGB')
+    with Image.open(path) as source:
+        source.load()
+        metadata = source.info.copy()
+        before = source.tobytes()
+        copied = []
+        actual_copy = Image.Image.copy
+
+        def observe(image):
+            if image is source:
+                copied.append(image)
+            return actual_copy(image)
+
+        monkeypatch.setattr(Image.Image, 'copy', observe)
+        with expected, pixels.normalize_page_rgb(source) as normalized:
+            assert normalized is not source
+            assert normalized.size == expected.size
+            assert normalized.tobytes() == expected.tobytes()
+            assert normalized.info == expected.info
+            assert source.tobytes() == before and source.info == metadata
+            assert not copied, 'unused full-source copy before conversion'
+            normalized.putpixel((0, 0), (1, 2, 3))
+            assert source.tobytes() == before
+
+
+@pytest.mark.parametrize('mode', ['1', 'L', 'LA', 'RGBA'])
+@pytest.mark.parametrize('orientation', [2, 6, 8])
+def test_file_scan_rotation_keeps_legacy_pixels_and_metadata(tmp_path, mode, orientation):
+    path = tmp_path / 'rotated.tiff'
+    with Image.fromarray(np.random.default_rng(941).integers(0, 256, (19, 31, 4), dtype=np.uint8)) as rgba:
+        with rgba.convert(mode) as source:
+            exif = source.getexif()
+            exif[274] = orientation
+            source.save(path, exif=exif)
+    with Image.open(path) as original:
+        with ImageOps.exif_transpose(original) as oriented:
+            if 'A' in oriented.getbands():
+                with oriented.convert('RGBA') as overlay, Image.new('RGBA', overlay.size, 'white') as white:
+                    with Image.alpha_composite(white, overlay) as combined:
+                        expected = combined.convert('RGB')
+            else:
+                expected = oriented.convert('RGB')
+    with Image.open(path) as opened:
+        with expected, pixels.normalize_page_rgb(opened) as actual:
+            assert actual.size == expected.size
+            assert actual.tobytes() == expected.tobytes()
+            assert actual.info == expected.info
+
+
+def test_gray_png_transparency_keeps_white_pixel_contract(tmp_path):
+    path = tmp_path / 'transparent.png'
+    with Image.new('L', (2, 1), 17) as source:
+        source.putpixel((1, 0), 128)
+        source.save(path, transparency=17)
+    with Image.open(path) as opened:
+        with pixels.normalize_page_rgb(opened) as actual:
+            assert list(actual.get_flattened_data()) == [(255, 255, 255), (128, 128, 128)]
+            assert list(opened.get_flattened_data()) == [17, 128]

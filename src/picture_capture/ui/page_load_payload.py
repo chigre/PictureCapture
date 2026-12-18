@@ -8,6 +8,7 @@ raises; never close that image.
 from __future__ import annotations
 
 import json
+from contextlib import closing
 
 from PIL import Image
 
@@ -31,14 +32,23 @@ def read_optional_page_ocr(path, *, json_module=json) -> dict:
     return loaded
 
 
-def prepare_page_display(image, size, appearance_mode, *, theme, resampling):
+def prepare_page_display(image, size, appearance_mode, *, theme, resampling, grayscale=False):
     """Return an owned display buffer; never close the source page.
 
     Both initial project opening and async navigation use this path. A
     light-mode theme may return the resized buffer itself. A replacement
     or failed theme must release that intermediate exactly once.
     """
-    resized = image.resize(size, resampling)
+    if (grayscale and isinstance(image, Image.Image) and image.mode == "RGB"
+            and size != image.size and size[0] <= image.width and size[1] <= image.height
+            and resampling == Image.Resampling.LANCZOS):
+        # The canonical decode guarantees equal bands. Lanczos is applied
+        # independently per channel; expand only after reducing the image.
+        with closing(image.getchannel("R")) as mono:
+            with closing(mono.resize(size, resampling)) as reduced:
+                resized = reduced.convert("RGB")
+    else:
+        resized = image.resize(size, resampling)
     display = None
     try:
         display = theme(resized, appearance_mode)
