@@ -77,6 +77,12 @@ def visible_page_iids(tree: ttk.Treeview) -> list[str]:
                                 next_y = max(next_y, ((bottom + 7) // 8) * 8)
                     except (tk.TclError, AttributeError, IndexError, TypeError, ValueError):
                         pass
+            elif not iid and visible and isinstance(tree, ttk.Treeview):
+                # A native list at its end has no rows after the blank tail.
+                # Keep the final-pixel probe below and the generic scan for
+                # unlaid-out, non-native and not-at-end views.
+                if tree.yview()[1] >= 1.0:
+                    break
             y = next_y
         iid = str(tree.identify_row(height - 1) or "")
         if iid and iid not in seen:

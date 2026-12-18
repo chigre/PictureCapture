@@ -770,7 +770,7 @@ def test_native_offscreen_metadata_update_avoids_repaint_but_scroll_reveals_stat
         for i, page in enumerate(pages):
             for widget in (tree, mini):
                 widget.insert("", "end", iid=str(i), values=("", page.stem, "", "", "", ""))
-        root.update_idletasks()
+        _wait_for_native_page_tree(root, tree, "0")
         assert tree.winfo_ismapped() and tree.bbox("0") and not tree.bbox("99")
         paints = []
         view = SimpleNamespace(
@@ -813,5 +813,113 @@ def test_native_offscreen_metadata_update_avoids_repaint_but_scroll_reveals_stat
         assert view._page_lined_overlays[99].cget("text") == "7"
         assert view._page_fill_status_overlays[99].cget("text") == "多 2"
         assert 0 not in view._page_fill_status_overlays
+    finally:
+        root.destroy()
+
+
+def _wait_for_native_page_tree(root, tree, iid):
+    """Pump native window messages until the mapped tree has real geometry."""
+    from time import monotonic, sleep
+
+    root.deiconify()
+    deadline = monotonic() + 5.0
+    while True:
+        root.update()
+        if tree.winfo_ismapped() and tree.bbox(iid):
+            return
+        if monotonic() >= deadline:
+            raise AssertionError("native page tree did not map and lay out within 5 seconds")
+        sleep(0.005)
+
+
+@pytest.mark.parametrize("rows", [0, 1, 5, 100])
+@pytest.mark.parametrize("height", [90, 240, 800])
+@pytest.mark.parametrize("scroll", [0.0, 0.5, 1.0])
+def test_native_page_viewport_matches_dense_hit_tests(create_native_tk, rows, height, scroll):
+    from tkinter import ttk
+    from picture_capture.ui.page_list_grid import page_grid_segments
+    from picture_capture.ui.page_thumbnails import visible_page_iids
+
+    root = create_native_tk()
+    try:
+        root.geometry(f"700x{height}")
+        tree = ttk.Treeview(root, columns=("page", "lined"), show="headings")
+        tree.pack(fill="both", expand=True)
+        for i in range(rows):
+            tree.insert("", "end", iid=str(i), values=(i, i))
+        if rows:
+            _wait_for_native_page_tree(root, tree, "0")
+        else:
+            root.update()
+        tree.yview_moveto(scroll)
+        root.update_idletasks()
+        h, w = tree.winfo_height(), tree.winfo_width()
+        hits = [str(tree.identify_row(y) or "") for y in range(h)]
+        expected_iids = list(dict.fromkeys(iid for iid in hits[::8] + hits[-1:] if iid))
+        assert visible_page_iids(tree) == expected_iids
+        expected = [(0, y - 1, w, 1) for y in range(1, h)
+                    if hits[y - 1] and hits[y] != hits[y - 1]]
+        if any(hits):
+            top = next(y for y, iid in enumerate(hits) if iid)
+            for column in ("page", "lined"):
+                cell = tree.bbox(hits[top], column)
+                if cell:
+                    boundary = cell[0] + cell[2] - 1
+                    if 0 < boundary < w:
+                        expected.append((boundary, top, 1, h - top))
+        assert page_grid_segments(tree) == expected
+    finally:
+        root.destroy()
+
+
+def test_native_page_tree_waits_for_delayed_layout(create_native_tk):
+    from tkinter import ttk
+
+    root = create_native_tk()
+    try:
+        root.geometry("700x240")
+        tree = ttk.Treeview(root, columns=("page",), show="headings")
+        tree.insert("", "end", iid="0")
+        root.after(40, lambda: tree.pack(fill="both", expand=True))
+        root.update_idletasks()
+        assert not tree.winfo_ismapped()
+        _wait_for_native_page_tree(root, tree, "0")
+        assert tree.winfo_ismapped() and tree.bbox("0")
+    finally:
+        root.destroy()
+
+
+def test_native_short_page_list_avoids_blank_tail_queries(create_native_tk, monkeypatch):
+    from tkinter import ttk
+    from picture_capture.ui.page_list_grid import page_grid_segments
+    from picture_capture.ui.page_thumbnails import visible_page_iids
+
+    root = create_native_tk()
+    try:
+        root.geometry("700x800")
+        tree = ttk.Treeview(root, columns=("page",), show="headings")
+        tree.pack(fill="both", expand=True)
+        for i in range(3):
+            tree.insert("", "end", iid=str(i))
+        _wait_for_native_page_tree(root, tree, "0")
+        h, w = tree.winfo_height(), tree.winfo_width()
+        hits = [str(tree.identify_row(y) or "") for y in range(h)]
+        # Compare with actual native hit tests, not a platform-specific height.
+        original = tree.identify_row
+        queries = []
+
+        def observe(y):
+            queries.append(y)
+            return original(y)
+
+        monkeypatch.setattr(tree, "identify_row", observe)
+        expected = [(0, y - 1, w, 1) for y in range(1, h)
+                    if hits[y - 1] and hits[y] != hits[y - 1]]
+        assert [segment for segment in page_grid_segments(tree) if segment[3] == 1] == expected
+        tail = max(y for y, iid in enumerate(hits) if iid) + 1
+        assert not any(y > tail + 8 for y in queries)
+        queries.clear()
+        assert visible_page_iids(tree) == list(dict.fromkeys(iid for iid in hits[::8] + hits[-1:] if iid))
+        assert not any(tail + 8 < y < h - 1 for y in queries)
     finally:
         root.destroy()

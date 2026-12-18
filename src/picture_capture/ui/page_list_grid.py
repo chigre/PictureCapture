@@ -65,6 +65,10 @@ def page_grid_segments(tree: Any) -> list[tuple[int, int, int, int]]:
             current = row(y)
             if current != preceding and preceding:
                 segments.append((0, y - 1, width, 1))
+                # Native data rows are contiguous. At the bottom of a laid-out
+                # list, the blank tail cannot contain any further row borders.
+                if native_rows and not current and tree.yview()[1] >= 1.0:
+                    break
             preceding = current
             y += 1
 
