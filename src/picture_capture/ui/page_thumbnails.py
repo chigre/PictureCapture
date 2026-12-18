@@ -117,6 +117,48 @@ def prioritized_page_indices(
     return ordered[pivot:] + ordered[:pivot]
 
 
+def _pending_priority_indices(count, current_index, displayed_iids, completed):
+    """Build only unfinished indices, preserving the historical rotated order.
+
+    A byte per page replaces the temporary full-page membership set. The
+    pivot is observed even when that page has completed; omitted/invalid
+    Treeview rows still fall back to project order before rotation.
+    """
+    if (type(count) is not int or count < 0 or type(current_index) is not int
+            or type(completed) is not set):
+        return [index for index in prioritized_page_indices(count, current_index, displayed_iids)
+                if index not in completed]
+    seen = bytearray(count)
+    before, after = [], []
+    destination = before
+    remaining = count
+    for raw in displayed_iids:
+        try:
+            index = int(raw)
+        except (TypeError, ValueError):
+            continue
+        if not 0 <= index < count or seen[index]:
+            continue
+        seen[index] = 1
+        remaining -= 1
+        if index == current_index:
+            destination = after
+        if index not in completed:
+            destination.append(index)
+    if remaining:
+        for index in range(count):
+            if seen[index]:
+                continue
+            if index == current_index:
+                destination = after
+            if index not in completed:
+                destination.append(index)
+    if destination is before:
+        return before
+    after.extend(before)
+    return after
+
+
 class PageThumbnailController:
     """Small Tk-only presentation controller; never modifies page content."""
 
@@ -439,8 +481,9 @@ class PageThumbnailController:
             displayed = self.tree.get_children("")
         except (AttributeError, tk.TclError):
             displayed = tuple(str(i) for i in range(len(project.images)))
-        ordered = prioritized_page_indices(len(project.images), priority[0], displayed)
-        self._warm_order = [index for index in ordered if index not in self._warm_done]
+        self._warm_order = _pending_priority_indices(
+            len(project.images), priority[0], displayed, self._warm_done,
+        )
         self._warm_cursor = 0
         self._warm_priority_key = priority
 
