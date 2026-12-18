@@ -344,3 +344,96 @@ def test_gray_png_transparency_keeps_white_pixel_contract(tmp_path):
         with pixels.normalize_page_rgb(opened) as actual:
             assert list(actual.get_flattened_data()) == [(255, 255, 255), (128, 128, 128)]
             assert list(opened.get_flattened_data()) == [17, 128]
+
+
+@pytest.mark.parametrize("suffix", [".png", ".jpg"])
+def test_owned_opaque_rgb_decoder_transfers_private_core_without_clone(tmp_path, suffix):
+    from PIL import Image
+    from picture_capture.preprocess.page_pixels import normalize_owned_decoder_rgb, normalize_page_rgb
+
+    path = tmp_path / ("scan" + suffix)
+    with Image.new("RGB", (40, 30), (71, 53, 91)) as generated:
+        generated.putpixel((1, 2), (12, 130, 72))
+        exif = Image.Exif()
+        exif[274] = 1
+        generated.save(path, exif=exif, dpi=(300, 300))
+
+    original_bytes = path.read_bytes()
+    with Image.open(path) as baseline:
+        expected = normalize_page_rgb(baseline)
+    with Image.open(path) as opened:
+        opened.load()
+        owned_core = opened.im
+        result = normalize_owned_decoder_rgb(opened)
+        with pytest.raises(ValueError, match="closed"):
+            _ = opened.im
+    try:
+        assert type(result) is Image.Image
+        assert result.im is owned_core  # no full-scan copy, decoder retired
+        assert result.mode == expected.mode and result.size == expected.size
+        assert result.tobytes() == expected.tobytes()
+        assert result.info == expected.info
+        result.putpixel((0, 0), (1, 2, 3))
+        assert result.getpixel((0, 0)) == (1, 2, 3)
+        assert path.read_bytes() == original_bytes
+        # The detached plain Image remains usable even after the source
+        # file and decoder are gone; no mapped/lazy file pixels retained.
+        path.unlink()
+        assert result.getpixel((0, 0)) == (1, 2, 3)
+    finally:
+        result.close()
+        expected.close()
+
+
+@pytest.mark.parametrize("suffix,orientation", [(".png", 6), (".jpg", 8)])
+def test_owned_rotated_rgb_decoder_keeps_exif_normalization(tmp_path, suffix, orientation):
+    from PIL import Image
+    from picture_capture.preprocess.page_pixels import normalize_owned_decoder_rgb, normalize_page_rgb
+
+    path = tmp_path / ("rotate" + suffix)
+    with Image.new("RGB", (42, 29), (20, 51, 72)) as generated:
+        generated.putpixel((5, 6), (200, 10, 70))
+        exif = Image.Exif()
+        exif[274] = orientation
+        generated.save(path, exif=exif)
+    with Image.open(path) as baseline:
+        expected = normalize_page_rgb(baseline)
+    with Image.open(path) as opened:
+        actual = normalize_owned_decoder_rgb(opened)
+    try:
+        assert type(actual) is Image.Image
+        assert actual.size == expected.size and actual.tobytes() == expected.tobytes()
+        assert actual.info == expected.info
+    finally:
+        actual.close()
+        expected.close()
+
+
+@pytest.mark.parametrize("kind", ["transparent-rgb", "animated-rgb", "tiff"])
+def test_owned_rgb_transfer_does_not_borrow_unsupported_decoder_pixels(tmp_path, kind):
+    from PIL import Image
+    from picture_capture.preprocess.page_pixels import normalize_owned_decoder_rgb, normalize_page_rgb
+
+    path = tmp_path / ("scan.tiff" if kind == "tiff" else "scan.png")
+    with Image.new("RGB", (40, 30), (0, 0, 0)) as generated:
+        generated.putpixel((2, 3), (12, 130, 72))
+        if kind == "transparent-rgb":
+            generated.save(path, transparency=(0, 0, 0))
+        elif kind == "animated-rgb":
+            with Image.new("RGB", generated.size, "white") as next_frame:
+                generated.save(path, save_all=True, append_images=[next_frame], duration=100)
+        else:
+            generated.save(path)
+    with Image.open(path) as baseline:
+        expected = normalize_page_rgb(baseline)
+    with Image.open(path) as opened:
+        opened.load()
+        original_core = opened.im
+        actual = normalize_owned_decoder_rgb(opened)
+    try:
+        assert actual.im is not original_core
+        assert actual.size == expected.size and actual.tobytes() == expected.tobytes()
+        assert actual.info == expected.info
+    finally:
+        actual.close()
+        expected.close()

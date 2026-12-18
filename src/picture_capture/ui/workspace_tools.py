@@ -1341,6 +1341,7 @@ def set_sidebar_mode(app: Any, mode: str) -> str:
         except tk.TclError:
             pass
         app._workspace_width_fit_job = None
+    same_maximized_preset = mode == "最大" and getattr(app, "workspace_mode", None) == mode
     app.workspace_mode = mode
     previews = app.__dict__.get("_page_thumbnails")
     if previews is not None:
@@ -1396,6 +1397,26 @@ def set_sidebar_mode(app: Any, mode: str) -> str:
                 pass
         app.after_idle(fit_normal)
     elif mode == "最大":
+        # Startup has already requested the saved maximized workspace.
+        # Repeating normal->zoomed causes a new native transition and a
+        # needless 120 ms fit delay. Reuse settled width only when proven;
+        # a real mode/width transition keeps its existing delayed fit.
+        if same_maximized_preset and getattr(app, "image", None) is not None:
+            try:
+                native_state = app.state()
+                if native_state == "zoomed":
+                    app._workspace_width_fit_job = app.after_idle(app.fit_page_width)
+                    return "break"
+                if native_state == "normal" and app.tk.call("tk", "windowingsystem") == "x11":
+                    work_x, work_y, work_w, height = _preset_work_geometry(app)
+                    if int(app.winfo_width()) == work_w:
+                        # X11's geometry fallback may still reconcile usable
+                        # height; the required client width is unchanged.
+                        app.geometry(f"{work_w}x{height}+{work_x}+{work_y}")
+                        app._workspace_width_fit_job = app.after_idle(app.fit_page_width)
+                        return "break"
+            except (AttributeError, TypeError, ValueError, tk.TclError):
+                pass
         try:
             app.state("normal")
             app.geometry("+0+0")

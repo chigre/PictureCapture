@@ -173,7 +173,8 @@ def test_page_controller_wiring_keeps_picture_capture_app_compatibility_methods(
     assert "self.redraw()" in load_block
 
     # Background decoding/preload ownership has moved to the controller.
-    assert "with Image.open(page) as opened:" in controller
+    assert "image, source_dpi, grayscale = decode_observed_page(" in controller
+    assert "page, before, open_image=Image.open, dpi=image_dpi" in controller
     assert 'app._start_ui_worker("page-load"' in controller
 
 def test_async_page_payload_keeps_worker_theme_after_live_appearance_change(tmp_path, monkeypatch):
@@ -378,16 +379,21 @@ def test_superseded_navigation_workers_skip_decode(tmp_path, monkeypatch):
         Image.new("RGB", (24, 32), "white").save(page)
     real_open = owner.Image.open
     opened = []
-    def observe(path, *args, **kwargs):
-        opened.append(path)
-        return real_open(path, *args, **kwargs)
+    def observe(source, *args, **kwargs):
+        import os
+        info = os.fstat(source.fileno())
+        opened.append((info.st_dev, info.st_ino))
+        return real_open(source, *args, **kwargs)
     monkeypatch.setattr(owner.Image, "open", observe)
     assert controller.request_page_load(1)
     assert controller.request_page_load(2)
     assert jobs[0][1]() is None
     assert opened == []
     payload = jobs[1][1]()
-    assert opened == [app.project.images[2]]
+    import os
+    with app.project.images[2].open("rb") as target:
+        info = os.fstat(target.fileno())
+    assert opened == [(info.st_dev, info.st_ino)]
     jobs[1][2](payload)
     assert loaded[0][0] == 2
     payload["image"].close()
@@ -869,3 +875,93 @@ def test_rgb_probe_failure_falls_back_to_ordinary_display_and_navigation_skips_p
                     assert len(calls) == int(probe)
                 finally:
                     display.close()
+
+
+def test_async_page_worker_rejects_transient_symlink_target_replacement(tmp_path, monkeypatch):
+    """Before/after path observations agree while a transient decoder sees B."""
+    from PIL import Image
+    from picture_capture.ui.controllers import page as owner
+
+    controller, app, jobs, loaded, errors, selections = _async_navigation_scene(tmp_path)
+    page = app.project.images[1]
+    a, b = tmp_path / "scan-a.png", tmp_path / "scan-b.png"
+    Image.new("RGB", (12, 16), "white").save(a)
+    Image.new("RGB", (12, 16), "black").save(b)
+    try:
+        page.symlink_to(a)
+    except (NotImplementedError, OSError):
+        pytest.skip("filesystem does not support creating symlinks")
+
+    real_open = owner.Image.open
+    original_stamp = page.stat()
+    switched = False
+    def transient_open(path, *args, **kwargs):
+        nonlocal switched
+        page.unlink()
+        page.symlink_to(b)
+        try:
+            opened = real_open(path, *args, **kwargs)
+            switched = True
+            return opened
+        finally:
+            page.unlink()
+            page.symlink_to(a)
+    monkeypatch.setattr(owner.Image, "open", transient_open)
+    assert controller.request_page_load(1)
+    _, worker, done, failed = jobs[0]
+    payload = worker()
+    try:
+        assert page.stat().st_ino == original_stamp.st_ino
+        assert switched
+        # With a bound decoder, pathname swaps at this seam cannot select B.
+        assert payload["image"].getpixel((0, 0)) == (255, 255, 255)
+        assert payload["page_load_source_stamp"] is not None
+    finally:
+        payload.release_unadopted()
+
+
+
+def test_async_page_worker_rejects_target_retargeted_after_observation(tmp_path, monkeypatch):
+    from PIL import Image
+    from picture_capture.ui.controllers import page as owner
+
+    controller, app, jobs, loaded, errors, selections = _async_navigation_scene(tmp_path)
+    page = app.project.images[1]
+    a, b = tmp_path / "source-a.png", tmp_path / "source-b.png"
+    Image.new("RGB", (12, 16), "white").save(a)
+    Image.new("RGB", (12, 16), "black").save(b)
+    try:
+        page.symlink_to(a)
+    except (NotImplementedError, OSError):
+        pytest.skip("filesystem does not support creating symlinks")
+    real_stamp, real_open = owner.page_load_source_stamp, owner.Image.open
+    first_observation = True
+    def after_observe(*args, **kwargs):
+        nonlocal first_observation
+        stamp = real_stamp(*args, **kwargs)
+        if first_observation:
+            first_observation = False
+            page.unlink()
+            page.symlink_to(b)
+        return stamp
+    def restore_at_decode(*args, **kwargs):
+        opened = real_open(*args, **kwargs)
+        page.unlink()
+        page.symlink_to(a)
+        return opened
+    monkeypatch.setattr(owner, "page_load_source_stamp", after_observe)
+    monkeypatch.setattr(owner.Image, "open", restore_at_decode)
+    assert controller.request_page_load(1)
+    _, worker, done, failed = jobs[0]
+    try:
+        with pytest.raises(OSError, match="源图"):
+            result = worker()
+            if result is not None:
+                result.release_unadopted()
+    finally:
+        if page.resolve() != a:
+            page.unlink()
+            page.symlink_to(a)
+    failed(OSError("源图变化"), "")
+    assert not loaded and errors and selections == [0]
+    assert app._pending_page_index is None

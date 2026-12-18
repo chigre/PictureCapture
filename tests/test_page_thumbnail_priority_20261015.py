@@ -579,3 +579,76 @@ def test_visible_thumbnail_replaces_pending_background_poll(tmp_path, monkeypatc
     preview._dispatch_jobs()
     assert preview._poll_job == timer
     assert cancelled == [slow]
+
+
+def test_foreground_load_coalesces_thumbnail_retry_then_resumes_all_pages(tmp_path):
+    app = _FakeApp(tmp_path, 6)
+    preview = _controller(app, range(6))
+    app._project_switch_committing = True
+    def render():
+        preview._refresh_job = None
+        preview._dispatch_jobs()
+    preview._render_visible = render
+    preview._schedule_warm_cache()
+    preview._dispatch_jobs()
+    assert preview._tasks.calls == []
+    assert len(app.jobs) == 1 and app.jobs[0][0] == 120
+    assert preview._refresh_job is not None
+
+    app._project_switch_committing = False
+    app.jobs[0][1]()
+    assert preview._tasks.calls == [3, 4]
+    _finish_all(preview, 10)
+    assert preview._warm_done == set(range(6))
+    assert not preview._tasks.pending
+
+
+def test_initial_review_pauses_new_thumbnail_submissions_without_holding_results(tmp_path):
+    app = _FakeApp(tmp_path, 6)
+    preview = _controller(app, range(6))
+    preview._schedule_warm_cache()
+    assert preview._tasks.calls == [3, 4]
+    active = {"review-initial"}
+    app._ui_worker_key_active = active.__contains__
+    app.review_window = SimpleNamespace(vars=[], _review_render_worker_key="review-initial",
+                                       _prefetch_closed=False)
+    preview._collect_results()
+    assert preview._warm_done == {3, 4}
+    assert preview._tasks.calls == [3, 4]
+    assert preview._refresh_job is not None
+    assert any(delay == 48 for delay, _ in app.jobs)
+    app.review_window.vars = [object()]
+    preview._dispatch_jobs()
+    assert preview._tasks.calls == [3, 4, 5, 0]
+    _finish_all(preview, 10)
+    assert preview._warm_done == set(range(6))
+
+
+def test_page_worker_or_closed_review_cannot_starve_thumbnail_queue(tmp_path):
+    app = _FakeApp(tmp_path, 6)
+    preview = _controller(app, range(6))
+    active = {"page-load", "review-initial"}
+    app._ui_worker_key_active = active.__contains__
+    app.review_window = SimpleNamespace(vars=[], _review_render_worker_key="review-initial",
+                                       _prefetch_closed=True)
+    preview._dispatch_jobs()
+    assert not preview._tasks.calls
+    active.remove("page-load")
+    preview._dispatch_jobs()
+    assert preview._tasks.calls == [3, 4]
+    _finish_all(preview, 10)
+    assert preview._warm_done == set(range(6))
+
+
+def test_foreground_thumbnail_retry_is_cancelled_by_generation_clear(tmp_path):
+    app = _FakeApp(tmp_path, 6)
+    preview = _controller(app, range(6))
+    cancelled = []
+    app.after_cancel = cancelled.append
+    app._project_switch_committing = True
+    preview._dispatch_jobs()
+    retry = preview._refresh_job
+    assert retry is not None and not preview._tasks.calls
+    preview._clear_images()
+    assert retry in cancelled and preview._refresh_job is None
+    assert not preview._tasks.calls and preview._generation == 1

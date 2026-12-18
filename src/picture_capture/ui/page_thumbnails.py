@@ -481,9 +481,40 @@ class PageThumbnailController:
             if index not in seen and index not in self._warm_done:
                 yield index
 
+    def _foreground_page_work_pending(self) -> bool:
+        """Let the first actionable Main/Review render own new decode capacity."""
+        if getattr(self.app, "_project_switch_committing", False):
+            return True
+        active = getattr(self.app, "_ui_worker_key_active", None)
+        if not callable(active):
+            return False
+        if active("project-load") or active("page-load"):
+            return True
+        review = getattr(self.app, "review_window", None)
+        key = getattr(review, "_review_render_worker_key", None)
+        return bool(
+            key and not getattr(review, "_prefetch_closed", False)
+            and not getattr(review, "vars", ()) and active(key)
+        )
+
     def _dispatch_jobs(self) -> None:
         project = getattr(self.app, "project", None)
         if project is None or not self._visible_enabled():
+            return
+        if self._foreground_page_work_pending():
+            # Existing worker results still drain and visible cache hits
+            # still attach. Defer only new optional decodes, then revisit
+            # the real viewport through the normal coalesced refresh.
+            if self._refresh_job is None:
+                try:
+                    # Initial project publication also settles the native
+                    # workspace fit. Give that first drawable viewport a
+                    # slightly longer quiet interval than ordinary navigation.
+                    delay = 120 if getattr(self.app, "_project_switch_committing", False) else 48
+                    self._refresh_job = self.app.after(delay, self._render_visible)
+                except tk.TclError:
+                    self._refresh_job = None
+            self._schedule_poll()
             return
         project_id = self._current_project_id()
         if project_id != self._warm_project_key:

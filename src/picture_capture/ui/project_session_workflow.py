@@ -12,7 +12,7 @@ from ..preprocess.page_pixels import decoder_has_normalized_gray_pixels, normali
 from dataclasses import dataclass
 from tkinter import TclError
 from .controller_lifecycle import get_or_create_controller
-from .page_load_freshness import page_load_source_stamp
+from .page_load_freshness import PageSourceChanged, decode_observed_page, page_load_source_stamp
 from .page_load_payload import PageLoadPayload, ocr_mapping_rows, prepare_page_display, read_optional_page_ocr
 from .project_switch_guard import prepare_project_switch, verify_project_page_ready
 from typing import TYPE_CHECKING
@@ -735,10 +735,11 @@ def _load_project(
         page = project.images[selected_index]
         from ..preprocess.image_metadata_status import image_dpi
         before = observe_sources(project, page)
-        with Image.open(page) as opened:
-            source_dpi = image_dpi(opened.info)
-            image = normalize_owned_decoder_rgb(opened, normalize_page_rgb)
-            grayscale = decoder_has_normalized_gray_pixels(opened, normalize_page_rgb)
+        image, source_dpi, grayscale = decode_observed_page(
+            page, before, open_image=Image.open, dpi=image_dpi,
+            normalize=lambda opened: normalize_owned_decoder_rgb(opened, normalize_page_rgb),
+            grayscale=lambda opened: decoder_has_normalized_gray_pixels(opened, normalize_page_rgb),
+        )
         display_image = None
         transferred = False
         try:
@@ -1196,13 +1197,16 @@ def load_page(
         return False
     if recovery_pending:
         preloaded = None
-    if preloaded is not None and "page_load_source_stamp" in preloaded:
-        from .page_load_freshness import page_load_source_stamp
-        expected = preloaded["page_load_source_stamp"]
-        observed = page_load_source_stamp(
+    def observe_target(ppp_reader, *, include_ocr=True):
+        return page_load_source_stamp(
             target_page, self.project.root, pdic_path=pdic_path,
-            ppp_read_path=deps.ppp_read_path_for_image, ocr_root=ocr_cache_root,
+            ppp_read_path=ppp_reader, ocr_root=ocr_cache_root, include_ocr=include_ocr,
         )
+
+    stamped_payload = preloaded is not None and "page_load_source_stamp" in preloaded
+    if stamped_payload:
+        expected = preloaded["page_load_source_stamp"]
+        observed = observe_target(deps.ppp_read_path_for_image)
         if expected is None or expected != observed:
             if self.current_index >= 0:
                 self._set_page_list_selection(self.current_index, ensure_visible=True)
@@ -1228,19 +1232,33 @@ def load_page(
             next_sections = read_page_sections(target_page)
             next_entries = list(preloaded.get("entries") or [])
             next_polygons = list(preloaded.get("polygons") or [])
+            if stamped_payload and expected != observe_target(deps.ppp_read_path_for_image):
+                raise PageSourceChanged("目标页面文件在读取 SECTION 期间变化")
         else:
-            with Image.open(target_page) as opened:
-                source_dpi = image_dpi(opened.info)
-                next_image = normalize_owned_decoder_rgb(opened, normalize_page_rgb)
+            # Synchronous load reads optional OCR diagnostics after the
+            # primary commit; their availability must not block that commit.
+            expected = observe_target(self._ppp_read_path, include_ocr=False)
+            if expected is None:
+                raise PageSourceChanged("目标页面文件无法核验")
+            next_image, source_dpi, _ = decode_observed_page(
+                target_page, expected, open_image=Image.open, dpi=image_dpi,
+                normalize=lambda opened: normalize_owned_decoder_rgb(opened, normalize_page_rgb),
+                grayscale=lambda _opened: False,
+            )
             next_sections = read_page_sections(target_page)
             next_entries = read_pdic(pdic_path(target_page))
             next_polygons = read_ppp(self._ppp_read_path(target_page))
-    except (OSError, RuntimeError, ValueError):
+            if expected != observe_target(self._ppp_read_path, include_ocr=False):
+                raise PageSourceChanged("目标页面文件在读取期间变化")
+    except (OSError, RuntimeError, ValueError) as error:
         if not use_preloaded and next_image is not None and isinstance(next_image, Image.Image):
             next_image.close()
         if self.current_index >= 0:
             self._set_page_list_selection(self.current_index, ensure_visible=True)
-        self.status_var.set("目标页面读取失败，已保留当前页；请检查图片和数据文件。")
+        if isinstance(error, PageSourceChanged):
+            self.status_var.set("目标页面文件在读取期间变化或无法核验，已保留当前页；请重新切换。")
+        else:
+            self.status_var.set("目标页面读取失败，已保留当前页；请检查图片和数据文件。")
         return False
     self.current_index = index
     self.current_page = target_page

@@ -4002,7 +4002,8 @@ def test_round1_blocking_ui_paths_use_background_workers():
     page_load = project_session.index("def load_page(", page_request)
     page_block = project_session[page_request:page_load]
     assert "self.page_controller.request_page_load(" in page_block
-    assert "with Image.open(page) as opened:" in page_controller
+    assert "image, source_dpi, grayscale = decode_observed_page(" in page_controller
+    assert "page, before, open_image=Image.open, dpi=image_dpi" in page_controller
     assert 'app._start_ui_worker("page-load"' in page_controller
     select_start = project_session.index("def on_page_select(")
     assert "self.page_controller.on_page_select(_event)" in project_session[select_start:page_request]
@@ -4014,7 +4015,8 @@ def test_round1_blocking_ui_paths_use_background_workers():
     done_pos = project_block.index("    def done(result)")
     assert worker_pos < project_block.index("migrate_legacy_project(", worker_pos) < done_pos
     assert worker_pos < project_block.index("ProjectState.open(root)", worker_pos) < done_pos
-    assert worker_pos < project_block.index("with Image.open(page) as opened:", worker_pos) < done_pos
+    assert worker_pos < project_block.index("image, source_dpi, grayscale = decode_observed_page(", worker_pos) < done_pos
+    assert "page, before, open_image=Image.open, dpi=image_dpi" in project_block
     assert "self._start_ui_worker(" in project_block
     assert '"project-load", worker, done, failed, wait_on_close=True' in project_block
 

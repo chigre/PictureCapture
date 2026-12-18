@@ -224,3 +224,49 @@ def test_page_metadata_scan_yields_after_a_slow_row_without_losing_progress(monk
     assert rows == [0, 1, 2]
     assert not queue and view._page_meta_job is None
     assert "_page_meta_directory_index" not in vars(view)
+
+
+@pytest.mark.parametrize("terminal", ["editor", "worker-ended", "closed", "dismissed"])
+def test_metadata_sweep_yields_to_first_review_editor_without_dropping_rows(monkeypatch, terminal):
+    from types import SimpleNamespace
+    from picture_capture.ui import page_index_workflow as workflow
+
+    monkeypatch.setattr(workflow, "monotonic", lambda: 0.0)
+    rows, callbacks = [], []
+    active = True
+    review = SimpleNamespace(vars=[], _review_render_worker_key="review-render-1",
+                             _prefetch_closed=False)
+    view = SimpleNamespace(
+        project=SimpleNamespace(images=list(range(20))), review_window=review,
+        _page_meta_generation=1, _page_meta_job=None,
+        _update_page_row=rows.append,
+        _ui_worker_key_active=lambda key: active and key == "review-render-1",
+        after=lambda delay, callback: callbacks.append((delay, callback)) or "job",
+    )
+    view._refresh_page_metadata_step = lambda g, s: workflow._refresh_page_metadata_step(
+        view, None, g, s,
+    )
+    view._refresh_page_metadata_step(1, 0)
+    assert rows == [0]
+    delay, resume = callbacks.pop(0)
+    assert delay == 48
+    resume()
+    assert rows == [0, 1]  # independent metadata still makes progress
+    _, resume = callbacks.pop(0)
+    if terminal == "editor":
+        review.vars = [object()]  # real first editor now exists
+    elif terminal == "worker-ended":
+        active = False
+    elif terminal == "closed":
+        review._prefetch_closed = True
+    else:
+        view.review_window = None
+    resume()
+    assert rows == list(range(10))
+    while callbacks:
+        delay, callback = callbacks.pop(0)
+        assert delay == 12
+        callback()
+    assert rows == list(range(20))
+    assert view._page_meta_job is None
+    assert "_page_meta_directory_index" not in view.__dict__

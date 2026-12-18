@@ -750,3 +750,68 @@ def test_page_columns_are_content_sized_and_cache_tracks_actual_inputs():
     page_index._fit_page_list_columns(view, deps)
     assert len(measurements) == 5
     assert len(refreshes) == 5
+
+
+def test_native_offscreen_metadata_update_avoids_repaint_but_scroll_reveals_status(create_native_tk):
+    import tkinter as tk
+    from tkinter import ttk
+    from picture_capture.ui.page_thumbnails import visible_page_iids
+
+    root = create_native_tk()
+    try:
+        root.geometry("700x240")
+        columns = ("bookmark", "page", "section", "lined", "fill_status", "illustrations")
+        tree = ttk.Treeview(root, show="headings", columns=columns, height=5)
+        for column in columns:
+            tree.column(column, width=100)
+        tree.pack(fill="both", expand=True)
+        mini = ttk.Treeview(root, columns=columns)
+        pages = [Path(f"page{i}.png") for i in range(100)]
+        for i, page in enumerate(pages):
+            for widget in (tree, mini):
+                widget.insert("", "end", iid=str(i), values=("", page.stem, "", "", "", ""))
+        root.update_idletasks()
+        assert tree.winfo_ismapped() and tree.bbox("0") and not tree.bbox("99")
+        paints = []
+        view = SimpleNamespace(
+            project=SimpleNamespace(images=pages),
+            page_list=tree, workspace_mini_page_list=mini,
+            _word_fill_mismatch_pages={99}, _page_list_sort_column=None,
+            _page_section_count_text=lambda i: "2",
+            _page_metadata=lambda i: "7",
+            _word_fill_status_text=lambda i: "多 2",
+            _page_illustration_count_text=lambda i: "",
+            _bookmark_stems=lambda: set(),
+            _schedule_page_cell_overlay_refresh=lambda: paints.append("paint"),
+            _visible_page_list_iids=lambda: visible_page_iids(tree),
+            _select_page_from_lined_overlay=lambda i: None,
+            _list_mousewheel=lambda event: None,
+            _apply_current_appearance=lambda widget: None,
+        )
+        deps = SimpleNamespace(Path=Path, tk=tk, ttk=ttk,
+                               _fill_status_cell_style=shell._fill_status_cell_style)
+        view._clear_lined_cell_overlays = lambda: page_index._clear_lined_cell_overlays(view, deps)
+
+        # The authoritative row and its compact mirror still update.
+        page_index._update_page_row(view, deps, 99)
+        assert tree.set("99", "lined") == mini.set("99", "lined") == "7"
+        assert tree.set("99", "fill_status") == mini.set("99", "fill_status") == "多 2"
+        assert paints == []
+        # Visible updates still schedule a repaint, even if row values match.
+        page_index._update_page_row(view, deps, 0)
+        assert paints == ["paint"]
+        page_index._update_page_row(view, deps, 0)
+        assert paints == ["paint", "paint"]
+
+        # The existing scroll callback must repaint the latest status of
+        # the previously offscreen row, not preserve a stale overlay.
+        page_index._page_list_scroll(view, deps, "moveto", 1.0)
+        root.update_idletasks()
+        assert tree.bbox("99") and not tree.bbox("0")
+        assert paints[-1] == "paint" and len(paints) == 3
+        page_index._refresh_lined_cell_overlays(view, deps)
+        assert view._page_lined_overlays[99].cget("text") == "7"
+        assert view._page_fill_status_overlays[99].cget("text") == "多 2"
+        assert 0 not in view._page_fill_status_overlays
+    finally:
+        root.destroy()

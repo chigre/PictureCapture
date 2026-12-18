@@ -8,7 +8,8 @@ from __future__ import annotations
 
 from .widgets.headword_delete import bind_headword_keyboard
 
-from ..preprocess.page_pixels import normalize_owned_decoder_rgb
+from ..preprocess.page_pixels import decoder_has_normalized_gray_pixels, normalize_owned_decoder_rgb
+from .rgb_resize import resize_review_crop
 
 from dataclasses import dataclass
 from hashlib import sha256
@@ -701,6 +702,7 @@ def _request_render_rows(
             return None
         with BytesIO(source_bytes) as snapshot, Image.open(snapshot) as opened:
             image = normalize_owned_decoder_rgb(opened, normalize_page_rgb)
+            grayscale = decoder_has_normalized_gray_pixels(opened, normalize_page_rgb)
         del source_bytes
         crops: list[Image.Image] = []
         transferred = False
@@ -750,7 +752,7 @@ def _request_render_rows(
                     max(1, round(crop.height * effective_zoom)),
                 )
                 if crop.size != size:
-                    resized = crop.resize(size, Image.Resampling.LANCZOS)
+                    resized = resize_review_crop(crop, size, Image.Resampling.LANCZOS, grayscale=grayscale)
                     crop.close()
                     crops[index] = resized
             # Keep the independent full-content verification after crop

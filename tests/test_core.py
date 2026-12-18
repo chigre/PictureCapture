@@ -3738,10 +3738,19 @@ def test_v293_all_primary_page_loaders_use_alpha_safe_normalization():
     layout_text = (package / "layout/detection.py").read_text(encoding="utf-8")
     paddle_text = (package / "paddle_headwords/__init__.py").read_text(encoding="utf-8")
 
-    sync_decode = "next_image = normalize_owned_decoder_rgb(opened, normalize_page_rgb)"
-    assert sync_decode in project_session
-    assert project_session.index(sync_decode) < project_session.index("self.image = next_image")
-    assert "image = normalize_owned_decoder_rgb(opened, normalize_page_rgb)" in project_session
+    sync_decode = project_session.index("next_image, source_dpi, _ = decode_observed_page(")
+    sync_block = project_session[sync_decode:project_session.index("next_sections = read_page_sections", sync_decode)]
+    normalize_call = "normalize=lambda opened: normalize_owned_decoder_rgb(opened, normalize_page_rgb)"
+    assert normalize_call in sync_block
+    assert sync_decode < project_session.index("self.image = next_image")
+    startup_decode = project_session.index("image, source_dpi, grayscale = decode_observed_page(")
+    startup_block = project_session[startup_decode:project_session.index("display_image = None", startup_decode)]
+    assert normalize_call in startup_block
+    # The shared bound decoder must actually invoke the canonical normalizer
+    # on the private decoded image before returning it to either loader.
+    freshness = (package / "ui/page_load_freshness.py").read_text(encoding="utf-8")
+    assert "image = normalize(opened)" in freshness
+    assert "return image, source_dpi, known_gray" in freshness
     from picture_capture.preprocess import page_pixels
     assert page_pixels.normalize_owned_decoder_rgb.__defaults__[0] is page_pixels.normalize_page_rgb
     assert "_page_v2.export_training_page(" in training_text

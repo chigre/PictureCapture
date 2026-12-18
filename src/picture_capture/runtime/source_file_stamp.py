@@ -39,6 +39,19 @@ def source_file_stamp(stream: BinaryIO) -> tuple[int, ...]:
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, change_time
 
 
+def duplicate_source_reader(source: BinaryIO) -> BinaryIO:
+    """Let the decoder close its stream while the original handle remains a witness."""
+    handle = os.dup(source.fileno())
+    try:
+        return os.fdopen(handle, "rb")
+    except BaseException:
+        try:
+            os.close(handle)
+        except OSError:
+            pass
+        raise
+
+
 def source_file_digest(path: Path, *, stamp=source_file_stamp) -> tuple[tuple[int, ...], bytes]:
     """Stream the complete source and reject metadata changes during the read."""
     with path.open("rb") as stream:

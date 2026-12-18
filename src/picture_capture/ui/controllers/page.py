@@ -17,7 +17,7 @@ from typing import Any
 from PIL import Image
 
 from ..appearance import themed_display_image
-from ..page_load_freshness import page_load_source_stamp
+from ..page_load_freshness import decode_observed_page, page_load_source_stamp
 from ..page_load_payload import PageLoadPayload, prepare_page_display, read_optional_page_ocr
 from ...io.formats import pdic_path, read_pdic, read_ppp
 from ...preprocess.analysis_image import normalize_page_rgb
@@ -136,10 +136,11 @@ class PageController:
 
         def decode_current_request():
             before = observe_sources()
-            with Image.open(page) as opened:
-                source_dpi = image_dpi(opened.info)
-                image = normalize_owned_decoder_rgb(opened, normalize_page_rgb)
-                grayscale = decoder_has_normalized_gray_pixels(opened, normalize_page_rgb)
+            image, source_dpi, grayscale = decode_observed_page(
+                page, before, open_image=Image.open, dpi=image_dpi,
+                normalize=lambda opened: normalize_owned_decoder_rgb(opened, normalize_page_rgb),
+                grayscale=lambda opened: decoder_has_normalized_gray_pixels(opened, normalize_page_rgb),
+            )
             if not owns_request():
                 image.close()
                 return None

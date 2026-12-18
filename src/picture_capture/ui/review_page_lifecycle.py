@@ -5,7 +5,10 @@ No import of the heavyweight app module; original Tk callback signatures remain.
 from __future__ import annotations
 
 from .section_draft import ready_for_transition
-from ..preprocess.page_pixels import normalize_owned_decoder_rgb
+from ..preprocess.page_pixels import decoder_has_normalized_gray_pixels, normalize_owned_decoder_rgb
+from ..profile.semantics import geometry_analysis_image
+from ..processing import derive_geometry as _canonical_derive_geometry
+from .rgb_resize import resize_review_crop
 
 from dataclasses import dataclass
 from hashlib import sha256
@@ -13,7 +16,7 @@ from tkinter import TclError
 from typing import TYPE_CHECKING
 
 from ..runtime.source_file_stamp import source_file_digest, source_file_stamp
-from .page_load_freshness import page_load_source_stamp
+from .page_load_freshness import decode_observed_page, page_load_source_stamp
 from .page_load_payload import prepare_page_display, read_optional_page_ocr
 from .appearance import normalize_appearance_mode, themed_display_image
 from .overlay_layout_helpers import review_auto_fit_zoom
@@ -840,10 +843,15 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
                         return
                     del cached
                 local_ppp_path = ppp_read_path_for_image(page_path)
-                with Image.open(page_path) as opened:
-                    if _prefetch_pixel_bytes(opened.size) > _REVIEW_PREFETCH_PAGE_BYTES:
-                        return
-                    image = normalize_owned_decoder_rgb(opened, normalize_page_rgb)
+                decoded = decode_observed_page(
+                    page_path, expected_stamp, open_image=Image.open, dpi=lambda _info: None,
+                    normalize=lambda opened: normalize_owned_decoder_rgb(opened, normalize_page_rgb),
+                    grayscale=lambda opened: decoder_has_normalized_gray_pixels(opened, normalize_page_rgb),
+                    accept=lambda opened: _prefetch_pixel_bytes(opened.size) <= _REVIEW_PREFETCH_PAGE_BYTES,
+                )
+                if decoded is None:
+                    return
+                image, _, grayscale = decoded
                 # Obsolete optional work must stop at the next phase boundary.
                 if not still_needed():
                     return
@@ -862,8 +870,9 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
                 effective_settings = effective_page_settings(
                     local_settings, image.size, page_index,
                 )
-                analysis_image = page_template_analysis_image(
-                    image, effective_settings, page_index,
+                analysis_image = geometry_analysis_image(
+                    image, effective_settings, page_index, prepare=page_template_analysis_image,
+                    allow_borrow=derive_geometry is _canonical_derive_geometry,
                 )
                 try:
                     geometry = derive_geometry(analysis_image, effective_settings)
@@ -923,7 +932,7 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
                             crop.close()
                             review_crops[-1] = crop = converted
                         if crop.size != crop_size:
-                            scaled = crop.resize(crop_size, Image.Resampling.LANCZOS)
+                            scaled = resize_review_crop(crop, crop_size, Image.Resampling.LANCZOS, grayscale=grayscale)
                             crop.close()
                             review_crops[-1] = scaled
                         pixel_bytes += crop_bytes
@@ -945,7 +954,7 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
                     try:
                         display_image = prepare_page_display(
                             image, display_size, local_appearance, theme=themed_display_image,
-                            resampling=Image.Resampling.LANCZOS,
+                            resampling=Image.Resampling.LANCZOS, grayscale=grayscale,
                         )
                     except (OSError, RuntimeError, ValueError, MemoryError):
                         # An optional display failure does not invalidate the

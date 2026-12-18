@@ -325,7 +325,13 @@ def test_current_review_crop_is_fixed_width_double_height_and_framed():
     assert 'crop.width, max(1, round(multiplier * crop.height))' in REVIEW_CROP_SOURCE
     assert 'extended_review_crop_box(' in REVIEW_CROP_SOURCE
     assert 'center_y - half_height' not in app
-    assert 'preview = extended.resize(self._active_crop_fixed_size, Image.Resampling.LANCZOS)' in REVIEW_CROP_SOURCE
+    # The pinned crop keeps the exact requested fixed size and Lanczos
+    # filter through the shared pixel-proven grayscale resize owner.
+    assert 'preview = resize_review_crop(extended, self._active_crop_fixed_size, Image.Resampling.LANCZOS)' in REVIEW_CROP_SOURCE
+    resize_source = (ROOT / "ui/rgb_resize.py").read_text(encoding="utf-8")
+    assert 'image, size, resampling, grayscale=grayscale' in resize_source
+    assert 'image.resize(size, resampling)' in resize_source
+    assert 'mono.resize(size, resampling)' in resize_source
     assert 'self._update_active_crop_preview(index)' in REVIEW_ENTRY_SOURCE
 
 

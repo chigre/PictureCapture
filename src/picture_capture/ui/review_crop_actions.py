@@ -7,6 +7,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from PIL import Image as _PillowImage
+from .rgb_resize import resize_review_crop
 
 if TYPE_CHECKING:
     from PIL import ImageTk
@@ -91,7 +92,7 @@ def _update_active_crop_preview(self, deps: ReviewCropDeps, index: int) -> None:
                 current_zoom,
             )
             self._active_crop_fixed_zoom = current_zoom
-        preview = extended.resize(self._active_crop_fixed_size, Image.Resampling.LANCZOS)
+        preview = resize_review_crop(extended, self._active_crop_fixed_size, Image.Resampling.LANCZOS)
         owned.append(preview)
         themed = themed_display_image(preview, self.parent.appearance_mode)
         owned.append(themed)
@@ -168,7 +169,7 @@ def _refresh_review_row_crop(self, deps: ReviewCropDeps, index: int) -> None:
                 crop = raw.convert("RGB")
             size = (max(1, round(crop.width * zoom)),
                     max(1, round(crop.height * zoom)))
-            output = crop if crop.size == size else crop.resize(size, Image.Resampling.LANCZOS)
+            output = crop if crop.size == size else resize_review_crop(crop, size, Image.Resampling.LANCZOS)
             return output
         finally:
             for temporary in {id(im): im for im in (raw, crop)

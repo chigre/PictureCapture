@@ -803,6 +803,20 @@ def _update_page_row(self, deps: PageIndexDeps, index: int) -> None:
         new_value = new_values[new_index]
         if str(old_value) != str(new_value):
             self._schedule_page_list_resort()
+    # Metadata for offscreen rows must still update both row models, but
+    # cannot alter a visible status overlay, cell border or thumbnail.
+    # Scroll, sort and configure callbacks independently repaint the new
+    # viewport. A mapped native tree must also report a currently laid-out
+    # row before an empty bbox can prove that an item is offscreen; otherwise
+    # retain the existing conservative refresh for unlaid-out/test widgets.
+    tree_class = getattr(getattr(deps, "ttk", None), "Treeview", None)
+    if tree_class is not None and isinstance(self.page_list, tree_class):
+        try:
+            if (self.page_list.winfo_ismapped() and not self.page_list.bbox(iid)
+                    and self.page_list.identify_row(self.page_list.winfo_height() // 2)):
+                return
+        except deps.tk.TclError:
+            pass
     self._schedule_page_cell_overlay_refresh()
 
 
@@ -812,8 +826,21 @@ def _refresh_page_metadata_step(self, deps: PageIndexDeps, generation: int, star
     # Metadata reads can be slow on large or network-backed projects. A
     # row-count limit alone still lets consecutive callbacks consume all Tk
     # time before mouse input, Review jobs or idle geometry can be serviced.
-    deadline = monotonic() + 0.006
-    limit = min(len(self.project.images), start + 8)
+    # While the first ordinary Review crop is in flight, give its
+    # editor delivery priority over the background page inventory. Keep
+    # making progress (one row per callback) rather than pausing it;
+    # on first editor, failed/cancelled worker or close, resume the
+    # original generation at the normal budget.
+    review = self.__dict__.get("review_window")
+    render_key = getattr(review, "_review_render_worker_key", None)
+    worker_active = getattr(self, "_ui_worker_key_active", None)
+    interactive = bool(
+        review is not None and not getattr(review, "_prefetch_closed", False)
+        and not getattr(review, "vars", ()) and render_key
+        and callable(worker_active) and worker_active(render_key)
+    )
+    deadline = monotonic() + (0.002 if interactive else 0.006)
+    limit = min(len(self.project.images), start + (1 if interactive else 8))
     next_index = start
     state = self.__dict__.get("_page_meta_directory_index")
     if start == 0 or state is None or state[0] != generation:
@@ -828,7 +855,8 @@ def _refresh_page_metadata_step(self, deps: PageIndexDeps, generation: int, star
                     break
         if generation == self._page_meta_generation and next_index < len(self.project.images):
             self._page_meta_job = self.after(
-                12, lambda g=generation, s=next_index: self._refresh_page_metadata_step(g, s),
+                48 if interactive else 12,
+                lambda g=generation, s=next_index: self._refresh_page_metadata_step(g, s),
             )
             return
         if generation == self._page_meta_generation:

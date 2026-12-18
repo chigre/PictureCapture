@@ -110,23 +110,25 @@ def _delete_utf16_split(widget, *, backward: bool) -> bool:
     original, offsets, caret, selection = state
     if not _valid_edit_positions(offsets, caret, selection):
         return True
-    vertical = isinstance(widget, tk.Text)
     span = _scalar_delete_span(offsets, caret, selection, backward=backward)
     if span is None:
         return True
     start, stop = span
-    edited = original[:start] + original[stop:]
-    if vertical:
+    _write_logical_edit(widget, original[:start] + original[stop:], offsets[start])
+    return True
+
+
+def _write_logical_edit(widget, edited: str, caret: int) -> None:
+    """Replace a complete logical value, never a native partial byte range."""
+    if isinstance(widget, tk.Text):
         widget.replace("1.0", "end-1c", edited)
         widget.tag_remove("sel", "1.0", "end")
-        widget.mark_set("insert", f"1.{offsets[start]}")
+        widget.mark_set("insert", f"1.{caret}")
         widget.see("insert")
     else:
         # Tk 8.6 Entry can mis-delete even a range whose ends are valid
         # UTF-16 indices. Main and Review normally bind a StringVar, but
-        # an Entry can also exist without preview/variable wiring. Replace
-        # the complete logical value instead of delegating a partial
-        # code-unit deletion to Tk.
+        # an Entry can also exist without preview/variable wiring.
         variable = widget.cget("textvariable")
         if variable:
             widget.setvar(variable, edited)
@@ -134,8 +136,7 @@ def _delete_utf16_split(widget, *, backward: bool) -> bool:
             widget.delete(0, tk.END)
             widget.insert(0, edited)
         widget.selection_clear()
-        widget.icursor(offsets[start])
-    return True
+        widget.icursor(caret)
 
 
 
@@ -157,6 +158,65 @@ def _windows_entry_backspace_fallback(widget) -> bool:
     if span is None or offsets[span[1]] - offsets[span[0]] != 2:
         return False
     return _delete_utf16_split(widget, backward=True)
+
+
+
+def _legacy_control_edit(widget, event) -> bool:
+    """Protect native Tk's enabled Emacs-style destructive class bindings.
+
+    These operations use Tcl character/code-unit ranges, including ordinary
+    whole-scalar carets. Determine the enabled native binding first, then
+    perform its equivalent single-headword scalar operation. Do not invent a
+    shortcut on platforms/custom classes where the native action differs.
+    """
+    key = event.keysym
+    if key not in {"h", "d", "k", "t"} or not event.state & 0x4 or event.state & (0x1 | 0x8 | 0x20000):
+        return False
+    state = _utf16_edit_state(widget)
+    if state is None:
+        return False
+    vertical = isinstance(widget, tk.Text)
+    klass = widget.winfo_class()
+    if klass != ("Text" if vertical else "Entry"):
+        return False
+    # Match only the standard class commands. In particular Text Control-h
+    # ignores a selection whereas EntryBackspace deletes it.
+    expected = ({"h": "%W delete insert-1c", "d": "%W delete insert",
+                 "k": "%W delete insert {insert lineend}", "t": "tk::TextTranspose %W"}
+                if vertical else
+                {"h": "tk::EntryBackspace %W", "d": "%W delete insert",
+                 "k": "%W delete insert end", "t": "tk::EntryTranspose %W"})
+    try:
+        binding = widget.bind_class(klass, f"<Control-{key}>")
+        if expected[key] not in binding or widget.tk.getboolean(widget.getvar("tk_strictMotif")):
+            return False
+    except (tk.TclError, TypeError, ValueError):
+        return False
+    original, offsets, caret, selection = state
+    if not _valid_edit_positions(offsets, caret, selection):
+        return True
+    # Match the action at the corresponding whole-scalar caret (the
+    # right edge), exactly like native printable insertion preparation.
+    position = bisect_left(offsets, caret)
+    if key == "t":
+        stop = position + int(position < len(original))
+        if stop >= 2:
+            edited = (original[:stop - 2] + original[stop - 1] + original[stop - 2]
+                      + original[stop:])
+            _write_logical_edit(widget, edited, offsets[stop])
+        return True
+    if key == "k":
+        span = (position, len(original))
+    else:
+        span = _scalar_delete_span(
+            offsets, offsets[position],
+            selection if key == "h" and not vertical else None,
+            backward=key == "h",
+        )
+    if span is not None and span[0] < span[1]:
+        start, stop = span
+        _write_logical_edit(widget, original[:start] + original[stop:], offsets[start])
+    return True
 
 
 def _prepare_native_edit(widget) -> bool:
@@ -217,6 +277,77 @@ def _copy_utf16_selection(widget) -> bool:
     return True
 
 
+def _primary_selection_edit(widget, event) -> bool:
+    """Use X11's PRIMARY insertion position, not the ordinary clipboard."""
+    klass = widget.winfo_class()
+    if klass not in {"Entry", "Text"} or widget.tk.call("tk", "windowingsystem") != "x11":
+        return False
+    if str(widget.cget("state")) != "normal":
+        return False
+    vertical = klass == "Text"
+    # Preserve platform-specific or custom bindings outside the standard
+    # native X11 PRIMARY class action.
+    binding = widget.bind_class(klass, "<<PasteSelection>>")
+    command = "tk::TextPasteSelection" if vertical else "tk::EntryPaste"
+    if command not in binding:
+        return False
+    try:
+        strict = widget.tk.getboolean(widget.getvar("tk_strictMotif"))
+    except (tk.TclError, ValueError):
+        return False
+    try:
+        moved = widget.tk.getboolean(widget.getvar("tk::Priv(mouseMoved)"))
+    except tk.TclError:
+        moved = False  # native script specifically allows an absent flag
+    except ValueError:
+        return False
+    if moved and not strict:
+        return False  # native middle-button drag must not paste
+    try:
+        owner = widget.selection_own_get(selection="PRIMARY")
+    except (tk.TclError, KeyError):
+        owner = None
+    state = (_utf16_edit_state(owner, require_editable=False)
+             if owner is not None and hasattr(owner, "_pc_native_edit_guard") else None)
+    try:
+        if state is not None:
+            original, offsets, _caret, selection = state
+            if selection is None or None in selection or not 0 <= selection[0] <= selection[1] <= offsets[-1]:
+                return True
+            start = bisect_right(offsets, selection[0]) - 1
+            stop = bisect_left(offsets, selection[1])
+            if start >= stop:
+                return True
+            text = original[start:stop]
+        else:
+            text = widget.tk.call("::tk::GetSelection", str(widget), "PRIMARY")
+            if not isinstance(text, str):
+                widget.bell()
+                return True
+        text.encode("utf-8", errors="strict")
+    except tk.TclError:
+        return False  # no available PRIMARY; preserve native no-data behavior
+    except UnicodeEncodeError:
+        widget.bell()
+        return True  # external malformed selection cannot be safely reconstructed
+    if not text:
+        return False
+    try:
+        if vertical:
+            gap = widget.tk.call("tk::TextClosestGap", str(widget), event.x, event.y)
+            widget.mark_set("insert", gap)
+        else:
+            gap = widget.tk.call("tk::EntryClosestGap", str(widget), event.x)
+            widget.icursor(gap)
+        if _prepare_native_edit(widget):
+            return True
+        widget.insert("insert", text)
+        widget.focus_set()
+    except (tk.TclError, ValueError):
+        return True  # never retry a possibly completed insertion
+    return True
+
+
 def bind_headword_keyboard(widget, may_edit, *, clipboard_guard=None) -> None:
     """Keep edit ownership guards and native shortcuts; protect split scalars."""
     def on_key(event):
@@ -233,6 +364,8 @@ def bind_headword_keyboard(widget, may_edit, *, clipboard_guard=None) -> None:
             elif ((event.keysym == "BackSpace" and _windows_entry_backspace_fallback(widget))
                   or _prepare_native_edit(widget)):
                 return "break"
+        elif _legacy_control_edit(widget, event):
+            return "break"
         elif getattr(event, "char", "").isprintable():
             if _prepare_native_edit(widget):
                 return "break"
@@ -244,10 +377,38 @@ def bind_headword_keyboard(widget, may_edit, *, clipboard_guard=None) -> None:
             return decision
         return "break" if _prepare_native_edit(widget) else None
 
+    def on_primary(event):
+        decision = clipboard_guard(event) if clipboard_guard is not None else None
+        if decision is not None:
+            return decision
+        return "break" if _primary_selection_edit(widget, event) else None
+
+    def on_clear(event):
+        # The native Clear command deletes a selection without touching the
+        # clipboard. Apply the same page/row ownership guard as Cut first.
+        decision = clipboard_guard(event) if clipboard_guard is not None else None
+        if decision is not None:
+            return decision
+        state = _utf16_edit_state(widget)
+        if state is None:
+            return None
+        original, offsets, caret, selection = state
+        if selection is None:
+            return None  # Clear does not delete a character at an empty caret.
+        if not _valid_edit_positions(offsets, caret, selection):
+            return "break"
+        start = bisect_right(offsets, selection[0]) - 1
+        stop = bisect_left(offsets, selection[1])
+        if start < stop:
+            _write_logical_edit(widget, original[:start] + original[stop:], offsets[start])
+        return "break"
+
     # A delayed Windows native-character recovery must acquire the same
     # edit ownership as cut/paste, including simplified-row identity.
     widget._pc_native_edit_guard = clipboard_guard
     widget.bind("<KeyPress>", on_key)
     widget.bind("<<Cut>>", on_clipboard)
     widget.bind("<<Paste>>", on_clipboard)
+    widget.bind("<<Clear>>", on_clear)
+    widget.bind("<<PasteSelection>>", on_primary)
     widget.bind("<<Copy>>", lambda _event: "break" if _copy_utf16_selection(widget) else None)

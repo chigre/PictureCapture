@@ -318,9 +318,13 @@ def test_prefetch_stops_obsolete_targets_at_phase_boundaries(tmp_path, monkeypat
         change_at("signature")
         return ("version",)
 
+    observe = lifecycle.page_load_source_stamp
+
     def stamp(*args, **kwargs):
         change_at("stamp")
-        return ("stamp",)
+        # Preserve the real file identity consumed by the bound decoder;
+        # the test still independently controls every cancellation boundary.
+        return observe(*args, **kwargs)
 
     def normalize(opened):
         image = opened.convert("RGB")

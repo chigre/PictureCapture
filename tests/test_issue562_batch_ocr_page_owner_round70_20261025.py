@@ -363,3 +363,55 @@ def test_post_commit_discards_checked_snapshots_before_final_source_hash(tmp_pat
         page, 1, tmp_path, object(), [], ("001", "@", "002"), deps=deps) == 2
     assert observed == [(1, 0)]
     assert not any(live.values())
+
+
+@pytest.mark.parametrize("mode", ["unmasked", "masked", "injected"])
+def test_batch_geometry_borrows_only_canonical_unmasked_private_source(tmp_path, monkeypatch, mode):
+    from picture_capture import processing_core as core
+    from picture_capture.models import AppSettings
+
+    page = tmp_path / "001.png"
+    with Image.new("RGB", (100, 160), "white") as fixture:
+        fixture.putpixel((12, 5), (23, 34, 56))
+        fixture.save(page)
+    before = page.read_bytes()
+    settings = AppSettings(columns=1, layout_columns_policy="fixed", column_width=100,
+                           manual_x=0, profile_header_mode="present" if mode == "masked" else "auto")
+    real_write_pdic(page.with_suffix(".PDIC"), [
+        Entry("before-a", 9, 30), Entry("before-b", 42, 78),
+    ], 100, ("001", "@", "002"))
+    deps = _test_deps(tmp_path, [])
+    for name in ("normalize_page_rgb", "effective_page_settings", "page_template_analysis_image",
+                 "derive_geometry", "sort_entries_reading_order"):
+        deps[name] = getattr(core, name)
+    deps["read_page_sections"] = lambda _: []
+    if mode == "injected":
+        def injected(image, effective):
+            result = core.derive_geometry(image, effective)
+            image.putpixel((12, 5), (250, 1, 1))
+            return result
+        deps["derive_geometry"] = injected
+    def recognize(image, entries, *_args, **_kwargs):
+        # A geometry-only mask or injected writable collaborator cannot
+        # modify the normalized pixels used for actual OCR.
+        assert image.getpixel((12, 5)) == (23, 34, 56)
+        return ["alpha", "beta"]
+    deps["ocr_entries"] = recognize
+    copies = []
+    original_copy = Image.Image.copy
+
+    def observe(image, *args, **kwargs):
+        if image.size == (100, 160):
+            copies.append(image.mode)
+        return original_copy(image, *args, **kwargs)
+
+    monkeypatch.setattr(Image.Image, "copy", observe)
+    assert process_existing_pdic_page(
+        page, 1, tmp_path, settings, [], ("001", "@", "002"), deps=deps,
+    ) == 2
+    assert copies == ([] if mode == "unmasked" else ["RGB"])
+    assert page.read_bytes() == before
+    assert [(entry.word, entry.x, entry.y) for entry in real_read_pdic(page.with_suffix(".PDIC"))] == [
+        ("alpha", 9, 30), ("beta", 42, 78),
+    ]
+    assert (tmp_path / "qt" / "001.OCRed").read_text(encoding="utf-8").splitlines() == ["000|`alpha", "001|`beta"]

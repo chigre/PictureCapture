@@ -78,11 +78,52 @@ def normalize_owned_decoder_rgb(opened: Image.Image, normalize_rgb_fn=normalize_
     """
     normalized = None
     try:
-        normalized = normalize_rgb_fn(opened)
+        if normalize_rgb_fn is normalize_page_rgb:
+            normalized = _transfer_owned_opaque_rgb(opened)
+        if normalized is None:
+            normalized = normalize_rgb_fn(opened)
         return normalized
     finally:
         if normalized is not opened and isinstance(opened, Image.Image):
             opened.close()
+
+
+def _transfer_owned_opaque_rgb(opened: Image.Image) -> Image.Image | None:
+    """Move the private core of a decoded opaque, unrotated PNG/JPEG.
+
+    ImageOps.exif_transpose otherwise clones an entire unrotated RGB scan.
+    Only these exact built-in, single-frame, loaded non-mapped decoders
+    own their pixel core exclusively. The caller immediately closes the
+    decoder; the plain Image wrapper retains the independently owned core.
+    Never use this for an arbitrary image, injected normalizer, alpha,
+    orientation transform, memory map or another decoder plugin.
+    """
+    if getattr(opened, "mode", None) != "RGB":
+        return None
+    if getattr(opened, "format", None) == "PNG":
+        from PIL.PngImagePlugin import PngImageFile
+        decoder_type = PngImageFile
+    elif getattr(opened, "format", None) == "JPEG":
+        from PIL.JpegImagePlugin import JpegImageFile
+        decoder_type = JpegImageFile
+    else:
+        return None
+    if type(opened) is not decoder_type:
+        return None
+    opened.load()
+    if (opened.mode != "RGB" or "transparency" in opened.info
+            or opened.getexif().get(ExifTags.Base.Orientation, 1) != 1
+            or getattr(opened, "map", None) is not None or opened.readonly
+            or getattr(opened, "n_frames", 1) != 1):
+        return None
+    # Pillow's own Image.copy uses _new(core.copy()). The decoder is
+    # private and about to be retired, so transfer the same core and
+    # copied metadata instead. Keep the ordinary canonical path if this
+    # optional Pillow construction seam is unavailable.
+    try:
+        return Image.Image._new(opened, opened.im)
+    except (AttributeError, TypeError):
+        return None
 
 
 def decoder_has_normalized_gray_pixels(opened: Image.Image, normalize_rgb_fn) -> bool:

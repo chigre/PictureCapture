@@ -216,3 +216,113 @@ def test_source_scan_guards_surround_decode_inference_and_publication():
     assert branch.lineno < publication.lineno
     assert any(k.arg == "validate_page_context" and ast.unparse(k.value) == "verify_page_sources"
                for k in publication.keywords)
+
+
+def test_transient_atomic_scan_replacement_cannot_bind_wrong_decoded_pixels(tmp_path, monkeypatch):
+    """A->B->A used to satisfy all path hashes while OCR observed B."""
+    import os
+    from picture_capture.ocr import batch_existing_entries as worker
+
+    page, pdic, ocred = _page(tmp_path)
+    ocred.write_bytes(b"manual")
+    old_scan, old_pdic, old_ocred = page.read_bytes(), pdic.read_bytes(), ocred.read_bytes()
+    alternate = tmp_path / "alternate.bmp"
+    with Image.new("RGB", (100, 120), "black") as other:
+        other.save(alternate)
+    alternate_scan = alternate.read_bytes()
+    calls = []
+    actual_hash = worker._source_image_sha256
+
+    def replace_scan(data):
+        replacement = tmp_path / "replacement.bmp"
+        replacement.write_bytes(data)
+        os.replace(replacement, page)
+
+    def switch_after_initial_hash(path):
+        digest = actual_hash(path)
+        if not calls:
+            replace_scan(alternate_scan)
+        calls.append("hash")
+        return digest
+
+    def decode_then_restore(opened):
+        result = opened.copy().convert("RGB")
+        assert result.getpixel((0, 0)) == (0, 0, 0)
+        replace_scan(old_scan)
+        calls.append("decode B")
+        return result
+
+    monkeypatch.setattr(worker, "_source_image_sha256", switch_after_initial_hash)
+    try:
+        with pytest.raises(RuntimeError, match="原始图像已被其他操作修改"):
+            _run(page, lambda *_a, **_k: calls.append("ocr B") or ["from-B"],
+                 normalize=decode_then_restore)
+        assert "decode B" not in calls and "ocr B" not in calls
+        assert pdic.read_bytes() == old_pdic
+        assert ocred.read_bytes() == old_ocred
+    finally:
+        # The test owns both synthetic source versions, not the product.
+        replace_scan(old_scan)
+
+
+def test_inplace_transient_rewrite_during_bound_decode_cannot_publish(tmp_path):
+    """A same-handle write/revert invalidates the actual decoder witness."""
+    page, pdic, ocred = _page(tmp_path)
+    ocred.write_bytes(b"manual")
+    old_scan, old_pdic, old_ocred = page.read_bytes(), pdic.read_bytes(), ocred.read_bytes()
+    calls, retained = [], []
+
+    def rewrite_after_decode(opened):
+        result = opened.copy().convert("RGB")
+        retained.append(result)
+        # An in-place write and restoration on the same inode, not a path
+        # rename, must still change the handle's change-time witness.
+        try:
+            page.write_bytes(b"\x00" * len(old_scan))
+            page.write_bytes(old_scan)
+        except PermissionError as error:
+            # A filesystem which excludes writes to an open decoder is
+            # already protecting it. The attempted operation still must
+            # not publish either OCR output or leak its private pixels.
+            result.close()
+            raise RuntimeError("原始图像已被其他操作修改：文件系统拒绝并发写入") from error
+        return result
+
+    try:
+        with pytest.raises(RuntimeError, match="原始图像已被其他操作修改"):
+            _run(page, lambda *_a, **_k: calls.append("ocr") or ["stale"],
+                 normalize=rewrite_after_decode)
+        assert calls == []
+        assert len(retained) == 1
+        with pytest.raises(ValueError, match="closed"):
+            retained[0].getpixel((0, 0))
+        assert pdic.read_bytes() == old_pdic
+        assert ocred.read_bytes() == old_ocred
+    finally:
+        if page.read_bytes() != old_scan:
+            page.write_bytes(old_scan)
+
+
+
+def test_identical_scan_replacement_before_bound_decode_is_not_false_conflict(tmp_path, monkeypatch):
+    import os
+    from picture_capture.ocr import batch_existing_entries as worker
+
+    page, pdic, _ = _page(tmp_path)
+    original_bytes = page.read_bytes()
+    original_hash = worker._source_image_sha256
+    calls = []
+
+    def replace_identical_after_initial_hash(path):
+        digest = original_hash(path)
+        if not calls:
+            replacement = tmp_path / "identical.bmp"
+            replacement.write_bytes(original_bytes)
+            os.replace(replacement, page)
+        calls.append(1)
+        return digest
+
+    monkeypatch.setattr(worker, "_source_image_sha256", replace_identical_after_initial_hash)
+    assert _run(page, lambda *_a, **_k: ["valid"]) == 1
+    assert page.read_bytes() == original_bytes
+    assert [(e.word, e.x, e.y) for e in read_pdic(pdic)] == [("valid", 13, 37)]

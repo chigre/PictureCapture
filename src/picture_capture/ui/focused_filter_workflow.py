@@ -1465,7 +1465,9 @@ def _render_filter_batch(
         self.parent.settings.review_entry_font_bold,
         self.parent.settings.review_entry_font_italic,
     )
-    reference_words = set(self.parent._project_words)
+    # The live project already owns a membership set. This synchronous
+    # Tk rendering pass only reads it; do not duplicate a large lexicon.
+    reference_words = self.parent._project_words
     for index, target in enumerate(targets):
         row = ttk.Frame(
             self.rows, padding=(6, 4), style="PCR.Surface.TFrame"
@@ -1662,7 +1664,7 @@ def _commit_filter_editor_value(self, deps: FocusedFilterDeps, index: int) -> No
     # _queue_focused_change validates the page/XY before changing the
     # displayed source target. Never publish this StringVar value ahead
     # of a failed source-identity check.
-    in_reference = value in set(self.parent._project_words)
+    in_reference = value in self.parent._project_words
     color = "#b3fddd" if in_reference else "#fce5e8"
     try:
         editor.configure(

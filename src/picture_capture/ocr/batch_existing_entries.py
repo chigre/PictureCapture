@@ -23,6 +23,9 @@ from ..io.formats import canonical_pdic_word
 from ..persistence.project_storage import page_sections_read_path_for_image
 from ..text.encoding import decode_text_bytes
 from ..preprocess.page_pixels import normalize_owned_decoder_rgb
+from ..profile.semantics import geometry_analysis_image
+from ..processing import derive_geometry as _canonical_derive_geometry
+from ..runtime.source_file_stamp import duplicate_source_reader, source_file_stamp, source_stream_digest
 
 
 def _source_image_sha256(path: Path) -> bytes:
@@ -38,6 +41,13 @@ def _source_image_sha256(path: Path) -> bytes:
             digest.update(chunk)
     return digest.digest()
 
+
+
+def _decode_source_changed():
+    return RuntimeError(
+        "批量 OCR 处理期间原始图像已被其他操作修改；"
+        "已跳过当前页保存，避免写入过期 OCR 与像素坐标"
+    )
 
 
 def _verify_pdic_serialized_rows(
@@ -158,8 +168,29 @@ def process_existing_pdic_page(
     # or move any original PDIC pixel coordinate. Capture a multiset so
     # duplicate locations remain accounted for without relying on order.
     source_marker_coordinates = Counter((entry.x, entry.y) for entry in entries)
-    with deps["Image"].open(page) as opened:
-        image = normalize_owned_decoder_rgb(opened, deps["normalize_page_rgb"])
+    # Bind recognition to the exact bytes that its decoder reads. Merely
+    # comparing path hashes before and after decode misses A->B->A atomic
+    # replacements. A duplicated handle gives Pillow an independent close
+    # lifetime while the original handle witnesses any in-place write.
+    with page.open("rb") as source:
+        try:
+            decode_stamp, decode_hash = source_stream_digest(source, stamp=source_file_stamp)
+        except OSError as error:
+            raise _decode_source_changed() from error
+        if decode_hash != source_image_hash:
+            raise _decode_source_changed()
+        with duplicate_source_reader(source) as decoder_stream:
+            decoder_stream.seek(0)
+            with deps["Image"].open(decoder_stream) as opened:
+                image = normalize_owned_decoder_rgb(opened, deps["normalize_page_rgb"])
+        try:
+            if source_file_stamp(source) != decode_stamp:
+                raise _decode_source_changed()
+        except BaseException:
+            close = getattr(image, "close", None)
+            if callable(close):
+                close()
+            raise
     image_width = image.width
     analysis_image = image
     try:
@@ -169,8 +200,10 @@ def process_existing_pdic_page(
         effective_settings = deps["effective_page_settings"](
             settings, image.size, index,
         )
-        analysis_image = deps["page_template_analysis_image"](
+        analysis_image = geometry_analysis_image(
             image, effective_settings, index,
+            prepare=deps["page_template_analysis_image"],
+            allow_borrow=deps["derive_geometry"] is _canonical_derive_geometry,
         )
         sections = deps["read_page_sections"](page)
         # A custom SECTION reader may rewrite its own source while returning

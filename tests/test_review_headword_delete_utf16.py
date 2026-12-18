@@ -117,16 +117,25 @@ try:
         modifier, physical_key = key.split("-", 1)
         state = {"Control": 0x4, "Shift": 0x1, "Alt": 0x8}[modifier]
     copy_action = key in ("Copy", "CopyReadonly")
-    edit_case = copy_action or modified or key in ("a", "Cut", "Paste", "BlockedCut", "BlockedPaste")
+    clear_action = key.removeprefix("Blocked") == "Clear"
+    edit_case = clear_action or copy_action or modified or key in ("a", "Cut", "Paste", "BlockedCut", "BlockedPaste")
     repair_action = key == "Repair"
-    clipboard_action = copy_action or key.removeprefix("Blocked") in ("Cut", "Paste")
+    clipboard_action = clear_action or copy_action or key.removeprefix("Blocked") in ("Cut", "Paste")
+    clear_guards = []
 
     def clipboard_guard(_event):
-        seen.append(key)
+        if clear_action:
+            clear_guards.append(key)
+        else:
+            seen.append(key)
         return "break" if key.startswith("Blocked") else None
 
     bind_headword_keyboard(widget, lambda event: seen.append(event.keysym),
                            clipboard_guard=clipboard_guard)
+    if clear_action:
+        tag = "PC_ClearTestObserver"
+        widget.bindtags((tag, *widget.bindtags()))
+        widget.bind_class(tag, "<<Clear>>", lambda _e: seen.append(key))
     if copy_action:
         # Observe one actual virtual event before the native/product binding.
         # Copy is read-only and must not call the page mutation guard.
@@ -256,6 +265,8 @@ try:
             from picture_capture.ui import unicode_nonbmp_input as native
             assert native._read_widget_snapshot(widget) == native.TextSnapshot("啁𠯩尾", 2)
     elif edit_case:
+        if clear_action:
+            assert clear_guards == [key], clear_guards
         if (sys.platform == "win32" and utf16 and kind in ("bound", "unbound")
                 and key in ("Control-BackSpace", "Shift-BackSpace", "Alt-BackSpace")
                 and position.endswith("caret")):
@@ -449,3 +460,31 @@ def test_windows_entry_modified_backspace_replaces_whole_scalar(caret, bound, mo
     assert widget.bindings["<KeyPress>"](event) is None
     assert widget.value == "啁𠯩尾 alpha"
     assert widget.caret == 4
+
+
+@pytest.mark.parametrize("kind", ["bound", "vertical", "unbound"])
+@pytest.mark.parametrize("key", ["Control-h", "Control-d", "Control-k", "Control-t"])
+@pytest.mark.parametrize("position", ["caret", "selection"])
+def test_native_control_shortcut_edits_whole_characters(kind, key, position):
+    # Use the platform's own native class binding with an ordinary BMP
+    # character as the oracle; no assumption that all OSes enable Emacs keys.
+    # A supplementary character must behave as exactly one logical scalar.
+    bmp = json.loads(_assert_native_key(kind, key, "full-" + position, "啁詞尾 alpha"))
+    expected = dict(bmp, value=bmp["value"].replace("詞", "𠯩"))
+    full = json.loads(_assert_native_key(kind, key, "full-" + position, "啁𠯩尾 alpha"))
+    half = json.loads(_assert_native_key(kind, key, "half-" + position, "啁𠯩尾 alpha"))
+    assert full == half == expected
+    full["value"].encode("utf-8", errors="strict")
+    half["value"].encode("utf-8", errors="strict")
+
+
+
+@pytest.mark.parametrize("kind", ["bound", "vertical", "unbound"])
+@pytest.mark.parametrize("key", ["Clear", "BlockedClear"])
+@pytest.mark.parametrize("position", ["full-selection", "half-selection",
+                                       "leading-half-selection", "full-caret"])
+def test_native_clear_preserves_scalar_and_edit_ownership(kind, key, position):
+    result = json.loads(_assert_native_key(kind, key, position, "啁𠯩尾 alpha"))
+    expected = ("啁尾 alpha" if key == "Clear" and position.endswith("selection")
+                else "啁𠯩尾 alpha")
+    assert result == {"value": expected, "clipboard": "甲"}

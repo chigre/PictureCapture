@@ -389,3 +389,245 @@ def test_auto_zoom_prefetch_builds_target_width_crop_witness(scene):
         assert [crop.size for crop in payload["review_crops"]] == [(30, 30)]
     finally:
         lifecycle._release_prefetch_pixels(payload)
+
+
+@pytest.mark.parametrize("mask", [False, True])
+def test_neighbor_geometry_borrows_exact_unmasked_source_only(scene, monkeypatch, mask):
+    from picture_capture.models import AppSettings
+    from picture_capture.preprocess.page_pixels import normalize_page_rgb
+    from picture_capture.profile.semantics import page_template_analysis_image
+    from picture_capture.processing import derive_geometry
+
+    scene.app.settings = AppSettings(columns=1, layout_columns_policy="fixed",
+                                     column_width=15, manual_x=0,
+                                     profile_header_mode="present" if mask else "auto")
+    scene.app.binary_preview_var = SimpleNamespace(get=lambda: True)
+    scene.deps.normalize_page_rgb = normalize_page_rgb
+    scene.deps.page_template_analysis_image = page_template_analysis_image
+    scene.deps.derive_geometry = derive_geometry
+    original_copy = Image.Image.copy
+    copies = []
+    def observe(image, *args, **kwargs):
+        if image.size == (20, 30):
+            copies.append(image.mode)
+        return original_copy(image, *args, **kwargs)
+
+    monkeypatch.setattr(Image.Image, "copy", observe)
+    warm(scene)
+    payload = lifecycle._take_prefetched_page(scene.review, scene.deps, 1)
+    try:
+        assert payload is not None
+        assert copies == (["RGB"] if mask else [])
+        assert payload["image"].getpixel((0, 0)) == (255, 255, 255)
+    finally:
+        lifecycle._release_prefetch_pixels(payload)
+
+
+def test_neighbor_gray_decoder_resizes_display_and_crops_one_band(scene, monkeypatch):
+    from picture_capture.preprocess.page_pixels import normalize_page_rgb
+
+    with Image.new("L", (600, 200), 120) as source:
+        source.putpixel((13, 19), 64)
+        source.save(scene.target)
+        with normalize_page_rgb(source) as normalized:
+            with normalized.resize((300, 100), Image.Resampling.LANCZOS) as expected:
+                expected_pixels = expected.tobytes()
+    scene.deps.normalize_page_rgb = normalize_page_rgb
+    scene.app.appearance_mode = "light"
+    scene.app.view_scale = 0.5
+    scene.app.binary_preview_var = SimpleNamespace(get=lambda: False)
+    scene.review.review_zoom = 0.5
+    scene.deps._review_line_box = lambda *_: (0, 0, 600, 200)
+    original_resize = Image.Image.resize
+    seen = []
+    def observe(image, *args, **kwargs):
+        if image.size == (600, 200):
+            seen.append(image.mode)
+        return original_resize(image, *args, **kwargs)
+    monkeypatch.setattr(Image.Image, "resize", observe)
+    monkeypatch.setattr(Image.Image, "getcolors",
+                        lambda *_: pytest.fail("known gray decoder must not need histogram"))
+    warm(scene)
+    payload = lifecycle._take_prefetched_page(scene.review, scene.deps, 1)
+    try:
+        assert payload is not None
+        assert seen == ["L", "L"]
+        assert payload["review_crops"][0].tobytes() == expected_pixels
+        assert payload["display_image"].tobytes() == expected_pixels
+    finally:
+        lifecycle._release_prefetch_pixels(payload)
+
+
+def _make_retargetable_scan(scene, monkeypatch):
+    a, b = scene.target.with_name("source-a.png"), scene.target.with_name("source-b.png")
+    scene.target.replace(a)
+    Image.new("RGB", (20, 30), "black").save(b)
+    try:
+        scene.target.symlink_to(a)
+    except (OSError, NotImplementedError):
+        pytest.skip("filesystem does not allow symlinks")
+    original = Image.open
+    switched = []
+    def retarget(source, *args, **kwargs):
+        if isinstance(source, (str, Path)) and Path(source) != scene.target:
+            return original(source, *args, **kwargs)
+        if not isinstance(source, (str, Path)):
+            try:
+                matches = os.fstat(source.fileno()).st_ino == a.stat().st_ino
+            except (AttributeError, OSError, ValueError):
+                matches = False
+            if not matches:
+                return original(source, *args, **kwargs)
+        scene.target.unlink()
+        scene.target.symlink_to(b)
+        try:
+            switched.append(True)
+            return original(source, *args, **kwargs)
+        finally:
+            scene.target.unlink()
+            scene.target.symlink_to(a)
+    monkeypatch.setattr(Image, "open", retarget)
+    return switched
+
+
+def test_neighbor_prefetch_decodes_bound_scan_not_transient_link_target(scene, monkeypatch):
+    switched = _make_retargetable_scan(scene, monkeypatch)
+    warm(scene)
+    payload = lifecycle._take_prefetched_page(scene.review, scene.deps, 1)
+    assert payload is not None
+    try:
+        assert switched
+        assert payload["image"].getpixel((0, 0)) == (255, 255, 255)
+        assert payload["page_load_source_stamp"] is not None
+    finally:
+        lifecycle._release_prefetch_pixels(payload)
+
+
+def test_sync_main_load_uses_same_bound_scan(scene, monkeypatch):
+    from picture_capture import app as app_module
+    from picture_capture.proofreading import transactions
+    switched = _make_retargetable_scan(scene, monkeypatch)
+    deps = app_module._project_session_deps()
+    monkeypatch.setattr(transactions, "_marker_present", lambda *_: False)
+    monkeypatch.setattr(transactions, "recover_pending_for_page", lambda *a, **kw: True)
+    scene.files["pdic"].write_text("詞#3#4#15#13#002#001#@\n", encoding="utf-8")
+    scene.app._ppp_read_path = deps.ppp_read_path_for_image
+    class CommitObserved(Exception):
+        pass
+    def stop_after_primary_commit(_):
+        raise CommitObserved
+    scene.app._auxiliary_controller = SimpleNamespace(load_page=stop_after_primary_commit)
+    # Only the actual primary-file staging and ownership transfer matter.
+    # Stop the fake UI's later drawing phase after that real commit.
+    with pytest.raises(CommitObserved):
+        session.load_page(scene.app, deps, 1, skip_current_save=True)
+    try:
+        assert switched and scene.app.current_page == scene.target
+        assert scene.app.image.getpixel((0, 0)) == (255, 255, 255)
+    finally:
+        scene.app.image.close()
+
+
+def test_taken_cache_is_revalidated_after_reading_section(scene, monkeypatch):
+    from picture_capture.proofreading import transactions
+
+    warm(scene)
+    payload = lifecycle._take_prefetched_page(scene.review, scene.deps, 1)
+    assert payload is not None
+    old_image = scene.app.image
+    old_page = scene.app.current_page
+    deps = SimpleNamespace(
+        Image=Image, ImageTk=object(), touch_recent_project=lambda *_a, **_kw: None,
+        ocr_cache_root=scene.deps.ocr_cache_root, pdic_path=scene.deps.pdic_path,
+        ppp_read_path_for_image=scene.deps.ppp_read_path_for_image,
+        read_pdic=scene.deps.read_pdic, read_ppp=scene.deps.read_ppp,
+        normalize_page_rgb=scene.deps.normalize_page_rgb,
+        normalize_appearance_mode=lambda mode: mode,
+    )
+    def read_sections(_page):
+        replace_same_stamp(scene.files["pdic"])
+        return []
+    deps.read_page_sections = read_sections
+    scene.app._auxiliary_controller = SimpleNamespace(
+        load_page=lambda _: pytest.fail("stale staged PDIC must not become the current page")
+    )
+    monkeypatch.setattr(transactions, "_marker_present", lambda *_: False)
+    monkeypatch.setattr(transactions, "recover_pending_for_page", lambda *a, **kw: True)
+    try:
+        assert session.load_page(scene.app, deps, 1, preloaded=payload, skip_current_save=True) is False
+        assert scene.app.image is old_image and scene.app.current_page == old_page
+        assert scene.app.current_index == 0 and scene.selections == [0]
+        assert "请重新切换" in scene.statuses[-1]
+    finally:
+        lifecycle._release_prefetch_pixels(payload)
+
+
+def test_prefetch_rejects_oversized_header_before_pixel_decode(scene, monkeypatch):
+    monkeypatch.setattr(lifecycle, "_REVIEW_PREFETCH_PAGE_BYTES", 1)
+    warm(scene)
+    assert not scene.review._prefetched_pages
+    assert not scene.decodes
+
+
+def test_sync_primary_commit_does_not_require_optional_ocr_diagnostic_stamp(scene, monkeypatch):
+    from picture_capture import app as app_module
+    from picture_capture.proofreading import transactions
+    deps = app_module._project_session_deps()
+    # The optional OCR cache may be unavailable; primary files are normal.
+    scene.files["pdic"].write_text("詞#3#4#15#13#002#001#@\n", encoding="utf-8")
+    scene.app._ppp_read_path = deps.ppp_read_path_for_image
+    real_stat = Path.stat
+    optional = deps.ocr_cache_root(scene.app.project.root) / f"{scene.target.stem}.json"
+    def unavailable(path, *args, **kwargs):
+        if path == optional:
+            raise PermissionError("optional OCR cache cannot be inspected")
+        return real_stat(path, *args, **kwargs)
+    monkeypatch.setattr(Path, "stat", unavailable)
+    monkeypatch.setattr(transactions, "_marker_present", lambda *_: False)
+    monkeypatch.setattr(transactions, "recover_pending_for_page", lambda *a, **kw: True)
+    class CommitObserved(Exception):
+        pass
+    def observe_commit(_):
+        raise CommitObserved
+    scene.app._auxiliary_controller = SimpleNamespace(load_page=observe_commit)
+    with pytest.raises(CommitObserved):
+        session.load_page(scene.app, deps, 1, skip_current_save=True)
+    try:
+        assert scene.app.current_page == scene.target
+        assert scene.app.image.getpixel((0, 0)) == (255, 255, 255)
+        assert scene.app.entries[0].word == "詞"
+    finally:
+        scene.app.image.close()
+
+
+def test_sync_main_refuses_replaced_pdic_after_staging_primary_files(scene, monkeypatch):
+    from dataclasses import replace
+    from picture_capture import app as app_module
+    from picture_capture.proofreading import transactions
+
+    deps = app_module._project_session_deps()
+    pdic = deps.pdic_path(scene.target)
+    pdic.parent.mkdir(parents=True, exist_ok=True)
+    pdic.write_text("詞#3#4#15#13#002#001#@\n", encoding="utf-8")
+    scene.app._ppp_read_path = deps.ppp_read_path_for_image
+    old_image, old_page = scene.app.image, scene.app.current_page
+    def replaced_after_read(path):
+        entries = deps.read_pdic(path)
+        original = path.stat()
+        replacement = path.with_suffix(".replacement")
+        replacement.write_bytes(path.read_bytes().replace("詞".encode(), "字".encode()))
+        assert replacement.stat().st_size == original.st_size
+        os.utime(replacement, ns=(original.st_atime_ns, original.st_mtime_ns))
+        os.replace(replacement, path)
+        return entries
+    monkeypatch.setattr(transactions, "_marker_present", lambda *_: False)
+    monkeypatch.setattr(transactions, "recover_pending_for_page", lambda *a, **kw: True)
+    scene.app._auxiliary_controller = SimpleNamespace(
+        load_page=lambda _: pytest.fail("stale primary files must not be committed")
+    )
+    assert session.load_page(
+        scene.app, replace(deps, read_pdic=replaced_after_read), 1, skip_current_save=True
+    ) is False
+    assert scene.app.image is old_image and scene.app.current_page == old_page
+    assert scene.selections == [0] and "请重新切换" in scene.statuses[-1]
+    assert "字" in pdic.read_text(encoding="utf-8")
