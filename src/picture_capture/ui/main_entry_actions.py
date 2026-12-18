@@ -105,13 +105,15 @@ def _update_entry_overlays_local(self, deps: MainEntryActionsDeps, *, removed: l
     overlay_scale = self.view_scale / parameter_scale(image, self.settings)
     ordered = self._ordered_entries_reading_order()
     index_by_id = {id(entry): index for index, entry in enumerate(ordered)}
-    for entry in added:
-        if id(entry) in self._entry_visuals:
-            continue
-        self._draw_entry_overlay(
-            entry, index_by_id.get(id(entry), 0), geometry, size, overlay_scale,
-            processing_readonly=False,
-        )
+    from .compat import font_inventory_scope
+    with font_inventory_scope(), wordlist_render_scope(), candidate_render_scope():
+        for entry in added:
+            if id(entry) in self._entry_visuals:
+                continue
+            self._draw_entry_overlay(
+                entry, index_by_id.get(id(entry), 0), geometry, size, overlay_scale,
+                processing_readonly=False,
+            )
     self._refresh_entry_index_labels()
     self._apply_current_appearance(self.canvas)
     if self.cursor_canvas_xy is not None:
@@ -243,10 +245,12 @@ def candidate_render_scope():
 
 def _candidate_for_entry(self, deps: MainEntryActionsDeps, entry: WordEntry) -> dict | None:
     """Find the OCR review candidate corresponding to a visible headword row."""
-    from ..proofreading.text_helpers import candidate_source_xy
+    from ..proofreading.text_helpers import (
+        candidate_source_xy, candidate_y_index, candidates_in_y_range,
+    )
     candidates = self.ocr_review_candidates
+    state = _candidate_render_indexes.get()
     if entry.candidate_id:
-        state = _candidate_render_indexes.get()
         if state is None or not isinstance(candidates, list):
             index = None
         else:
@@ -271,9 +275,17 @@ def _candidate_for_entry(self, deps: MainEntryActionsDeps, entry: WordEntry) -> 
                 if isinstance(candidate, dict) and str(candidate.get("candidate_id", "")) == entry.candidate_id:
                     return candidate if candidate_source_xy(candidate, default_x=entry.x, default_y=entry.y) is not None else None
     tolerance = max(6, round(self._quick_geometry_value("character_height") * 0.55))
+    nearby = candidates
+    if state is not None and type(entry.y) is int and type(entry.x) is int:
+        key = ("nearby", id(candidates))
+        if key not in state:
+            state[key] = (candidates, candidate_y_index(candidates))
+        index = state[key][1]
+        if index is not None:
+            nearby = candidates_in_y_range(index, entry.y, tolerance)
     best = None
     best_score = float("inf")
-    for candidate in candidates:
+    for candidate in nearby:
         xy = candidate_source_xy(candidate, default_x=entry.x, default_y=entry.y)
         if xy is None:
             continue

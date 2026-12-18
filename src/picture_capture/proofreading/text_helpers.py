@@ -2,6 +2,7 @@ from __future__ import annotations
 
 """Pure review text, range, and OCR-candidate presentation helpers."""
 
+from bisect import bisect_left, bisect_right
 import difflib
 import re
 import unicodedata
@@ -104,6 +105,38 @@ def candidate_source_xy(candidate, *, default_x=0, default_y=0):
         return int(candidate.get("source_x", default_x)), int(candidate.get("source_y", default_y))
     except (TypeError, ValueError, OverflowError):
         return None
+
+
+_NATIVE_CANDIDATE_SOURCE_XY = candidate_source_xy
+
+
+def candidate_y_index(candidates):
+    """Build a render-local index only for unambiguous native coordinates.
+
+    Missing coordinates historically default to each queried Entry. Alternate
+    mappings, coordinate types or decoders keep the original full scan.
+    """
+    if (candidate_source_xy is not _NATIVE_CANDIDATE_SOURCE_XY
+            or type(candidates) is not list or len(candidates) < 64):
+        return None
+    rows = []
+    for ordinal, candidate in enumerate(candidates):
+        if (type(candidate) is not dict
+                or type(candidate.get("source_x")) is not int
+                or type(candidate.get("source_y")) is not int):
+            return None
+        rows.append((candidate["source_y"], ordinal, candidate))
+    rows.sort(key=lambda row: (row[0], row[1]))
+    return tuple(row[0] for row in rows), rows
+
+
+def candidates_in_y_range(index, y, tolerance):
+    """Preserve original list order, including exact score ties."""
+    levels, rows = index
+    start = bisect_left(levels, y - tolerance)
+    stop = bisect_right(levels, y + tolerance)
+    selected = sorted(rows[start:stop], key=lambda row: row[1])
+    return (row[2] for row in selected)
 
 
 def _candidate_for_entry_from_list(
