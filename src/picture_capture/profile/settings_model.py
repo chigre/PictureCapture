@@ -631,3 +631,21 @@ class AppSettings(metaclass=_AppSettingsMeta):
             "migrate_app_settings_payload": _models.migrate_app_settings_payload,
         })
 
+
+_NATIVE_SETTINGS_FROM_JSON = AppSettings.from_json.__func__
+
+
+def read_project_settings_snapshot(cls, path: Path):
+    """Native project open gets settings and persisted Profile presence together.
+
+    Do not bypass an alternate AppSettings class or a patched public loader.
+    A None result tells the caller to retain the historical compatibility path.
+    """
+    if cls is not AppSettings or getattr(cls.from_json, "__func__", None) is not _NATIVE_SETTINGS_FROM_JSON:
+        return None
+    from .. import models as _models
+    return _settings_storage_io.read_settings_json(cls, path, deps={
+        "json": _models.json,
+        "_normalize_display_opacity": _models._normalize_display_opacity,
+        "migrate_app_settings_payload": _models.migrate_app_settings_payload,
+    }, include_profile_presence=True)

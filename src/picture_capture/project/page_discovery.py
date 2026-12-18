@@ -2,6 +2,7 @@
 from __future__ import annotations
 from pathlib import Path
 import re
+import os
 
 def is_project_cover_image(path: Path, *, cover_stems, cover_extensions) -> bool:
     """Return True for a reserved project-card cover asset."""
@@ -45,14 +46,30 @@ def project_page_images(root: Path, *, candidates: tuple[Path, ...] | None = Non
     """Return actual scanned pages, excluding the reserved project cover."""
     root = Path(root)
     try:
-        pages = [
-            path for path in (candidates if candidates is not None else root.iterdir())
-            if (
-                path.suffix.lower() in image_extensions
-                and path.is_file()
-                and not is_cover_fn(path)
-            )
-        ]
+        if candidates is not None:
+            pages = [path for path in candidates
+                     if path.suffix.lower() in image_extensions
+                     and path.is_file() and not is_cover_fn(path)]
+        else:
+            pages = []
+            # Native directory entries usually already carry file type data.
+            # Preserve symlink resolution and pathlib's platform error policy.
+            suffixes = tuple(image_extensions)
+            with os.scandir(root) as entries:
+                for entry in entries:
+                    if not entry.name.lower().endswith(suffixes):
+                        continue
+                    path = Path(entry.path)
+                    if path.suffix.lower() not in image_extensions:
+                        continue
+                    try:
+                        regular = entry.is_file(follow_symlinks=False)
+                        if not regular:
+                            regular = path.is_file()
+                    except OSError:
+                        regular = path.is_file()
+                    if regular and not is_cover_fn(path):
+                        pages.append(path)
     except OSError:
         return []
     return sorted(pages, key=lambda p: natural_key_fn(p.name))
