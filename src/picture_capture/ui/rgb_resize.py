@@ -60,3 +60,30 @@ def resize_review_crop(image, size, resampling, *, grayscale=False):
         image, size, resampling, grayscale=grayscale,
         probe_min_pixels=100_000,
     )
+
+
+def compact_review_crop(crop, *, grayscale, zoom, auto_width=None):
+    """Borrow RGB or return a private gray strip for a likely downsample."""
+    if not grayscale or type(crop) is not Image.Image or crop.mode != "RGB":
+        return crop
+    if auto_width is not None:
+        # The canonical fit is at most one when this strip exceeds the pane.
+        reducing = crop.width > auto_width
+    else:
+        reducing = zoom < 1.0 and (
+            max(1, round(crop.width * zoom)), max(1, round(crop.height * zoom))
+        ) != crop.size
+    return crop.getchannel("R") if reducing else crop
+
+
+def finish_compact_review_crop(crop, size, resampling, *, resize=resize_review_crop):
+    """Return RGB from a private gray strip; caller retains input ownership."""
+    if crop.size == size:
+        return crop.convert("RGB")
+    if (size[0] <= crop.width and size[1] <= crop.height
+            and resampling == Image.Resampling.LANCZOS):
+        with closing(crop.resize(size, resampling)) as reduced:
+            return reduced.convert("RGB")
+    # An injected fit can upscale; preserve the historical RGB path then.
+    with closing(crop.convert("RGB")) as rgb:
+        return resize(rgb, size, resampling, grayscale=True)

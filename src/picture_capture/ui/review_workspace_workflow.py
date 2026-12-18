@@ -9,7 +9,7 @@ from __future__ import annotations
 from .widgets.headword_delete import bind_headword_keyboard
 
 from ..preprocess.page_pixels import decoder_has_normalized_gray_pixels, normalize_owned_decoder_rgb
-from .rgb_resize import resize_review_crop
+from .rgb_resize import compact_review_crop, finish_compact_review_crop, resize_review_crop
 from .review_initial_priority import release_initial_crop_priority
 
 from dataclasses import dataclass
@@ -737,6 +737,16 @@ def _request_render_rows(
                         converted = crop.convert("RGB")
                         crop.close()
                         crops[-1] = converted
+                    elif grayscale and (requested_auto_zoom or review_zoom < 1.0):
+                        # Keep proven monochrome strips compact until the
+                        # whole source page has been released.
+                        compact = compact_review_crop(
+                            crop, grayscale=grayscale, zoom=review_zoom,
+                            auto_width=auto_image_area_width if requested_auto_zoom else None,
+                        )
+                        if compact is not crop:
+                            crop.close()
+                            crops[-1] = compact
             finally:
                 image.close()
             if cancel.is_set():
@@ -756,7 +766,13 @@ def _request_render_rows(
                     max(1, round(crop.width * effective_zoom)),
                     max(1, round(crop.height * effective_zoom)),
                 )
-                if crop.size != size:
+                if crop.mode == "L":
+                    resized = finish_compact_review_crop(
+                        crop, size, Image.Resampling.LANCZOS, resize=resize_review_crop,
+                    )
+                    crop.close()
+                    crops[index] = resized
+                elif crop.size != size:
                     resized = resize_review_crop(crop, size, Image.Resampling.LANCZOS, grayscale=grayscale)
                     crop.close()
                     crops[index] = resized
