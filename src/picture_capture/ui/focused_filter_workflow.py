@@ -19,9 +19,10 @@ from .readonly_worker_launch import dispatch_readonly_ui_worker
 from .focused_crop_session_owner import accept_crop_terminal
 from .focused_crop_cache import store_focused_crop_payload
 from .focused_crop_delivery import (
-    OwnedFocusedCropPayload, discard_focused_crop_payload, offer_focused_crop_payload,
+    discard_focused_crop_payload, offer_focused_crop_payload,
 )
 from .focused_row_paint import paint_focused_rows
+from .focused_crop_batch import prepare_focused_crop_batch
 from .focused_scan_source_owner import _focused_scan_target_source_signature
 from ..proofreading.focused_crop_source_fingerprint import (
     focused_crop_source_witness, focused_save_source_from_crop_witness,
@@ -908,147 +909,14 @@ def _prepare_filter_batch_payload(
     viewer_width: int, available_width: int, review_zoom: float,
     review_zoom_auto: bool,
 ) -> tuple[list[Image.Image], float, list[tuple[int, int]]]:
-    """Build filter crops off Tk so a prefetched batch can display immediately."""
-    read_pdic = deps.read_pdic
-    pdic_path = deps.pdic_path
-    normalize_page_rgb = deps.normalize_page_rgb
-    _review_crop_context = deps._review_crop_context
-    sort_entries_reading_order = deps.sort_entries_reading_order
-    read_page_sections = deps.read_page_sections
-    column_index = deps.column_index
-    _review_line_box = deps._review_line_box
-    review_auto_fit_zoom = deps.review_auto_fit_zoom
-    Image = deps.Image
-    raw_crops: list[Image.Image] = []
-    display_meta: list[tuple[int, int]] = []
-    page_cache: dict[int, tuple[Image.Image, object, list[WordEntry]]] = {}
-    native = Image is _PillowImage and normalize_page_rgb is _native_normalize_page_rgb
-    last_use = None
-    # Only inspect exact builtin containers; custom index tokens and
-    # alternate normalizers retain their original evaluation order.
-    if native and type(targets) is list and all(
-        type(target) is dict and type(target.get("page_index")) is int for target in targets
-    ):
-        last_use = {target["page_index"]: i for i, target in enumerate(targets)}
-    owned_pages = {}
-    retired = None
-    transferred = False
-    try:
-        for ordinal, target in enumerate(targets):
-            if retired is not None:
-                page_cache.pop(retired, None)
-                owned_pages.pop(retired).close()
-                retired = None
-            # The off-Tk worker is an independent crop boundary. Do not map a
-            # malformed page/XY token onto a valid marker, even for direct calls.
-            page_index = _source_page_index(target["page_index"])
-            if not 0 <= page_index < len(pages):
-                raise ValueError("focused crop page index out of range")
-            target_x = _exact_page_coordinate(target["x"])
-            target_y = _exact_page_coordinate(target["y"])
-            if page_index not in page_cache:
-                page = pages[page_index]
-                with Image.open(page) as opened:
-                    if native:
-                        image = normalize_owned_decoder_rgb(opened, normalize_page_rgb)
-                        owned_pages[page_index] = image
-                    else:
-                        image = normalize_page_rgb(opened)
-                review_settings, geometry = _review_crop_context(
-                    image, settings, viewer_width, page_index,
-                )
-                ordered = sort_entries_reading_order(
-                    read_pdic(pdic_path(page)), geometry, read_page_sections(page)
-                )
-                page_cache[page_index] = (image, (review_settings, geometry), ordered)
-            image, context, ordered = page_cache[page_index]
-            if last_use is not None and last_use[page_index] == ordinal:
-                retired = page_index
-            review_settings, geometry = context
-            matches = [
-                i for i, entry in enumerate(ordered)
-                if int(entry.x) == target_x
-                and int(entry.y) == target_y
-            ]
-            if len(matches) > 1:
-                preferred = [
-                    i for i in matches
-                    if str(ordered[i].word) == str(target.get("original_word") or "")
-                ]
-                matches = preferred or matches
-            if len(matches) != 1:
-                raw_crops.append(
-                    Image.new("RGB", (max(40, available_width // 2), 36), "white")
-                )
-                display_meta.append((
-                    int(target.get("column_number", 1) or 1),
-                    int(target.get("sequence_number", 0) or 0),
-                ))
-                continue
-            row = matches[0]
-            entry = ordered[row]
-            try:
-                column_number = column_index(
-                    int(entry.x), geometry, int(entry.y)
-                ) + 1
-            except Exception:
-                column_number = 1
-            display_meta.append((int(column_number), int(row + 1)))
-            next_entry = ordered[row + 1] if row + 1 < len(ordered) else None
-            box = _review_line_box(
-                entry, geometry, image, review_settings, next_entry
-            )
-            if native:
-                raw = image.crop(box)
-                if raw.mode == "RGB":
-                    raw_crops.append(raw)
-                else:
-                    try:
-                        raw_crops.append(raw.convert("RGB"))
-                    finally:
-                        raw.close()
-            else:
-                raw_crops.append(image.crop(box).convert("RGB"))
-
-        # Geometry and all raw strips are independent now. Release full source
-        # pages before the resampling phase, even for non-contiguous targets.
-        for page_index in tuple(owned_pages):
-            page_cache.pop(page_index, None)
-            owned_pages.pop(page_index).close()
-        effective_zoom = max(0.01, float(review_zoom))
-        if review_zoom_auto and raw_crops:
-            widest = max(crop.width for crop in raw_crops)
-            effective_zoom = review_auto_fit_zoom(
-                widest, available_width, 0.99
-            )
-        if native:
-            for index, crop in enumerate(raw_crops):
-                size = (max(1, round(crop.width * effective_zoom)),
-                        max(1, round(crop.height * effective_zoom)))
-                if size != crop.size:
-                    scaled = crop.resize(size, Image.Resampling.LANCZOS)
-                    raw_crops[index] = scaled
-                    crop.close()
-            result = OwnedFocusedCropPayload((raw_crops, effective_zoom, display_meta))
-            transferred = True
-            return result
-        crops = [
-            crop.resize(
-                (
-                    max(1, round(crop.width * effective_zoom)),
-                    max(1, round(crop.height * effective_zoom)),
-                ),
-                Image.Resampling.LANCZOS,
-            )
-            for crop in raw_crops
-        ]
-        return crops, effective_zoom, display_meta
-    finally:
-        for image in owned_pages.values():
-            image.close()
-        if native and not transferred:
-            for crop in raw_crops:
-                crop.close()
+    """Bind the current adapter seams before entering the pure crop owner."""
+    return prepare_focused_crop_batch(
+        deps, targets, pages, settings, viewer_width, available_width,
+        review_zoom, review_zoom_auto,
+        normalize_owned_decoder_rgb=normalize_owned_decoder_rgb,
+        native_normalize=_native_normalize_page_rgb, native_image_module=_PillowImage,
+        source_page_index=_source_page_index, exact_page_coordinate=_exact_page_coordinate,
+    )
 
 
 def _cache_filter_batch_payload(self, deps: FocusedFilterDeps, cache_key: tuple[int, tuple], payload: tuple) -> None:
