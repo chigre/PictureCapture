@@ -10,6 +10,8 @@ from time import perf_counter
 from typing import TYPE_CHECKING
 
 from ..io.formats import canonical_pdic_word
+from ..preprocess.page_pixels import normalize_owned_decoder_rgb, normalize_page_rgb as _native_normalize_page_rgb
+from PIL import Image as _PillowImage
 from ..proofreading.review_timing import ReviewTimingSession
 from ..proofreading.focused_pdic_updates import _exact_page_coordinate
 from ..proofreading.focused_visible_owner import unique_focused_visible_targets
@@ -915,79 +917,133 @@ def _prepare_filter_batch_payload(
     raw_crops: list[Image.Image] = []
     display_meta: list[tuple[int, int]] = []
     page_cache: dict[int, tuple[Image.Image, object, list[WordEntry]]] = {}
-    for target in targets:
-        # The off-Tk worker is an independent crop boundary. Do not map a
-        # malformed page/XY token onto a valid marker, even for direct calls.
-        page_index = _source_page_index(target["page_index"])
-        if not 0 <= page_index < len(pages):
-            raise ValueError("focused crop page index out of range")
-        target_x = _exact_page_coordinate(target["x"])
-        target_y = _exact_page_coordinate(target["y"])
-        if page_index not in page_cache:
-            page = pages[page_index]
-            with Image.open(page) as opened:
-                image = normalize_page_rgb(opened)
-            review_settings, geometry = _review_crop_context(
-                image, settings, viewer_width, page_index,
-            )
-            ordered = sort_entries_reading_order(
-                read_pdic(pdic_path(page)), geometry, read_page_sections(page)
-            )
-            page_cache[page_index] = (image, (review_settings, geometry), ordered)
-        image, context, ordered = page_cache[page_index]
-        review_settings, geometry = context
-        matches = [
-            i for i, entry in enumerate(ordered)
-            if int(entry.x) == target_x
-            and int(entry.y) == target_y
-        ]
-        if len(matches) > 1:
-            preferred = [
-                i for i in matches
-                if str(ordered[i].word) == str(target.get("original_word") or "")
+    native = Image is _PillowImage and normalize_page_rgb is _native_normalize_page_rgb
+    last_use = None
+    # Only inspect exact builtin containers; custom index tokens and
+    # alternate normalizers retain their original evaluation order.
+    if native and type(targets) is list and all(
+        type(target) is dict and type(target.get("page_index")) is int for target in targets
+    ):
+        last_use = {target["page_index"]: i for i, target in enumerate(targets)}
+    owned_pages = {}
+    retired = None
+    transferred = False
+    try:
+        for ordinal, target in enumerate(targets):
+            if retired is not None:
+                page_cache.pop(retired, None)
+                owned_pages.pop(retired).close()
+                retired = None
+            # The off-Tk worker is an independent crop boundary. Do not map a
+            # malformed page/XY token onto a valid marker, even for direct calls.
+            page_index = _source_page_index(target["page_index"])
+            if not 0 <= page_index < len(pages):
+                raise ValueError("focused crop page index out of range")
+            target_x = _exact_page_coordinate(target["x"])
+            target_y = _exact_page_coordinate(target["y"])
+            if page_index not in page_cache:
+                page = pages[page_index]
+                with Image.open(page) as opened:
+                    if native:
+                        image = normalize_owned_decoder_rgb(opened, normalize_page_rgb)
+                        owned_pages[page_index] = image
+                    else:
+                        image = normalize_page_rgb(opened)
+                review_settings, geometry = _review_crop_context(
+                    image, settings, viewer_width, page_index,
+                )
+                ordered = sort_entries_reading_order(
+                    read_pdic(pdic_path(page)), geometry, read_page_sections(page)
+                )
+                page_cache[page_index] = (image, (review_settings, geometry), ordered)
+            image, context, ordered = page_cache[page_index]
+            if last_use is not None and last_use[page_index] == ordinal:
+                retired = page_index
+            review_settings, geometry = context
+            matches = [
+                i for i, entry in enumerate(ordered)
+                if int(entry.x) == target_x
+                and int(entry.y) == target_y
             ]
-            matches = preferred or matches
-        if len(matches) != 1:
-            raw_crops.append(
-                Image.new("RGB", (max(40, available_width // 2), 36), "white")
+            if len(matches) > 1:
+                preferred = [
+                    i for i in matches
+                    if str(ordered[i].word) == str(target.get("original_word") or "")
+                ]
+                matches = preferred or matches
+            if len(matches) != 1:
+                raw_crops.append(
+                    Image.new("RGB", (max(40, available_width // 2), 36), "white")
+                )
+                display_meta.append((
+                    int(target.get("column_number", 1) or 1),
+                    int(target.get("sequence_number", 0) or 0),
+                ))
+                continue
+            row = matches[0]
+            entry = ordered[row]
+            try:
+                column_number = column_index(
+                    int(entry.x), geometry, int(entry.y)
+                ) + 1
+            except Exception:
+                column_number = 1
+            display_meta.append((int(column_number), int(row + 1)))
+            next_entry = ordered[row + 1] if row + 1 < len(ordered) else None
+            box = _review_line_box(
+                entry, geometry, image, review_settings, next_entry
             )
-            display_meta.append((
-                int(target.get("column_number", 1) or 1),
-                int(target.get("sequence_number", 0) or 0),
-            ))
-            continue
-        row = matches[0]
-        entry = ordered[row]
-        try:
-            column_number = column_index(
-                int(entry.x), geometry, int(entry.y)
-            ) + 1
-        except Exception:
-            column_number = 1
-        display_meta.append((int(column_number), int(row + 1)))
-        next_entry = ordered[row + 1] if row + 1 < len(ordered) else None
-        box = _review_line_box(
-            entry, geometry, image, review_settings, next_entry
-        )
-        raw_crops.append(image.crop(box).convert("RGB"))
+            if native:
+                raw = image.crop(box)
+                if raw.mode == "RGB":
+                    raw_crops.append(raw)
+                else:
+                    try:
+                        raw_crops.append(raw.convert("RGB"))
+                    finally:
+                        raw.close()
+            else:
+                raw_crops.append(image.crop(box).convert("RGB"))
 
-    effective_zoom = max(0.01, float(review_zoom))
-    if review_zoom_auto and raw_crops:
-        widest = max(crop.width for crop in raw_crops)
-        effective_zoom = review_auto_fit_zoom(
-            widest, available_width, 0.99
-        )
-    crops = [
-        crop.resize(
-            (
-                max(1, round(crop.width * effective_zoom)),
-                max(1, round(crop.height * effective_zoom)),
-            ),
-            Image.Resampling.LANCZOS,
-        )
-        for crop in raw_crops
-    ]
-    return crops, effective_zoom, display_meta
+        # Geometry and all raw strips are independent now. Release full source
+        # pages before the resampling phase, even for non-contiguous targets.
+        for page_index in tuple(owned_pages):
+            page_cache.pop(page_index, None)
+            owned_pages.pop(page_index).close()
+        effective_zoom = max(0.01, float(review_zoom))
+        if review_zoom_auto and raw_crops:
+            widest = max(crop.width for crop in raw_crops)
+            effective_zoom = review_auto_fit_zoom(
+                widest, available_width, 0.99
+            )
+        if native:
+            for index, crop in enumerate(raw_crops):
+                size = (max(1, round(crop.width * effective_zoom)),
+                        max(1, round(crop.height * effective_zoom)))
+                if size != crop.size:
+                    scaled = crop.resize(size, Image.Resampling.LANCZOS)
+                    raw_crops[index] = scaled
+                    crop.close()
+            transferred = True
+            return raw_crops, effective_zoom, display_meta
+        crops = [
+            crop.resize(
+                (
+                    max(1, round(crop.width * effective_zoom)),
+                    max(1, round(crop.height * effective_zoom)),
+                ),
+                Image.Resampling.LANCZOS,
+            )
+            for crop in raw_crops
+        ]
+        return crops, effective_zoom, display_meta
+    finally:
+        for image in owned_pages.values():
+            image.close()
+        if native and not transferred:
+            for crop in raw_crops:
+                crop.close()
+
 
 def _cache_filter_batch_payload(self, deps: FocusedFilterDeps, cache_key: tuple[int, tuple], payload: tuple) -> None:
     self._filter_batch_render_cache.pop(cache_key, None)
