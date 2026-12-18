@@ -69,3 +69,39 @@ def test_explicit_installed_package_root_and_source_fingerprint(tmp_path):
     assert before["kind"] == "installed" and before["root"] == str(installed)
     module.write_text("version = 2", encoding="utf-8")
     assert benchmark._package_identity(installed, True)["python_source_sha256"] != before["python_source_sha256"]
+
+
+def test_phase_medians_use_all_trials_and_reject_missing_fields():
+    first = dict(case="baseline", rows=[("字", 1, 2)], crop_sha256="pixels",
+                 source_sha256="source", main_display_sha256="main", reference_sha256="ref", view_scale=0.35,
+                 viewport=[900, 600], ready_seconds=1, settled_marker_seconds=2,
+                 startup_to_editable_seconds=3, review_from_marker_seconds=1,
+                 startup_to_reference_index_seconds=4,
+                 review_from_click_to_accepted_input_seconds=1.1, startup_to_accepted_input_seconds=3.1)
+    samples = [{**first, "case": label, "phase_seconds": {"application_import": value,
+                                                          "process_launch_to_script_entry": value / 10}}
+               for label, value in (("baseline", 2), ("candidate", 1), ("baseline", 4), ("candidate", 2))]
+    summary = benchmark._summarize(samples, "maximized", ("baseline", "candidate"))
+    assert summary["phase_medians_seconds"] == {
+        "baseline": {"application_import": 3.0, "process_launch_to_script_entry": pytest.approx(0.3)},
+        "candidate": {"application_import": 1.5, "process_launch_to_script_entry": pytest.approx(0.15)},
+    }
+    samples[-1]["phase_seconds"].pop("application_import")
+    with pytest.raises(RuntimeError, match="inconsistent phase timing"):
+        benchmark._summarize(samples, "maximized", ("baseline", "candidate"))
+
+
+def test_process_launch_timestamp_uses_actual_child_clock():
+    import subprocess
+    import sys
+    from time import perf_counter_ns
+
+    launch = perf_counter_ns()
+    result = subprocess.run([sys.executable, "-c", "import runpy,sys; print(runpy.run_path(sys.argv[1])['_SCRIPT_ENTRY_NS'])", str(SCRIPT)],
+                            capture_output=True, text=True, check=True, timeout=15)
+    record = {"script_entry_ns": int(result.stdout.strip()), "phase_seconds": {}}
+    benchmark._record_process_launch(record, launch)
+    assert 0 < record["phase_seconds"]["process_launch_to_script_entry"] < 15
+    assert "script_entry_ns" not in record
+    with pytest.raises(RuntimeError, match="invalid child process"):
+        benchmark._record_process_launch({"script_entry_ns": launch - 1, "phase_seconds": {}}, launch)

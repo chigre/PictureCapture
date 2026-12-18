@@ -4184,9 +4184,12 @@ def test_v299_load_project_restores_word_fill_status_before_page_list_refresh():
     assert "self._load_word_fill_status()" in block
     assert block.index("self._load_word_fill_status()") < block.index("_populate_project_page_rows(self, project)")
     helper = text[text.index("def _populate_project_page_rows("):start]
-    assert "self.page_list.insert(" in helper
+    # The native seed batches insertions, but both indexes must receive the
+    # restored fill status before page metadata scanning begins. Actual row
+    # values and stable iids are exercised in test_startup_page_index_seed.py.
+    assert "insert_page_rows(self.page_list, rows)" in helper
     assert "self._word_fill_status_text(index)" in helper
-    assert "mini.insert(" in helper
+    assert "insert_page_rows(mini, rows)" in helper
     assert "_page_section_count_text(index)" not in helper
     assert block.index("self.load_page(selected_index, preloaded=payload, skip_current_save=True)") < block.index("self._page_meta_job = self.after(48,")
 

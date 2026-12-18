@@ -13,10 +13,16 @@ alternate A/B/B/A, use the same input pixels and check marker/crop parity.
 Run on an otherwise idle computer. Reported times start before importing the
 application in each fresh Python process; they exclude fixture creation,
 synthetic session preparation, source hashing and interpreter process spawning.
+Separate phase fields measure parent process launch to the first script timestamp
+and script setup before application import; they do not include run_windows.bat.
 Copying the fixture warms the OS cache, so these are not cold-disk timings.
 No GPU, real scan, or real-user performance claim is implied.
 """
 from __future__ import annotations
+
+from time import perf_counter, perf_counter_ns
+
+_SCRIPT_ENTRY_NS = perf_counter_ns()
 
 import argparse
 from contextlib import closing
@@ -30,7 +36,6 @@ import statistics
 import subprocess
 import sys
 import tempfile
-from time import perf_counter
 from unittest.mock import patch
 
 MODES = {"maximized": "最大", "compact": "紧凑", "minimal": "极简", "normal": "正常"}
@@ -115,6 +120,7 @@ def _trial(project: Path, mode: str, reference_words: int, checkout: Path,
     if source_hash is None:
         raise ValueError("a parent-computed source digest is required")
     start = perf_counter()
+    script_setup_seconds = start - _SCRIPT_ENTRY_NS / 1e9
     import picture_capture
     from picture_capture.bootstrap.application import build_application
     from gui_project_roundtrip_smoke import _drain_fixture_readers, _pump_until
@@ -253,7 +259,9 @@ def _trial(project: Path, mode: str, reference_words: int, checkout: Path,
                 "startup_to_reference_index_seconds": indexed - start,
                 "native_fit_seconds": fit_times,
                 # Disjoint wall-clock intervals, not nested CPU attribution.
+                "script_entry_ns": _SCRIPT_ENTRY_NS,
                 "phase_seconds": {
+                    "script_entry_to_application_import": script_setup_seconds,
                     "application_import": import_seconds,
                     "main_window_constructor": constructor_done - constructor_start,
                     "session_restore_after_constructor": ready - constructor_done,
@@ -311,7 +319,10 @@ def _summarize(samples: list[dict], mode: str, labels) -> dict:
         label: {key: statistics.median(r[key] for r in samples if r["case"] == label)
                 for key in metrics} for label in labels
     }}
-    if all("phase_seconds" in row for row in samples):
+    if any("phase_seconds" in row for row in samples):
+        if not all("phase_seconds" in row and row["phase_seconds"].keys() == reference.get("phase_seconds", {}).keys()
+                   for row in samples):
+            raise RuntimeError("inconsistent phase timing fields across trials")
         summary["phase_medians_seconds"] = {
             label: {
                 name: statistics.median(row["phase_seconds"][name] for row in samples
@@ -321,6 +332,14 @@ def _summarize(samples: list[dict], mode: str, labels) -> dict:
             for label in labels
         }
     return summary
+
+
+def _record_process_launch(record: dict, launch_ns: int) -> None:
+    """Attach fresh-process timing using the shared CPython monotonic clock."""
+    entry_ns = record.pop("script_entry_ns")
+    if not isinstance(entry_ns, int) or not launch_ns <= entry_ns <= perf_counter_ns():
+        raise RuntimeError("invalid child process launch timestamp")
+    record["phase_seconds"]["process_launch_to_script_entry"] = (entry_ns - launch_ns) / 1e9
 
 
 def _run(args) -> dict:
@@ -364,12 +383,14 @@ def _run(args) -> dict:
                     shutil.copytree(fixture, project)
                     checkout = checkouts[label]
                     # Parent process owns all fixture creation and cleanup.
+                    env = _isolated_environment(home, checkout, import_roots[label])
+                    launch_ns = perf_counter_ns()
                     result = subprocess.run(
                         [sys.executable, "-P", str(Path(__file__).resolve()), "--trial",
                          str(project), "--checkout", str(checkout), "--mode", mode,
                          "--reference-words", str(args.reference_words),
                          "--import-root", str(import_roots[label]), "--source-hash", source_hash],
-                        cwd=home, env=_isolated_environment(home, checkout, import_roots[label]),
+                        cwd=home, env=env,
                         capture_output=True, text=True, encoding="utf-8",
                         timeout=150,
                     )
@@ -378,6 +399,7 @@ def _run(args) -> dict:
                                            f"{result.stdout[-4000:]}\n{result.stderr[-4000:]}")
                     # Runtime diagnostic prints can precede the final JSON.
                     record = json.loads(result.stdout.strip().splitlines()[-1])
+                    _record_process_launch(record, launch_ns)
                     record["case"] = label
                     results.append(record)
             samples = [r for r in results if r["mode"] == mode]
