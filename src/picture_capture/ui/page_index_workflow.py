@@ -11,7 +11,10 @@ from dataclasses import dataclass
 from time import monotonic
 from typing import Any, TYPE_CHECKING
 from ..runtime.environment import casefold_lookup_scope
-from ..io.formats import count_pdic_entries, read_pdic as _canonical_read_pdic
+from ..io.formats import (
+    count_pdic_entries, count_ppp_regions,
+    read_pdic as _canonical_read_pdic, read_ppp as _canonical_read_ppp,
+)
 from ..io.gui_io import read_pdic as _gui_read_pdic
 
 if TYPE_CHECKING:
@@ -790,7 +793,8 @@ def _page_illustration_count_text(self, deps: PageIndexDeps, index: int) -> str:
         count = len(self.__dict__.get("polygons", []))
     else:
         try:
-            count = len(read_ppp(self._ppp_read_path(self.project.images[index])))
+            path = self._ppp_read_path(self.project.images[index])
+            count = count_ppp_regions(path) if read_ppp is _canonical_read_ppp else len(read_ppp(path))
         except (AttributeError, OSError, TypeError, ValueError):
             count = 0
     return str(count) if count > 0 else ""

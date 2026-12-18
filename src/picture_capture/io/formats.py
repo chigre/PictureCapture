@@ -266,14 +266,25 @@ def parse_ppp_bytes(data: bytes) -> list[PolygonRegion]:
     return _parse_ppp_text(decode_text_bytes(data)[0])
 
 
-def _parse_ppp_text(text: str) -> list[PolygonRegion]:
-    regions: list[PolygonRegion] = []
+def count_ppp_regions(path: Path) -> int:
+    """Count validated PPP rows without retaining polygons or coordinate pairs."""
+    if not path.exists():
+        return 0
+    return _count_ppp_text(read_text_detected(path)[0])
+
+
+def _iter_ppp_fields(text: str):
     for raw in text.splitlines():
         if not raw.strip():
             continue
         fields = raw.split("\t")
-        if len(fields) < 3:
-            continue
+        if len(fields) >= 3:
+            yield fields
+
+
+def _parse_ppp_text(text: str) -> list[PolygonRegion]:
+    regions: list[PolygonRegion] = []
+    for fields in _iter_ppp_fields(text):
         points: list[tuple[int, int]] = []
         for token in fields[2].split("|"):
             if not token or "," not in token:
@@ -282,6 +293,21 @@ def _parse_ppp_text(text: str) -> list[PolygonRegion]:
             points.append((int(float(x)), int(float(y))))
         regions.append(PolygonRegion(label=fields[1], points=points))
     return regions
+
+
+def _count_ppp_text(text: str) -> int:
+    count = 0
+    for fields in _iter_ppp_fields(text):
+        # Validate every coordinate in the historical order, including
+        # float-to-int failures in later rows. Never retain vertex objects.
+        for token in fields[2].split("|"):
+            if not token or "," not in token:
+                continue
+            x, y = token.split(",", 1)
+            int(float(x))
+            int(float(y))
+        count += 1
+    return count
 
 
 def write_ppp(path: Path, regions: list[PolygonRegion], page_stem: str) -> bool:

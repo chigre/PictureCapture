@@ -18,9 +18,16 @@ _COMMON_CJK = frozenset(
 
 
 def _cjk_likelihood(text: str) -> int:
-    common = sum(char in _COMMON_CJK for char in text)
-    cjk = sum("\u3400" <= char <= "\u9fff" for char in text)
-    hangul = sum("\uac00" <= char <= "\ud7af" for char in text)
+    # The score is additive. Count all three categories in one traversal;
+    # common-character membership remains independent of Unicode ranges.
+    common = cjk = hangul = 0
+    for char in text:
+        if char in _COMMON_CJK:
+            common += 1
+        if "\u3400" <= char <= "\u9fff":
+            cjk += 1
+        elif "\uac00" <= char <= "\ud7af":
+            hangul += 1
     return common * 5 + cjk - hangul * 8
 
 
