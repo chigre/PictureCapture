@@ -19,6 +19,36 @@ class AuxiliaryLineController:
         self.app = app
         self._read_failed = False
         self._saved_bytes = None
+        self._drag_owner = None
+
+    def _clear_drag(self):
+        self.app._auxiliary_drag = None
+        self._drag_owner = None
+
+    def _same_drag_page(self):
+        app = self.app
+        owner = self._drag_owner
+        return (owner is not None and vars(app).get("project") is owner[0]
+                and vars(app).get("current_page") == owner[1]
+                and vars(app).get("image") is owner[2])
+
+    def _owns_drag(self, active):
+        if not self._same_drag_page():
+            return False
+        app = self.app
+        _, _, _, edits, rows, index, marker = self._drag_owner
+        return (app._auxiliary_edits is edits and edits.lines is rows
+                and active[0] == index and 0 <= index < len(rows)
+                and rows[index] is marker)
+
+    def _reject_stale_drag(self):
+        same_page = self._same_drag_page()
+        self._clear_drag()
+        # Never redraw a different page on behalf of an old gesture, and
+        # keep the existing text-draft guard for any same-page repaint.
+        if same_page and stage_main_only_editor_draft_for_view(self.app):
+            self.app.redraw()
+        self.app.status_var.set("辅助线拖动来源已改变；未保存，请重新选择辅助线。")
 
     def toggle_mode(self):
         app = self.app
@@ -31,6 +61,8 @@ class AuxiliaryLineController:
             return
         if app.auxiliary_mode_var.get() and not self._editable():
             app.auxiliary_mode_var.set(False)
+        if not app.auxiliary_mode_var.get():
+            self._clear_drag()
         app.redraw()
 
     def load_page(self, page):
@@ -42,7 +74,7 @@ class AuxiliaryLineController:
             lines = []
             self._read_failed = True
         self.app._auxiliary_edits = AuxiliaryLineEdits(lines)
-        self.app._auxiliary_drag = None
+        self._clear_drag()
 
     def _editable(self):
         if self._read_failed:
@@ -109,6 +141,7 @@ class AuxiliaryLineController:
             app.status_var.set("辅助线未保存，已恢复上次保存的状态；请检查磁盘后重试。")
             return
         edits.accept(staged)
+        self._clear_drag()
         app.redraw()
         app.status_var.set(f"辅助线{verb}；独立存储，不计入 PDIC 词条")
 
@@ -128,6 +161,10 @@ class AuxiliaryLineController:
         app = self.app
         idx = self._nearest(x, y)
         if idx is not None:
+            edits = app._auxiliary_edits
+            rows = edits.lines
+            self._drag_owner = (vars(app).get("project"), vars(app).get("current_page"),
+                                vars(app).get("image"), edits, rows, idx, rows[idx])
             app._auxiliary_drag = (idx, None)
             return
         self.add(x, y)
@@ -159,10 +196,16 @@ class AuxiliaryLineController:
         active = app._auxiliary_drag
         if active is None:
             return
+        if not self._owns_drag(active):
+            self._reject_stale_drag()
+            return
         marker = self._source_line(x, y)
         if marker is None:
             return
         if not stage_main_only_editor_draft_for_view(app):
+            return
+        if not self._owns_drag(active):
+            self._reject_stale_drag()
             return
         app._auxiliary_drag = (active[0], marker)
         app.redraw()
@@ -170,8 +213,14 @@ class AuxiliaryLineController:
     def release(self):
         app = self.app
         active = app._auxiliary_drag
-        app._auxiliary_drag = None
-        if active is None or active[1] is None or not self._editable():
+        if active is None:
+            self._clear_drag()
+            return
+        if not self._owns_drag(active):
+            self._reject_stale_drag()
+            return
+        self._clear_drag()
+        if active[1] is None or not self._editable():
             return
         self._apply_edit(lambda edits: edits.move(active[0], active[1]), "已移动")
 
@@ -203,6 +252,9 @@ class AuxiliaryLineController:
         geometry = app._get_cached_display_geometry()
         scale = float(app.view_scale)
         preview = app._auxiliary_drag
+        if preview is not None and not self._owns_drag(preview):
+            self._clear_drag()
+            preview = None
         for i, marker in enumerate(lines):
             if preview and preview[0] == i and preview[1] is not None:
                 marker = preview[1]
