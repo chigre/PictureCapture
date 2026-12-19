@@ -217,24 +217,54 @@ def _page_list_right_click(self, deps: PageIndexDeps, event: tk.Event) -> str | 
     return "break"
 
 
+def _schedule_owned_page_list_callback(self, job_attr, action, *, delay=None):
+    """Coalesce within a live viewport, not across replacement projects."""
+    tree = self.page_list
+    project = self.__dict__.get("project")
+    owner_attr = job_attr + "_owner"
+    key = (id(tree), id(project))
+    prior = self.__dict__.get(owner_attr)
+    if getattr(self, job_attr, None) is not None and prior is not None and prior[0] == key:
+        return
+    owner = (key, object())
+    job = None
+
+    def owns_view():
+        return (getattr(self, "page_list", None) is tree
+                and self.__dict__.get("project") is project)
+
+    def run():
+        if (job is None or getattr(self, job_attr, None) != job
+                or self.__dict__.get(owner_attr) is not owner):
+            return
+        setattr(self, job_attr, None)
+        self.__dict__.pop(owner_attr, None)
+        if owns_view():
+            action(owns_view)
+
+    job = self.after_idle(run) if delay is None else self.after(delay, run)
+    self.__dict__[owner_attr] = owner
+    setattr(self, job_attr, job)
+
+
 def _schedule_page_cell_overlay_refresh(self, deps: PageIndexDeps) -> None:
     """Coalesce visible table colors, cell borders and thumbnails on idle."""
     if not hasattr(self, "page_list"):
         return
-    if self._page_overlay_refresh_job is not None:
-        return
-
-    def run() -> None:
-        self._page_overlay_refresh_job = None
+    def paint(owns_view) -> None:
         self._refresh_lined_cell_overlays()
+        if not owns_view():
+            return
         grid = self.__dict__.get("_page_index_grid")
         if grid is not None:
             grid.repaint(dark="dark" in str(getattr(self, "appearance_mode", "")).lower())
+        if not owns_view():
+            return
         previews = self.__dict__.get("_page_thumbnails")
         if previews is not None:
             previews.request_visible()
 
-    self._page_overlay_refresh_job = self.after_idle(run)
+    _schedule_owned_page_list_callback(self, "_page_overlay_refresh_job", paint)
 
 
 def _page_list_scroll(self, deps: PageIndexDeps, *args) -> None:
@@ -335,12 +365,10 @@ def _apply_page_list_sort(self, deps: PageIndexDeps, *, ensure_current_visible: 
 def _schedule_page_list_resort(self, deps: PageIndexDeps) -> None:
     if not self._page_list_sort_column or not hasattr(self, "page_list"):
         return
-    if self._page_list_sort_job is not None:
-        return
-    def run() -> None:
-        self._page_list_sort_job = None
-        self._apply_page_list_sort(ensure_current_visible=False)
-    self._page_list_sort_job = self.after(80, run)
+    def sort(owns_view):
+        if owns_view() and self._page_list_sort_column:
+            self._apply_page_list_sort(ensure_current_visible=False)
+    _schedule_owned_page_list_callback(self, "_page_list_sort_job", sort, delay=80)
 
 
 def _sort_page_list(self, deps: PageIndexDeps, column: str) -> None:
