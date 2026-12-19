@@ -17,6 +17,8 @@ from PIL import Image
 
 from picture_capture.thumbnail.cache import get_page_thumbnail
 
+_NATIVE_THUMBNAIL_DECODER = get_page_thumbnail
+
 
 @dataclass(frozen=True)
 class ThumbnailResult:
@@ -26,6 +28,14 @@ class ThumbnailResult:
     image: object | None
     error: str | None = None
     cancelled: bool = False
+    owns_image: bool = False
+
+
+def release_collected_thumbnail(result) -> None:
+    """Release native private pixels, never an externally borrowed result."""
+    if (type(result) is ThumbnailResult and result.owns_image
+            and isinstance(result.image, Image.Image)):
+        result.image.close()
 
 
 class ThumbnailTasks:
@@ -54,15 +64,19 @@ class ThumbnailTasks:
         self._serial += 1
         ticket = self._serial
         # The worker owns scan I/O, source hashing and image decoding.
+        decode = get_page_thumbnail
         future = self._pool.submit(
-            get_page_thumbnail, project_root, source_path, names,
+            decode, project_root, source_path, names,
         )
         self._futures[ticket] = future
 
         def finished(fut: Future) -> None:
             try:
                 image = fut.result()
-                result = ThumbnailResult(ticket, page_index, identity, image)
+                result = ThumbnailResult(
+                    ticket, page_index, identity, image,
+                    owns_image=decode is _NATIVE_THUMBNAIL_DECODER,
+                )
             except CancelledError:
                 result = ThumbnailResult(ticket, page_index, identity, None, "cancelled", cancelled=True)
             except BaseException as exc:

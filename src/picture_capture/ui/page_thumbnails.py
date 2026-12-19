@@ -22,7 +22,7 @@ from PIL import Image, ImageTk
 
 from picture_capture.persistence.project_storage import settings_path
 from picture_capture.thumbnail.cache import DeferredThumbnailNames
-from picture_capture.thumbnail.tasks import ThumbnailTasks
+from picture_capture.thumbnail.tasks import ThumbnailTasks, release_collected_thumbnail
 
 
 DEFAULT_THUMBNAIL_WIDTH = 80
@@ -645,59 +645,67 @@ class PageThumbnailController:
     def _collect_results(self) -> None:
         """Only Tk event loop touches Treeview and ImageTk.PhotoImage."""
         self._poll_job = None
-        for result in self._tasks.collect():
-            pending = self._worker_pending.get(result.page_index)
-            # A completion must own the currently registered ticket, not
-            # merely match the source and generation. A duplicate or retired
-            # result cannot publish pixels or mark a newer job as failed.
-            if pending is None or pending[0] != result.ticket:
-                continue
-            del self._worker_pending[result.page_index]
-            if pending[1] != result.identity:
-                continue
-            generation, key = result.identity
-            if (result.cancelled or generation != self._generation or
-                not self._visible_enabled() or
-                self._view_key(result.page_index) != key):
-                continue
-            if result.error is not None or result.image is None:
-                # Failed scans remain failed until source identity changes,
-                # resize/reopen, or the user explicitly re-enables thumbnails.
-                self._worker_failures[result.page_index] = key
+        results = self._tasks.collect()
+        try:
+            for result in results:
+                pending = self._worker_pending.get(result.page_index)
+                # A completion must own the currently registered ticket, not
+                # merely match the source and generation. A duplicate or retired
+                # result cannot publish pixels or mark a newer job as failed.
+                if pending is None or pending[0] != result.ticket:
+                    continue
+                del self._worker_pending[result.page_index]
+                if pending[1] != result.identity:
+                    continue
+                generation, key = result.identity
+                if (result.cancelled or generation != self._generation or
+                    not self._visible_enabled() or
+                    self._view_key(result.page_index) != key):
+                    continue
+                if result.error is not None or result.image is None:
+                    # Failed scans remain failed until source identity changes,
+                    # resize/reopen, or the user explicitly re-enables thumbnails.
+                    self._worker_failures[result.page_index] = key
+                    self._warm_done.add(result.page_index)
+                    iid = str(result.page_index)
+                    try:
+                        if iid in self._visible_order and self.tree.exists(iid):
+                            self.tree.item(iid, image="", text="×")
+                    except tk.TclError:
+                        pass  # A vanished row must not discard other completions.
+                    continue
                 self._warm_done.add(result.page_index)
                 iid = str(result.page_index)
                 try:
-                    if iid in self._visible_order and self.tree.exists(iid):
-                        self.tree.item(iid, image="", text="×")
-                except tk.TclError:
-                    pass  # A vanished row must not discard other completions.
-                continue
-            self._warm_done.add(result.page_index)
-            iid = str(result.page_index)
-            try:
-                if iid not in self._visible_order or not self.tree.exists(iid):
+                    if iid not in self._visible_order or not self.tree.exists(iid):
+                        continue
+                    # The worker result can be borrowed elsewhere. Only the
+                    # private resize copy belongs to this Tk publication path.
+                    with closing(result.image.copy()) as image:
+                        image.thumbnail(preview_bounds(self.width), Image.Resampling.LANCZOS)
+                        photo = ImageTk.PhotoImage(image, master=self.tree)
+                    self._photos[key] = photo
+                    self._photos.move_to_end(key)
+                    self.tree.item(iid, image=photo, text="")
+                    self._attached[iid] = key
+                    self._trim_photo_cache()
+                except (OSError, ValueError, tk.TclError):
+                    # Do not decode the same source repeatedly if publication
+                    # fails. A changed identity or explicit refresh can retry.
+                    self._worker_failures[result.page_index] = key
+                    try:
+                        if self.tree.exists(iid):
+                            self.tree.item(iid, image="", text="×")
+                        self._attached.pop(iid, None)
+                    except tk.TclError:
+                        pass
                     continue
-                # The worker result can be borrowed elsewhere. Only the
-                # private resize copy belongs to this Tk publication path.
-                with closing(result.image.copy()) as image:
-                    image.thumbnail(preview_bounds(self.width), Image.Resampling.LANCZOS)
-                    photo = ImageTk.PhotoImage(image, master=self.tree)
-                self._photos[key] = photo
-                self._photos.move_to_end(key)
-                self.tree.item(iid, image=photo, text="")
-                self._attached[iid] = key
-                self._trim_photo_cache()
-            except (OSError, ValueError, tk.TclError):
-                # Do not decode the same source repeatedly if publication
-                # fails. A changed identity or explicit refresh can retry.
-                self._worker_failures[result.page_index] = key
-                try:
-                    if self.tree.exists(iid):
-                        self.tree.item(iid, image="", text="×")
-                    self._attached.pop(iid, None)
-                except tk.TclError:
-                    pass
-                continue
+        finally:
+            # Native worker images are private, including stale/offscreen
+            # completions and failures. Tk retains its independently uploaded
+            # pixels. Alternate result producers keep their borrowed images.
+            for result in results:
+                release_collected_thumbnail(result)
         if self._visible_enabled():
             self._dispatch_jobs()
 

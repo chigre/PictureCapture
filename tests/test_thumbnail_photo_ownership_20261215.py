@@ -33,7 +33,9 @@ def test_visible_photo_ownership_survives_cache_limit(tmp_path, monkeypatch):
     view.width = 40
     for index in range(5):
         with Image.new("RGB", (12, 16)) as image:
-            pending[:] = [ThumbnailResult(index, index, (0, (index,)), image)]
+            token = (0, (index,))
+            view._worker_pending[index] = (index, token)
+            pending[:] = [ThumbnailResult(index, index, token, image)]
             view._collect_results()
     assert set(view._attached.values()) <= set(view._photos)
     assert len(view._photos) == 5
