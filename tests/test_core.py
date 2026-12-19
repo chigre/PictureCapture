@@ -4201,7 +4201,14 @@ def test_v299_load_project_restores_word_fill_status_before_page_list_refresh():
     assert "self._word_fill_status_text(index)" in helper
     assert "insert_page_rows(mini, rows)" in helper
     assert "_page_section_count_text(index)" not in helper
-    assert block.index("self.load_page(selected_index, preloaded=payload, skip_current_save=True)") < block.index("self._page_meta_job = self.after(48,")
+    # Scheduling now belongs to the dispatch-token helper. Preserve the
+    # original requirement: commit the selected page before starting the
+    # 48-ms metadata scan, and verify the helper actually registers it.
+    assert block.index("self.load_page(selected_index, preloaded=payload, skip_current_save=True)") < block.index("schedule_page_metadata_step(self, generation, 0, delay=48)")
+    timer = (source.parent / "page_metadata_timer.py").read_text(encoding="utf-8")
+    assert "view.after(delay, run)" in timer
+    assert "view._page_meta_job = job" in timer
+    assert "view._refresh_page_metadata_step(generation, start)" in timer
 
 
 def test_v2910_page_list_has_persistent_fill_status_column():
