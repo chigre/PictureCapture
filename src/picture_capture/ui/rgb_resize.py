@@ -1,7 +1,7 @@
 """Exact RGB display and Review crop resampling, with optional gray proof."""
 from __future__ import annotations
 
-from contextlib import closing
+from contextlib import closing, nullcontext
 
 from PIL import Image
 
@@ -37,7 +37,20 @@ def prove_gray_downsample(image, size, resampling, *, probe_min_pixels):
             and _is_exact_gray_rgb(image))
 
 
-def resize_rgb_channels(image, size, resampling, *, grayscale=False, probe_min_pixels=None):
+def proven_gray_plane(image, plane=None):
+    """Borrow a caller-owned proven channel or own a new extraction.
+
+    The caller must have established exact gray provenance from this image.
+    Borrowed planes are never closed by display preparation.
+    """
+    if (type(plane) is Image.Image and plane.mode == "L"
+            and plane.size == image.size):
+        return nullcontext(plane)
+    return closing(image.getchannel("R"))
+
+
+def resize_rgb_channels(image, size, resampling, *, grayscale=False, probe_min_pixels=None,
+                        gray_plane=None):
     """Return an owned resize; a gray shortcut is permitted only with proof."""
     can_reduce = (
         isinstance(image, Image.Image) and image.mode == "RGB"
@@ -51,7 +64,7 @@ def resize_rgb_channels(image, size, resampling, *, grayscale=False, probe_min_p
     if can_reduce and grayscale:
         # Canonical decode or exact pixel proof guarantees equal bands.
         # Lanczos filters each channel independently; expand after reducing.
-        with closing(image.getchannel("R")) as mono:
+        with proven_gray_plane(image, gray_plane) as mono:
             with closing(mono.resize(size, resampling)) as reduced:
                 resized = reduced.convert("RGB")
     else:

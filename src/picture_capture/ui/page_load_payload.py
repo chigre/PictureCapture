@@ -12,7 +12,7 @@ import json
 
 from PIL import Image
 
-from .rgb_resize import resize_rgb_channels
+from .rgb_resize import resize_rgb_channels, proven_gray_plane
 
 
 def read_observed_pdic(path, expected, *, reader=None):
@@ -97,7 +97,7 @@ def read_optional_page_ocr(path, *, json_module=json) -> dict:
 
 
 
-def prepare_page_display(image, size, appearance_mode, *, theme, resampling, grayscale=False, probe_gray_rgb=False):
+def prepare_page_display(image, size, appearance_mode, *, theme, resampling, grayscale=False, probe_gray_rgb=False, gray_plane=None):
     """Return an owned display buffer; never close the source page.
 
     Both initial project opening and async navigation use this path. A
@@ -116,7 +116,7 @@ def prepare_page_display(image, size, appearance_mode, *, theme, resampling, gra
             # A canonical decoder already proved equal bands. Apply the
             # exact dark LUT after one-channel downsampling, avoiding an
             # intermediate RGB expansion and HSV split/composite/merge.
-            with closing(image.getchannel("R")) as gray:
+            with proven_gray_plane(image, gray_plane) as gray:
                 if gray.size == size:
                     return _dark_grayscale_display_image(gray)
                 with closing(gray.resize(size, resampling)) as reduced:
@@ -125,6 +125,7 @@ def prepare_page_display(image, size, appearance_mode, *, theme, resampling, gra
     resized = resize_rgb_channels(
         image, size, resampling, grayscale=grayscale,
         probe_min_pixels=8_000_000 if probe_gray_rgb else None,
+        gray_plane=gray_plane,
     )
     display = None
     try:

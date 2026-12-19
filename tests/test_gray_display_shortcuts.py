@@ -202,3 +202,54 @@ def test_shared_gray_proof_preserves_resize_and_avoids_second_histogram(monkeypa
             with closing(source.resize(output, Image.Resampling.LANCZOS)) as expected:
                 assert actual.tobytes() == expected.tobytes()
         assert len(calls) == 1
+
+
+@pytest.mark.parametrize("appearance_mode", ["light", "dark"])
+@pytest.mark.parametrize("size", [(80, 60), (160, 120), (240, 180)])
+def test_startup_display_borrows_proven_plane_without_extraction_or_closure(monkeypatch, appearance_mode, size):
+    from picture_capture.ui.startup_review_seed import StartupScanCapture
+    levels = np.random.default_rng(542).integers(0, 256, (120, 160), dtype=np.uint8)
+    with closing(Image.fromarray(levels).convert("RGB")) as source:
+        source.info["dpi"] = (300, 300)
+        with closing(payload.prepare_page_display(
+            source, size, appearance_mode, theme=appearance.themed_display_image,
+            resampling=Image.Resampling.LANCZOS, grayscale=True,
+        )) as expected:
+            capture = StartupScanCapture(None, None, Image.open, None, enabled=False)
+            capture.digest = b"source"
+            native = Image.Image.getchannel
+            calls = []
+            def observe(image, channel):
+                if image is source:
+                    calls.append(channel)
+                return native(image, channel)
+            monkeypatch.setattr(Image.Image, "getchannel", observe)
+            seed = capture.snapshot(source, True)
+            plane = seed.private_display_plane()
+            try:
+                with closing(payload.prepare_page_display(
+                    source, size, appearance_mode, theme=appearance.themed_display_image,
+                    resampling=Image.Resampling.LANCZOS, grayscale=True, gray_plane=plane,
+                )) as actual:
+                    assert (actual.mode, actual.size, actual.info, actual.tobytes()) == (
+                        expected.mode, expected.size, expected.info, expected.tobytes())
+                assert calls == ["R"]
+                assert plane.getpixel((0, 0)) == source.getpixel((0, 0))[0]
+            finally:
+                seed.close()
+            with pytest.raises(ValueError, match="closed"):
+                plane.getpixel((0, 0))
+
+
+def test_borrowed_plane_survives_display_failure_until_seed_owner_releases(monkeypatch):
+    with closing(Image.new("RGB", (160, 120), "white")) as source:
+        with closing(source.getchannel("R")) as plane:
+            def fail(*args):
+                raise RuntimeError("theme failure")
+            monkeypatch.setattr(appearance, "_dark_grayscale_display_image", fail)
+            with pytest.raises(RuntimeError, match="theme failure"):
+                payload.prepare_page_display(
+                    source, (80, 60), "dark", theme=appearance.themed_display_image,
+                    resampling=Image.Resampling.LANCZOS, grayscale=True, gray_plane=plane,
+                )
+            assert plane.getpixel((0, 0)) == 255

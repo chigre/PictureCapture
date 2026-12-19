@@ -761,11 +761,15 @@ def _load_project(
             grayscale, probe_gray_rgb = capture.display_gray_proof(
                 image, display_size, Image.Resampling.LANCZOS, appearance_mode, grayscale,
             )
+            review_seed = capture.snapshot(image, grayscale)
+            # The seed is still private to this worker. Share its proven gray
+            # plane with the first display instead of extracting R twice.
+            gray_plane = review_seed.private_display_plane() if review_seed is not None else None
             display_image = prepare_page_display(
                 image, display_size, appearance_mode, theme=themed_display_image,
                 resampling=Image.Resampling.LANCZOS, grayscale=grayscale, probe_gray_rgb=probe_gray_rgb,
+                gray_plane=gray_plane,
             )
-            review_seed = capture.snapshot(image, grayscale)
             after = observe_sources(project, page)
             payload = PageLoadPayload({
                 "page_load_source_stamp": before if before == after else None,

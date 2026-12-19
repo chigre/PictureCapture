@@ -159,3 +159,15 @@ def test_compact_seed_expansion_failure_falls_back_and_releases_plane(tmp_path, 
     assert seed.take(page, b"x") is None
     with pytest.raises(ValueError, match="closed"):
         pixels.getpixel((0, 0))
+
+
+def test_private_display_plane_only_available_for_compact_seed():
+    with Image.new("RGB", (3, 3), "red") as source:
+        seed = owner.StartupReviewSeed(None, b"x", source.copy(), False)
+        assert seed.private_display_plane() is None
+        seed.close()
+    seed = owner.StartupReviewSeed(None, b"x", Image.new("L", (3, 3), 17), True)
+    assert seed.private_display_plane().getpixel((0, 0)) == 17
+    pixels, gray = seed.take(None, b"x")
+    assert gray and seed.private_display_plane() is None
+    pixels.close()

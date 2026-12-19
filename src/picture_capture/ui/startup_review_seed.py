@@ -33,6 +33,11 @@ class StartupReviewSeed:
         self.grayscale = grayscale
         self._lock = Lock()
 
+    def private_display_plane(self):
+        """Borrow only before publication, in the original decode worker."""
+        image = self._image
+        return image if self.grayscale and image is not None and image.mode == "L" else None
+
     def take(self, page, digest):
         """Transfer pixels once, only for the exact compressed bytes."""
         with self._lock:
