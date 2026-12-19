@@ -4002,7 +4002,10 @@ def test_round1_blocking_ui_paths_use_background_workers():
     page_load = project_session.index("def load_page(", page_request)
     page_block = project_session[page_request:page_load]
     assert "self.page_controller.request_page_load(" in page_block
-    assert "image, source_dpi, grayscale = decode_observed_page(" in page_controller
+    assert "decoded = decode_observed_page(" in page_controller
+    assert "if decoded is None:" in page_controller
+    assert "image, source_dpi, grayscale = decoded" in page_controller
+    assert "should_continue=can_prepare" in page_controller
     assert "page, before, open_image=Image.open, dpi=image_dpi" in page_controller
     assert 'app._start_ui_worker("page-load"' in page_controller
     select_start = project_session.index("def on_page_select(")
