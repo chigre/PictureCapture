@@ -124,7 +124,30 @@ def _schedule_review_crop_height_update(self, deps: ReviewCropDeps, index: int) 
             pass
     if _focused_review_is_single_character(self.vars[index].get()) == flags[index]:
         return
-    jobs[index] = self.after(120, lambda i=index: self._refresh_review_row_crop(i))
+    variables = self.vars
+    variable = variables[index]
+    generation = getattr(self, "_review_crop_render_generation", 0)
+
+    def refresh(i=index):
+        # A canceled timer may already be queued for delivery. Do not let it
+        # consume the newer job at the same numeric row or recrop a new editor.
+        if (getattr(self, "_review_crop_height_jobs", None) is not jobs
+                or jobs.get(i) != job):
+            return
+        jobs.pop(i, None)
+        if (getattr(self, "_review_crop_render_generation", 0) != generation
+                or getattr(self, "_filter_rows_active", False)
+                or self.vars is not variables or i >= len(variables)
+                or variables[i] is not variable):
+            return
+        current_flags = getattr(self, "_review_crop_single_flags", ())
+        if (i >= len(current_flags)
+                or _focused_review_is_single_character(variable.get()) == current_flags[i]):
+            return
+        self._refresh_review_row_crop(i)
+
+    job = self.after(120, refresh)
+    jobs[index] = job
     self._review_crop_height_jobs = jobs
 
 
