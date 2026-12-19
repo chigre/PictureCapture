@@ -523,9 +523,8 @@ def _attach_tooltip(
             popup[0].destroy()
             popup[0] = None
 
-    widget.bind("<Enter>", show, add="+")
-    widget.bind("<Leave>", hide, add="+")
-    widget.bind("<Destroy>", hide, add="+")
+    from .tooltip_bindings import bind_tooltip_events
+    bind_tooltip_events(widget, show, hide, tk_module=tk)
 
 
 def _project_controller_for_call(self, deps: ProjectSessionDeps) -> ProjectController:
