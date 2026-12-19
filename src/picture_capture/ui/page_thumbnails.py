@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from collections.abc import Iterator, Mapping
-from contextlib import closing
+from contextlib import closing, nullcontext
 import os
 from pathlib import Path
 import tempfile
@@ -22,7 +22,7 @@ from PIL import Image, ImageTk
 
 from picture_capture.persistence.project_storage import settings_path
 from picture_capture.thumbnail.cache import DeferredThumbnailNames
-from picture_capture.thumbnail.tasks import ThumbnailTasks, release_collected_thumbnail
+from picture_capture.thumbnail.tasks import ThumbnailResult, ThumbnailTasks, release_collected_thumbnail
 from .review_initial_priority import review_foreground_crop_pending
 
 
@@ -32,6 +32,7 @@ MAX_THUMBNAIL_WIDTH = 120
 THUMBNAIL_STEP = 10
 PHOTO_CACHE_LIMIT = 96
 _WARM_PROBE_BUDGET = 32
+_NATIVE_THUMBNAIL_PHOTO = ImageTk.PhotoImage
 
 
 def normalized_thumbnail_width(value: object) -> int:
@@ -159,6 +160,19 @@ def _pending_priority_indices(count, current_index, displayed_iids, completed):
         return before
     after.extend(before)
     return after
+
+
+def _thumbnail_photo(result, width, tree):
+    """Upload private native pixels directly; preserve borrowed resize inputs."""
+    image = result.image
+    private = (type(result) is ThumbnailResult and result.owns_image
+               and type(image) is Image.Image
+               and ImageTk.PhotoImage is _NATIVE_THUMBNAIL_PHOTO)
+    # The collected-result owner closes private pixels on every terminal path.
+    # For an alternate decoder/result or photo factory, resize a private copy.
+    with (nullcontext(image) if private else closing(image.copy())) as display:
+        display.thumbnail(preview_bounds(width), Image.Resampling.LANCZOS)
+        return ImageTk.PhotoImage(display, master=tree)
 
 
 class PageThumbnailController:
@@ -716,11 +730,7 @@ class PageThumbnailController:
                 try:
                     if iid not in self._visible_order or not self.tree.exists(iid):
                         continue
-                    # The worker result can be borrowed elsewhere. Only the
-                    # private resize copy belongs to this Tk publication path.
-                    with closing(result.image.copy()) as image:
-                        image.thumbnail(preview_bounds(self.width), Image.Resampling.LANCZOS)
-                        photo = ImageTk.PhotoImage(image, master=self.tree)
+                    photo = _thumbnail_photo(result, self.width, self.tree)
                     self._photos[key] = photo
                     self._photos.move_to_end(key)
                     self.tree.item(iid, image=photo, text="")
