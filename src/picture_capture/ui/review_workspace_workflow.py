@@ -702,7 +702,7 @@ def _request_render_rows(
     )
     cancel = Event()
     prior_cancel = getattr(self, "_review_render_cancel", None)
-    review_seed = current_startup_review_seed(self.parent, page, parent_image, Image.open, normalize_page_rgb)
+    review_seed = current_startup_review_seed(self.parent, page, parent_image, getattr(Image, "open", None), normalize_page_rgb)
 
     def worker():
         if cancel.is_set():

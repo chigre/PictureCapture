@@ -56,7 +56,9 @@ class StartupScanCapture:
         self.page = page
         self.open_image = open_image
         self.digest = None
-        self.enabled = bool(enabled and expected is not None
+        self.enabled = bool(enabled and isinstance(expected, tuple) and expected
+            and isinstance(expected[0], tuple) and len(expected[0]) == 6
+            and isinstance(expected[0][3], int)
             and native_review_seed_eligible(open_image, normalize)
             and page.suffix.lower() in {".png", ".jpg", ".jpeg"}
             and 0 < expected[0][3] <= _MAX_COMPRESSED)
@@ -110,7 +112,10 @@ def install_startup_review_seed(app, payload, image, page):
     vars(app)["_startup_review_seed"] = cached
 
     def expire():
-        if vars(app).get("_startup_review_seed") is cached:
+        current = vars(app).get("_startup_review_seed")
+        # Capture only the seed, not the old main image tuple, so an expired
+        # or navigated-away page can release its original pixel allocation.
+        if current is not None and current[2] is seed:
             clear_startup_review_seed(app)
 
     try:

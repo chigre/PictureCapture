@@ -150,3 +150,13 @@ def test_large_sorted_order_probe_preserves_identity_and_stable_ties(unsorted):
     assert (keys is sorted_keys) == (not unsorted)
     if not unsorted:
         assert order == list(range(len(words)))
+
+
+def test_canonical_fast_index_keeps_casefold_collisions_and_first_occurrence():
+    words = [" 字典詞000000 ", "字典詞000000", "WORD", "word"] + [
+        f"字典詞{i:06d}" for i in range(1, 36001)]
+    assert owner._reference_reuse_enabled(words, unicodedata)
+    result = owner._build_reference_indices(words, DEPS)
+    assert result == reference(words)
+    assert result[2]["字典詞000000"] == [0, 1]
+    assert result[2]["word"] == [2, 3]

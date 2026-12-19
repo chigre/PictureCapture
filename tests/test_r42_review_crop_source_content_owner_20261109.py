@@ -307,3 +307,41 @@ def test_native_refusal_releases_worker_crops_and_does_not_focus_old_rows(tmp_pa
                 crop.getpixel((0, 0))
     finally:
         old.close()
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_review_uses_verified_startup_seed_or_decodes_new_source(tmp_path, monkeypatch, changed):
+    from hashlib import sha256
+    from picture_capture.preprocess.page_pixels import normalize_page_rgb
+    from picture_capture.ui.startup_review_seed import StartupReviewSeed
+
+    page = tmp_path / "page.bmp"
+    _write_bmp(page, (255, 0, 0))
+    review, deps, callbacks = _start(page, defer=True)
+    parent = review.parent
+    parent.image = Image.new("RGB", (12, 12), (255, 0, 0))
+    private = parent.image.copy()
+    seed = StartupReviewSeed(page, sha256(page.read_bytes()).digest(), private, False)
+    parent._startup_review_seed = (parent.image, page, seed)
+    deps.normalize_page_rgb = normalize_page_rgb
+    if changed:
+        stamp = page.stat()
+        _write_bmp(page, (0, 0, 255))
+        os.utime(page, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    decode = flow.normalize_owned_decoder_rgb
+    calls = []
+    monkeypatch.setattr(flow, "normalize_owned_decoder_rgb",
+                        lambda *args: calls.append(True) or decode(*args))
+    flow._request_render_rows(review, deps, focus_index=0)
+    work, done, _ = callbacks[-1]
+    payload = work()
+    assert calls == ([True] if changed else [])
+    assert payload[0][0].getpixel((0, 0)) == ((0, 0, 255) if changed else (255, 0, 0))
+    assert seed.take(page, seed.digest) is None
+    assert parent.image.getpixel((0, 0)) == (255, 0, 0)
+    with pytest.raises(ValueError, match="closed"):
+        private.getpixel((0, 0))
+    done(payload)
+    for crop in payload[0]:
+        crop.close()
+    parent.image.close()

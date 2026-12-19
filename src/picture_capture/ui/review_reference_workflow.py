@@ -115,12 +115,19 @@ def _reuse_reference_spellings(reference_words, unicodedata, cancelled=None):
         # These lowercase ASCII/digit/basic CJK strings have no whitespace
         # or decompositions. Keep the original immutable string instead of
         # allocating another full dictionary of identical spellings.
-        key = word if canonical else word.strip().casefold()
+        if canonical:
+            # The raw lookup above already proved this exact key is absent.
+            # Canonical text is its own folded key, so avoid another lookup.
+            exact[word] = i
+            positions[word] = [i]
+            keys.append(word)
+            continue
+        key = word.strip().casefold()
         occurrences = positions.get(key)
         if occurrences is None:
             exact[key] = i
             positions[key] = [i]
-            keys.append(key if canonical else _fold_reference_key(unicodedata, key))
+            keys.append(_fold_reference_key(unicodedata, key))
         else:
             keys.append(keys[occurrences[0]])
             occurrences.append(i)

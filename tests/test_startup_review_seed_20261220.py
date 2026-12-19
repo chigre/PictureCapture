@@ -1,0 +1,113 @@
+"""Bounded byte-proven initial scan cache; no Tk display required."""
+from hashlib import sha256
+from types import SimpleNamespace
+from weakref import ref
+import gc
+
+import pytest
+from PIL import Image
+from picture_capture.preprocess.page_pixels import normalize_page_rgb, normalize_owned_decoder_rgb
+from picture_capture.runtime.source_file_stamp import source_file_stamp
+from picture_capture.ui import startup_review_seed as owner
+from picture_capture.ui.page_load_payload import PageLoadPayload
+
+
+def capture_page(page, *, enabled=True, open_image=Image.open, normalize=normalize_page_rgb):
+    with page.open("rb") as source:
+        expected = ((str(page), *source_file_stamp(source)),)
+        capture = owner.StartupScanCapture(page, expected, open_image, normalize, enabled=enabled)
+        with capture.open(source) as opened:
+            image = normalize_owned_decoder_rgb(opened, normalize)
+        return capture, image
+
+
+@pytest.mark.parametrize("mode", ["RGB", "L", "RGBA"])
+def test_native_seed_is_private_and_exactly_matches_source_bytes(tmp_path, mode):
+    page = tmp_path / "page.png"
+    with Image.new(mode, (25, 21), 17) as scan:
+        scan.save(page)
+    capture, image = capture_page(page)
+    seed = capture.snapshot(image, mode == "L")
+    assert seed is not None
+    expected = image.getpixel((0, 0))
+    image.putpixel((0, 0), (255, 0, 0))
+    pixels, gray = seed.take(page, sha256(page.read_bytes()).digest())
+    assert pixels.getpixel((0, 0)) == expected and gray == (mode == "L")
+    assert seed.take(page, seed.digest) is None
+    seed.close()
+    assert pixels.getpixel((0, 0)) == expected
+    pixels.close()
+    image.close()
+
+
+@pytest.mark.parametrize("reason", ["disabled", "injected", "large_bytes", "large_pixels", "unsupported"])
+def test_seed_budget_and_compatibility_fallback(tmp_path, monkeypatch, reason):
+    page = tmp_path / ("page.bmp" if reason == "unsupported" else "page.png")
+    with Image.new("RGB", (25, 21), "red") as scan:
+        scan.save(page)
+    if reason == "large_bytes":
+        monkeypatch.setattr(owner, "_MAX_COMPRESSED", 1)
+    if reason == "large_pixels":
+        monkeypatch.setattr(owner, "_MAX_PIXELS", 1)
+    open_image = (lambda stream: Image.open(stream)) if reason == "injected" else Image.open
+    capture, image = capture_page(page, enabled=reason != "disabled", open_image=open_image)
+    assert image.getpixel((0, 0)) == (255, 0, 0)
+    assert capture.snapshot(image, False) is None
+    image.close()
+
+
+@pytest.mark.parametrize("different_page", [False, True])
+def test_seed_mismatch_discards_private_pixels(tmp_path, different_page):
+    page = tmp_path / "p.png"
+    pixels = Image.new("RGB", (1, 1))
+    seed = owner.StartupReviewSeed(page, b"original", pixels, False)
+    assert seed.take(page.with_name("other.png") if different_page else page,
+                     b"original" if different_page else b"changed") is None
+    with pytest.raises(ValueError, match="closed"):
+        pixels.getpixel((0, 0))
+
+
+def test_payload_releases_unadopted_seed_but_transfer_expires_without_retaining_main(tmp_path):
+    page = tmp_path / "p.png"
+    image = Image.new("RGB", (1, 1))
+    private = image.copy()
+    seed = owner.StartupReviewSeed(page, b"x", private, False)
+    payload = PageLoadPayload(image=image, startup_review_seed=seed)
+    payload.release_unadopted(image)
+    with pytest.raises(ValueError, match="closed"):
+        private.getpixel((0, 0))
+    assert image.getpixel((0, 0)) == (0, 0, 0)
+
+    private = image.copy()
+    seed = owner.StartupReviewSeed(page, b"x", private, False)
+    jobs = []
+    app = SimpleNamespace(after=lambda delay, cb: jobs.append((delay, cb)))
+    payload = PageLoadPayload(image=image, startup_review_seed=seed)
+    owner.install_startup_review_seed(app, payload, image, page)
+    payload.release_unadopted(image)
+    assert private.getpixel((0, 0)) == (0, 0, 0)
+    assert jobs[0][0] == 30_000
+    witness = ref(image)
+    owner.clear_startup_review_seed(app)
+    del payload, image
+    gc.collect()
+    assert witness() is None  # expiry callback must not retain the main image
+    jobs[0][1]()
+    assert not hasattr(app, "_startup_review_seed")
+    with pytest.raises(ValueError, match="closed"):
+        private.getpixel((0, 0))
+
+
+def test_expiry_cannot_retire_a_newer_seed(tmp_path):
+    page = tmp_path / "p.png"
+    jobs = []
+    app = SimpleNamespace(after=lambda delay, cb: jobs.append(cb))
+    with Image.new("RGB", (1, 1)) as image:
+        for digest in [b"old", b"new"]:
+            seed = owner.StartupReviewSeed(page, digest, image.copy(), False)
+            payload = PageLoadPayload(image=image, startup_review_seed=seed)
+            owner.install_startup_review_seed(app, payload, image, page)
+        jobs[0]()
+        assert owner.current_startup_review_seed(app, page, image, Image.open, normalize_page_rgb) is seed
+        jobs[1]()
+        assert owner.current_startup_review_seed(app, page, image, Image.open, normalize_page_rgb) is None
