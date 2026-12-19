@@ -642,6 +642,8 @@ def retire_review_render(view):
     if cancel is not None:
         cancel.set()
         view._review_render_cancel = None
+    vars(view).pop("_review_render_width_owner", None)
+    vars(view).pop("_initial_adjacent_owner", None)
 
 
 def _request_render_rows(
@@ -1299,7 +1301,8 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
     if self.editors:
         self.editors[0].focus_set()
         self.set_active(0)
-    self._schedule_adjacent_preload()
+    from .review_initial_priority import schedule_after_first_editor
+    schedule_after_first_editor(self, self._schedule_adjacent_preload)
     self.parent._apply_current_appearance(self.rows)
     # Re-apply theme-aware membership colours after generic theming.
     for row_index, row_entry in enumerate(self.row_entries):

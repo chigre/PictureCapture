@@ -12,9 +12,12 @@ def apply_resolved_appearance(self, mode: object, *, deps) -> bool:
     appearance_palette = deps["appearance_palette"]
     tk = deps["tk"]
     normalized = normalize_appearance_mode(mode)
+    prepared_light = self.__dict__.pop("_startup_light_styles_prepared", False)
+    already_prepared = prepared_light and normalized == self.appearance_mode == "light"
     self.appearance_mode = normalized
-    self._configure_global_appearance()
-    self._configure_main_workspace_styles()
+    if not already_prepared:
+        self._configure_global_appearance()
+        self._configure_main_workspace_styles()
     previews = self.__dict__.get("_page_thumbnails")
     if previews is not None:
         previews.apply()  # Theme reconfiguration resets the Treeview rowheight.

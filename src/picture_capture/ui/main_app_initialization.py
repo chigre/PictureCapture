@@ -353,7 +353,14 @@ def initialize_main_app(self, *, deps) -> None:
     self.review_controller = ReviewController(self)
     self._build_ui()
     self.bind_class("Toplevel", "<Map>", self._appearance_toplevel_mapped, add="+")
-    self.set_appearance_mode(requested_appearance, persist=False)
+    # Explicit light startup already installed this theme and its workspace
+    # styles before widget construction. Keep the post-build widget refresh,
+    # without asking ttk to reinstall the same global styles again.
+    self._startup_light_styles_prepared = requested_appearance == "light"
+    try:
+        self.set_appearance_mode(requested_appearance, persist=False)
+    finally:
+        self.__dict__.pop("_startup_light_styles_prepared", None)
     self.protocol("WM_DELETE_WINDOW", self.on_close)
     self.toggle_autosave()
     # Avoid maximize -> restore-to-compact flicker during session startup.

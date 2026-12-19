@@ -49,3 +49,39 @@ def review_foreground_crop_pending(view, worker_active):
                 and worker_active(f"focused-filter-render-{id(view)}"))
     key = getattr(view, "_review_render_worker_key", None)
     return bool(key and not getattr(view, "vars", ()) and worker_active(key))
+
+
+def schedule_after_first_editor(view, action):
+    """Keep optional adjacent decoding out of the first editor paint.
+
+    A later page/render owns its own request. The delayed callback may not
+    begin work for a different project, page, or retired review window.
+    """
+    state = vars(view)
+    if state.get("_initial_crop_priority") is None:
+        # A later render supersedes any delayed first-page request.
+        state.pop("_initial_adjacent_owner", None)
+        action()
+        return
+    parent = view.parent
+    project, page, index = parent.project, parent.current_page, parent.current_index
+    token = object()
+    state["_initial_adjacent_owner"] = token
+
+    def run():
+        if state.get("_initial_adjacent_owner") is not token:
+            return
+        state.pop("_initial_adjacent_owner", None)
+        if (getattr(view, "_prefetch_closed", False)
+                or getattr(view, "_filter_rows_active", False)
+                or parent.project is not project or parent.current_page != page
+                or parent.current_index != index):
+            return
+        action()
+
+    try:
+        view.after(100, run)
+    except Exception:
+        # Optional prefetch is never required for actual navigation.
+        if state.get("_initial_adjacent_owner") is token:
+            state.pop("_initial_adjacent_owner", None)

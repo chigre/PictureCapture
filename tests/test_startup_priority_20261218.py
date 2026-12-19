@@ -147,3 +147,29 @@ def test_initial_crop_reservation_has_one_bounded_deadline(monkeypatch):
     priority.begin_initial_crop_priority(view)
     assert view._initial_crop_priority[1] == pytest.approx(100.8)
     priority.release_initial_crop_priority(view)
+
+
+@pytest.mark.parametrize("change", ["none", "project", "page", "index", "closed", "focused", "superseded"])
+def test_first_adjacent_prefetch_only_launches_for_live_initial_editor(change):
+    parent = SimpleNamespace(project=object(), current_page="a.png", current_index=0)
+    jobs, calls = [], []
+    view = SimpleNamespace(parent=parent, _initial_crop_priority=(object(), 1),
+                           after=lambda delay, callback: jobs.append((delay, callback)))
+    priority.schedule_after_first_editor(view, lambda: calls.append("initial"))
+    assert len(jobs) == 1 and jobs[0][0] == 100 and not calls
+    if change == "project":
+        parent.project = object()
+    elif change == "page":
+        parent.current_page = "b.png"
+    elif change == "index":
+        parent.current_index = 1
+    elif change == "closed":
+        view._prefetch_closed = True
+    elif change == "focused":
+        view._filter_rows_active = True
+    elif change == "superseded":
+        del view._initial_crop_priority
+        priority.schedule_after_first_editor(view, lambda: calls.append("new"))
+    jobs[0][1]()
+    assert calls == (["initial"] if change == "none" else ["new"] if change == "superseded" else [])
+    assert not hasattr(view, "_initial_adjacent_owner")
