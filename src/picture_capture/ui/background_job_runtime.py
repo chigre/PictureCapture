@@ -8,6 +8,9 @@ from typing import Any
 from time import monotonic
 
 
+_POLL_SLICE_SECONDS = 0.012
+
+
 def _worker_poll_delay(handlers, fallback: int) -> int:
     """Deliver interactive page/crop results quickly; leave bulk jobs alone."""
     for key, _generation in handlers:
@@ -197,6 +200,8 @@ def poll_ui_worker_queue(self, *, deps: dict[str, Any]) -> None:
     if self._ui_worker_shutdown:
         return
     processed = 0
+    deadline = monotonic() + _POLL_SLICE_SECONDS
+    budget_exhausted = False
     while processed < 48:
         try:
             kind, key, generation, result, exc, detail = self._ui_worker_queue.get_nowait()
@@ -244,6 +249,12 @@ def poll_ui_worker_queue(self, *, deps: dict[str, Any]) -> None:
             ):
                 from .focused_crop_delivery import discard_focused_crop_payload
                 discard_focused_crop_payload(result)
+        # A single callback is not interruptible. Yield only between
+        # completed deliveries, after releasing their private resources.
+        # Durable close-wait tokens for unprocessed events remain live.
+        if monotonic() >= deadline:
+            budget_exhausted = True
+            break
 
     if self._ui_close_requested and not self._ui_worker_close_wait:
         try:
@@ -256,7 +267,7 @@ def poll_ui_worker_queue(self, *, deps: dict[str, Any]) -> None:
         (self._ui_worker_handlers or self._ui_worker_close_wait or self._ui_worker_active)
         and not self._ui_worker_shutdown
     ):
-        delay = 8 if processed >= 48 else _worker_poll_delay(self._ui_worker_handlers, 60)
+        delay = 8 if budget_exhausted or processed >= 48 else _worker_poll_delay(self._ui_worker_handlers, 60)
         if not schedule_ui_worker_poll(self, delay):
             _handle_poll_registration_failure(self)
 
