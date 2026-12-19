@@ -8,9 +8,6 @@ from typing import Any
 from time import monotonic
 
 
-_POLL_SLICE_SECONDS = 0.012
-
-
 def _worker_poll_delay(handlers, fallback: int) -> int:
     """Deliver interactive page/crop results quickly; leave bulk jobs alone."""
     for key, _generation in handlers:
@@ -200,7 +197,7 @@ def poll_ui_worker_queue(self, *, deps: dict[str, Any]) -> None:
     if self._ui_worker_shutdown:
         return
     processed = 0
-    deadline = monotonic() + _POLL_SLICE_SECONDS
+    deadline = monotonic() + 0.012  # 12 ms cooperative UI delivery budget
     budget_exhausted = False
     while processed < 48:
         try:
