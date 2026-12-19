@@ -23,6 +23,7 @@ from PIL import Image, ImageTk
 from picture_capture.persistence.project_storage import settings_path
 from picture_capture.thumbnail.cache import DeferredThumbnailNames
 from picture_capture.thumbnail.tasks import ThumbnailTasks, release_collected_thumbnail
+from .review_initial_priority import review_foreground_crop_pending
 
 
 DEFAULT_THUMBNAIL_WIDTH = 80
@@ -546,11 +547,7 @@ class PageThumbnailController:
         if active("project-load") or active("page-load"):
             return True
         review = getattr(self.app, "review_window", None)
-        key = getattr(review, "_review_render_worker_key", None)
-        return bool(
-            key and not getattr(review, "_prefetch_closed", False)
-            and not getattr(review, "vars", ()) and active(key)
-        )
+        return review_foreground_crop_pending(review, active)
 
     def _dispatch_jobs(self) -> None:
         project = getattr(self.app, "project", None)
