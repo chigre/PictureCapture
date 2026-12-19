@@ -108,3 +108,28 @@ def test_native_command_can_be_reused_after_explicit_cleanup(tcl_interpreter):
         assert tcl_interpreter.tk.splitlist(tcl_interpreter.tk.call(str(other), "children", "")) == ("b",)
     finally:
         other.close()
+
+
+@pytest.mark.parametrize("native", [False, True])
+@pytest.mark.parametrize("change", ["project", "tree", "generation", "index", "page"])
+def test_center_rejects_idle_time_viewport_replacement(native, change, make_tree):
+    events = []
+    tree = make_tree([str(i) for i in range(10)], native=native)
+    view = SimpleNamespace(page_list=tree, project=object(), current_index=2,
+                           current_page="old.png", _page_meta_generation=1,
+                           _schedule_page_cell_overlay_refresh=lambda: events.append(True))
+    def idle(_):
+        if change == "project":
+            view.project = object()
+        elif change == "tree":
+            view.page_list = Tree(["2", "3"])
+        elif change == "generation":
+            view._page_meta_generation += 1
+        elif change == "index":
+            view.current_index = 3
+        else:
+            view.current_page = "new.png"
+    tree.idle = idle
+    owner._center_page_list_iid(view, SimpleNamespace(tk=tk), "2")
+    assert tree.moves == [] and events == []
+    assert view.page_list.moves == []

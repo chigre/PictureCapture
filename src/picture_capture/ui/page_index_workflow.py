@@ -615,7 +615,21 @@ def _center_page_list_iid(self, deps: PageIndexDeps, iid: str) -> None:
     tk = deps.tk
     try:
         tree = self.page_list
+        project = self.__dict__.get("project")
+        generation = self.__dict__.get("_page_meta_generation")
+        selected_page = self.__dict__.get("current_index")
+        selected_path = self.__dict__.get("current_page")
+
+        def owns_viewport():
+            return (getattr(self, "page_list", None) is tree
+                    and self.__dict__.get("project") is project
+                    and self.__dict__.get("_page_meta_generation") == generation
+                    and self.__dict__.get("current_index") == selected_page
+                    and self.__dict__.get("current_page") == selected_path)
+
         tree.update_idletasks()
+        if not owns_viewport():
+            return
         # Query the live order after idle callbacks, which can sort or rebuild
         # the page index. Keep the potentially large child list inside Tcl.
         try:
@@ -628,7 +642,7 @@ def _center_page_list_iid(self, deps: PageIndexDeps, iid: str) -> None:
         except (AttributeError, ValueError, tk.TclError):
             children = tuple(tree.get_children(""))
             count, position = len(children), children.index(iid)
-        if count <= 0 or position < 0:
+        if not owns_viewport() or count <= 0 or position < 0:
             return
         first, last = tree.yview()
         visible_fraction = max(0.0, min(1.0, float(last) - float(first)))
@@ -637,8 +651,11 @@ def _center_page_list_iid(self, deps: PageIndexDeps, iid: str) -> None:
         row_center = (position + 0.5) / count
         target = row_center - visible_fraction / 2.0
         max_start = max(0.0, 1.0 - visible_fraction)
+        if not owns_viewport():
+            return
         tree.yview_moveto(max(0.0, min(max_start, target)))
-        self._schedule_page_cell_overlay_refresh()
+        if owns_viewport():
+            self._schedule_page_cell_overlay_refresh()
     except (AttributeError, ValueError, tk.TclError):
         return
 
