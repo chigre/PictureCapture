@@ -38,7 +38,19 @@ def _load_word_fill_status(self, deps: WordFillStatusDeps) -> None:
         raw_pages = payload.get("pages", {}) if isinstance(payload, dict) else {}
         if not isinstance(raw_pages, dict):
             return
-        known = {page.stem: i for i, page in enumerate(self.project.images)}
+        # A sparse optional status sidecar should not allocate a full-project
+        # stem/index dictionary on the Tk startup path. Last duplicate stem
+        # still wins, exactly as in the original comprehension.
+        if type(raw_pages) is dict:
+            if not raw_pages:
+                return
+            known = {}
+            for i, page in enumerate(self.project.images):
+                stem = page.stem
+                if stem in raw_pages:
+                    known[stem] = i
+        else:
+            known = {page.stem: i for i, page in enumerate(self.project.images)}
         for stem, raw in raw_pages.items():
             if stem not in known or not isinstance(raw, dict):
                 continue
