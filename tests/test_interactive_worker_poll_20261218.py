@@ -13,6 +13,10 @@ from picture_capture.ui import background_job_runtime as runtime
     ("page-load", 15, 15),
     ("review-render-123", 15, 15),
     ("review-render-123-height-1", 15, 15),
+    ("focused-filter-render-123", 15, 15),
+    ("focused-filter-prefetch-123", 40, 60),
+    ("focused-filter-scan-rest-123", 40, 60),
+    ("focused-filter-save-123", 40, 60),
     ("review-reference-index-123", 40, 60),
     ("batch-ocr", 40, 60),
 ])
@@ -44,13 +48,14 @@ def test_foreground_delivery_cadence_and_idle_retirement(key, initial, ongoing):
     assert ui._ui_worker_poll_job is None
 
 
-def test_stale_foreground_worker_does_not_accelerate_unrelated_polling():
+@pytest.mark.parametrize("retired", ["page-load", "focused-filter-render-123"])
+def test_stale_foreground_worker_does_not_accelerate_unrelated_polling(retired):
     calls = []
     ui = SimpleNamespace(
         _ui_worker_shutdown=False, _ui_close_requested=False,
         _ui_worker_handlers={("batch-ocr", 1): (lambda *_: None, None)},
-        _ui_worker_generations={"batch-ocr": 1, "page-load": 2},
-        _ui_worker_active={("page-load", 1), ("batch-ocr", 1)},
+        _ui_worker_generations={"batch-ocr": 1, retired: 2},
+        _ui_worker_active={(retired, 1), ("batch-ocr", 1)},
         _ui_worker_close_wait=set(), _ui_worker_queue=queue.Queue(),
         _ui_worker_poll_job="old",
         after=lambda delay, callback: calls.append(delay) or "next",

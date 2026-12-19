@@ -10,7 +10,9 @@ from typing import Any
 def _worker_poll_delay(handlers, fallback: int) -> int:
     """Deliver interactive page/crop results quickly; leave bulk jobs alone."""
     for key, _generation in handlers:
-        if key in {"project-load", "page-load"} or key.startswith("review-render-"):
+        if key in {"project-load", "page-load"} or key.startswith(
+            ("review-render-", "focused-filter-render-")
+        ):
             return 15
     return fallback
 
