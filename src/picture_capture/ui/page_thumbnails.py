@@ -347,13 +347,7 @@ class PageThumbnailController:
         self._worker_pending.clear()
         self._worker_failures.clear()
         for name in ("_refresh_job", "_poll_job"):
-            job = getattr(self, name, None)
-            if job is not None:
-                try:
-                    self.app.after_cancel(job)
-                except tk.TclError:
-                    pass
-                setattr(self, name, None)
+            self._retire_timer(name)
         for iid in tuple(self._attached):
             try:
                 if self.tree.exists(iid):
@@ -413,14 +407,55 @@ class PageThumbnailController:
         except (OSError, TypeError, ValueError):
             return None
 
+    def _retire_timer(self, name: str) -> None:
+        """Revoke dispatch authority before asking Tcl to cancel a timer."""
+        job = getattr(self, name, None)
+        setattr(self, name, None)
+        setattr(self, name + "_owner", None)
+        if job is not None:
+            try:
+                self.app.after_cancel(job)
+            except tk.TclError:
+                pass
+
+    def _register_timer(self, name, callback, delay=None) -> bool:
+        """Publish a replacement only after registration succeeds.
+
+        An already queued callback or a reused Tcl handle cannot retire
+        the new timer. A refused replacement leaves the old observer live.
+        """
+        old = getattr(self, name, None)
+        owner = object()
+        owner_name = name + "_owner"
+        job = None
+
+        def run():
+            if (getattr(self, owner_name, None) is not owner
+                    or job is None or getattr(self, name, None) != job):
+                return
+            setattr(self, name, None)
+            setattr(self, owner_name, None)
+            callback()
+
+        try:
+            job = (self.app.after_idle(run) if delay is None
+                   else self.app.after(delay, run))
+        except tk.TclError:
+            return False
+        setattr(self, name, job)
+        setattr(self, owner_name, owner)
+        if old is not None and old != job:
+            try:
+                self.app.after_cancel(old)
+            except tk.TclError:
+                pass
+        return True
+
     def request_visible(self) -> None:
         """Coalesce scrolling; only cheap stat/Tk operations on main thread."""
         if not self._visible_enabled() or self._refresh_job is not None:
             return
-        try:
-            self._refresh_job = self.app.after_idle(self._render_visible)
-        except tk.TclError:
-            self._refresh_job = None
+        self._register_timer("_refresh_job", self._render_visible)
 
     def _trim_photo_cache(self) -> None:
         """Keep attached images alive; bound the remainder by the cache limit."""
@@ -443,7 +478,7 @@ class PageThumbnailController:
             rows = [str(iid) for iid in self.app._visible_page_list_iids()]
             if not rows and self.tree.get_children("") and self._empty_view_retries < 12:
                 self._empty_view_retries += 1
-                self._refresh_job = self.app.after(100, self._render_visible)
+                self._register_timer("_refresh_job", self._render_visible, 100)
                 return
             self._empty_view_retries = 0
             self._update_visible_order(rows)
@@ -585,14 +620,11 @@ class PageThumbnailController:
             # still attach. Defer only new optional decodes, then revisit
             # the real viewport through the normal coalesced refresh.
             if self._refresh_job is None:
-                try:
-                    # Initial project publication also settles the native
-                    # workspace fit. Give that first drawable viewport a
-                    # slightly longer quiet interval than ordinary navigation.
-                    delay = 120 if getattr(self.app, "_project_switch_committing", False) else 48
-                    self._refresh_job = self.app.after(delay, self._render_visible)
-                except tk.TclError:
-                    self._refresh_job = None
+                # Initial project publication also settles the native
+                # workspace fit. Give that first drawable viewport a
+                # slightly longer quiet interval than ordinary navigation.
+                delay = 120 if getattr(self.app, "_project_switch_committing", False) else 48
+                self._register_timer("_refresh_job", self._render_visible, delay)
             self._schedule_poll()
             return
         project_id = self._current_project_id()
@@ -659,10 +691,7 @@ class PageThumbnailController:
         if (not exhausted and probes >= budget and self._tasks.active < 2
                 and len(self._warm_done) < len(project.images)
                 and self._refresh_job is None):
-            try:
-                self._refresh_job = self.app.after(12, self._render_visible)
-            except tk.TclError:
-                self._refresh_job = None
+            self._register_timer("_refresh_job", self._render_visible, 12)
         self._schedule_poll(first_visible=submitted_visible)
 
     def _schedule_poll(self, *, first_visible: bool = False) -> None:
@@ -674,24 +703,16 @@ class PageThumbnailController:
         if self._poll_job is not None:
             if not visible_pending or not self._poll_background:
                 return
-            # Scrolling can make in-flight background work visible. Replace
-            # the slow timer rather than leave a second callback queued.
-            try:
-                self.app.after_cancel(self._poll_job)
-            except tk.TclError:
-                return
-            self._poll_job = None
+            # Scrolling can make in-flight background work visible. Keep
+            # the accepted slow observer until a faster one is registered.
             first_visible = True
 
         # Warm hits often finish before the first regular poll. Probe once
         # soon after a visible submission; a slow worker falls back to 20 ms.
         # Background work retains its original cadence and no worker calls Tk.
         delay = (4 if first_visible else 20) if visible_pending else 50
-        try:
-            self._poll_job = self.app.after(delay, self._collect_results)
+        if self._register_timer("_poll_job", self._collect_results, delay):
             self._poll_background = not visible_pending
-        except tk.TclError:
-            self._poll_job = None
 
     def _collect_results(self) -> None:
         """Only Tk event loop touches Treeview and ImageTk.PhotoImage."""
