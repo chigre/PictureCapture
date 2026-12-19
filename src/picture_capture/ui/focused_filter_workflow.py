@@ -1694,7 +1694,23 @@ def _flush_focused_changes(self, deps: FocusedFilterDeps) -> None:
         self.parent.status_var.set(
             "筛选校对项目会话已变化，修改已保留；请重新核对原项目来源。"
         )
+        # Source drift can retire the scan epoch before the edit debounce
+        # reaches the writer. Report the same actionable save refusal as a
+        # worker-side preflight failure, without starting any writer.
+        # Repeated autosaves in the same refused epoch must not stack dialogs.
+        refusal = (getattr(self, "_filter_scan_serial", None), id(project),
+                   id(getattr(self, "_filter_scan_epoch_project", None)))
+        if (getattr(self, "_filter_save_session_refusal", None) != refusal
+                or getattr(self, "_filter_save_explicit_retry", False)):
+            self._filter_save_session_refusal = refusal
+            messagebox.showerror(
+                "筛选校对保存失败",
+                "筛选会话或页面来源已变化；本次未启动写入，人工修改已保留。"
+                "请核对原项目来源后显式重试。",
+                parent=self,
+            )
         return
+    self._filter_save_session_refusal = None
 
     timing_session = getattr(self, "_focused_timing_session", None)
     save_seconds = [None]
