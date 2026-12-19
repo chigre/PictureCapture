@@ -108,7 +108,7 @@ def _persist_word_fill_status(self, deps: WordFillStatusDeps) -> None:
                 pass
 
 
-def _word_fill_status_text(self, deps: WordFillStatusDeps | None, index: int) -> str:
+def _word_fill_status_text(self, deps: WordFillStatusDeps, index: int) -> str:
     """Return the compact per-page text shown in the new fill-status column."""
     project = self.project
     if not project or not (0 <= index < len(project.images)):

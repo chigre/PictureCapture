@@ -2133,7 +2133,7 @@ class PictureCaptureApp(tk.Tk):
         return _word_fill_status._persist_word_fill_status(self, _word_fill_status_deps())
 
     def _word_fill_status_text(self, index: int) -> str:
-        return _word_fill_status._word_fill_status_text(self, None, index)
+        return _word_fill_status._word_fill_status_text(self, _word_fill_status_deps(), index)
 
     def _record_word_fill_check(
         self, index: int, line_count: int, word_count: int, *, source: str = "",
