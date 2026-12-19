@@ -13,6 +13,7 @@ from threading import Lock
 
 from PIL import Image
 from ..preprocess.page_pixels import normalize_page_rgb
+from .rgb_resize import prove_gray_downsample
 
 _NATIVE_OPEN = Image.open
 _MAX_COMPRESSED = 8 * 1024 * 1024
@@ -41,6 +42,15 @@ class StartupReviewSeed:
         if page != self.page or digest != self.digest:
             image.close()
             return None
+        if image.mode == "L":
+            # Restore canonical RGB only when Review actually uses the seed.
+            # The idle cache occupies one byte per pixel.
+            try:
+                return image.convert("RGB"), self.grayscale
+            except (MemoryError, OSError):
+                return None
+            finally:
+                image.close()
         return image, self.grayscale
 
     def close(self):
@@ -80,12 +90,21 @@ class StartupScanCapture:
         with self.open_image(source) as opened:
             yield opened
 
+    def display_gray_proof(self, image, size, resampling, appearance_mode, grayscale):
+        """Share the existing full display proof with the idle seed."""
+        if self.digest is None or grayscale or appearance_mode != "light":
+            return grayscale, True
+        return prove_gray_downsample(
+            image, size, resampling, probe_min_pixels=8_000_000,
+        ), False
+
     def snapshot(self, image, grayscale):
         if (self.digest is None or type(image) is not Image.Image
                 or image.mode != "RGB" or image.width * image.height > _MAX_PIXELS):
             return None
         try:
-            pixels = image.copy()
+            # Proven-gray pixels need only one independent channel.
+            pixels = image.getchannel("R") if grayscale else image.copy()
         except (MemoryError, OSError):
             return None
         return StartupReviewSeed(self.page, self.digest, pixels, grayscale)

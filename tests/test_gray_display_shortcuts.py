@@ -181,3 +181,24 @@ def test_main_zoom_preserves_unoptimized_paths(monkeypatch, kind):
             assert result.size == size
             assert calls == ([] if kind == "native_size" else [source])
         assert source.getpixel((0, 0)) == (255, 255, 255)
+
+
+@pytest.mark.parametrize("rare_color", [False, True])
+def test_shared_gray_proof_preserves_resize_and_avoids_second_histogram(monkeypatch, rare_color):
+    from picture_capture.ui import rgb_resize
+    from picture_capture.ui.startup_review_seed import StartupScanCapture
+    with closing(Image.new("RGB", (3000, 2700), (17, 17, 17))) as source:
+        if rare_color:
+            source.putpixel((1, 1), (1, 2, 3))
+        capture = StartupScanCapture(None, None, Image.open, None, enabled=False)
+        capture.digest = b"source"
+        output = (1200, 1080)
+        proof = rgb_resize._is_exact_gray_rgb
+        calls = []
+        monkeypatch.setattr(rgb_resize, "_is_exact_gray_rgb", lambda image: calls.append(image) or proof(image))
+        gray, probe = capture.display_gray_proof(source, output, Image.Resampling.LANCZOS, "light", False)
+        with closing(payload.prepare_page_display(source, output, "light", theme=appearance.themed_display_image,
+                     resampling=Image.Resampling.LANCZOS, grayscale=gray, probe_gray_rgb=probe)) as actual:
+            with closing(source.resize(output, Image.Resampling.LANCZOS)) as expected:
+                assert actual.tobytes() == expected.tobytes()
+        assert len(calls) == 1

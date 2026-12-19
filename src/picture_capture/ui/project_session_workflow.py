@@ -739,7 +739,6 @@ def _load_project(
         review_seed = None
         transferred = False
         try:
-            review_seed = capture.snapshot(image, grayscale)
             entries = read_observed_pdic(pdic_path(page), before, reader=read_pdic)
             polygons = read_observed_ppp(ppp_read_path_for_image(page), before, reader=read_ppp)
             sections = prepare_observed_sections(
@@ -759,10 +758,14 @@ def _load_project(
                 max(1, round(image.width * view_scale)),
                 max(1, round(image.height * view_scale)),
             )
+            grayscale, probe_gray_rgb = capture.display_gray_proof(
+                image, display_size, Image.Resampling.LANCZOS, appearance_mode, grayscale,
+            )
             display_image = prepare_page_display(
                 image, display_size, appearance_mode, theme=themed_display_image,
-                resampling=Image.Resampling.LANCZOS, grayscale=grayscale, probe_gray_rgb=True,
+                resampling=Image.Resampling.LANCZOS, grayscale=grayscale, probe_gray_rgb=probe_gray_rgb,
             )
+            review_seed = capture.snapshot(image, grayscale)
             after = observe_sources(project, page)
             payload = PageLoadPayload({
                 "page_load_source_stamp": before if before == after else None,

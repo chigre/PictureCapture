@@ -27,6 +27,16 @@ def _is_exact_gray_rgb(image) -> bool:
 
 
 
+def prove_gray_downsample(image, size, resampling, *, probe_min_pixels):
+    """Share the native large RGB downsample proof, never sampled-only."""
+    return (probe_min_pixels is not None and type(image) is Image.Image
+            and image.mode == "RGB" and size != image.size
+            and resampling == Image.Resampling.LANCZOS
+            and image.width * image.height >= probe_min_pixels
+            and size[0] <= image.width * 0.6 and size[1] <= image.height * 0.6
+            and _is_exact_gray_rgb(image))
+
+
 def resize_rgb_channels(image, size, resampling, *, grayscale=False, probe_min_pixels=None):
     """Return an owned resize; a gray shortcut is permitted only with proof."""
     can_reduce = (
@@ -34,14 +44,10 @@ def resize_rgb_channels(image, size, resampling, *, grayscale=False, probe_min_p
         and size != image.size and size[0] <= image.width and size[1] <= image.height
         and resampling == Image.Resampling.LANCZOS
     )
-    if (can_reduce and not grayscale and probe_min_pixels is not None
-            and type(image) is Image.Image
-            and image.width * image.height >= probe_min_pixels
-            and size[0] <= image.width * 0.6 and size[1] <= image.height * 0.6):
-        # Probe only the caller's measured large downsample threshold.
-        # A sampled match is never sufficient: the full bounded proof
-        # must establish equality of every pixel.
-        grayscale = _is_exact_gray_rgb(image)
+    if can_reduce and not grayscale:
+        grayscale = prove_gray_downsample(
+            image, size, resampling, probe_min_pixels=probe_min_pixels,
+        )
     if can_reduce and grayscale:
         # Canonical decode or exact pixel proof guarantees equal bands.
         # Lanczos filters each channel independently; expand after reducing.

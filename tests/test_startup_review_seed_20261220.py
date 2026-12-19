@@ -111,3 +111,51 @@ def test_expiry_cannot_retire_a_newer_seed(tmp_path):
         assert owner.current_startup_review_seed(app, page, image, Image.open, normalize_page_rgb) is seed
         jobs[1]()
         assert owner.current_startup_review_seed(app, page, image, Image.open, normalize_page_rgb) is None
+
+
+@pytest.mark.parametrize("kind", ["gray", "rare_color", "color", "known_gray", "dark", "small"])
+def test_seed_shares_display_proof_and_stores_only_proven_gray_plane(tmp_path, monkeypatch, kind):
+    from picture_capture.ui import rgb_resize
+    page = tmp_path / "page.png"
+    size = (3000, 2700) if kind != "small" else (60, 50)
+    with Image.new("RGB", size, (17, 17, 17)) as scan:
+        if kind == "rare_color":
+            scan.putpixel((1, 1), (17, 18, 19))
+        if kind == "color":
+            scan.putpixel((0, 0), (17, 18, 19))
+        scan.save(page)
+    capture, image = capture_page(page)
+    proof = rgb_resize._is_exact_gray_rgb
+    calls = []
+    monkeypatch.setattr(rgb_resize, "_is_exact_gray_rgb", lambda im: calls.append(im) or proof(im))
+    output = (size[0] // 2, size[1] // 2)
+    mode = "dark" if kind == "dark" else "light"
+    gray, probe = capture.display_gray_proof(image, output, Image.Resampling.LANCZOS,
+                                             mode, kind == "known_gray")
+    assert gray == (kind in {"gray", "known_gray"})
+    assert probe == (kind in {"dark", "known_gray"})
+    assert len(calls) == int(kind in {"gray", "rare_color", "color"})
+    seed = capture.snapshot(image, gray)
+    assert seed._image.mode == ("L" if gray else "RGB")
+    compact = seed._image
+    restored, known_gray = seed.take(page, sha256(page.read_bytes()).digest())
+    assert (restored.mode, restored.size, restored.info, restored.tobytes()) == (
+        image.mode, image.size, image.info, image.tobytes())
+    assert known_gray == gray
+    if gray:
+        with pytest.raises(ValueError, match="closed"):
+            compact.getpixel((0, 0))
+    restored.close()
+    image.close()
+
+
+def test_compact_seed_expansion_failure_falls_back_and_releases_plane(tmp_path, monkeypatch):
+    page = tmp_path / "page.png"
+    pixels = Image.new("L", (5, 5), 17)
+    seed = owner.StartupReviewSeed(page, b"x", pixels, True)
+    def fail(*args, **kwargs):
+        raise MemoryError
+    monkeypatch.setattr(Image.Image, "convert", fail)
+    assert seed.take(page, b"x") is None
+    with pytest.raises(ValueError, match="closed"):
+        pixels.getpixel((0, 0))

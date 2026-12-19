@@ -4019,7 +4019,9 @@ def test_round1_blocking_ui_paths_use_background_workers():
     assert worker_pos < project_block.index("migrate_legacy_project(", worker_pos) < done_pos
     assert worker_pos < project_block.index("ProjectState.open(root)", worker_pos) < done_pos
     assert worker_pos < project_block.index("image, source_dpi, grayscale = decode_observed_page(", worker_pos) < done_pos
-    assert "page, before, open_image=Image.open, dpi=image_dpi" in project_block
+    # The native startup capture wraps the observed decoder in the worker.
+    assert worker_pos < project_block.index("capture = StartupScanCapture(page, before, Image.open, normalize_page_rgb", worker_pos) < done_pos
+    assert "page, before, open_image=capture.open if capture.enabled else Image.open, dpi=image_dpi" in project_block
     assert "self._start_ui_worker(" in project_block
     assert '"project-load", worker, done, failed, wait_on_close=True' in project_block
 
