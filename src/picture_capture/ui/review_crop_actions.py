@@ -209,7 +209,20 @@ def _refresh_review_row_crop(self, deps: ReviewCropDeps, index: int) -> None:
                               and im is not output and im is not image}.values():
                 temporary.close()
 
+    terminal_claimed = False
+    terminal_crop = None
+
     def done(crop):
+        nonlocal terminal_claimed, terminal_crop
+        if terminal_claimed:
+            # Alternate dispatchers may repeat a terminal notification.
+            # The first crop may now belong to a visible row; never close it
+            # on a duplicate. A different late result remains private.
+            if crop is not terminal_crop and isinstance(crop, _PillowImage.Image):
+                crop.close()
+            return
+        terminal_claimed = True
+        terminal_crop = crop
         adopted = False
         try:
             if (not self.winfo_exists() or self.parent is not parent
@@ -236,15 +249,15 @@ def _refresh_review_row_crop(self, deps: ReviewCropDeps, index: int) -> None:
             display_crops[index] = crop
             try:
                 photo = self._ordinary_review_photo(index)
+                picture.configure(image=photo)
             except BaseException:
-                # The photo factory has not published a widget image yet.
-                # Roll back only our own staged slot, never a replacement row.
+                # Keep the previous crop on a failed photo/widget update.
+                # Restore only our staged slot, never a replacement row.
                 if (self._review_display_crops is display_crops
                         and index < len(display_crops) and display_crops[index] is crop):
                     display_crops[index] = previous_crop
                 raise
             adopted = True
-            picture.configure(image=photo)
             self.thumbnails[index] = photo
             self.editor_crop_widths[index] = crop.width
             self._review_crop_single_flags[index] = single

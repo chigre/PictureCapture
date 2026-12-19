@@ -15,6 +15,8 @@ from picture_capture.ui.review_crop_actions import (
 @dataclass
 class Entry:
     word: str = "甲"
+    x: int = 12
+    y: int = 34
 
 
 @dataclass
@@ -145,6 +147,60 @@ def test_failed_height_photo_factory_keeps_old_crop():
         assert review._review_display_crops[0] is old
         assert not displayed
         assert review._review_crop_single_flags == [False]
+        with pytest.raises(ValueError, match="closed"):
+            crop.getpixel((0, 0))
+    finally:
+        crop.close()
+
+
+@pytest.mark.parametrize("axis", ["x", "y"])
+def test_moved_marker_rejects_row_crop_even_with_same_text(axis):
+    from PIL import Image
+    _, done, review, _, displayed = _harness("甲")
+    entry = review._bound_row_entries()[0]
+    setattr(entry, axis, getattr(entry, axis) + 1)
+    previous = review._review_display_crops[0]
+    with Image.new("RGB", (12, 16), "red") as crop:
+        done(crop)
+        assert review._review_display_crops[0] is previous
+        assert not displayed
+        with pytest.raises(ValueError, match="closed"):
+            crop.getpixel((0, 0))
+
+
+def test_duplicate_height_completion_preserves_adopted_pixels():
+    from PIL import Image
+    _, done, review, _, displayed = _harness("甲")
+    first = Image.new("RGB", (12, 16), "red")
+    late = Image.new("RGB", (12, 16), "blue")
+    try:
+        done(first)
+        done(first)
+        done(late)
+        assert review._review_display_crops[0] is first
+        assert displayed == ["new-photo"]
+        assert first.getpixel((0, 0)) == (255, 0, 0)
+        with pytest.raises(ValueError, match="closed"):
+            late.getpixel((0, 0))
+    finally:
+        first.close()
+        late.close()
+
+
+def test_failed_height_widget_configuration_preserves_original_crop_and_flags():
+    from PIL import Image
+    _, done, review, _, displayed = _harness("甲")
+    old = review._review_display_crops[0]
+    def fail(**kw):
+        raise RuntimeError("synthetic widget rejection")
+    review._review_row_pictures[0].configure = fail
+    crop = Image.new("RGB", (12, 16), "red")
+    try:
+        done(crop)
+        assert review._review_display_crops[0] is old
+        assert review._review_crop_single_flags == [False]
+        assert review.thumbnails == [None]
+        assert not displayed
         with pytest.raises(ValueError, match="closed"):
             crop.getpixel((0, 0))
     finally:
