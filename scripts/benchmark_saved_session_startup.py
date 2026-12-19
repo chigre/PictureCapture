@@ -137,12 +137,16 @@ def _measure_stages(targets):
 def _profile_targets(module):
     from picture_capture.project import state_opening
     from picture_capture.ui import project_session_workflow, review_workspace_workflow, review_reference_workflow
+    from picture_capture.ui.startup_review_seed import StartupScanCapture, StartupReviewSeed
     app = module.PictureCaptureApp
     review = module.ReviewWindow
     return [
         ("project_state_open", state_opening, "open_project_state"),
         ("project_scan_decode", project_session_workflow, "decode_observed_page"),
         ("project_display_resize", project_session_workflow, "prepare_page_display"),
+        ("startup_seed_gray_proof", StartupScanCapture, "display_gray_proof"),
+        ("startup_seed_snapshot", StartupScanCapture, "snapshot"),
+        ("startup_seed_consume", StartupReviewSeed, "take"),
         ("project_page_commit", app, "load_page"),
         ("main_redraw", app, "redraw"),
         ("main_geometry", app, "_get_cached_display_geometry"),
@@ -160,6 +164,16 @@ def _profile_targets(module):
         ("reference_index_build", review_reference_workflow, "_build_reference_indices"),
         ("review_auto_simplify", review_workspace_workflow, "automatic_record"),
     ]
+
+
+def _seed_pixel_bytes(app):
+    """Read idle pixel allocation only; not whole-process RSS."""
+    cached = vars(app).get("_startup_review_seed")
+    pixels = getattr(cached[2], "_image", None) if cached is not None else None
+    if pixels is None:
+        return 0
+    # Pillow RGB uses a four-byte pixel core, L uses one byte.
+    return pixels.width * pixels.height * {"RGB": 4, "L": 1}[pixels.mode]
 
 
 def _trial(project: Path, mode: str, reference_words: int, checkout: Path,
@@ -217,6 +231,7 @@ def _trial(project: Path, mode: str, reference_words: int, checkout: Path,
                         and not app._ui_worker_key_active("project-load"),
                         seconds=35, description="automatic session restoration")
             ready = perf_counter()
+            seed_bytes_at_ready = _seed_pixel_bytes(app)
             initial = len(app.entries)
             if mode != "normal":
                 _pump_until(app, lambda: bool(fit_times), seconds=15, description="preset fit")
@@ -304,6 +319,7 @@ def _trial(project: Path, mode: str, reference_words: int, checkout: Path,
                 "package_root": str(package_root),
                 "view_scale": app.view_scale, "viewport": viewport,
                 "ready_seconds": ready - start,
+                "startup_seed_pixel_bytes": seed_bytes_at_ready,
                 "settled_marker_seconds": marker - start,
                 "review_from_marker_seconds": editable - marker,
                 "review_from_click_to_accepted_input_seconds": accepted - review_click,
@@ -380,6 +396,11 @@ def _summarize(samples: list[dict], mode: str, labels) -> dict:
         label: {key: statistics.median(r[key] for r in samples if r["case"] == label)
                 for key in metrics} for label in labels
     }}
+    if all("startup_seed_pixel_bytes" in row for row in samples):
+        summary["startup_seed_pixel_bytes"] = {
+            label: max(row["startup_seed_pixel_bytes"] for row in samples if row["case"] == label)
+            for label in labels
+        }
     if any("phase_seconds" in row for row in samples):
         if not all("phase_seconds" in row and row["phase_seconds"].keys() == reference.get("phase_seconds", {}).keys()
                    for row in samples):

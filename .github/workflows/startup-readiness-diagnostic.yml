@@ -36,6 +36,12 @@ jobs:
           # Fixed comparison point, before the December 20 startup batch.
           ref: 97081dabce932078492650bb88ecbd860040ce8b
           path: baseline
+      - name: Previous image-reuse revision for direct regression check
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ae9930441c12f0db2ce80e83ad1dbb7b6142a1ad
+          path: previous
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           download-from-astral-mirror: "false"
@@ -61,11 +67,18 @@ jobs:
             --baseline ../baseline --candidate . --pages 1000 --reference-words 360000 \
             --mode maximized --mode compact --repeats 4 \
             --json ../startup-readiness.json
+      - name: Direct regression check against previous image-reuse revision
+        working-directory: candidate
+        run: |
+          xvfb-run -a uv run --locked --no-sync python scripts/benchmark_saved_session_startup.py \
+            --baseline ../previous --candidate . --pages 1000 --reference-words 360000 \
+            --mode maximized --mode compact --repeats 2 \
+            --json ../startup-direct-comparison.json
       - name: Profile imports separately from timed trials
         working-directory: candidate
         run: |
           uv run --locked --no-sync python -X importtime -c "from picture_capture.bootstrap.application import build_application; build_application()" 2> ../startup-importtime.txt
-          python -c 'from pathlib import Path; rows = [line for line in Path("../startup-importtime.txt").read_text().splitlines() if line.startswith("import time:") and "|" in line and line.split("|")[0].split()[-1].isdigit()]; print("\\n".join(sorted(rows, key=lambda line: int(line.split("|")[1]), reverse=True)[:35]))'
+          python -c 'from pathlib import Path; rows = [line for line in Path("../startup-importtime.txt").read_text().splitlines() if line.startswith("import time:") and "|" in line and line.split("|")[0].split()[-1].isdigit()]; print("\n".join(sorted(rows, key=lambda line: int(line.split("|")[1]), reverse=True)[:35]))'
       - name: Profile actionable startup stages separately
         working-directory: candidate
         run: |
@@ -82,4 +95,5 @@ jobs:
             startup-readiness.json
             startup-importtime.txt
             startup-stage-profile.json
+            startup-direct-comparison.json
           if-no-files-found: warn

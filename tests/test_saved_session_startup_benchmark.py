@@ -135,3 +135,18 @@ def test_stage_profile_restores_functions_and_counts_failures():
         assert len(stages["phase"]) == 2
         assert all(value >= 0 for value in stages["phase"])
     assert owner.operation is original
+
+
+@pytest.mark.parametrize("mode,expected", [("RGB", 400), ("L", 100), (None, 0)])
+def test_seed_pixel_bytes_reports_allocation_not_whole_process_rss(mode, expected):
+    from types import SimpleNamespace
+    from PIL import Image
+    app = SimpleNamespace()
+    assert benchmark._seed_pixel_bytes(app) == 0
+    if mode is not None:
+        with Image.new(mode, (10, 10)) as pixels:
+            app._startup_review_seed = (None, None, SimpleNamespace(_image=pixels))
+            assert benchmark._seed_pixel_bytes(app) == expected
+    else:
+        app._startup_review_seed = (None, None, SimpleNamespace(_image=None))
+        assert benchmark._seed_pixel_bytes(app) == expected
