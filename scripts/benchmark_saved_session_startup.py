@@ -25,7 +25,9 @@ from time import perf_counter, perf_counter_ns
 _SCRIPT_ENTRY_NS = perf_counter_ns()
 
 import argparse
-from contextlib import closing
+from contextlib import closing, ExitStack, contextmanager
+from functools import wraps
+from threading import Lock
 import hashlib
 import json
 import os
@@ -111,8 +113,51 @@ def _isolated_environment(home: Path, checkout: Path, import_root: Path | None =
     return env
 
 
+@contextmanager
+def _measure_stages(targets):
+    """Opt-in inclusive timings; stages may overlap, so never sum them."""
+    samples = {}
+    lock = Lock()
+    with ExitStack() as stack:
+        for label, owner, name in targets:
+            original = getattr(owner, name)
+            @wraps(original)
+            def measured(*args, _original=original, _label=label, **kwargs):
+                started = perf_counter()
+                try:
+                    return _original(*args, **kwargs)
+                finally:
+                    elapsed = perf_counter() - started
+                    with lock:
+                        samples.setdefault(_label, []).append(elapsed)
+            stack.enter_context(patch.object(owner, name, measured))
+        yield samples
+
+
+def _profile_targets(module):
+    from picture_capture.project import state_opening
+    from picture_capture.ui import project_session_workflow, review_workspace_workflow
+    app = module.PictureCaptureApp
+    review = module.ReviewWindow
+    return [
+        ("project_state_open", state_opening, "open_project_state"),
+        ("project_scan_decode", project_session_workflow, "decode_observed_page"),
+        ("project_display_resize", project_session_workflow, "prepare_page_display"),
+        ("project_page_commit", app, "load_page"),
+        ("main_redraw", app, "redraw"),
+        ("main_geometry", app, "_get_cached_display_geometry"),
+        ("main_display_photo", app, "_get_cached_display_photo"),
+        ("main_quick_settings", app, "sync_quick_settings"),
+        ("review_source_read", review_workspace_workflow, "_read_crop_source_bytes"),
+        ("review_source_verify", review_workspace_workflow, "source_file_digest"),
+        ("review_crop_geometry", module, "_review_crop_context"),
+        ("review_tk_rows", review, "render_rows"),
+    ]
+
+
 def _trial(project: Path, mode: str, reference_words: int, checkout: Path,
-           import_root: Path | None = None, source_hash: str | None = None) -> dict:
+           import_root: Path | None = None, source_hash: str | None = None, *,
+           profile_stages: bool = False) -> dict:
     home = Path(os.environ["HOME"]).resolve()
     if (not (project / FIXTURE_MARKER).is_file() or not (home / FIXTURE_MARKER).is_file()
             or project.resolve().parent != home.parent):
@@ -155,7 +200,8 @@ def _trial(project: Path, mode: str, reference_words: int, checkout: Path,
         finally:
             fit_times.append(perf_counter() - then)
 
-    with patch.object(module.PictureCaptureApp, fit_name, measured_fit):
+    targets = _profile_targets(module) if profile_stages else []
+    with patch.object(module.PictureCaptureApp, fit_name, measured_fit), _measure_stages(targets) as stages:
         constructor_start = perf_counter()
         app = module.PictureCaptureApp()
         constructor_done = perf_counter()
@@ -258,6 +304,8 @@ def _trial(project: Path, mode: str, reference_words: int, checkout: Path,
                 "startup_to_editable_seconds": editable - start,
                 "startup_to_reference_index_seconds": indexed - start,
                 "native_fit_seconds": fit_times,
+                **({"inclusive_stage_seconds": {name: list(times) for name, times in stages.items()}}
+                   if profile_stages else {}),
                 # Disjoint wall-clock intervals, not nested CPU attribution.
                 "script_entry_ns": _SCRIPT_ENTRY_NS,
                 "phase_seconds": {
@@ -402,7 +450,8 @@ def _run(args) -> dict:
                         [sys.executable, "-P", str(Path(__file__).resolve()), "--trial",
                          str(project), "--checkout", str(checkout), "--mode", mode,
                          "--reference-words", str(args.reference_words),
-                         "--import-root", str(import_roots[label]), "--source-hash", source_hash],
+                         "--import-root", str(import_roots[label]), "--source-hash", source_hash,
+                         *(["--profile-stages"] if args.profile_stages else [])],
                         cwd=home, env=env,
                         capture_output=True, text=True, encoding="utf-8",
                         timeout=150,
@@ -437,6 +486,7 @@ def main() -> int:
     parser.add_argument("--reference-words", type=int, default=360000)
     parser.add_argument("--repeats", type=int, default=4)
     parser.add_argument("--json", type=Path)
+    parser.add_argument("--profile-stages", action="store_true", help="separate diagnostic; inclusive timings, not comparable to uninstrumented trials")
     parser.add_argument("--trial", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--checkout", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--import-root", type=Path, help=argparse.SUPPRESS)
@@ -444,7 +494,7 @@ def main() -> int:
     args = parser.parse_args()
     if args.trial is not None:
         print(json.dumps(_trial(args.trial, args.mode[0], args.reference_words, args.checkout,
-                                args.import_root, args.source_hash),
+                                args.import_root, args.source_hash, profile_stages=args.profile_stages),
                          ensure_ascii=True))
         return 0
     args.mode = list(dict.fromkeys(args.mode or ["maximized"]))
@@ -459,6 +509,12 @@ def main() -> int:
     if args.json:
         args.json.write_text(rendered + "\n", encoding="utf-8")
     print(json.dumps(report["summary"], indent=2, ensure_ascii=False))
+    if args.profile_stages:
+        for trial in report["trials"]:
+            print("Inclusive stage diagnostic (not additive):", json.dumps({
+                name: {"calls": len(times), "seconds": sum(times)}
+                for name, times in trial["inclusive_stage_seconds"].items()
+            }, ensure_ascii=False, sort_keys=True))
     return 0
 
 

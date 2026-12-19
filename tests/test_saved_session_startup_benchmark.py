@@ -119,3 +119,19 @@ def test_process_latency_includes_launch_and_script_setup_without_double_countin
     assert sample["process_settled_marker_seconds"] == pytest.approx(1.16)
     assert sample["process_startup_to_accepted_input_seconds"] == pytest.approx(1.66)
     assert sample["ready_seconds"] == 1.0
+
+
+def test_stage_profile_restores_functions_and_counts_failures():
+    from types import SimpleNamespace
+    def original(value):
+        if value < 0:
+            raise ValueError("injected")
+        return value + 1
+    owner = SimpleNamespace(operation=original)
+    with benchmark._measure_stages([("phase", owner, "operation")]) as stages:
+        assert owner.operation(2) == 3
+        with pytest.raises(ValueError, match="injected"):
+            owner.operation(-1)
+        assert len(stages["phase"]) == 2
+        assert all(value >= 0 for value in stages["phase"])
+    assert owner.operation is original
