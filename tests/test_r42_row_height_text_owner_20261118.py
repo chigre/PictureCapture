@@ -95,3 +95,57 @@ def test_unchanged_editor_text_publishes_row_crop(word):
     assert review._review_display_crops[0] is crop
     assert displayed == ["new-photo"]
     assert review.editor_crop_widths == [41]
+
+
+@pytest.mark.parametrize("change", ["project", "parent", "variable", "variables",
+                                    "picture", "pictures", "crop", "crops", "filter"])
+def test_same_text_does_not_transfer_row_height_crop_ownership(change):
+    from PIL import Image
+    text, done, review, _, displayed = _harness("甲")
+    if change == "project":
+        review.parent.project = object()
+    elif change == "parent":
+        review.parent = SimpleNamespace(**vars(review.parent))
+    elif change == "variable":
+        review.vars[0] = Text("甲")
+    elif change == "variables":
+        review.vars = list(review.vars)
+    elif change == "picture":
+        review._review_row_pictures[0] = SimpleNamespace(configure=lambda **kw: displayed.append(kw))
+    elif change == "pictures":
+        review._review_row_pictures = list(review._review_row_pictures)
+    elif change == "crop":
+        review._review_display_crops[0] = object()
+    elif change == "crops":
+        review._review_display_crops = list(review._review_display_crops)
+    else:
+        review._filter_rows_active = True
+    old = review._review_display_crops[0]
+    crop = Image.new("RGB", (12, 16), "red")
+    try:
+        done(crop)
+        assert review._review_display_crops[0] is old
+        assert not displayed
+        with pytest.raises(ValueError, match="closed"):
+            crop.getpixel((0, 0))
+    finally:
+        crop.close()
+
+
+def test_failed_height_photo_factory_keeps_old_crop():
+    from PIL import Image
+    _, done, review, _, displayed = _harness("甲")
+    old = review._review_display_crops[0]
+    def fail(_):
+        raise RuntimeError("synthetic Tk failure")
+    review._ordinary_review_photo = fail
+    crop = Image.new("RGB", (12, 16), "red")
+    try:
+        done(crop)
+        assert review._review_display_crops[0] is old
+        assert not displayed
+        assert review._review_crop_single_flags == [False]
+        with pytest.raises(ValueError, match="closed"):
+            crop.getpixel((0, 0))
+    finally:
+        crop.close()

@@ -139,13 +139,22 @@ def _refresh_review_row_crop(self, deps: ReviewCropDeps, index: int) -> None:
     getattr(self, "_review_crop_height_jobs", {}).pop(index, None)
     rows = self._bound_row_entries()
     if not (0 <= index < len(rows) and index < len(self.vars)
-            and index < len(self._review_display_crops)):
+            and index < len(self._review_display_crops)
+            and index < len(self._review_row_pictures)):
         return
-    image, page = self.parent.image, self.parent.current_page
+    parent = self.parent
+    project = getattr(parent, "project", None)
+    variables = self.vars
+    variable = variables[index]
+    display_crops = self._review_display_crops
+    previous_crop = display_crops[index]
+    pictures = self._review_row_pictures
+    picture = pictures[index]
+    image, page = parent.image, parent.current_page
     if image is None or page is None:
         return
     entry = rows[index]
-    text = self.vars[index].get()
+    text = variable.get()
     single = _focused_review_is_single_character(text)
     settings = replace(self.parent.settings)
     viewer_width = max(1, int(self.parent.canvas.winfo_width()))
@@ -180,21 +189,39 @@ def _refresh_review_row_crop(self, deps: ReviewCropDeps, index: int) -> None:
     def done(crop):
         adopted = False
         try:
-            if (not self.winfo_exists() or self.parent.current_page != page
+            if (not self.winfo_exists() or self.parent is not parent
+                    or getattr(parent, "project", None) is not project
+                    or getattr(self, "_filter_rows_active", False)
+                    or self.parent.current_page != page
                     or self.parent.image is not image
                     or getattr(self, "_review_crop_render_generation", 0) != generation
                     or self.parent.current_index != page_index
                     or self.parent.settings != settings
                     or self.review_zoom != zoom
-                    or index >= len(self._review_row_pictures)
+                    or self.vars is not variables or index >= len(variables)
+                    or variables[index] is not variable
+                    or self._review_display_crops is not display_crops
+                    or index >= len(display_crops) or display_crops[index] is not previous_crop
+                    or self._review_row_pictures is not pictures
+                    or index >= len(pictures) or pictures[index] is not picture
                     or index >= len(self._bound_row_entries())
                     or self._bound_row_entries()[index] is not entry
-                    or self.vars[index].get() != text):
+                    or getattr(entry, "x", None) != getattr(snapshot, "x", None)
+                    or getattr(entry, "y", None) != getattr(snapshot, "y", None)
+                    or variable.get() != text):
                 return
-            self._review_display_crops[index] = crop
+            display_crops[index] = crop
+            try:
+                photo = self._ordinary_review_photo(index)
+            except BaseException:
+                # The photo factory has not published a widget image yet.
+                # Roll back only our own staged slot, never a replacement row.
+                if (self._review_display_crops is display_crops
+                        and index < len(display_crops) and display_crops[index] is crop):
+                    display_crops[index] = previous_crop
+                raise
             adopted = True
-            photo = self._ordinary_review_photo(index)
-            self._review_row_pictures[index].configure(image=photo)
+            picture.configure(image=photo)
             self.thumbnails[index] = photo
             self.editor_crop_widths[index] = crop.width
             self._review_crop_single_flags[index] = single
