@@ -209,3 +209,40 @@ def test_session_ignores_unowned_legacy_stage(tmp_path, kind):
     else:
         assert legacy.is_dir()
     assert set(tmp_path.iterdir()) == {path, legacy}
+
+
+@pytest.mark.parametrize("blocked", ["project", "committing", "closing", "shutdown", "loading"])
+@pytest.mark.parametrize("has_saved_project", [True, False])
+def test_retired_startup_restore_preserves_new_navigation_and_ranges(tmp_path, blocked, has_saved_project):
+    calls = []
+    app = SimpleNamespace(
+        project=None, _last_session={"last_project": str(tmp_path) if has_saved_project else "",
+                                     "page_range": "specified", "page_range_spec": "10-25"},
+        page_range_var=_Var("current"), page_range_spec_var=_Var("2"),
+        status_var=_Var("user navigation"),
+        _load_project=lambda *a, **kw: calls.append("load"),
+        _restore_workspace_layout=lambda: calls.append("layout"),
+        _ui_worker_key_active=lambda key: blocked == "loading" and key == "project-load",
+    )
+    if blocked == "project":
+        app.project = SimpleNamespace(root=tmp_path / "new")
+    elif blocked == "committing":
+        app._project_switch_committing = True
+    elif blocked == "closing":
+        app._ui_close_requested = True
+    elif blocked == "shutdown":
+        app._ui_worker_shutdown = True
+    session_controller.SessionController(app).restore_last_session()
+    assert calls == []
+    assert app.page_range_var.get() == "current"
+    assert app.page_range_spec_var.get() == "2"
+    assert app.status_var.get() == "user navigation"
+
+
+def test_startup_without_saved_project_still_restores_layout():
+    calls = []
+    app = SimpleNamespace(project=None, _last_session={},
+                          _restore_workspace_layout=lambda: calls.append("layout"),
+                          _ui_worker_key_active=lambda _: False)
+    session_controller.SessionController(app).restore_last_session()
+    assert calls == ["layout"]

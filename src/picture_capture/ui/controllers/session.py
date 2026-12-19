@@ -102,6 +102,16 @@ class SessionController:
 
     def restore_last_session(self) -> None:
         app = self.app
+        # Startup restoration is a convenience, not a new navigation intent.
+        # A delayed idle callback must not replace a manually selected project
+        # or touch a session whose Tk owner is closing.
+        active = getattr(app, "_ui_worker_key_active", None)
+        if (getattr(app, "project", None) is not None
+                or getattr(app, "_project_switch_committing", False)
+                or getattr(app, "_ui_close_requested", False)
+                or getattr(app, "_ui_worker_shutdown", False)
+                or (callable(active) and active("project-load"))):
+            return
         state = app._last_session or {}
         root_text = str(state.get("last_project") or "").strip()
         if not root_text:
