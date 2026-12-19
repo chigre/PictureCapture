@@ -6,12 +6,20 @@ No Tk or OCR engine is initialized here.
 from __future__ import annotations
 from typing import Any, TYPE_CHECKING
 
-from ..profile.semantics import geometry_analysis_image
+from ..profile.semantics import geometry_analysis_image, excluded_source_side
 from ..processing import derive_geometry as _canonical_derive_geometry
 
 if TYPE_CHECKING:
     from PIL import Image
     from ..models import AppSettings, Entry as WordEntry
+
+def compact_seed_geometry_allowed(settings, page_index):
+    """Straight unmasked native layout depends on dimensions, not pixel mode."""
+    return (not getattr(settings, "follow_column_deformation", True)
+            and str(getattr(settings, "profile_header_mode", "auto") or "auto") != "present"
+            and str(getattr(settings, "profile_footer_mode", "auto") or "auto") != "present"
+            and excluded_source_side(settings, page_index) is None)
+
 
 def _review_crop_settings(image: Image.Image, settings: AppSettings, viewer_width: int, *, deps: dict[str, Any]) -> AppSettings:
     replace = deps["replace"]

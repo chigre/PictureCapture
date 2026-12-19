@@ -171,3 +171,15 @@ def test_private_display_plane_only_available_for_compact_seed():
     pixels, gray = seed.take(None, b"x")
     assert gray and seed.private_display_plane() is None
     pixels.close()
+
+
+def test_verified_compact_seed_can_transfer_plane_without_rgb_expansion(tmp_path, monkeypatch):
+    page = tmp_path / "p.png"
+    plane = Image.new("L", (30, 40), 17)
+    seed = owner.StartupReviewSeed(page, b"x", plane, True)
+    monkeypatch.setattr(Image.Image, "convert", lambda *args, **kwargs: pytest.fail("unexpected full-page conversion"))
+    image, gray = seed.take(page, b"x", compact=True)
+    assert image is plane and gray and seed.take(page, b"x", compact=True) is None
+    seed.close()
+    assert image.getpixel((0, 0)) == 17
+    image.close()

@@ -38,7 +38,7 @@ class StartupReviewSeed:
         image = self._image
         return image if self.grayscale and image is not None and image.mode == "L" else None
 
-    def take(self, page, digest):
+    def take(self, page, digest, *, compact=False):
         """Transfer pixels once, only for the exact compressed bytes."""
         with self._lock:
             image, self._image = self._image, None
@@ -47,7 +47,7 @@ class StartupReviewSeed:
         if page != self.page or digest != self.digest:
             image.close()
             return None
-        if image.mode == "L":
+        if image.mode == "L" and not compact:
             # Restore canonical RGB only when Review actually uses the seed.
             # The idle cache occupies one byte per pixel.
             try:

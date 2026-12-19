@@ -133,3 +133,40 @@ def test_geometry_borrow_preserves_original_copy_contract_for_other_inputs(tmp_p
         finally:
             if kind == "lazy":
                 source.close()
+
+
+@pytest.mark.parametrize("transform", ["identity", "mirror_x", "rotate_ccw90", "rotate_cw90"])
+def test_nominal_compact_gray_review_geometry_and_boxes_match_rgb(monkeypatch, transform):
+    from picture_capture.models import Entry
+    from picture_capture.ui.review_crop_geometry import compact_seed_geometry_allowed
+    settings = AppSettings(layout_transform=transform, follow_column_deformation=False,
+                           profile_header_mode="auto", profile_footer_mode="none",
+                           profile_side_content_mode="none", columns=2)
+    with Image.new("L", (320, 440), 17) as plane, plane.convert("RGB") as rgb:
+        expected_settings, expected = app._review_crop_context(rgb, settings, 500, 1)
+        assert compact_seed_geometry_allowed(settings, 1)
+        native = Image.Image.convert
+        def convert(image, *args, **kwargs):
+            assert image is not plane, "nominal geometry expanded a full page"
+            return native(image, *args, **kwargs)
+        monkeypatch.setattr(Image.Image, "convert", convert)
+        actual_settings, actual = app._review_crop_context(plane, settings, 500, 1)
+        assert actual == expected and actual_settings == expected_settings
+        for word, x, y in [("字", 60, 70), ("詞語", 120, 150), ("", 318, 438)]:
+            entry = Entry(x=x, y=y, word=word)
+            box = app._review_line_box(entry, actual, plane, actual_settings)
+            assert box == app._review_line_box(entry, expected, rgb, expected_settings)
+            with plane.crop(box) as mono, mono.convert("RGB") as expanded, rgb.crop(box) as ordinary:
+                assert expanded.tobytes() == ordinary.tobytes()
+
+
+@pytest.mark.parametrize("change", [
+    {"follow_column_deformation": True},
+    {"profile_header_mode": "present"},
+    {"profile_footer_mode": "present"},
+    {"profile_side_content_mode": "left"},
+])
+def test_compact_seed_uses_rgb_fallback_for_mask_or_deformation(change):
+    from picture_capture.ui.review_crop_geometry import compact_seed_geometry_allowed
+    settings = AppSettings(**change)
+    assert not compact_seed_geometry_allowed(settings, 0)

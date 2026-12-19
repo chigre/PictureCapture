@@ -1475,6 +1475,14 @@ def _project_session_deps() -> _project_session.ProjectSessionDeps:
     )
 
 
+# An alternate geometry or crop callback may inspect RGB pixels. Only the
+# original built-in pipeline may receive an independently owned gray seed.
+_COMPACT_REVIEW_OWNERS = (
+    _review_crop_context, _review_line_box, _review_crop_settings, derive_geometry,
+    line_box, effective_page_settings, page_template_analysis_image, replace,
+)
+
+
 def _review_workspace_deps() -> _review_workspace.ReviewWorkspaceDeps:
     """Capture live legacy module patchpoints for review layout and rows."""
     return _review_workspace.ReviewWorkspaceDeps(
@@ -1497,6 +1505,12 @@ def _review_workspace_deps() -> _review_workspace.ReviewWorkspaceDeps:
         simplified_entry_key=simplified_entry_key,
         replace=replace,
         appearance_palette=appearance_palette,
+        compact_seed_allowed=all(a is b for a, b in zip(
+            (_review_crop_context, _review_line_box, _review_crop_settings,
+             derive_geometry, line_box, effective_page_settings,
+             page_template_analysis_image, replace),
+            _COMPACT_REVIEW_OWNERS,
+        )),
     )
 
 

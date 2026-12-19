@@ -150,11 +150,11 @@ def derive_geometry(
     nominal_fn: Callable[..., Any] | None = None,
 ) -> Any:
     """Build layout geometry in canonical space without changing source pixels."""
-    # Only already-decoded, plain RGB pages whose orientation is identity
+    # Only already-decoded, plain RGB/gray pages whose orientation is identity
     # are eligible. Raw/lazy file images, alpha, EXIF transforms, invalid
     # dimensions and injected geometry providers retain the original path.
     if (nominal_fn is not None and not settings.follow_column_deformation
-            and type(image) is Image.Image and image.mode == "RGB"
+            and type(image) is Image.Image and image.mode in {"RGB", "L"}
             and getattr(image, "_im", None) is not None
             and image.width > 0 and image.height > 0
             and "transparency" not in image.info

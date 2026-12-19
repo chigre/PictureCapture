@@ -94,7 +94,17 @@ def test_review_deps_capture_live_module_patchpoints(monkeypatch):
     patched = object()
     monkeypatch.setattr(app_module, "review_auto_fit_zoom", patched)
     assert app_module._review_workspace_deps().review_auto_fit_zoom is patched
-    assert len(leaf.ReviewWorkspaceDeps.__dataclass_fields__) == 19
+    assert len(leaf.ReviewWorkspaceDeps.__dataclass_fields__) == 20
     font_token = object()
     monkeypatch.setattr(app_module, "AUTO_FONT_FAMILY", font_token)
     assert app_module._review_workspace_deps().AUTO_FONT_FAMILY is font_token
+
+
+def test_gray_seed_capability_is_disabled_for_injected_crop_helpers(monkeypatch):
+    assert app_module._review_workspace_deps().compact_seed_allowed
+    for name in ("_review_crop_context", "_review_line_box", "_review_crop_settings",
+                 "derive_geometry", "line_box", "effective_page_settings",
+                 "page_template_analysis_image", "replace"):
+        with monkeypatch.context() as patch:
+            patch.setattr(app_module, name, object())
+            assert not app_module._review_workspace_deps().compact_seed_allowed

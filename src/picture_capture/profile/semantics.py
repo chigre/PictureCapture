@@ -538,7 +538,8 @@ def geometry_analysis_image(image: Image.Image, settings: AppSettings, page_inde
     """
     if (
         allow_borrow and prepare is page_template_analysis_image
-        and type(image) is Image.Image and image.mode == "RGB"
+        and type(image) is Image.Image
+        and (image.mode == "RGB" or (image.mode == "L" and not settings.follow_column_deformation))
         and getattr(image, "_im", None) is not None
         and "transparency" not in image.info
         and image.getexif().get(274, 1) == 1

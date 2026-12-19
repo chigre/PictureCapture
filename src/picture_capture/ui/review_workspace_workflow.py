@@ -68,6 +68,7 @@ class ReviewWorkspaceDeps:
     simplified_entry_key: object
     replace: object
     appearance_palette: object
+    compact_seed_allowed: bool = False
 
 
 def _build(self, deps: ReviewWorkspaceDeps) -> None:
@@ -703,6 +704,9 @@ def _request_render_rows(
     cancel = Event()
     prior_cancel = getattr(self, "_review_render_cancel", None)
     review_seed = current_startup_review_seed(self.parent, page, parent_image, getattr(Image, "open", None), normalize_page_rgb)
+    from .review_crop_geometry import compact_seed_geometry_allowed
+    compact_seed = (getattr(deps, "compact_seed_allowed", False)
+                    and compact_seed_geometry_allowed(settings, page_index))
 
     def worker():
         if cancel.is_set():
@@ -714,7 +718,8 @@ def _request_render_rows(
         source_digest = sha256(source_bytes).digest()
         if cancel.is_set():
             return None
-        seeded = review_seed.take(page, source_digest) if review_seed is not None else None
+        seeded = (review_seed.take(page, source_digest, compact=compact_seed)
+                  if review_seed is not None else None)
         if seeded is None:
             with BytesIO(source_bytes) as snapshot, Image.open(snapshot) as opened:
                 image = normalize_owned_decoder_rgb(opened, normalize_page_rgb)
@@ -724,6 +729,7 @@ def _request_render_rows(
         del source_bytes
         crops: list[Image.Image] = []
         gray_page = None
+        compact_source = grayscale and image.mode == "L"
         transferred = False
         try:
             try:
@@ -749,7 +755,7 @@ def _request_render_rows(
                 # original staging and invocation order.
                 boxes = None
                 native_auto_fit = requested_auto_zoom and review_auto_fit_zoom is _canonical_review_auto_fit_zoom
-                if (grayscale and len(ordered_snapshot) >= 64
+                if (not compact_source and grayscale and len(ordered_snapshot) >= 64
                         and (native_auto_fit or (not requested_auto_zoom and review_zoom < 1.0))):
                     boxes = []
                     for index, entry in enumerate(ordered_snapshot):
@@ -775,7 +781,7 @@ def _request_render_rows(
                     box = boxes[index] if boxes is not None else row_box(index, entry)
                     crop = (gray_page if gray_page is not None else image).crop(box)
                     crops.append(crop)
-                    if gray_page is not None:
+                    if gray_page is not None or compact_source:
                         continue
                     if crop.mode != "RGB":
                         converted = crop.convert("RGB")
