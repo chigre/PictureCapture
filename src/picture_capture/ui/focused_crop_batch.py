@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING
 from ..geometry.reading_order import sort_entries_reading_order as _NATIVE_SORT
 from ..io.gui_io import read_pdic as _NATIVE_READ_PDIC
 from ..models import Entry
+from ..preprocess.page_pixels import decoder_has_normalized_gray_pixels
+from .rgb_resize import compact_review_crop, finish_compact_review_crop
 from .focused_crop_delivery import OwnedFocusedCropPayload
 
 if TYPE_CHECKING:
@@ -64,6 +66,7 @@ def prepare_focused_crop_batch(
     last_use = None
     target_counts = None
     row_indexes = {}
+    gray_pages = set()
     # Only inspect exact builtin containers; custom index tokens and
     # alternate normalizers retain their original evaluation order.
     if native and type(targets) is list and all(
@@ -80,6 +83,7 @@ def prepare_focused_crop_batch(
             if retired is not None:
                 page_cache.pop(retired, None)
                 row_indexes.pop(retired, None)
+                gray_pages.discard(retired)
                 owned_pages.pop(retired).close()
                 retired = None
             # The off-Tk worker is an independent crop boundary. Do not map a
@@ -95,6 +99,8 @@ def prepare_focused_crop_batch(
                     if native:
                         image = normalize_owned_decoder_rgb(opened, normalize_page_rgb)
                         owned_pages[page_index] = image
+                        if decoder_has_normalized_gray_pixels(opened, normalize_page_rgb):
+                            gray_pages.add(page_index)
                     else:
                         image = normalize_page_rgb(opened)
                 review_settings, geometry = _review_crop_context(
@@ -145,6 +151,14 @@ def prepare_focused_crop_batch(
                 raw = image.crop(box)
                 if raw.mode == "RGB":
                     raw_crops.append(raw)
+                    if page_index in gray_pages:
+                        compact = compact_review_crop(
+                            raw, grayscale=True, zoom=max(0.01, float(review_zoom)),
+                            auto_width=available_width if review_zoom_auto else None,
+                        )
+                        if compact is not raw:
+                            raw_crops[-1] = compact
+                            raw.close()
                 else:
                     try:
                         raw_crops.append(raw.convert("RGB"))
@@ -169,7 +183,11 @@ def prepare_focused_crop_batch(
             for index, crop in enumerate(raw_crops):
                 size = (max(1, round(crop.width * effective_zoom)),
                         max(1, round(crop.height * effective_zoom)))
-                if size != crop.size:
+                if crop.mode == "L":
+                    scaled = finish_compact_review_crop(crop, size, Image.Resampling.LANCZOS)
+                    raw_crops[index] = scaled
+                    crop.close()
+                elif size != crop.size:
                     scaled = crop.resize(size, Image.Resampling.LANCZOS)
                     raw_crops[index] = scaled
                     crop.close()

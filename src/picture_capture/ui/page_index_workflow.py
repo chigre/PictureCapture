@@ -6,6 +6,7 @@ Dependencies bind at each call, without importing heavyweight app.py.
 from __future__ import annotations
 
 from .section_draft import ready_for_transition
+from .review_initial_priority import review_foreground_crop_pending
 from ..proofreading.main_editor_sync import stage_main_only_editor_draft_for_view
 from dataclasses import dataclass
 from time import monotonic
@@ -882,19 +883,14 @@ def _refresh_page_metadata_step(self, deps: PageIndexDeps, generation: int, star
     # Metadata reads can be slow on large or network-backed projects. A
     # row-count limit alone still lets consecutive callbacks consume all Tk
     # time before mouse input, Review jobs or idle geometry can be serviced.
-    # While the first ordinary Review crop is in flight, give its
-    # editor delivery priority over the background page inventory. Keep
+    # While the first ordinary or focused Review crop is in flight, give
+    # its editor delivery priority over the background page inventory. Keep
     # making progress (one row per callback) rather than pausing it;
     # on first editor, failed/cancelled worker or close, resume the
     # original generation at the normal budget.
     review = self.__dict__.get("review_window")
-    render_key = getattr(review, "_review_render_worker_key", None)
     worker_active = getattr(self, "_ui_worker_key_active", None)
-    interactive = bool(
-        review is not None and not getattr(review, "_prefetch_closed", False)
-        and not getattr(review, "vars", ()) and render_key
-        and callable(worker_active) and worker_active(render_key)
-    )
+    interactive = review_foreground_crop_pending(review, worker_active)
     project = self.project
     deadline = monotonic() + (0.002 if interactive else 0.006)
     limit = min(len(project.images), start + (1 if interactive else 8))

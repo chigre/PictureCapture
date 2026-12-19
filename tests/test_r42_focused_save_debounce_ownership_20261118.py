@@ -326,3 +326,43 @@ def test_terminal_success_keeps_other_pages_uncertain(focused_save, residual, pe
     if pending:
         assert case.review._filter_pending_changes[0][(3, 4)]["new_word"] == "latest"
         assert case.word.get() == "latest"
+
+
+def test_retired_edit_timer_cannot_dispatch_or_consume_newer_human_edit(focused_save):
+    case = focused_save
+    case.word.set("first")
+    old = case.review._filter_save_job
+    _, retired = case.timers[old]
+    case.word.set("latest")
+    live = case.review._filter_save_job
+    assert old not in case.timers and live != old
+    retired()
+    assert not case.dispatches
+    assert case.review._filter_save_job == live
+    assert case.review._filter_pending_changes[0][(3, 4)]["new_word"] == "latest"
+    case.fire_next_timer()
+    worker, done = case.dispatches[0]
+    done(worker())
+    retired()
+    assert len(case.dispatches) == 1
+    assert case.pdic.read_bytes() == _pdic_bytes("latest")
+
+
+def test_retired_inflight_timer_cannot_consume_one_ms_followup(focused_save):
+    case = focused_save
+    case.word.set("first")
+    case.fire_next_timer()
+    worker, done = case.dispatches[0]
+    case.word.set("latest")
+    _, retired = case.timers[case.review._filter_save_job]
+    done(worker())
+    live = case.review._filter_save_job
+    assert case.timers[live][0] == 1
+    retired()
+    assert len(case.dispatches) == 1
+    assert case.review._filter_save_job == live
+    case.fire_next_timer()
+    worker, done = case.dispatches[1]
+    done(worker())
+    assert case.pdic.read_bytes() == _pdic_bytes("latest")
+    assert not case.timers and not case.review._filter_pending_changes
