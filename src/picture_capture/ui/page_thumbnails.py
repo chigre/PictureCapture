@@ -752,9 +752,10 @@ class PageThumbnailController:
                     if iid not in self._visible_order or not self.tree.exists(iid):
                         continue
                     photo = _thumbnail_photo(result, self.width, self.tree)
+                    # Publish before caching: a rejected row update is not a cache hit.
+                    self.tree.item(iid, image=photo, text="")
                     self._photos[key] = photo
                     self._photos.move_to_end(key)
-                    self.tree.item(iid, image=photo, text="")
                     self._attached[iid] = key
                     self._trim_photo_cache()
                 except (OSError, ValueError, tk.TclError):

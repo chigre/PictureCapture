@@ -328,16 +328,25 @@ def _apply_page_list_sort(self, deps: PageIndexDeps, *, ensure_current_visible: 
     _sorted_page_list_rows = deps._sorted_page_list_rows
     if not hasattr(self, "page_list") or not self._page_list_sort_column:
         return
-    rows = _snapshot_page_list_rows(self.page_list, deps)
+    tree = self.page_list
+    project = self.__dict__.get("project")
+    rows = _snapshot_page_list_rows(tree, deps)
     ordered = _sorted_page_list_rows(
         rows, self._page_list_sort_column, self._page_list_sort_descending
     )
     order = tuple(iid for iid, _values in ordered)
+    def owns_view():
+        return (self.__dict__.get("page_list") is tree
+                and self.__dict__.get("project") is project)
+    if not owns_view():
+        return
     if order != tuple(iid for iid, _values in rows):
-        self.page_list.set_children("", *order)
+        tree.set_children("", *order)
+        if not owns_view():
+            return
         previews = self.__dict__.get("_page_thumbnails")
         reordered = getattr(previews, "rows_reordered", None)
-        if callable(reordered):
+        if callable(reordered) and getattr(previews, "tree", tree) is tree:
             reordered()
     # Keep the compact mirror in the authoritative sort order without
     # rebuilding rows or scrolling during background metadata refresh.
@@ -934,7 +943,7 @@ def _update_page_row(self, deps: PageIndexDeps, index: int) -> None:
     bookmark = "●" if page_stem in self._bookmark_stems() else ""
     # Metadata collaborators may enter an alternate project or reseed the
     # list. Never publish an old page's values into the same numeric IID.
-    if not owns_row() or not tree.exists(iid):
+    if not owns_row():
         return
     new_values = (bookmark, page_stem, section, lined, fill_status, illustrations)
     changed = tuple(map(str, old_values)) != new_values

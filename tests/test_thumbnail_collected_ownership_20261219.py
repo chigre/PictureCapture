@@ -71,3 +71,39 @@ def test_native_decoder_marks_collected_result_private(tmp_path):
             result.image.getpixel((0, 0))
     finally:
         pool.shutdown()
+
+
+def test_rejected_widget_upload_does_not_publish_photo_cache(monkeypatch):
+    import tkinter as tk
+
+    image = Image.new("RGB", (32, 48), "red")
+    token = (0, ("source",))
+    result = tasks.ThumbnailResult(1, 0, token, image, owns_image=True)
+    view = ui.PageThumbnailController.__new__(ui.PageThumbnailController)
+    view._worker_pending = {0: (1, token)}
+    view._worker_failures = {}
+    view._warm_done = set()
+    view._photos = OrderedDict()
+    view._attached = {}
+    view._visible_order = ["0"]
+    view._generation = 0
+    view.width = 40
+    view._visible_enabled = lambda: True
+    view._view_key = lambda _: token[1]
+    view._dispatch_jobs = lambda: None
+    view._tasks = NS(collect=lambda: [result])
+
+    def publish(iid, **kw):
+        if kw.get("image"):
+            raise tk.TclError("publication rejected")
+
+    view.tree = NS(exists=lambda _: True, item=publish)
+    monkeypatch.setattr(ui.ImageTk, "PhotoImage", lambda *a, **kw: "photo")
+    try:
+        view._collect_results()
+        assert view._worker_failures == {0: token[1]}
+        assert not view._photos and not view._attached
+        with pytest.raises(ValueError, match="closed"):
+            image.getpixel((0, 0))
+    finally:
+        image.close()

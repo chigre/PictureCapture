@@ -84,7 +84,7 @@ def test_metadata_callback_does_not_continue_into_replacement_project():
     assert "_page_meta_directory_index" not in vars(app)
 
 
-@pytest.mark.parametrize("change", ["project","tree","mini","generation","page","removed"])
+@pytest.mark.parametrize("change", ["project","tree","mini","generation","page","removed","row_deleted"])
 def test_main_row_write_cannot_publish_to_replacement_mini(change):
     tree=Tree()
     mini=Tree()
@@ -109,6 +109,8 @@ def test_main_row_write_cannot_publish_to_replacement_mini(change):
                 app._page_meta_generation+=1
             elif change=="page":
                 app.project.images[0]=Path("new.png")
+            elif change=="row_deleted":
+                tree.present=False
             else:
                 del app.page_list
         return result
