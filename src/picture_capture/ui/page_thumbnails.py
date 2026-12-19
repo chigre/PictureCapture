@@ -432,9 +432,7 @@ class PageThumbnailController:
                 self._refresh_job = self.app.after(100, self._render_visible)
                 return
             self._empty_view_retries = 0
-            if rows != self._visible_order:
-                self._warm_priority_key = None
-            self._visible_order = rows
+            self._update_visible_order(rows)
             visible = set(rows)
             for iid in set(self._attached) - visible:
                 if self.tree.exists(iid):
@@ -466,6 +464,21 @@ class PageThumbnailController:
             self._dispatch_jobs()
         except tk.TclError:
             return
+
+    def _update_visible_order(self, rows: list[str]) -> None:
+        # Native row order belongs to the page index: scrolling only changes
+        # viewport priority, not the background order. Other tree adapters
+        # may reorder without notifying us; retain their conservative path.
+        managed = (type(self.tree) is ttk.Treeview
+                   and getattr(self.app, "_page_thumbnails", None) is self
+                   and getattr(self.app, "page_list", None) is self.tree)
+        if rows != self._visible_order and not managed:
+            self._warm_priority_key = None
+        self._visible_order = rows
+
+    def rows_reordered(self) -> None:
+        """Invalidate background priorities only after an actual row reorder."""
+        self._warm_priority_key = None
 
     def _warm_priority(self, project: Any) -> tuple:
         try:
