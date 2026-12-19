@@ -175,7 +175,9 @@ def test_page_controller_wiring_keeps_picture_capture_app_compatibility_methods(
     assert "self.redraw()" in load_block
 
     # Background decoding/preload ownership has moved to the controller.
-    assert "image, source_dpi, grayscale = decode_observed_page(" in controller
+    assert "decoded = decode_observed_page(" in controller
+    assert "accept=lambda _opened: can_prepare()" in controller
+    assert "image, source_dpi, grayscale = decoded" in controller
     assert "page, before, open_image=Image.open, dpi=image_dpi" in controller
     assert 'app._start_ui_worker("page-load"' in controller
 

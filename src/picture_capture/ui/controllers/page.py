@@ -117,13 +117,23 @@ class PageController:
         app.status_var.set(f"正在后台加载 {page.name}…")
 
         def owns_request():
-            return (
-                self._page_request_token is token
-                and app.project is project
-                and app._pending_page_index == index
-                and 0 <= index < len(project.images)
-                and project.images[index] == page
-            )
+            if (self._page_request_token is not token or app.project is not project
+                    or app._pending_page_index != index):
+                return False
+            # A project inventory may be reconciled while the worker reads it.
+            # A removed index is retired work, not a background decode error.
+            try:
+                return index >= 0 and project.images[index] == page
+            except IndexError:
+                return False
+
+        def can_prepare():
+            # Only plain Python state is read by this worker. Close may leave
+            # a pending index intact while waiting for an unrelated writer.
+            return (not app.__dict__.get("_ui_close_requested", False)
+                    and not app.__dict__.get("_ui_worker_shutdown", False)
+                    and not app.__dict__.get("_project_switch_committing", False)
+                    and owns_request())
 
         def observe_sources():
             return page_load_source_stamp(
@@ -133,18 +143,26 @@ class PageController:
 
         def worker():
             with self._decode_lock:
-                if not owns_request():
+                if not can_prepare():
                     return None
                 return decode_current_request()
 
         def decode_current_request():
             before = observe_sources()
-            image, source_dpi, grayscale = decode_observed_page(
+            if not can_prepare():
+                return None
+            # Opening a compressed image may itself block on storage. Check
+            # again at the header/decoder boundary before allocating pixels.
+            decoded = decode_observed_page(
                 page, before, open_image=Image.open, dpi=image_dpi,
                 normalize=lambda opened: normalize_owned_decoder_rgb(opened, normalize_page_rgb),
                 grayscale=lambda opened: decoder_has_normalized_gray_pixels(opened, normalize_page_rgb),
+                should_continue=can_prepare,
             )
-            if not owns_request():
+            if decoded is None:
+                return None
+            image, source_dpi, grayscale = decoded
+            if not can_prepare():
                 image.close()
                 return None
             try:
@@ -155,15 +173,15 @@ class PageController:
 
         def prepare_payload(image, source_dpi, before, grayscale):
             entries = read_observed_pdic(pdic_path(page), before)
-            if not owns_request():
+            if not can_prepare():
                 image.close()
                 return None
             polygons = read_observed_ppp(ppp_read_path_for_image(page), before)
-            if not owns_request():
+            if not can_prepare():
                 image.close()
                 return None
             sections = prepare_observed_sections(page, before, source_size=image.size)
-            if not owns_request():
+            if not can_prepare():
                 image.close()
                 return None
             cache_path = ocr_cache_root(project_root) / f"{page.stem}.json"
@@ -172,7 +190,7 @@ class PageController:
                 max(1, round(image.width * view_scale)),
                 max(1, round(image.height * view_scale)),
             )
-            if not owns_request():
+            if not can_prepare():
                 image.close()
                 return None
             display_image = None
@@ -182,8 +200,13 @@ class PageController:
                     resampling=Image.Resampling.LANCZOS, grayscale=grayscale,
                 )
             try:
+                if not can_prepare():
+                    image.close()
+                    if display_image is not None and display_image is not image:
+                        display_image.close()
+                    return None
                 after = observe_sources()
-                if not owns_request():
+                if not can_prepare():
                     image.close()
                     if display_image is not None:
                         display_image.close()
@@ -209,7 +232,7 @@ class PageController:
             })
 
         def done(payload) -> None:
-            if not owns_request():
+            if not can_prepare():
                 if isinstance(payload, PageLoadPayload):
                     payload.release_unadopted(getattr(app, "image", None))
                 return
@@ -226,7 +249,7 @@ class PageController:
             )
 
         def failed(exc, detail) -> None:
-            if not owns_request():
+            if not can_prepare():
                 return
             if detail:
                 print(detail)

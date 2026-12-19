@@ -20,6 +20,7 @@ from .page_load_payload import (
 )
 from .page_index_seed import clear_page_rows, insert_page_rows
 from .page_metadata_timer import schedule_page_metadata_step
+from .startup_page_target import startup_page_index
 from .project_switch_guard import prepare_project_switch, verify_project_page_ready
 from typing import TYPE_CHECKING
 
@@ -718,26 +719,9 @@ def _load_project(
         else:
             project.settings.image_suffix = project.images[0].suffix.lower()
 
-        selected_index = 0
-        if target_page:
-            for index, page in enumerate(project.images):
-                if page.name == target_page or page.stem == Path(target_page).stem:
-                    selected_index = index
-                    break
-            else:
-                try:
-                    numeric = int(target_index)
-                    if 0 <= numeric < len(project.images):
-                        selected_index = numeric
-                except (TypeError, ValueError):
-                    pass
-        else:
-            try:
-                numeric = int(target_index)
-                if 0 <= numeric < len(project.images):
-                    selected_index = numeric
-            except (TypeError, ValueError):
-                pass
+        selected_index = startup_page_index(
+            project.images, target_page, target_index, path_type=Path,
+        )
 
         page = project.images[selected_index]
         from ..preprocess.image_metadata_status import image_dpi

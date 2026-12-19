@@ -57,23 +57,35 @@ class PageSourceChanged(OSError):
     """The observed page no longer matches its privately decoded source."""
 
 
-def decode_observed_page(page, expected, *, open_image, normalize, dpi, grayscale, accept=None):
+def decode_observed_page(page, expected, *, open_image, normalize, dpi, grayscale, accept=None, should_continue=None):
     """Decode only the source witnessed by the initial page observation.
 
     A path can briefly resolve to a different scan and then back to the
     original. Bind the file descriptor before giving it to Pillow, and
     retain the original descriptor to detect writes during image decoding.
-    No extra compressed-image read or pixel copy is needed.
+    No extra compressed-image read or pixel copy is needed. The optional
+    should_continue predicate permits cancellation before identity and header
+    work; accept remains the decoder-specific header predicate.
     """
     image = None
     changed = "源图在后台加载期间发生变化，请重新加载页面后重试。"
     try:
+        if should_continue is not None and not should_continue():
+            return None
         with Path(page).open("rb") as source:
+            if should_continue is not None and not should_continue():
+                return None
             before = source_file_stamp(source)
+            if should_continue is not None and not should_continue():
+                return None
             if expected is not None and expected[0] != (str(Path(page)), *before):
                 raise PageSourceChanged(changed)
             with duplicate_source_reader(source) as decoder:
+                if should_continue is not None and not should_continue():
+                    return None
                 with open_image(decoder) as opened:
+                    if should_continue is not None and not should_continue():
+                        return None
                     # Optional neighbor work may reject a scan by decoder
                     # dimensions before allocating its full pixel buffer.
                     if accept is not None and not accept(opened):
