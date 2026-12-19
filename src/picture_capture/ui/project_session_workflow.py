@@ -18,7 +18,7 @@ from .page_load_payload import (
     prepare_observed_sections, prepare_page_display, read_observed_pdic, read_observed_ppp,
     read_observed_sections, read_optional_page_ocr,
 )
-from .page_index_seed import insert_page_rows
+from .page_index_seed import clear_page_rows, insert_page_rows
 from .page_metadata_timer import schedule_page_metadata_step
 from .project_switch_guard import prepare_project_switch, verify_project_page_ready
 from typing import TYPE_CHECKING
@@ -544,9 +544,7 @@ def _populate_project_page_rows(self, project) -> None:
     mini = self.__dict__.get("workspace_mini_page_list")
     for tree in (self.page_list, mini):
         if tree is not None:
-            children = tree.get_children()
-            if children:
-                tree.delete(*children)
+            clear_page_rows(tree)
     bookmarks = self._bookmark_stems()
     rows = []
     for index, page in enumerate(project.images):

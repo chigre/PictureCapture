@@ -7,7 +7,7 @@ from tkinter import ttk
 
 import pytest
 
-from picture_capture.ui.page_index_seed import insert_page_rows
+from picture_capture.ui.page_index_seed import clear_page_rows, insert_page_rows
 
 
 def test_native_batch_and_failure_in_fresh_process():
@@ -60,6 +60,7 @@ def _exercise_native():
         assert tree.get_children() == ("0",)
         assert tree.item("0", "values") == ("first",)
         _exercise_restored_fill_status(root)
+        _exercise_native_clear(root)
     finally:
         root.destroy()
     return 0
@@ -100,6 +101,43 @@ def test_adapter_keeps_individual_insert_calls():
     insert_page_rows(Adapter(), [("0", ("", "字")), ("1", ("●", "word"))])
     assert calls == [(('', 'end'), {'iid': '0', 'values': ('', '字')}),
                      (('', 'end'), {'iid': '1', 'values': ('●', 'word')})]
+
+
+def _exercise_native_clear(root):
+    for count in (0, 1, 513, 3000):
+        old = ttk.Treeview(root)
+        new = ttk.Treeview(root)
+        for tree in (old, new):
+            tree.insert("", "end", iid="detached")
+            tree.detach("detached")
+            for i in range(count):
+                iid = f"頁 {i} {{}} [set unexpected 1]; $x"
+                tree.insert("", "end", iid=iid)
+                if i == 0:
+                    tree.insert(iid, "end", iid="nested")
+        children = old.get_children()
+        if children:
+            old.delete(*children)
+        clear_page_rows(new)
+        assert new.get_children() == old.get_children() == ()
+        assert new.exists("detached") and old.exists("detached")
+        assert not new.exists("nested") and not old.exists("nested")
+        assert not root.tk.call("info", "exists", "unexpected")
+        old.destroy()
+        new.destroy()
+
+
+@pytest.mark.parametrize("children", [(), ("0", "1")])
+def test_clear_adapter_preserves_original_delete_contract(children):
+    calls = []
+    class Adapter:
+        def get_children(self):
+            calls.append("children")
+            return children
+        def delete(self, *args):
+            calls.append(args)
+    clear_page_rows(Adapter())
+    assert calls == (["children", children] if children else ["children"])
 
 
 if __name__ == "__main__":
