@@ -117,21 +117,23 @@ class PageController:
         app.status_var.set(f"正在后台加载 {page.name}…")
 
         def owns_request():
-            return (
-                self._page_request_token is token
-                and app.project is project
-                and app._pending_page_index == index
-                and 0 <= index < len(project.images)
-                and project.images[index] == page
-            )
+            if (self._page_request_token is not token or app.project is not project
+                    or app._pending_page_index != index):
+                return False
+            # A project inventory may be reconciled while the worker reads it.
+            # A removed index is retired work, not a background decode error.
+            try:
+                return index >= 0 and project.images[index] == page
+            except IndexError:
+                return False
 
         def can_prepare():
             # Only plain Python state is read by this worker. Close may leave
             # a pending index intact while waiting for an unrelated writer.
-            return (owns_request()
-                    and not app.__dict__.get("_ui_close_requested", False)
+            return (not app.__dict__.get("_ui_close_requested", False)
                     and not app.__dict__.get("_ui_worker_shutdown", False)
-                    and not app.__dict__.get("_project_switch_committing", False))
+                    and not app.__dict__.get("_project_switch_committing", False)
+                    and owns_request())
 
         def observe_sources():
             return page_load_source_stamp(
@@ -155,7 +157,7 @@ class PageController:
                 page, before, open_image=Image.open, dpi=image_dpi,
                 normalize=lambda opened: normalize_owned_decoder_rgb(opened, normalize_page_rgb),
                 grayscale=lambda opened: decoder_has_normalized_gray_pixels(opened, normalize_page_rgb),
-                accept=lambda _opened: can_prepare(),
+                should_continue=can_prepare,
             )
             if decoded is None:
                 return None
