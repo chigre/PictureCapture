@@ -114,9 +114,11 @@ def test_selection_restore_avoids_empty_selection_and_duplicate_events() -> None
     page_source = (ROOT / "src/picture_capture/ui/page_index_workflow.py").read_text(encoding="utf-8")
     block = page_source.split("def _set_page_list_selection(", 1)[1].split("\ndef _clear_lined_cell_overlays(", 1)[0]
     assert "stale = tuple(value for value in selected if value != iid)" in block
-    assert "self.page_list.selection_remove(*stale)" in block
-    assert "if iid not in selected:" in block
-    assert "self.page_list.selection_set(iid)" in block
+    assert "tree = self.page_list" in block
+    assert "if stale and owns_view():" in block
+    assert "tree.selection_remove(*stale)" in block
+    assert "if iid not in selected and owns_view():" in block
+    assert "tree.selection_set(iid)" in block
 
 
 def test_change_page_uses_controller_async_request_before_core_load() -> None:
