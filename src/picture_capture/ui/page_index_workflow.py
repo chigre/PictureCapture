@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from .section_draft import ready_for_transition
 from .review_initial_priority import review_foreground_crop_pending
+from .page_metadata_timer import schedule_page_metadata_step
 from ..proofreading.main_editor_sync import stage_main_only_editor_draft_for_view
 from dataclasses import dataclass
 from time import monotonic
@@ -906,6 +907,7 @@ def _refresh_page_metadata_step(self, deps: PageIndexDeps, generation: int, star
     interactive = review_foreground_crop_pending(review, worker_active)
     project = self.project
     job_at_start = self.__dict__.get("_page_meta_job")
+    timer_at_start = self.__dict__.get("_page_meta_timer_owner")
     deadline = monotonic() + (0.002 if interactive else 0.006)
     limit = min(len(project.images), start + (1 if interactive else 8))
     next_index = start
@@ -918,29 +920,24 @@ def _refresh_page_metadata_step(self, deps: PageIndexDeps, generation: int, star
             while (next_index < min(limit, len(project.images))
                    and generation == self._page_meta_generation
                    and self.project is project
-                   and self.__dict__.get("_page_meta_directory_index") is state):
+                   and self.__dict__.get("_page_meta_directory_index") is state
+                   and self.__dict__.get("_page_meta_timer_owner") is timer_at_start):
                 self._update_page_row(next_index)
                 next_index += 1
                 if monotonic() >= deadline:
                     break
         if (generation == self._page_meta_generation and self.project is project
                 and self.__dict__.get("_page_meta_directory_index") is state
-                and self.__dict__.get("_page_meta_job") == job_at_start):
+                and self.__dict__.get("_page_meta_job") == job_at_start
+                and self.__dict__.get("_page_meta_timer_owner") is timer_at_start):
             if next_index < len(project.images):
-                def resume(g=generation, s=next_index):
-                    if (self.project is project and self._page_meta_generation == g
-                            and self.__dict__.get("_page_meta_directory_index") is state
-                            and self.__dict__.get("_page_meta_job") == job):
-                        self._refresh_page_metadata_step(g, s)
-                    elif self.__dict__.get("_page_meta_directory_index") is state:
-                        # A newer job may share this generation. Do not
-                        # discard its cache merely because our timer retired.
-                        if self.project is not project:
-                            self.__dict__.pop("_page_meta_directory_index", None)
-                job = self.after(48 if interactive else 12, resume)
-                self._page_meta_job = job
+                schedule_page_metadata_step(
+                    self, generation, next_index,
+                    delay=48 if interactive else 12, state=state,
+                )
                 return
             self._page_meta_job = None
+            self._page_meta_timer_owner = None
     except BaseException:
         if self.__dict__.get("_page_meta_directory_index") is state:
             self.__dict__.pop("_page_meta_directory_index", None)
@@ -960,7 +957,7 @@ def _refresh_page_quality_colors(self, deps: PageIndexDeps) -> None:
     if self._page_meta_job:
         try: self.after_cancel(self._page_meta_job)
         except tk.TclError: pass
-    self._page_meta_job = self.after_idle(lambda g=generation: self._refresh_page_metadata_step(g, 0))
+    schedule_page_metadata_step(self, generation, 0)
 
 
 

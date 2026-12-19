@@ -19,6 +19,7 @@ from .page_load_payload import (
     read_observed_sections, read_optional_page_ocr,
 )
 from .page_index_seed import insert_page_rows
+from .page_metadata_timer import schedule_page_metadata_step
 from .project_switch_guard import prepare_project_switch, verify_project_page_ready
 from typing import TYPE_CHECKING
 
@@ -1059,12 +1060,13 @@ def _load_project(
             return False
         # load_page may process idle callbacks while preparing the first canvas.
         # Start the background scan only after the selected page has committed.
-        if generation == self._page_meta_generation:
+        if generation == self._page_meta_generation and self.project is project:
             if self.current_index == selected_index:
                 self._update_page_row(selected_index)
             # Keep the first canvas event ahead of the secondary directory
             # scan. The current page's own row is already populated above.
-            self._page_meta_job = self.after(48, lambda g=generation: self._refresh_page_metadata_step(g, 0))
+            if generation == self._page_meta_generation and self.project is project:
+                schedule_page_metadata_step(self, generation, 0, delay=48)
         # Only warm after the selected page and Treeview viewport are ready.
         self._page_thumbnails.project_rows_ready()
         self._save_session_state()
