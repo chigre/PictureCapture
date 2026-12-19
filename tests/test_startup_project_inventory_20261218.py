@@ -113,6 +113,7 @@ def test_custom_settings_loader_remains_authoritative(tmp_path, monkeypatch):
 def test_managed_reopen_does_not_recreate_qt_leaves_twice(tmp_path, monkeypatch):
     from picture_capture import __version__
     from picture_capture.persistence.project_storage import ensure_project_storage, qt_root
+    tmp_path = tmp_path.resolve()
     with Image.new("RGB", (24, 36), "white") as image:
         image.save(tmp_path / "0001.png")
     ensure_project_storage(tmp_path, __version__)
@@ -133,10 +134,12 @@ def test_managed_reopen_does_not_recreate_qt_leaves_twice(tmp_path, monkeypatch)
 
 
 def test_legacy_reopen_still_creates_all_qt_leaves(tmp_path):
-    from picture_capture.persistence.project_storage import qt_root, is_managed_project
+    from picture_capture.persistence.project_storage import (
+        qt_root, is_managed_project, LEGACY_SETTINGS_FILENAME,
+    )
     with Image.new("RGB", (24, 36), "white") as image:
         image.save(tmp_path / "0001.png")
-    models.AppSettings().to_json(tmp_path / "settings.json")
+    models.AppSettings().to_json(tmp_path / LEGACY_SETTINGS_FILENAME)
     models.ProjectState.open(tmp_path)
     assert not is_managed_project(tmp_path)
     assert all((qt_root(tmp_path) / name).is_dir()
