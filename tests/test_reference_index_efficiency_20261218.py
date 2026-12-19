@@ -137,3 +137,16 @@ def test_reference_list_filter_preserves_comment_and_all_unicode_whitespace(monk
     expected = [raw.strip() for raw in lines if raw.strip() and not raw.lstrip().startswith("'")]
     monkeypatch.setattr(encoding, "iter_text_lines_detected", lambda _: iter(lines))
     assert read_noncomment_lines(tmp_path / "unused") == expected
+
+
+@pytest.mark.parametrize("unsorted", [False, True])
+def test_large_sorted_order_probe_preserves_identity_and_stable_ties(unsorted):
+    words = [f"字典詞{i // 2:06d}" for i in range(36000)]
+    if unsorted:
+        words[-1] = words[0]
+    result = owner._build_reference_indices(words, DEPS)
+    assert result == reference(words)
+    keys, _, _, sorted_keys, order = result
+    assert (keys is sorted_keys) == (not unsorted)
+    if not unsorted:
+        assert order == list(range(len(words)))

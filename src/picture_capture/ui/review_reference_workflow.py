@@ -9,6 +9,8 @@ from threading import Event
 import unicodedata as _stdlib_unicodedata
 from bisect import bisect_left
 from dataclasses import dataclass
+from itertools import islice
+from operator import le
 from typing import TYPE_CHECKING
 from .review_initial_priority import wait_initial_crop_priority
 
@@ -155,7 +157,10 @@ def _build_reference_indices(reference_words, deps: ReviewReferenceDeps, *, canc
     if cancelled is not None and cancelled():
         return None
     # Keep the lightweight folded order. Chinese pinyin stays on-demand.
-    if keys and all(keys[i - 1] <= keys[i] for i in range(1, len(keys))):
+    # C-level iterator advancement avoids indexing twice and running a
+    # Python generator frame per word in the already-sorted common case.
+    # Identical comparisons and early exit; ties retain the original order.
+    if keys and all(map(le, keys, islice(keys, 1, None))):
         sorted_keys = keys
         sorted_positions = list(range(len(keys)))
     else:

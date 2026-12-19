@@ -136,7 +136,7 @@ def _measure_stages(targets):
 
 def _profile_targets(module):
     from picture_capture.project import state_opening
-    from picture_capture.ui import project_session_workflow, review_workspace_workflow
+    from picture_capture.ui import project_session_workflow, review_workspace_workflow, review_reference_workflow
     app = module.PictureCaptureApp
     review = module.ReviewWindow
     return [
@@ -152,6 +152,13 @@ def _profile_targets(module):
         ("review_source_verify", review_workspace_workflow, "source_file_digest"),
         ("review_crop_geometry", module, "_review_crop_context"),
         ("review_tk_rows", review, "render_rows"),
+        ("review_initial_layout", review, "_initialize_review_layout_and_rows"),
+        ("review_crop_decode", review_workspace_workflow, "normalize_owned_decoder_rgb"),
+        ("review_crop_resize", review_workspace_workflow, "resize_review_crop"),
+        ("review_focus", review, "focus_index"),
+        ("review_adjacent_dispatch", review, "_schedule_adjacent_preload"),
+        ("reference_index_build", review_reference_workflow, "_build_reference_indices"),
+        ("review_auto_simplify", review_workspace_workflow, "automatic_record"),
     ]
 
 
