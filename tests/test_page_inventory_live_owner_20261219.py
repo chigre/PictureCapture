@@ -82,3 +82,73 @@ def test_metadata_callback_does_not_continue_into_replacement_project():
     owner._refresh_page_metadata_step(app,None,1,0)
     assert calls==[0]
     assert "_page_meta_directory_index" not in vars(app)
+
+
+@pytest.mark.parametrize("change", ["project","tree","mini","generation","page","removed"])
+def test_main_row_write_cannot_publish_to_replacement_mini(change):
+    tree=Tree()
+    mini=Tree()
+    app=NS(project=NS(images=[Path("page.png")]),page_list=tree,
+           workspace_mini_page_list=mini,_page_meta_generation=1,
+           _page_section_count_text=lambda _: "0",_page_metadata=lambda _: "2",
+           _word_fill_status_text=lambda _: "一致",_bookmark_stems=lambda: set(),
+           _page_illustration_count_text=lambda _: "3",_page_list_sort_column=None)
+    refresh=[]
+    app._schedule_page_cell_overlay_refresh=lambda:refresh.append(True)
+    original=tree.item
+    def write(iid,option=None,**kw):
+        result=original(iid,option,**kw)
+        if kw:
+            if change=="project":
+                app.project=NS(images=[Path("page.png")])
+            elif change=="tree":
+                app.page_list=Tree()
+            elif change=="mini":
+                app.workspace_mini_page_list=Tree()
+            elif change=="generation":
+                app._page_meta_generation+=1
+            elif change=="page":
+                app.project.images[0]=Path("new.png")
+            else:
+                del app.page_list
+        return result
+    tree.item=write
+    owner._update_page_row(app,NS(Path=Path),0)
+    assert len(tree.writes)==1
+    assert not mini.writes and not app.workspace_mini_page_list.writes
+    assert refresh==([True] if change=="mini" else [])
+
+
+def test_retired_inventory_callback_does_not_clear_new_job():
+    app=NS(project=NS(images=[Path("a.png"),Path("b.png")]),
+           _page_meta_generation=1,_page_meta_job="old")
+    def update(_):
+        app.project=NS(images=[Path("new.png")])
+        app._page_meta_job="new"
+    app._update_page_row=update
+    app.after=lambda *_:pytest.fail("old inventory scheduled another callback")
+    owner._refresh_page_metadata_step(app,None,1,0)
+    assert app._page_meta_job=="new"
+
+
+@pytest.mark.parametrize("change", ["project","job","generation","cache"])
+def test_metadata_continuation_rejects_retired_dispatch(monkeypatch,change):
+    app=NS(project=NS(images=list(range(20))),_page_meta_generation=1,_page_meta_job="old")
+    calls,timers=[],[]
+    app._update_page_row=calls.append
+    app._refresh_page_metadata_step=lambda g,s:owner._refresh_page_metadata_step(app,None,g,s)
+    app.after=lambda delay,callback:timers.append(callback) or "next"
+    monkeypatch.setattr(owner,"monotonic",lambda:0.0)
+    owner._refresh_page_metadata_step(app,None,1,0)
+    assert calls==list(range(8))
+    if change=="project":
+        app.project=NS(images=list(range(20)))
+    elif change=="job":
+        app._page_meta_job="new"
+    elif change=="generation":
+        app._page_meta_generation+=1
+    else:
+        app._page_meta_directory_index=(1,{})
+    timers[0]()
+    assert calls==list(range(8))
+    assert len(timers)==1
