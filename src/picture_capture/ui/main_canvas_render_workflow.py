@@ -141,10 +141,14 @@ def redraw(self, deps: MainCanvasRenderDeps) -> None:
     resolve_content_font_family = deps.resolve_content_font_family
     label_text = deps.label_text
     create_illustration_delete_control = deps.create_illustration_delete_control
+    from ..proofreading.main_editor_sync import prepare_review_canvas_redraw
+    if not prepare_review_canvas_redraw(self):
+        return
     clear_alpha_line_photos(self)
     clear_alpha_polygon_records(self)
     self._sync_polygon_label_texts()
-    self.canvas.delete("all")
+    from .controllers.canvas import clear_canvas_for_redraw, discard_percentage_rulers
+    clear_canvas_for_redraw(self)
     for widget in self.overlay_widgets:
         widget.destroy()
     self.overlay_widgets.clear()
@@ -154,9 +158,11 @@ def redraw(self, deps: MainCanvasRenderDeps) -> None:
     self.candidate_check_vars.clear()
     self._entry_visuals.clear()
     if self.image is None:
+        discard_percentage_rulers(self)
         return
     size = (max(1, round(self.image.width * self.view_scale)), max(1, round(self.image.height * self.view_scale)))
     if self._preprocess_mode_active():
+        discard_percentage_rulers(self)
         self._redraw_preprocess_preview(size)
         draw_layout_visualization_if_enabled(self)
         return
@@ -164,6 +170,7 @@ def redraw(self, deps: MainCanvasRenderDeps) -> None:
     self.canvas.create_image(0, 0, image=photo, anchor="nw", tags="page")
     from .illustrated_main_canvas import render_illustrated_main_overlay
     if render_illustrated_main_overlay(self):
+        discard_percentage_rulers(self)
         return
     if self.crop_preview_var.get():
         self._draw_crop_plan_preview()
@@ -208,12 +215,18 @@ def redraw(self, deps: MainCanvasRenderDeps) -> None:
     self._auxiliary_controller.redraw()
     self._draw_percentage_rulers(geometry)
     if not hidden:
+        from .compat import font_inventory_scope
+        from .main_entry_actions import candidate_render_scope, wordlist_render_scope
         processing_readonly = self._foreground_batch_state(self.current_index) == "processing"
-        for index, entry in enumerate(self._ordered_entries_reading_order()):
-            self._draw_entry_overlay(
-                entry, index, geometry, size, overlay_scale,
-                processing_readonly=processing_readonly,
-            )
+        with font_inventory_scope(), wordlist_render_scope(), candidate_render_scope():
+            for index, entry in enumerate(self._ordered_entries_reading_order()):
+                self._draw_entry_overlay(
+                    entry, index, geometry, size, overlay_scale,
+                    processing_readonly=processing_readonly,
+                )
+        if not processing_readonly:
+            from ..proofreading.main_editor_sync import restore_review_word_previews
+            restore_review_word_previews(self)
 
     # v2.0: expose every OCR left-edge candidate as a right-side checkbox.
     # Rejected lemma rows can therefore be promoted manually without
@@ -224,43 +237,48 @@ def redraw(self, deps: MainCanvasRenderDeps) -> None:
         else self.settings.paddle_show_candidate_checkboxes
     )
     if show_candidates:
-        for cand in self.ocr_review_candidates:
-            try:
-                col = max(0, min(len(geometry.column_starts) - 1, int(cand.get("column", 0))))
-                cy_source = int(cand.get("source_y", 0))
-            except (TypeError, ValueError):
-                continue
-            if cy_source <= 0:
-                continue
-            cx_source = int(cand.get("source_x", 0))
-            _cand_u, cand_v = geometry.source_to_canonical(cx_source, cy_source)
-            control_source = geometry.canonical_to_source(
-                geometry.x_at(col, cand_v) + round(geometry.column_widths[col] * 0.955),
-                cand_v,
-            )
-            cx = control_source[0] * self.view_scale
-            cy = control_source[1] * self.view_scale
-            cid = str(cand.get("candidate_id", ""))
-            if not cid:
-                continue
-            var = tk.BooleanVar(value=self._candidate_is_selected(cand))
-            self.candidate_check_vars[cid] = var
-            conf = cand.get("confidence")
-            try:
-                conf_value = float(conf) if conf is not None else None
-            except (TypeError, ValueError):
-                conf_value = None
-            is_original_y = str(cand.get("position_variant", "refined")) in {"original", "anchor"}
-            bg = "#d9ecff" if is_original_y else self._confidence_bg(conf_value)
-            outline = "#1976d2" if is_original_y else ("#d84315" if cand.get("issue_types") else "#9e9e9e")
-            check = tk.Checkbutton(
-                self.canvas, variable=var, bg=bg, activebackground=bg,
-                selectcolor=bg, bd=0, highlightthickness=1,
-                highlightbackground=outline,
-                command=lambda c=cid, v=var: self.candidate_checkbox_changed(c, v),
-            )
-            self.overlay_widgets.append(check)
-            self.canvas.create_window(cx, cy, window=check, anchor="nw")
+        from ..proofreading.text_helpers import candidate_source_xy
+        from .controllers.review import candidate_selection_scope
+        with candidate_selection_scope(self):
+            for cand in self.ocr_review_candidates:
+                xy = candidate_source_xy(cand)
+                if xy is None:
+                    continue
+                cx_source, cy_source = xy
+                try:
+                    col = max(0, min(len(geometry.column_starts) - 1, int(cand.get("column", 0))))
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if cy_source <= 0:
+                    continue
+                _cand_u, cand_v = geometry.source_to_canonical(cx_source, cy_source)
+                control_source = geometry.canonical_to_source(
+                    geometry.x_at(col, cand_v) + round(geometry.column_widths[col] * 0.955),
+                    cand_v,
+                )
+                cx = control_source[0] * self.view_scale
+                cy = control_source[1] * self.view_scale
+                cid = str(cand.get("candidate_id", ""))
+                if not cid:
+                    continue
+                var = tk.BooleanVar(value=self._candidate_is_selected(cand))
+                self.candidate_check_vars[cid] = var
+                conf = cand.get("confidence")
+                try:
+                    conf_value = float(conf) if conf is not None else None
+                except (TypeError, ValueError, OverflowError):
+                    conf_value = None
+                is_original_y = str(cand.get("position_variant", "refined")) in {"original", "anchor"}
+                bg = "#d9ecff" if is_original_y else self._confidence_bg(conf_value)
+                outline = "#1976d2" if is_original_y else ("#d84315" if cand.get("issue_types") else "#9e9e9e")
+                check = tk.Checkbutton(
+                    self.canvas, variable=var, bg=bg, activebackground=bg,
+                    selectcolor=bg, bd=0, highlightthickness=1,
+                    highlightbackground=outline,
+                    command=lambda c=cid, v=var: self.candidate_checkbox_changed(c, v),
+                )
+                self.overlay_widgets.append(check)
+                self.canvas.create_window(cx, cy, window=check, anchor="nw")
     show_shapes = bool(self.polygon_var.get() or self.polygon_draw_var.get())
     show_labels = bool(self.settings.show_illustration_labels)
     numbered_labels = (
@@ -379,61 +397,100 @@ def _draw_page_sections(self, deps: MainCanvasRenderDeps, geometry=None) -> None
     parameter_scale = deps.parameter_scale
     scaled_overlay_line_width = deps.scaled_overlay_line_width
     tk = deps.tk
-    self.canvas.delete("page-section-overlay")
+    canvas = self.canvas
+    state = vars(self).pop("_pc_section_render_state", None)
     if not self.page_sections or self.image is None:
+        canvas.delete("page-section-overlay")
         return
     show_sections = bool(getattr(self.settings, "show_page_sections", True))
     if not show_sections and not self._section_editing:
+        canvas.delete("page-section-overlay")
         return
     geometry = geometry or self._get_cached_display_geometry()
     canonical_width, _canonical_height = geometry.transform.canonical_size(self.image.size)
-    overlay_scale = self.view_scale / parameter_scale(self.image, self.settings)
+    scale = self.view_scale
+    overlay_scale = scale / parameter_scale(self.image, self.settings)
     line_width = scaled_overlay_line_width(
         int(getattr(self.settings, "page_section_width", 2) or 2),
         overlay_scale,
     )
     line_fill = str(getattr(self.settings, "page_section_color", "#1976d2") or "#1976d2")
-    for index, section in enumerate(self.page_sections):
+    font = ("Microsoft YaHei", max(8, round(10 * scale)), "bold")
+    positions = []
+    for section in self.page_sections:
+        bounds = []
         for side, v in (("top", section.top_v), ("bottom", section.bottom_v)):
             start = geometry.canonical_to_source(0, int(v))
             end = geometry.canonical_to_source(canonical_width, int(v))
-            self.canvas.create_line(
-                start[0] * self.view_scale, start[1] * self.view_scale,
-                end[0] * self.view_scale, end[1] * self.view_scale,
-                fill=line_fill, width=line_width, dash=(7, 4),
+            bounds.append((start[0] * scale, start[1] * scale, end[0] * scale, end[1] * scale))
+            if side == "top":
+                label = (((start[0] + end[0]) / 2.0) * scale,
+                         min(start[1], end[1]) * scale - max(4, round(4 * scale)))
+        top, bottom = bounds
+        positions.append((top, bottom, label))
+
+    # Reuse only the exact native layer created by this editor. A full canvas
+    # redraw, changed style, foreign/deleted item or alternate canvas retains
+    # the original rebuild behavior. No Tk IDs are retained across a rebuild.
+    native_edit = bool(getattr(self, "_section_editing", False)) and type(canvas) is getattr(tk, "Canvas", None)
+    style = (scale, line_width, line_fill, font)
+    if native_edit and state is not None:
+        old_canvas, old_style, old_positions, items, live_ids = state
+        if (old_canvas is canvas and old_style == style and len(items) == len(positions)
+                and tuple(canvas.find_withtag("page-section-overlay")) == live_ids):
+            try:
+                for old, new, (top_id, bottom_id, text_id, bg_id) in zip(old_positions, positions, items):
+                    if old[0] != new[0]:
+                        canvas.coords(top_id, *new[0])
+                    if old[1] != new[1]:
+                        canvas.coords(bottom_id, *new[1])
+                    if old[2] != new[2]:
+                        canvas.coords(text_id, *new[2])
+                        bbox = canvas.bbox(text_id)
+                        if not bbox:
+                            raise tk.TclError("SECTION caption bounds unavailable")
+                        canvas.coords(bg_id, bbox[0] - 4, bbox[1] - 2, bbox[2] + 4, bbox[3] + 2)
+                canvas.tag_raise("page-section-overlay")
+            except tk.TclError:
+                pass  # rebuild rather than retain a partially moved layer
+            else:
+                vars(self)["_pc_section_render_state"] = (canvas, style, positions, items, live_ids)
+                return
+
+    canvas.delete("page-section-overlay")
+    items = []
+    for index, (top, bottom, label) in enumerate(positions):
+        lines = []
+        for side, coords in (("top", top), ("bottom", bottom)):
+            lines.append(canvas.create_line(
+                *coords, fill=line_fill, width=line_width, dash=(7, 4),
                 tags=("page-section-overlay", f"page-section-{index}-{side}"),
-            )
-        # Keep the SECTION badge centered above that SECTION's starting
-        # boundary. This makes the label read as the caption of the top
-        # boundary rather than as content inside the SECTION.
-        top_start = geometry.canonical_to_source(0, int(section.top_v))
-        top_end = geometry.canonical_to_source(canonical_width, int(section.top_v))
-        label_x = ((top_start[0] + top_end[0]) / 2.0) * self.view_scale
-        label_y = min(top_start[1], top_end[1]) * self.view_scale - max(
-            4, round(4 * self.view_scale)
+            ))
+        text_item = canvas.create_text(
+            *label, text=f"SECTION {index + 1}", fill="#ffffff", anchor="s",
+            font=font, tags=("page-section-overlay",),
         )
-        text_item = self.canvas.create_text(
-            label_x,
-            label_y,
-            text=f"SECTION {index + 1}",
-            fill="#ffffff", anchor="s",
-            font=("Microsoft YaHei", max(8, round(10 * self.view_scale)), "bold"),
-            tags=("page-section-overlay",),
-        )
-        bbox = self.canvas.bbox(text_item)
+        bbox = canvas.bbox(text_item)
+        label_bg = None
         if bbox:
             pad_x, pad_y = 4, 2
-            label_bg = self.canvas.create_rectangle(
+            label_bg = canvas.create_rectangle(
                 bbox[0] - pad_x, bbox[1] - pad_y,
                 bbox[2] + pad_x, bbox[3] + pad_y,
                 fill=line_fill, outline=line_fill,
                 tags=("page-section-overlay",),
             )
-            self.canvas.tag_lower(label_bg, text_item)
+            canvas.tag_lower(label_bg, text_item)
+        items.append((*lines, text_item, label_bg))
     try:
-        self.canvas.tag_raise("page-section-overlay")
+        canvas.tag_raise("page-section-overlay")
     except tk.TclError:
         pass
+    else:
+        if native_edit and all(row[-1] is not None for row in items):
+            vars(self)["_pc_section_render_state"] = (
+                canvas, style, positions, items, tuple(canvas.find_withtag("page-section-overlay")),
+            )
 
 def _draw_review_entry_highlight(self, deps: MainCanvasRenderDeps, geometry=None) -> None:
     tk = deps.tk
@@ -441,6 +498,7 @@ def _draw_review_entry_highlight(self, deps: MainCanvasRenderDeps, geometry=None
     _review_line_box = deps._review_line_box
     Image = deps.Image
     ImageTk = deps.ImageTk
+    photo = getattr(self, "_review_entry_highlight_photo", None)
     self._review_entry_highlight_photo = None
     try:
         self.canvas.delete("proofread-entry-highlight")
@@ -478,16 +536,25 @@ def _draw_review_entry_highlight(self, deps: MainCanvasRenderDeps, geometry=None
     y0 = int(round(top * self.view_scale))
     x1 = int(round(right * self.view_scale))
     y1 = int(round(bottom * self.view_scale))
-    overlay = Image.new(
-        "RGBA",
-        (max(1, x1 - x0), max(1, y1 - y0)),
-        (255, 238, 128, 92),
-    )
-    self._review_entry_highlight_photo = ImageTk.PhotoImage(overlay)
+    size = (max(1, x1 - x0), max(1, y1 - y0))
+    # The pixels are constant RGBA; only dimensions determine the photo.
+    # Retain at most the single active highlight, never a page-sized cache.
+    if photo is not None:
+        try:
+            if (photo.width(), photo.height()) != size:
+                photo = None
+        except (AttributeError, tk.TclError):
+            # A photo without readable dimensions cannot be safely reused.
+            photo = None
+    if photo is None:
+        overlay = Image.new("RGBA", size, (255, 238, 128, 92))
+        from .overlay_opacity import photo_from_owned_overlay
+        photo = photo_from_owned_overlay(overlay, photo_factory=ImageTk.PhotoImage)
     item = self.canvas.create_image(
-        x0, y0, anchor="nw", image=self._review_entry_highlight_photo,
+        x0, y0, anchor="nw", image=photo,
         tags=("proofread-entry-highlight",),
     )
+    self._review_entry_highlight_photo = photo
     # Keep the highlight above the scanned page but below all editable
     # overlays, so it reads as a line-level marker rather than a cover.
     try:

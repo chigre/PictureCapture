@@ -8,7 +8,6 @@ must be observed in source image before any row is promoted.
 """
 from __future__ import annotations
 
-from dataclasses import replace
 from typing import Any
 
 import numpy as np

@@ -813,9 +813,13 @@ def compact_page_column_widths(
     widths: dict[str, int] = {}
     for index, key in enumerate(columns):
         header = max(minima.get(key, 25), int(measure(labels.get(key, key))) + 16)
-        samples = (str(row[index]) for row in rows if index < len(row))
+        if key == "page":
+            # Page names consume the remaining viewport, not their text width.
+            widths[key] = header
+            continue
+        samples = dict.fromkeys(str(row[index]) for row in rows if index < len(row))
         body = max((int(measure(value)) for value in samples), default=0) + 10
-        widths[key] = header if key == "page" else max(header, min(maxima.get(key, 80), body))
+        widths[key] = max(header, min(maxima.get(key, 80), body))
     if "page" in shown:
         remaining = int(rail_width) - sum(widths[key] for key in shown if key != "page")
         widths["page"] = max(widths["page"], remaining)
@@ -851,21 +855,37 @@ def size_compact_page_columns(app: Any) -> None:
 
 
 def refresh_compact_page_index(app: Any) -> None:
-    """Mirror page names and order without creating another page state."""
+    """Reconcile the compact mirror without rebuilding unchanged Tk rows."""
     mini = getattr(app, "workspace_mini_page_list", None)
     source = getattr(app, "page_list", None)
     if mini is None or source is None:
         return
     try:
         selected = source.selection()
-        mini.delete(*mini.get_children())
+        existing = set(mini.get_children())
+        desired = []
         for iid in source.get_children():
             values = source.item(iid, "values")
-            if len(values) >= 2:
+            if len(values) < 2:
+                continue
+            desired.append(iid)
+            if iid in existing:
+                if tuple(map(str, mini.item(iid, "values"))) != tuple(map(str, values)):
+                    mini.item(iid, values=values)
+            else:
                 mini.insert("", "end", iid=iid, values=values)
+        stale = existing.difference(desired)
+        if stale:
+            mini.delete(*stale)
+        if tuple(desired) != mini.get_children():
+            mini.set_children("", *desired)
+        current_selection = mini.selection()
         if selected and mini.exists(selected[0]):
-            mini.selection_set(selected[0])
-            mini.see(selected[0])
+            if current_selection != (selected[0],):
+                mini.selection_set(selected[0])
+                mini.see(selected[0])
+        elif current_selection:
+            mini.selection_remove(*current_selection)
         size_compact_page_columns(app)
     except tk.TclError:
         pass
@@ -1314,6 +1334,14 @@ def set_sidebar_mode(app: Any, mode: str) -> str:
         mode = "紧凑"
     if mode not in {"极简", "紧凑", "正常", "最大"}:
         return "break"
+    pending_fit = getattr(app, "_workspace_width_fit_job", None)
+    if pending_fit is not None:
+        try:
+            app.after_cancel(pending_fit)
+        except tk.TclError:
+            pass
+        app._workspace_width_fit_job = None
+    same_maximized_preset = mode == "最大" and getattr(app, "workspace_mode", None) == mode
     app.workspace_mode = mode
     previews = app.__dict__.get("_page_thumbnails")
     if previews is not None:
@@ -1369,6 +1397,26 @@ def set_sidebar_mode(app: Any, mode: str) -> str:
                 pass
         app.after_idle(fit_normal)
     elif mode == "最大":
+        # Startup has already requested the saved maximized workspace.
+        # Repeating normal->zoomed causes a new native transition and a
+        # needless 120 ms fit delay. Reuse settled width only when proven;
+        # a real mode/width transition keeps its existing delayed fit.
+        if same_maximized_preset and getattr(app, "image", None) is not None:
+            try:
+                native_state = app.state()
+                if native_state == "zoomed":
+                    app._workspace_width_fit_job = app.after_idle(app.fit_page_width)
+                    return "break"
+                if native_state == "normal" and app.tk.call("tk", "windowingsystem") == "x11":
+                    work_x, work_y, work_w, height = _preset_work_geometry(app)
+                    if int(app.winfo_width()) == work_w:
+                        # X11's geometry fallback may still reconcile usable
+                        # height; the required client width is unchanged.
+                        app.geometry(f"{work_w}x{height}+{work_x}+{work_y}")
+                        app._workspace_width_fit_job = app.after_idle(app.fit_page_width)
+                        return "break"
+            except (AttributeError, TypeError, ValueError, tk.TclError):
+                pass
         try:
             app.state("normal")
             app.geometry("+0+0")
@@ -1376,5 +1424,5 @@ def set_sidebar_mode(app: Any, mode: str) -> str:
         except tk.TclError:
             work_x, work_y, work_w, height = _preset_work_geometry(app)
             app.geometry(f"{work_w}x{height}+{work_x}+{work_y}")
-        app.after(120, app.fit_page_width)
+        app._workspace_width_fit_job = app.after(120, app.fit_page_width)
     return "break"

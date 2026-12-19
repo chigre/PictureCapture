@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import stat
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -39,7 +41,6 @@ class SessionController:
     def save_state(self) -> None:
         app = self.app
         try:
-            app._session_path.parent.mkdir(parents=True, exist_ok=True)
             state = {
                 "last_project": str(app.project.root) if app.project else "",
                 "last_page": app.current_page.name if app.current_page else "",
@@ -60,12 +61,39 @@ class SessionController:
                 "workspace_mode": getattr(app, "workspace_mode", "最大"),
                 "section_expanded": dict(app.section_expanded),
             }
-            tmp = app._session_path.with_suffix(".tmp")
-            tmp.write_text(
-                json.dumps(state, ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
-            tmp.replace(app._session_path)
+            rendered = json.dumps(state, ensure_ascii=False, indent=2)
+            # Project open and layout restoration can request the same save
+            # twice. Only skip publication if the actual current file agrees;
+            # an external replacement, deletion or legacy restore must heal.
+            if getattr(app, "_last_session", None) == state:
+                try:
+                    # Only inspect regular files. A symlink or special file
+                    # must not turn a convenience save into an unbounded read.
+                    if stat.S_ISREG(app._session_path.lstat().st_mode):
+                        with app._session_path.open("r", encoding="utf-8") as stream:
+                            if stream.read(len(rendered) + 1) == rendered:
+                                return
+                except (OSError, UnicodeError):
+                    pass
+            app._session_path.parent.mkdir(parents=True, exist_ok=True)
+            # Each publisher owns its staging file. Never truncate another
+            # instance's pending save or follow a leftover fixed-name link.
+            tmp: Path | None = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    "w", encoding="utf-8", dir=app._session_path.parent,
+                    prefix=f".{app._session_path.name}.", suffix=".tmp",
+                    delete=False,
+                ) as handle:
+                    tmp = Path(handle.name)
+                    handle.write(rendered)
+                tmp.replace(app._session_path)
+            finally:
+                if tmp is not None:
+                    try:
+                        tmp.unlink(missing_ok=True)
+                    except OSError:
+                        pass
             app._last_session = state
         except OSError:
             # Session restoration is a convenience feature; never block editing

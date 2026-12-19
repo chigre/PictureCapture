@@ -48,7 +48,7 @@ def test_alpha_and_palette_transparency_use_white_backed_source_pixels() -> None
     indexed.putpixel((1, 0), 1)
     converted = image_utils.normalize_page_rgb(indexed)
     try:
-        assert list(converted.getdata()) == [(255, 255, 255), (255, 0, 0)]
+        assert list(converted.get_flattened_data()) == [(255, 255, 255), (255, 0, 0)]
         assert indexed.mode == "P" and indexed.getpixel((0, 0)) == 0
     finally:
         converted.close()
@@ -203,3 +203,237 @@ def test_non_rgb_normalization_keeps_white_backed_pixels(mode, orientation):
                     assert normalized.size == expected.size
                     assert normalized.tobytes() == expected.tobytes()
             assert source.tobytes() == before
+
+@pytest.mark.parametrize("shape", [(0, 0), (0, 7), (7, 0), (1, 1), (1, 29), (29, 1), (67, 53)])
+@pytest.mark.parametrize("dtype", [bool, np.uint8, np.int16])
+def test_integral_windows_match_independent_historical_algorithm(shape, dtype):
+    rng = np.random.default_rng(541)
+    mask = rng.integers(0, 256, shape, dtype=np.uint8).astype(dtype)
+    for source in (mask, mask[::-1, ::-1]):
+        before = source.copy()
+        radii = ((0, 0), (2, 2), (5, 1), (0, 6), (6, 0), (-2, 3), (100, 90))
+        actual_windows = tuple(pixels._iter_box_sums(source, radii))
+        for (ry, rx), actual in zip(radii, actual_windows):
+            ry, rx = max(0, ry), max(0, rx)
+            padded = np.pad(np.asarray(source, dtype=np.uint8), ((ry, ry), (rx, rx)))
+            integral = np.pad(
+                padded.cumsum(axis=0, dtype=np.int32).cumsum(axis=1, dtype=np.int32),
+                ((1, 0), (1, 0)),
+            )
+            h, w = 2 * ry + 1, 2 * rx + 1
+            expected = integral[h:, w:] - integral[:-h, w:] - integral[h:, :-w] + integral[:-h, :-w]
+            np.testing.assert_array_equal(actual, expected)
+            np.testing.assert_array_equal(pixels._box_sum(source, ry, rx), expected)
+            assert actual.dtype == np.int32
+        np.testing.assert_array_equal(source, before)
+
+
+
+@pytest.mark.parametrize("mode", ["RGB", "RGBA", "L"])
+@pytest.mark.parametrize("orientation", [1, 6, 8])
+def test_owned_file_decoder_releases_pixels_and_preserves_normalized_bytes(tmp_path, mode, orientation):
+    path = tmp_path / "source.png"
+    with Image.new(mode, (31, 19)) as fixture:
+        exif = fixture.getexif()
+        exif[274] = orientation
+        fixture.save(path, exif=exif)
+    with Image.open(path) as before:
+        expected = pixels.normalize_page_rgb(before)
+    with Image.open(path) as opened:
+        actual = pixels.normalize_owned_decoder_rgb(opened)
+        assert actual is not opened
+        assert actual.size == expected.size and actual.tobytes() == expected.tobytes()
+        with pytest.raises(ValueError, match="closed image"):
+            opened.getpixel((0, 0))
+    actual.close()
+    expected.close()
+
+
+def test_owned_decoder_exception_releases_retained_input(tmp_path):
+    path = tmp_path / "source.png"
+    Image.new("RGB", (16, 32)).save(path)
+    with Image.open(path) as opened:
+        def fail(source):
+            source.load()
+            raise RuntimeError("injected normalizer failure")
+        with pytest.raises(RuntimeError, match="injected normalizer failure"):
+            pixels.normalize_owned_decoder_rgb(opened, fail)
+        with pytest.raises(ValueError, match="closed image"):
+            opened.getpixel((0, 0))
+
+
+def test_owned_decoder_preserves_explicit_identity_transfer():
+    source = Image.new("RGB", (8, 8), "white")
+    assert pixels.normalize_owned_decoder_rgb(source, lambda value: value) is source
+    assert source.getpixel((0, 0)) == (255, 255, 255)
+    source.close()
+
+
+@pytest.mark.parametrize('mode', ['1', 'L', 'LA', 'RGBA'])
+@pytest.mark.parametrize('file_format', ['PNG', 'TIFF'])
+def test_unrotated_nonpalette_scan_normalizes_without_unused_source_copy(tmp_path, monkeypatch, mode, file_format):
+    """A conversion/composite already detaches pixels; do not clone the source first."""
+    path = tmp_path / f'scan.{file_format.lower()}'
+    with Image.fromarray(np.random.default_rng(157).integers(0, 256, (24, 37, 4), dtype=np.uint8)) as rgba:
+        with rgba.convert(mode) as original:
+            exif = original.getexif()
+            exif[274] = 1
+            original.save(path, format=file_format, exif=exif)
+    with Image.open(path) as reference:
+        with ImageOps.exif_transpose(reference) as oriented:
+            if 'A' in oriented.getbands():
+                with oriented.convert('RGBA') as overlay, Image.new('RGBA', overlay.size, 'white') as white:
+                    with Image.alpha_composite(white, overlay) as combined:
+                        expected = combined.convert('RGB')
+            else:
+                expected = oriented.convert('RGB')
+    with Image.open(path) as source:
+        source.load()
+        metadata = source.info.copy()
+        before = source.tobytes()
+        copied = []
+        actual_copy = Image.Image.copy
+
+        def observe(image):
+            if image is source:
+                copied.append(image)
+            return actual_copy(image)
+
+        monkeypatch.setattr(Image.Image, 'copy', observe)
+        with expected, pixels.normalize_page_rgb(source) as normalized:
+            assert normalized is not source
+            assert normalized.size == expected.size
+            assert normalized.tobytes() == expected.tobytes()
+            assert normalized.info == expected.info
+            assert source.tobytes() == before and source.info == metadata
+            assert not copied, 'unused full-source copy before conversion'
+            normalized.putpixel((0, 0), (1, 2, 3))
+            assert source.tobytes() == before
+
+
+@pytest.mark.parametrize('mode', ['1', 'L', 'LA', 'RGBA'])
+@pytest.mark.parametrize('orientation', [2, 6, 8])
+def test_file_scan_rotation_keeps_legacy_pixels_and_metadata(tmp_path, mode, orientation):
+    path = tmp_path / 'rotated.tiff'
+    with Image.fromarray(np.random.default_rng(941).integers(0, 256, (19, 31, 4), dtype=np.uint8)) as rgba:
+        with rgba.convert(mode) as source:
+            exif = source.getexif()
+            exif[274] = orientation
+            source.save(path, exif=exif)
+    with Image.open(path) as original:
+        with ImageOps.exif_transpose(original) as oriented:
+            if 'A' in oriented.getbands():
+                with oriented.convert('RGBA') as overlay, Image.new('RGBA', overlay.size, 'white') as white:
+                    with Image.alpha_composite(white, overlay) as combined:
+                        expected = combined.convert('RGB')
+            else:
+                expected = oriented.convert('RGB')
+    with Image.open(path) as opened:
+        with expected, pixels.normalize_page_rgb(opened) as actual:
+            assert actual.size == expected.size
+            assert actual.tobytes() == expected.tobytes()
+            assert actual.info == expected.info
+
+
+def test_gray_png_transparency_keeps_white_pixel_contract(tmp_path):
+    path = tmp_path / 'transparent.png'
+    with Image.new('L', (2, 1), 17) as source:
+        source.putpixel((1, 0), 128)
+        source.save(path, transparency=17)
+    with Image.open(path) as opened:
+        with pixels.normalize_page_rgb(opened) as actual:
+            assert list(actual.get_flattened_data()) == [(255, 255, 255), (128, 128, 128)]
+            assert list(opened.get_flattened_data()) == [17, 128]
+
+
+@pytest.mark.parametrize("suffix", [".png", ".jpg"])
+def test_owned_opaque_rgb_decoder_transfers_private_core_without_clone(tmp_path, suffix):
+    from PIL import Image
+    from picture_capture.preprocess.page_pixels import normalize_owned_decoder_rgb, normalize_page_rgb
+
+    path = tmp_path / ("scan" + suffix)
+    with Image.new("RGB", (40, 30), (71, 53, 91)) as generated:
+        generated.putpixel((1, 2), (12, 130, 72))
+        exif = Image.Exif()
+        exif[274] = 1
+        generated.save(path, exif=exif, dpi=(300, 300))
+
+    original_bytes = path.read_bytes()
+    with Image.open(path) as baseline:
+        expected = normalize_page_rgb(baseline)
+    with Image.open(path) as opened:
+        opened.load()
+        owned_core = opened.im
+        result = normalize_owned_decoder_rgb(opened)
+        with pytest.raises(ValueError, match="closed"):
+            _ = opened.im
+    try:
+        assert type(result) is Image.Image
+        assert result.im is owned_core  # no full-scan copy, decoder retired
+        assert result.mode == expected.mode and result.size == expected.size
+        assert result.tobytes() == expected.tobytes()
+        assert result.info == expected.info
+        result.putpixel((0, 0), (1, 2, 3))
+        assert result.getpixel((0, 0)) == (1, 2, 3)
+        assert path.read_bytes() == original_bytes
+        # The detached plain Image remains usable even after the source
+        # file and decoder are gone; no mapped/lazy file pixels retained.
+        path.unlink()
+        assert result.getpixel((0, 0)) == (1, 2, 3)
+    finally:
+        result.close()
+        expected.close()
+
+
+@pytest.mark.parametrize("suffix,orientation", [(".png", 6), (".jpg", 8)])
+def test_owned_rotated_rgb_decoder_keeps_exif_normalization(tmp_path, suffix, orientation):
+    from PIL import Image
+    from picture_capture.preprocess.page_pixels import normalize_owned_decoder_rgb, normalize_page_rgb
+
+    path = tmp_path / ("rotate" + suffix)
+    with Image.new("RGB", (42, 29), (20, 51, 72)) as generated:
+        generated.putpixel((5, 6), (200, 10, 70))
+        exif = Image.Exif()
+        exif[274] = orientation
+        generated.save(path, exif=exif)
+    with Image.open(path) as baseline:
+        expected = normalize_page_rgb(baseline)
+    with Image.open(path) as opened:
+        actual = normalize_owned_decoder_rgb(opened)
+    try:
+        assert type(actual) is Image.Image
+        assert actual.size == expected.size and actual.tobytes() == expected.tobytes()
+        assert actual.info == expected.info
+    finally:
+        actual.close()
+        expected.close()
+
+
+@pytest.mark.parametrize("kind", ["transparent-rgb", "animated-rgb", "tiff"])
+def test_owned_rgb_transfer_does_not_borrow_unsupported_decoder_pixels(tmp_path, kind):
+    from PIL import Image
+    from picture_capture.preprocess.page_pixels import normalize_owned_decoder_rgb, normalize_page_rgb
+
+    path = tmp_path / ("scan.tiff" if kind == "tiff" else "scan.png")
+    with Image.new("RGB", (40, 30), (0, 0, 0)) as generated:
+        generated.putpixel((2, 3), (12, 130, 72))
+        if kind == "transparent-rgb":
+            generated.save(path, transparency=(0, 0, 0))
+        elif kind == "animated-rgb":
+            with Image.new("RGB", generated.size, "white") as next_frame:
+                generated.save(path, save_all=True, append_images=[next_frame], duration=100)
+        else:
+            generated.save(path)
+    with Image.open(path) as baseline:
+        expected = normalize_page_rgb(baseline)
+    with Image.open(path) as opened:
+        opened.load()
+        original_core = opened.im
+        actual = normalize_owned_decoder_rgb(opened)
+    try:
+        assert actual.im is not original_core
+        assert actual.size == expected.size and actual.tobytes() == expected.tobytes()
+        assert actual.info == expected.info
+    finally:
+        actual.close()
+        expected.close()

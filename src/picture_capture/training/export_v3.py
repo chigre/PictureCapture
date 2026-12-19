@@ -16,6 +16,7 @@ The resulting manifest records the exported page scope so a user can export a
 small selected range and send only that reproducible experiment package.
 """
 
+from bisect import bisect_left, bisect_right
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable
@@ -128,13 +129,38 @@ def compare_automatic_and_final(
     unchanged_tolerance = max(2, round(max(1.0, float(line_height)) * 0.08))
 
     candidates: list[tuple[int, int, int]] = []
-    for ai, auto in enumerate(automatic):
+    # Exported rows use ordinary dicts with integer coordinates. Index only
+    # those rows; keep the permissive historical conversion/error behavior
+    # for callers supplying other representations.
+    if (type(automatic) is list and type(final) is list
+            and all(type(row) is dict and type(row.get("column")) is int
+                    and type(row.get("source_y")) is int
+                    for rows in (automatic, final) for row in rows)):
+        by_column: dict[int, list[tuple[int, int]]] = {}
         for fi, truth in enumerate(final):
-            if int(auto.get("column", -1)) != int(truth.get("column", -2)):
+            by_column.setdefault(truth["column"], []).append((truth["source_y"], fi))
+        for rows in by_column.values():
+            rows.sort()
+        for ai, auto in enumerate(automatic):
+            rows = by_column.get(auto["column"])
+            if not rows:
                 continue
-            delta = abs(int(auto["source_y"]) - int(truth["source_y"]))
-            if delta <= match_tolerance:
-                candidates.append((delta, ai, fi))
+            y = auto["source_y"]
+            start = bisect_left(rows, (y - match_tolerance, -1))
+            stop = bisect_right(rows, (y + match_tolerance, len(final)))
+            for pos in range(start, stop):
+                fy, fi = rows[pos]
+                candidates.append((abs(y - fy), ai, fi))
+    else:
+        for ai, auto in enumerate(automatic):
+            for fi, truth in enumerate(final):
+                if int(auto.get("column", -1)) != int(truth.get("column", -2)):
+                    continue
+                delta = abs(int(auto["source_y"]) - int(truth["source_y"]))
+                if delta <= match_tolerance:
+                    candidates.append((delta, ai, fi))
+    # Preserve the original global (distance, automatic index, final index)
+    # ordering, including deterministic ties and one-to-one greedy matching.
     candidates.sort()
 
     matched_auto: set[int] = set()
@@ -180,17 +206,22 @@ def _ordinary_recompute(
     page: Path,
     settings: AppSettings,
     page_index: int,
+    *,
+    image_path: Path | None = None,
 ) -> tuple[list[Entry], Any]:
     ordinary = replace(settings)
     ordinary.detection_method = "left_edge"
-    with Image.open(page) as opened:
+    with Image.open(page if image_path is None else image_path) as opened:
         image = normalize_page_rgb(opened)
-    return detect_entries(
-        image,
-        ordinary,
-        profile_page_index=page_index,
-        page_sections=read_page_sections(page),
-    )
+    try:
+        return detect_entries(
+            image,
+            ordinary,
+            profile_page_index=page_index,
+            page_sections=read_page_sections(page),
+        )
+    finally:
+        image.close()
 
 
 def _write_baseline_pdic(
@@ -229,13 +260,22 @@ def build_export_training_page(
         page = Path(page)
         annotation_path = staging_root / str(record["annotation"])
         annotation = json.loads(annotation_path.read_text(encoding="utf-8"))
+        # Keep original page paths for sidecars, but analyze only the archived scan.
+        image_path = staging_root / str(record["image"])
 
-        with Image.open(page) as opened:
+        with Image.open(image_path) as opened:
             image = normalize_page_rgb(opened)
+        try:
             effective = effective_page_settings(settings, image.size, page_index)
             analysis = page_template_analysis_image(image, effective, page_index)
-            geometry = derive_geometry(analysis, effective)
-            image_width = image.width
+            try:
+                geometry = derive_geometry(analysis, effective)
+                image_width = image.width
+            finally:
+                if analysis is not image:
+                    analysis.close()
+        finally:
+            image.close()
 
         final_rows = list(annotation.get("ground_truth_lines") or [])
         captured = load_automatic_baseline(formats.pdic_path(page))
@@ -247,7 +287,7 @@ def build_export_training_page(
             baseline_provenance = "recomputed_at_export"
             baseline_captured_at = None
             automatic_entries, automatic_geometry = _ordinary_recompute(
-                page, settings, page_index,
+                page, settings, page_index, image_path=image_path,
             )
             automatic_rows = _entry_rows(
                 automatic_entries,
@@ -276,14 +316,18 @@ def build_export_training_page(
 
         page_design = None
         try:
-            with Image.open(page) as opened:
+            with Image.open(image_path) as opened:
+                image = normalize_page_rgb(opened)
+            try:
                 result = detect_entries_from_page_design(
-                    normalize_page_rgb(opened), settings,
+                    image, settings,
                     page_index=page_index,
                     page_sections=read_page_sections(page),
                     ops=explicit_physical_layout_ops(),
                 )
-            page_design = layout_diagnostics(result.layout)
+                page_design = layout_diagnostics(result.layout)
+            finally:
+                image.close()
         except Exception as exc:
             page_design = {"available": False, "error": f"{type(exc).__name__}: {exc}"}
 
@@ -397,7 +441,6 @@ def select_page_range(
     if not pages:
         return []
     ordered = list(pages)
-    names = [page.name for page in ordered]
 
     def resolve(value: str | None, default: int) -> int:
         text = str(value or "").strip()

@@ -44,8 +44,14 @@ def open_project_state(cls: type[Any], root: Path, *, deps: dict[str, Any]) -> A
     from ..preprocess.storage import recover_incomplete_preprocess_publications
     recover_incomplete_preprocess_publications(root)
     json_settings = active_settings_path(root)
+    settings_has_profile = None
     if json_settings.exists():
-        settings = deps["AppSettings"].from_json(json_settings)
+        from ..profile.settings_model import read_project_settings_snapshot
+        snapshot = read_project_settings_snapshot(deps["AppSettings"], json_settings)
+        if snapshot is None:
+            settings = deps["AppSettings"].from_json(json_settings)
+        else:
+            settings, settings_has_profile = snapshot
     else:
         settings = deps["AppSettings"]()
         # A v3 profile sidecar can bootstrap a project that predates
@@ -59,16 +65,18 @@ def open_project_state(cls: type[Any], root: Path, *, deps: dict[str, Any]) -> A
     # settings.json is authoritative for mutable project state.  The profile
     # sidecar is only a compatibility fallback for projects that do not yet
     # have settings.json; it must never overwrite a user's newer selection.
-    settings_has_profile = False
-    if json_settings.exists():
-        try:
-            saved_settings = json.loads(json_settings.read_text(encoding="utf-8-sig"))
-            settings_has_profile = bool(
-                isinstance(saved_settings, dict)
-                and str(saved_settings.get("dictionary_profile_id") or "").strip()
-            )
-        except (OSError, ValueError, TypeError):
-            settings_has_profile = False
+    if settings_has_profile is None:
+        # Compatibility for injected loaders and the no-settings path.
+        settings_has_profile = False
+        if json_settings.exists():
+            try:
+                saved_settings = json.loads(json_settings.read_text(encoding="utf-8-sig"))
+                settings_has_profile = bool(
+                    isinstance(saved_settings, dict)
+                    and str(saved_settings.get("dictionary_profile_id") or "").strip()
+                )
+            except (OSError, ValueError, TypeError):
+                settings_has_profile = False
     if not settings_has_profile:
         try:
             from ..profile.dictionary import project_profile_preset_id

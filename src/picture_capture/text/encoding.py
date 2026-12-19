@@ -18,9 +18,16 @@ _COMMON_CJK = frozenset(
 
 
 def _cjk_likelihood(text: str) -> int:
-    common = sum(char in _COMMON_CJK for char in text)
-    cjk = sum("\u3400" <= char <= "\u9fff" for char in text)
-    hangul = sum("\uac00" <= char <= "\ud7af" for char in text)
+    # The score is additive. Count all three categories in one traversal;
+    # common-character membership remains independent of Unicode ranges.
+    common = cjk = hangul = 0
+    for char in text:
+        if char in _COMMON_CJK:
+            common += 1
+        if "\u3400" <= char <= "\u9fff":
+            cjk += 1
+        elif "\uac00" <= char <= "\ud7af":
+            hangul += 1
     return common * 5 + cjk - hangul * 8
 
 
@@ -28,13 +35,14 @@ def decode_text_bytes(data: bytes) -> tuple[str, str]:
     """Decode imported text using BOMs, Unicode validity, and legacy fallbacks."""
     if data.startswith(codecs.BOM_UTF8):
         return data.decode("utf-8-sig"), "utf-8-sig"
-    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
-        return data.decode("utf-16"), "utf-16"
+    # UTF-32 LE starts with the UTF-16 LE BOM; match the longer BOM first.
     if data.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
         return data.decode("utf-32"), "utf-32"
-    if data:
-        even_nulls = data[0::2].count(0) / max(1, len(data[0::2]))
-        odd_nulls = data[1::2].count(0) / max(1, len(data[1::2]))
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return data.decode("utf-16"), "utf-16"
+    if b"\x00" in data:
+        even_nulls = data[0::2].count(0) / max(1, (len(data) + 1) // 2)
+        odd_nulls = data[1::2].count(0) / max(1, len(data) // 2)
         if max(even_nulls, odd_nulls) > 0.35:
             encoding = "utf-16-be" if even_nulls > odd_nulls else "utf-16-le"
             return data.decode(encoding), encoding
@@ -78,13 +86,14 @@ def detect_text_file_encoding(
 
     if data.startswith(codecs.BOM_UTF8):
         return "utf-8-sig"
-    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
-        return "utf-16"
+    # UTF-32 LE starts with the UTF-16 LE BOM; match the longer BOM first.
     if data.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
         return "utf-32"
-    if data:
-        even_nulls = data[0::2].count(0) / max(1, len(data[0::2]))
-        odd_nulls = data[1::2].count(0) / max(1, len(data[1::2]))
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return "utf-16"
+    if b"\x00" in data:
+        even_nulls = data[0::2].count(0) / max(1, (len(data) + 1) // 2)
+        odd_nulls = data[1::2].count(0) / max(1, len(data) // 2)
         if max(even_nulls, odd_nulls) > 0.35:
             return "utf-16-be" if even_nulls > odd_nulls else "utf-16-le"
 

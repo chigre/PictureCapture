@@ -46,6 +46,20 @@ def test_compact_page_columns_fit_a_120px_rail():
     assert wider["page"] == sizes["page"] + 120
     assert sum(wider[column] for column in shown) == 220
 
+    repeated = rows * 20 + [("", "another_long_page_name", "99", "100", "待重新核对", "8")] * 20
+    repeated.append(("●",))  # Legacy short rows remain valid.
+    measured = []
+    actual = compact_page_column_widths(
+        labels, repeated, columns, shown, 220,
+        lambda value: measured.append(value) or len(value) * 7,
+    )
+    assert actual == {"bookmark": 23, "page": 164, "section": 25,
+                      "lined": 31, "fill_status": 55, "illustrations": 25}
+    assert "long_dictionary_filename_1001" not in measured
+    assert "another_long_page_name" not in measured
+    assert measured.count("100") == measured.count("待重新核对") == 1
+    assert len(measured) == 16  # Six headings and two distinct values per non-page column.
+
 
 def test_page_range_radio_buttons_share_one_row_with_small_entry():
     controls = (SRC / "simple_page_controls.py").read_text(encoding="utf-8")

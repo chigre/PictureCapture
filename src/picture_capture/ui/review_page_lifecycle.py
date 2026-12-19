@@ -4,12 +4,28 @@ No import of the heavyweight app module; original Tk callback signatures remain.
 """
 from __future__ import annotations
 
+from .section_draft import ready_for_transition
+from ..preprocess.page_pixels import decoder_has_normalized_gray_pixels, normalize_owned_decoder_rgb
+from ..profile.semantics import geometry_analysis_image
+from ..processing import derive_geometry as _canonical_derive_geometry
+from .rgb_resize import resize_review_crop
+
 from dataclasses import dataclass
 from hashlib import sha256
 from tkinter import TclError
 from typing import TYPE_CHECKING
 
 from ..runtime.source_file_stamp import source_file_digest, source_file_stamp
+from .page_load_freshness import decode_observed_page, page_load_source_stamp
+from .page_load_payload import prepare_page_display, read_observed_pdic, read_observed_ppp, read_observed_sections, read_optional_page_ocr
+from .appearance import normalize_appearance_mode, themed_display_image
+from .overlay_layout_helpers import review_auto_fit_zoom
+from PIL import Image as _PillowImage
+from ..proofreading.save_notices import (
+    EVIDENCE_WARNING, MANUAL_PENDING_WARNING, ReviewEditorTextConflict,
+    ReviewSaveSourceChanged, add_review_save_warning,
+    manual_selection_pending,
+)
 
 if TYPE_CHECKING:
     import tkinter as tk
@@ -42,12 +58,41 @@ class ReviewPageDeps:
     _review_line_box: object
     settings_path: object
 
+def retire_review_prefetch(view):
+    """Fence optional neighbors even when Tk destroys Review via its parent."""
+    with view._prefetch_lock:
+        view._prefetch_closed = True
+        view._prefetch_anchor = (None, -1)
+        for payload in view._prefetched_pages.values():
+            _release_prefetch_pixels(payload)
+        view._prefetched_pages.clear()
+    # An in-flight worker retires its own slot and closes its own buffers.
+
+
+def bind_review_prefetch_retirement(view):
+    """Stop derived work for native window destruction, not child-row removal."""
+    def on_destroy(event):
+        if event.widget is view:
+            retire_review_prefetch(view)
+            from .review_reference_workflow import retire_reference_index
+            from .review_workspace_workflow import retire_review_render
+            retire_reference_index(view)
+            retire_review_render(view)
+
+    view.bind("<Destroy>", on_destroy, add="+")
+
+
 def _finish_close_review(self, deps: ReviewPageDeps) -> None:
     tk = deps.tk
     if self.parent.review_window is self:
         self.parent.review_window = None
-    self._prefetch_closed = True
+    retire_review_prefetch(self)
+    from .review_reference_workflow import retire_reference_index
+    from .review_workspace_workflow import retire_review_render
+    retire_reference_index(self)
+    retire_review_render(self)
     self.parent._invalidate_ui_worker(self._review_render_worker_key)
+    self.parent._invalidate_ui_worker(f"review-reference-index-{id(self)}")
     self.parent._invalidate_ui_worker(f"focused-filter-scan-{id(self)}")
     self.parent._invalidate_ui_worker(f"focused-filter-scan-rest-{id(self)}")
     self.parent._invalidate_ui_worker(f"focused-filter-render-{id(self)}")
@@ -80,31 +125,31 @@ def _finish_close_review(self, deps: ReviewPageDeps) -> None:
             pass
         self._network_poll_job = None
     self._network_pending_serials.clear()
-    with self._prefetch_lock:
-        self._prefetched_pages.clear()
     self.parent.clear_review_entry_highlight()
+    from .review_trace_lifecycle import cancel_review_after_callbacks, dispose_closed_review_resources
+    cancel_review_after_callbacks(self)
     self.destroy()
+    dispose_closed_review_resources(self)
     self.parent.redraw()
 
 
 def _has_unreported_simplified_input(self) -> bool:
-    """Detect live text edits even when Tk emits no KeyRelease/Paste callback.
+    """Detect textbox edits without treating the automatic √ as human text."""
+    from ..proofreading.direct_review_save import has_current_simplified_edit
 
-    This is a read-only gate; the existing guarded commit performs the actual
-    source binding, PDIC/manual and simplified-sidecar verification.
-    A stale/destroyed row must never be rebound by a numeric index.
-    """
-    from .review_simplified_workflow import _owned_rendered_simplified_rows
-
-    rows = _owned_rendered_simplified_rows(self)
-    if rows is None:
-        return False
-    for index, _entry in enumerate(rows):
-        actual = self.simplified_actual_values[index]
-        manual = bool(self.simplified_manual_flags[index])
-        original = self.vars[index].get().strip()
-        expected = self._simplified_display_from_value(original, actual, manual)
-        if self.simplified_vars[index].get().strip() != expected:
+    rows = self._bound_row_entries()
+    displays = getattr(self, "simplified_vars", ())
+    actuals = getattr(self, "simplified_actual_values", ())
+    flags = getattr(self, "simplified_manual_flags", ())
+    for i, row in enumerate(rows):
+        if i >= len(displays):
+            continue
+        actual = actuals[i] if i < len(actuals) else None
+        manual = bool(flags[i]) if i < len(flags) else False
+        if has_current_simplified_edit(
+            self, row, self.vars[i].get().strip(),
+            str(displays[i].get()).strip(), actual, manual,
+        ):
             return True
     return False
 
@@ -126,11 +171,23 @@ def _owns_rendered_original_rows(self, rows) -> bool:
 
 
 def _owns_rendered_simplified_rows(self, rows) -> bool:
+    """Only current visible column cardinality, not historical metadata."""
     variables = getattr(self, "simplified_vars", None)
-    if variables is None or (not rows and not variables):
+    return variables is None or len(variables) == len(rows)
+
+
+
+def _refuse_batch_review_write(self) -> bool:
+    state = self.parent.__dict__
+    if (state.get("_batch_reload_required_page") is not None
+            or state.get("_batch_finishing", False)
+            or (state.get("_batch_active", False)
+                and not state.get("_batch_foreground_pages", False)
+                and not state.get("_batch_allow_pdic_edits", False))):
+        self._r3_autosave_unconfirmed = True
+        self.parent.status_var.set("后台结果尚未确认或当前任务只读；校对输入仍保留，未保存。")
         return True
-    from .review_simplified_workflow import _owned_rendered_simplified_rows
-    return _owned_rendered_simplified_rows(self) is not None
+    return False
 
 
 def _refuse_uncertain_review_save(self) -> bool:
@@ -143,42 +200,55 @@ def _refuse_uncertain_review_save(self) -> bool:
     return True
 
 
-def _finish_committed_review_save(self, transaction_before, evidence_before, bundle_notice: bool) -> None:
-    """Confirm canonical files first; optional presentation/history cannot veto them."""
-    from ..proofreading.review_bundle import _report_committed_status
-    from .review_transaction_actions import record_review_after
+def _finish_committed_review_save(self, evidence_before) -> bool:
+    """Finish a direct save without recording or validating history."""
+    from .review_transaction_actions import invalidate_review_history
 
-    self._r3_autosave_unconfirmed = False
-    zoom_failed = False
+    pending = manual_selection_pending(self.parent)
+    self._r3_autosave_unconfirmed = pending
     try:
         self.parent.settings.review_zoom_percent = self._stored_review_zoom_percent()
     except Exception:
-        # Only a post-commit UI preference is involved here.
-        zoom_failed = True
-    evidence_failed = False
+        pass
+    if pending:
+        self.parent.status_var.set(MANUAL_PENDING_WARNING)
+    else:
+        try:
+            failed = bool(self._review_evidence_after_save(evidence_before))
+        except Exception:
+            failed = True
+        if failed:
+            add_review_save_warning(self.parent, EVIDENCE_WARNING)
+            try:
+                status = self.parent.status_var
+                notice = str(status.get()).strip()
+                status.set(f"{notice} {EVIDENCE_WARNING}".strip())
+            except (TclError, RuntimeError, AttributeError):
+                pass
     try:
-        evidence_failed = bool(self._review_evidence_after_save(evidence_before))
+        invalidate_review_history(self)
     except Exception:
-        # An optional diagnostic failure must not change the durable result.
-        evidence_failed = True
-    try:
-        history_unavailable = record_review_after(self, transaction_before)
-    except Exception:
-        # A failed recorder might have changed part of the old history.
-        # Discard that session object instead of enabling unproved replay.
         self.__dict__.pop("_r3_saved_edit_history", None)
-        history_unavailable = True
-    if not bundle_notice:
-        if evidence_failed:
-            _report_committed_status(self.parent, "校对内容已保存，但本地校对操作日志写入失败，请检查磁盘权限。")
-        elif history_unavailable:
-            _report_committed_status(self.parent, "校对内容已保存，但本次撤销历史无法确认。")
-        elif zoom_failed:
-            _report_committed_status(self.parent, "校对内容已保存，但窗口缩放设置未更新。")
+    return not pending
+
+
+
+def _commit_current_review(self) -> bool:
+    """Single direct writer for ordinary Save and periodic autosave."""
+    from ..proofreading.direct_review_save import direct_save_review
+    # Evidence is opt-in; even an unavailable diagnostic reader is harmless.
+    try:
+        evidence_before = self._review_evidence_before_save()
+    except Exception:
+        evidence_before = None
+    direct_save_review(self)
+    return _finish_committed_review_save(self, evidence_before)
 
 
 def autosave_commit(self, deps: ReviewPageDeps) -> bool:
     """Commit review edits for the shared main-window autosave timer."""
+    if _refuse_batch_review_write(self):
+        return True
     if getattr(self, "_filter_rows_active", False):
         # This periodic timer cannot authorize replay of a write whose
         # launch or disk outcome must be checked before an explicit retry.
@@ -210,8 +280,6 @@ def autosave_commit(self, deps: ReviewPageDeps) -> bool:
     if not self.parent.project or not self.parent.current_page:
         return False
     if _refuse_uncertain_review_save(self):
-        # A post-write error can leave both the model and editor showing the
-        # new text. Equality cannot clear an unresolved PDIC write outcome.
         return True
     state = self.parent._foreground_batch_state(self.parent.current_index)
     if state == "processing":
@@ -232,11 +300,8 @@ def autosave_commit(self, deps: ReviewPageDeps) -> bool:
             "校对行绑定已变化，本次自动保存未确认；人工输入仍保留，请核对页面后重试。"
         )
         return True
-    # A live simplified editor may be mid-rebind even if original rows are
-    # already complete. Missing simplified provenance is NOT a clean no-op:
-    # otherwise PPP success can mask human text that was never committed.
-    # Real ReviewWindow has simplified_vars; legacy original-only test doubles
-    # without that column retain their existing mock ABI.
+    # Wait for the current editor column to be constructed. Historical
+    # simplified metadata is not part of save authority.
     if not _owns_rendered_simplified_rows(self, row_entries):
         self._r3_autosave_unconfirmed = True
         self.parent.status_var.set(
@@ -245,7 +310,7 @@ def autosave_commit(self, deps: ReviewPageDeps) -> bool:
         )
         return True
     # A failure at ANY later stage must keep the review text unconfirmed.
-    # Clear this only after an unchanged no-op or a verified R3 bundle.
+    # Clear this after an unchanged no-op or a successful direct write.
     self._r3_autosave_unconfirmed = True
     from ..proofreading.main_editor_sync import bridge_main_canvas_text_into_review
     bridge_main_canvas_text_into_review(self)
@@ -258,7 +323,7 @@ def autosave_commit(self, deps: ReviewPageDeps) -> bool:
         current_stem in self._simplified_dirty_pages
         or _has_unreported_simplified_input(self)
     )
-    dirty = word_dirty or simplified_dirty
+    dirty = word_dirty or simplified_dirty or manual_selection_pending(self.parent)
     if state == "pending" and dirty and not self.parent._claim_page_for_manual_edit():
         # The caller consumes True to prevent a competing main-canvas write.
         # PPP may then save independently: its success is NOT proof that these
@@ -275,19 +340,7 @@ def autosave_commit(self, deps: ReviewPageDeps) -> bool:
         # may now safely consume this no-op without a redundant PDIC write.
         self._r3_autosave_unconfirmed = False
         return True
-    from .review_transaction_actions import capture_review_before
-    transaction_before = capture_review_before(self)
-    evidence_before = self._review_evidence_before_save()
-    from ..proofreading.save_safety import protect_review_pdic_commit
-    from ..proofreading.review_bundle import commit_review_bundle
-    self.__dict__["_r3_detached_original_save_source"] = transaction_before
-    try:
-        with protect_review_pdic_commit(self):
-            self._commit_edits()
-            bundle_notice = commit_review_bundle(self, transaction_before)
-    finally:
-        self.__dict__.pop("_r3_detached_original_save_source", None)
-    _finish_committed_review_save(self, transaction_before, evidence_before, bundle_notice)
+    _commit_current_review(self)
     return True
 
 
@@ -350,81 +403,33 @@ def _safe_review_save_failure(error: Exception) -> str:
     """Privacy-safe, ACTIONABLE error code; never interpolate user paths/text."""
     if isinstance(error, TclError):
         return "校对编辑框暂不可读取，请核对当前行后重试"
+    message = str(error)
+    recovery_error = "R3-RECOVERY：检测到未完成写入的恢复标记，请保留输入并核对当前页"
+    if message.startswith(("校对恢复标记", "校对文件部分写入")) and "恢复标记" in message:
+        return recovery_error
+    if isinstance(error, TimeoutError) and message.startswith("校对文件正在写入或恢复"):
+        return "R3-BUSY：校对文件正在写入或恢复，两边的输入仍保留，请稍后重试"
+    if isinstance(error, UnicodeError):
+        return "R3-TEXT：编辑框内有无法写入的损坏字符，请全选该词并粘贴完整文字后重试"
+    if isinstance(error, ReviewEditorTextConflict):
+        return "R3-CONFLICT：主界面与校对窗口有不同的未保存文字，请核对两边后重试"
+    if isinstance(error, ReviewSaveSourceChanged):
+        return "R3-SOURCE：校对文件在保存期间已改变，请核对外部编辑与当前输入后重试"
     if isinstance(error, OSError):
         return "R3-IO：文件写入或磁盘权限失败，请检查目标目录与磁盘空间"
-    message = str(error)
     if "恢复标记" in message or "recovery" in message or "inflight" in message:
-        return "R3-RECOVERY：检测到未完成写入的恢复标记，需先核对来源"
-    if "无可信" in message or "快照" in message or "snapshot" in message:
-        return "R3-SNAPSHOT：当前页 PDIC 与窗口行未建立可信保存快照，请核对来源"
-    if ("来源" in message or "归属" in message or "人工" in message
-            or "source" in message):
-        return "R3-SOURCE：原词与历史简体来源不一致，需核对或明确确认"
+        return recovery_error
+    if "来源" in message or "归属" in message or "source" in message:
+        return "当前页面或编辑框发生变化，请核对后重试"
     if "简体" in message or "未确认" in message or "输入" in message:
         return "R3-PENDING：存在未确认的简体或原词输入，不允许丢弃"
     return "R3-UNKNOWN：本次写入未得到确认，请检查原词、恢复标记及磁盘权限"
 
 
-def _r3_current_edit_rejoins_manual_source(self, source) -> bool:
-    """Detect ONLY a frozen XY-owned old manual source matched by new Tk text.
-
-    This probe does not grant authority. The bundle still checks exact file
-    fingerprints, manual source bytes, row ownership and a separate consent
-    lease for any rejoin. Never mutate or inspect private words in diagnostics.
-    """
-    pinned_bytes = getattr(source, "simplified_bytes", None)
-    pinned_page = getattr(source, "page", None)
-    # Older or incomplete synthetic snapshots must not raise out of the
-    # toolbar Save callback. Returning False leaves the normal guarded
-    # transaction responsible for validating the source and refusing unsafe
-    # writes, rather than inventing an operator rejoin decision.
-    if (not pinned_bytes or pinned_page is None
-            or pinned_page != getattr(self.parent, "current_page", None)
-            or getattr(self, "_rendered_page_stem", "") != pinned_page.stem):
-
-        return False
-    import json
-    try:
-        rows = tuple(self._bound_row_entries())
-        vars = tuple(self.vars)
-        if len(rows) != len(vars):
-            return False
-        old = {
-            id(entry): (str(word), int(x), int(y))
-            for entry, word, x, y in source.entries
-        }
-        if len(old) != len(source.entries) or {id(row) for row in rows} != set(old):
-            return False
-        pending = {
-            (old[id(row)][1], old[id(row)][2]):
-            (old[id(row)][0], str(var.get()).strip())
-            for row, var in zip(rows, vars)
-        }
-        if len(pending) != len(rows):
-            return False
-        document = json.loads(source.simplified_bytes.decode("utf-8"))
-        records = document.get("entries")
-        if not isinstance(records, list):
-            return False
-        return any(
-            isinstance(record, dict)
-            and record.get("manual") is True
-            and (
-                int(record["x"]), int(record["y"])
-            ) in pending
-            and str(record.get("source_word")) != pending[
-                (int(record["x"]), int(record["y"]))
-            ][0]
-            and str(record.get("source_word")) == pending[
-                (int(record["x"]), int(record["y"]))
-            ][1]
-            for record in records
-        )
-    except (AttributeError, TypeError, ValueError, KeyError, UnicodeError):
-        return False
-
 
 def save(self, deps: ReviewPageDeps, *, redraw_main: bool = True) -> bool:
+    if _refuse_batch_review_write(self):
+        return False
     if getattr(self, "_filter_rows_active", False):
         self._flush_focused_changes_now()
         unresolved = bool(
@@ -484,51 +489,16 @@ def save(self, deps: ReviewPageDeps, *, redraw_main: bool = True) -> bool:
         )
         return False
     if state == "pending":
-        if not (word_dirty or simplified_dirty):
+        if not (word_dirty or simplified_dirty or manual_selection_pending(self.parent)):
             # Browsing a pending page must not accidentally reserve it.
             self.parent.settings.review_zoom_percent = self._stored_review_zoom_percent()
             self._r3_autosave_unconfirmed = False
             return True
         if not self.parent._claim_page_for_manual_edit():
             return False
-    from .review_transaction_actions import capture_review_before
-    from ..proofreading.save_safety import protect_review_pdic_commit
-    from ..proofreading.review_bundle import commit_review_bundle
     try:
-        transaction_before = capture_review_before(self)
-        evidence_before = self._review_evidence_before_save()
-        self.__dict__["_r3_detached_original_save_source"] = transaction_before
-        try:
-            if _r3_current_edit_rejoins_manual_source(self, transaction_before):
-                # Never re-associate historical human text during autosave,
-                # background scans or an implicit callback. Only a toolbar
-                # Save or a user-initiated Next-page may ask for consent.
-                interactive = bool(redraw_main or self.__dict__.get(
-                    "_r3_navigation_explicit_save", False,
-                ))
-                if interactive:
-                    from tkinter import messagebox
-                    confirmed = bool(messagebox.askyesno(
-                        "确认历史简体来源",
-                        "当前原词的修改将与已有的人工简体记录重新对应。"
-                        "旧人工简体文字和文件字节不会改变。"
-                        "是否明确确认重新关联并保存原词？",
-                        parent=self,
-                    ))
-                    if not confirmed:
-                        self.parent.status_var.set(
-                            "已取消历史简体重新关联；原词未保存，当前输入仍保留。"
-                        )
-                        return False
-                    self.__dict__["_r3_explicit_detached_source_rejoin"] = (
-                        transaction_before
-                    )
-            with protect_review_pdic_commit(self):
-                self._commit_edits()
-                bundle_notice = commit_review_bundle(self, transaction_before)
-        finally:
-            self.__dict__.pop("_r3_detached_original_save_source", None)
-            self.__dict__.pop("_r3_explicit_detached_source_rejoin", None)
+        if _commit_current_review(self) is False:
+            return False
     except (OSError, RuntimeError, ValueError, UnicodeError, TclError) as error:
         # Only fixed diagnostic classes go to the UI. Do not print exception
         # arguments, filenames, user words or machine paths.
@@ -544,14 +514,16 @@ def save(self, deps: ReviewPageDeps, *, redraw_main: bool = True) -> bool:
                 parent=self,
             )
         return False
-    _finish_committed_review_save(self, transaction_before, evidence_before, bundle_notice)
     if self.parent.project:
         try:
             self.parent.settings.to_json(settings_path(self.parent.project.root))
-        except OSError:
+        except (OSError, RuntimeError, ValueError):
             pass
     if redraw_main:
-        self.parent.redraw()
+        try:
+            self.parent.redraw()
+        except (RuntimeError, TclError):
+            pass
     return True
 
 
@@ -611,7 +583,6 @@ def _prefetch_section_content_digest(path: Path) -> bytes | None | object:
 
 
 def _page_prefetch_signature_for(cls, deps: ReviewPageDeps, project_root: Path, page: Path) -> tuple:
-    json = deps.json
     ocr_cache_root = deps.ocr_cache_root
     ppp_read_path_for_image = deps.ppp_read_path_for_image
     pdic_path = deps.pdic_path
@@ -646,7 +617,8 @@ def _review_prefetch_key(self, deps: ReviewPageDeps) -> tuple:
     viewer_width = max(1, int(self.parent.canvas.winfo_width()))
     return (
         repr(self.parent.settings),
-        round(float(self.review_zoom), 6),
+        ("auto",) if getattr(self, "review_zoom_auto", False)
+        else ("fixed", round(float(self.review_zoom), 6)),
         round(float(self.parent.view_scale), 6),
         viewer_width,
     )
@@ -659,14 +631,107 @@ def _take_prefetched_page(self, deps: ReviewPageDeps, index: int) -> dict | None
         payload = self._prefetched_pages.pop(index, None)
     if payload is None:
         return None
-    page = self.parent.project.images[index]
-    if payload.get("project_root") != str(self.parent.project.root):
-        return None
-    if payload.get("signature") != self._page_prefetch_signature(page):
-        return None
-    if payload.get("review_key") != self._review_prefetch_key():
-        return None
-    return payload
+    accepted = False
+    try:
+        page = self.parent.project.images[index]
+        if payload.get("project_root") != str(self.parent.project.root):
+            return None
+        if "page_load_source_stamp" in payload:
+            expected = payload["page_load_source_stamp"]
+            if expected is None or expected != page_load_source_stamp(
+                page, self.parent.project.root, pdic_path=deps.pdic_path,
+                ppp_read_path=deps.ppp_read_path_for_image, ocr_root=deps.ocr_cache_root,
+            ):
+                return None
+        if payload.get("signature") != self._page_prefetch_signature(page):
+            return None
+        if payload.get("review_key") != self._review_prefetch_key():
+            return None
+        accepted = True
+        return payload
+    finally:
+        if not accepted:
+            _release_prefetch_pixels(payload)
+
+
+
+# PIL RGB pixel storage can occupy four bytes per pixel. Count source,
+# scaled display and every scaled review crop, not compressed PNG sizes.
+# These bounds apply only to retained optional PIL pixels, not process RSS.
+_REVIEW_PREFETCH_CACHE_BYTES = 96 * 1024 * 1024
+_REVIEW_PREFETCH_PAGE_BYTES = 48 * 1024 * 1024
+
+
+def _prefetch_pixel_bytes(size) -> int:
+    return int(size[0]) * int(size[1]) * 4
+
+
+def _prefetch_payload_pixel_bytes(payload: dict) -> int:
+    images = [payload.get("image"), payload.get("display_image")]
+    images.extend(payload.get("review_crops") or ())
+    return sum(_prefetch_pixel_bytes(image.size) for image in images if image is not None)
+
+
+def _release_prefetch_pixels(payload: dict, *, keep=()) -> None:
+    """Close private cache pixels only; callers transfer adopted images explicitly."""
+    keep_ids = {id(image) for image in keep}
+    owned = {}
+    for image in (payload.get("image"), payload.get("display_image"),
+                  *(payload.get("review_crops") or ())):
+        if isinstance(image, _PillowImage.Image) and id(image) not in keep_ids:
+            owned[id(image)] = image
+    for image in owned.values():
+        image.close()
+
+
+def _store_prefetched_page(cache: dict, page_index: int, payload: dict, anchor_index: int) -> bool:
+    """Keep only nearby, bounded optional pixels; a miss is always safe."""
+    if abs(page_index - anchor_index) != 1:
+        return False
+    if _prefetch_payload_pixel_bytes(payload) > _REVIEW_PREFETCH_PAGE_BYTES:
+        return False
+    previous = cache.get(page_index)
+    if previous is not None and previous is not payload:
+        _release_prefetch_pixels(previous)
+    cache[page_index] = payload
+    for index in tuple(cache):
+        if abs(index - anchor_index) != 1:
+            _release_prefetch_pixels(cache.pop(index))
+    while len(cache) > 4 or sum(
+        _prefetch_payload_pixel_bytes(value) for value in cache.values()
+    ) > _REVIEW_PREFETCH_CACHE_BYTES:
+        stale = max(cache, key=lambda i: (abs(i - anchor_index), i != page_index))
+        removed = cache.pop(stale)
+        # The worker retains ownership of a rejected incoming payload.
+        if removed is not payload:
+            _release_prefetch_pixels(removed)
+    return page_index in cache
+
+
+def _complete_prefetch_worker(self, project, page_index, payload, owned_pixels) -> None:
+    """Keep the in-flight reservation until private pixel cleanup completes."""
+    transferred = False
+    try:
+        with self._prefetch_lock:
+            latest = self._prefetch_anchor
+            if (payload is not None and not self._prefetch_closed
+                    and latest[0] is project):
+                cache = self._prefetched_pages
+                try:
+                    transferred = _store_prefetched_page(cache, page_index, payload, latest[1])
+                except Exception:
+                    # Publication can fail after inserting the candidate.
+                    # Retract it before the UI can adopt pixels we still own.
+                    if cache.get(page_index) is payload:
+                        cache.pop(page_index)
+                    raise
+    finally:
+        try:
+            if not transferred:
+                _release_prefetch_pixels(owned_pixels)
+        finally:
+            with self._prefetch_lock:
+                self._prefetch_inflight.discard(page_index)
 
 
 def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
@@ -695,7 +760,13 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
     # touches only filesystem/PIL/pure-Python geometry functions.
     settings_snapshot = replace(self.parent.settings)
     review_zoom = max(0.01, float(self.review_zoom))
+    review_zoom_auto = bool(getattr(self, "review_zoom_auto", False))
+    image_area_width = getattr(self, "_review_image_area_width", None)
+    auto_width = image_area_width() if review_zoom_auto and callable(image_area_width) else None
     view_scale = float(self.parent.view_scale)
+    appearance_mode = normalize_appearance_mode(getattr(self.parent, "appearance_mode", None))
+    binary = getattr(self.parent, "binary_preview_var", None)
+    prepare_display = binary is None or not binary.get()
     viewer_width = max(1, int(self.parent.canvas.winfo_width()))
     review_key = self._review_prefetch_key()
     project_root = str(project.root)
@@ -704,78 +775,200 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
         i for i in (anchor_index - 1, anchor_index + 1)
         if 0 <= i < len(project.images)
     ]
+    with self._prefetch_lock:
+        # Publish only Tk-thread snapshots to optional prefetch workers.
+        self._prefetch_anchor = (project, anchor_index)
+        for cached_index in tuple(self._prefetched_pages):
+            if cached_index not in targets:
+                _release_prefetch_pixels(self._prefetched_pages.pop(cached_index))
     for index in targets:
         page = project.images[index]
-        signature = self._page_prefetch_signature(page)
         with self._prefetch_lock:
-            cached = self._prefetched_pages.get(index)
-            if cached is not None and cached.get("signature") == signature and cached.get("review_key") == review_key:
-                continue
-            if index in self._prefetch_inflight:
+            # At most two adjacent-page builds can hold decoded images at once.
+            # Saturation is a cache miss, never a barrier to foreground loads.
+            if (self._prefetch_closed or index in self._prefetch_inflight
+                    or len(self._prefetch_inflight) >= 2):
                 continue
             self._prefetch_inflight.add(index)
 
         def worker(
-            page_index=index, page_path=page, expected_signature=signature,
+            page_index=index, page_path=page,
             local_settings=settings_snapshot, local_review_zoom=review_zoom,
+            local_review_zoom_auto=review_zoom_auto, local_auto_width=auto_width,
             local_view_scale=view_scale, local_viewer_width=viewer_width,
             local_review_key=review_key, local_project_root=project_root,
-            local_ppp_path=ppp_read_path_for_image(page),
-            local_anchor_index=anchor_index,
+            local_anchor_index=anchor_index, local_appearance=appearance_mode,
+            local_prepare_display=prepare_display,
         ) -> None:
             payload = None
+            image = analysis_image = display_image = None
+            review_crops = []
+            def still_needed_locked():
+                latest_project, latest_anchor = self._prefetch_anchor
+                return (not self._prefetch_closed and latest_project is project
+                        and abs(page_index - latest_anchor) == 1)
+
+            def still_needed():
+                with self._prefetch_lock:
+                    return still_needed_locked()
+
             try:
-                with Image.open(page_path) as opened:
-                    image = normalize_page_rgb(opened)
-                entries = read_pdic(pdic_path(page_path))
-                effective_settings = effective_page_settings(
-                    local_settings, image.size, page_index,
+                if not still_needed():
+                    return
+                # Hash source files off the Tk thread. Check the cache here,
+                # using the captured project rather than the live UI owner.
+                expected_signature = self._page_prefetch_signature_for(
+                    Path(local_project_root), page_path,
                 )
-                analysis_image = page_template_analysis_image(
-                    image, effective_settings, page_index,
-                )
-                geometry = derive_geometry(analysis_image, effective_settings)
-                sections = read_page_sections(page_path)
-                entries = sort_entries_reading_order(entries, geometry, sections)
-                polygons = read_ppp(local_ppp_path)
-                cache_path = ocr_cache_root(Path(local_project_root)) / f"{page_path.stem}.json"
-                ocr_payload: dict = {}
-                if cache_path.exists():
-                    try:
-                        loaded = json.loads(cache_path.read_text(encoding="utf-8"))
-                        if isinstance(loaded, dict):
-                            ocr_payload = loaded
-                    except Exception:
-                        ocr_payload = {}
-
-                review_settings, review_geometry = _review_crop_context(
-                    image, local_settings, local_viewer_width, page_index
-                )
-                review_crops: list[Image.Image] = []
-                for row, entry in enumerate(entries):
-                    next_entry = entries[row + 1] if row + 1 < len(entries) else None
-                    box = _review_line_box(entry, review_geometry, image, review_settings, next_entry)
-                    crop = image.crop(box).convert("RGB")
-                    crop = crop.resize(
-                        (
-                            max(1, round(crop.width * local_review_zoom)),
-                            max(1, round(crop.height * local_review_zoom)),
-                        ),
-                        Image.Resampling.LANCZOS,
+                def observe_sources():
+                    return page_load_source_stamp(
+                        page_path, Path(local_project_root), pdic_path=pdic_path,
+                        ppp_read_path=ppp_read_path_for_image, ocr_root=ocr_cache_root,
                     )
-                    review_crops.append(crop)
 
+                if not still_needed():
+                    return
+                expected_stamp = observe_sources()
+                if expected_stamp is None:
+                    return
+                with self._prefetch_lock:
+                    if not still_needed_locked():
+                        return
+                    cached = self._prefetched_pages.get(page_index)
+                    if (cached is not None
+                            and cached.get("project_root") == local_project_root
+                            and cached.get("signature") == expected_signature
+                            and cached.get("page_load_source_stamp") == expected_stamp
+                            and cached.get("review_key") == local_review_key):
+                        return
+                    del cached
+                local_ppp_path = ppp_read_path_for_image(page_path)
+                decoded = decode_observed_page(
+                    page_path, expected_stamp, open_image=Image.open, dpi=lambda _info: None,
+                    normalize=lambda opened: normalize_owned_decoder_rgb(opened, normalize_page_rgb),
+                    grayscale=lambda opened: decoder_has_normalized_gray_pixels(opened, normalize_page_rgb),
+                    accept=lambda opened: _prefetch_pixel_bytes(opened.size) <= _REVIEW_PREFETCH_PAGE_BYTES,
+                )
+                if decoded is None:
+                    return
+                image, _, grayscale = decoded
+                # Obsolete optional work must stop at the next phase boundary.
+                if not still_needed():
+                    return
                 display_size = (
                     max(1, round(image.width * local_view_scale)),
                     max(1, round(image.height * local_view_scale)),
                 )
-                display_image = image.resize(display_size, Image.Resampling.LANCZOS)
+                pixel_bytes = _prefetch_pixel_bytes(image.size)
+                display_bytes = _prefetch_pixel_bytes(display_size)
+                reserve_light_display = local_prepare_display and local_appearance == "light"
+                if reserve_light_display:
+                    pixel_bytes += display_bytes
+                if pixel_bytes > _REVIEW_PREFETCH_PAGE_BYTES:
+                    return
+                entries = read_observed_pdic(pdic_path(page_path), expected_stamp, reader=read_pdic)
+                effective_settings = effective_page_settings(
+                    local_settings, image.size, page_index,
+                )
+                analysis_image = geometry_analysis_image(
+                    image, effective_settings, page_index, prepare=page_template_analysis_image,
+                    allow_borrow=derive_geometry is _canonical_derive_geometry,
+                )
+                try:
+                    geometry = derive_geometry(analysis_image, effective_settings)
+                finally:
+                    if analysis_image is not image and isinstance(analysis_image, _PillowImage.Image):
+                        analysis_image.close()
+                    analysis_image = None
+                if not still_needed():
+                    return
+                sections = read_observed_sections(page_path, expected_stamp, source_size=image.size, reader=read_page_sections)
+                entries = sort_entries_reading_order(entries, geometry, sections)
+                polygons = read_observed_ppp(local_ppp_path, expected_stamp, reader=read_ppp)
+                cache_path = ocr_cache_root(Path(local_project_root)) / f"{page_path.stem}.json"
+                ocr_payload = read_optional_page_ocr(cache_path, json_module=json)
+
+                if not still_needed():
+                    return
+                auto_crop_witness = None
+                if not local_review_zoom_auto or (local_auto_width and entries):
+                    review_settings, review_geometry = _review_crop_context(
+                        image, local_settings, local_viewer_width, page_index
+                    )
+                    boxes = []
+                    for row, entry in enumerate(entries):
+                        if not still_needed():
+                            return
+                        next_entry = entries[row + 1] if row + 1 < len(entries) else None
+                        boxes.append(_review_line_box(entry, review_geometry, image, review_settings, next_entry))
+                    crop_zoom = (
+                        review_auto_fit_zoom(max(box[2] - box[0] for box in boxes), local_auto_width, 0.99)
+                        if local_review_zoom_auto else local_review_zoom
+                    )
+                    crop_bytes_before = pixel_bytes
+                    for box in boxes:
+                        if not still_needed():
+                            return
+                        raw_size = (max(0, box[2] - box[0]), max(0, box[3] - box[1]))
+                        crop_size = (
+                            max(1, round(raw_size[0] * crop_zoom)),
+                            max(1, round(raw_size[1] * crop_zoom)),
+                        )
+                        crop_bytes = _prefetch_pixel_bytes(crop_size)
+                        if pixel_bytes + max(crop_bytes, _prefetch_pixel_bytes(raw_size)) > _REVIEW_PREFETCH_PAGE_BYTES:
+                            if not local_review_zoom_auto:
+                                return
+                            # Skip only the oversized optional auto strips.
+                            # Keep the validated source page and sidecars.
+                            for crop in review_crops:
+                                crop.close()
+                            review_crops.clear()
+                            pixel_bytes = crop_bytes_before
+                            break
+                        crop = image.crop(box)
+                        review_crops.append(crop)
+                        if crop.mode != "RGB":
+                            converted = crop.convert("RGB")
+                            crop.close()
+                            review_crops[-1] = crop = converted
+                        if crop.size != crop_size:
+                            scaled = resize_review_crop(crop, crop_size, Image.Resampling.LANCZOS, grayscale=grayscale)
+                            crop.close()
+                            review_crops[-1] = scaled
+                        pixel_bytes += crop_bytes
+                    else:
+                        if local_review_zoom_auto:
+                            auto_crop_witness = (
+                                local_auto_width, crop_zoom,
+                                tuple((row.x, row.y, row.word) for row in entries),
+                            )
+
+                if not still_needed():
+                    return
+                # The commit only adopts a matching non-binary display.
+                # Dark mode needs several private HSV/RGB buffers. Reserve
+                # conservative temporary headroom or leave that transform
+                # to the existing live fallback, without losing the source.
+                dark_display_fits = pixel_bytes + display_bytes * 4 <= _REVIEW_PREFETCH_PAGE_BYTES
+                if local_prepare_display and (reserve_light_display or dark_display_fits):
+                    try:
+                        display_image = prepare_page_display(
+                            image, display_size, local_appearance, theme=themed_display_image,
+                            resampling=Image.Resampling.LANCZOS, grayscale=grayscale,
+                        )
+                    except (OSError, RuntimeError, ValueError, MemoryError):
+                        # An optional display failure does not invalidate the
+                        # decoded source, sidecars or their freshness witness.
+                        display_image = None
+                if not still_needed():
+                    return
                 # A file rewritten while it was being prefetched is rejected
                 # rather than exposing a mixed old/new page snapshot.
                 if expected_signature == self._page_prefetch_signature_for(
                     Path(local_project_root), page_path,
-                ):
+                ) and expected_stamp == observe_sources():
                     payload = {
+                        "page_load_source_stamp": expected_stamp,
                         "project_root": local_project_root,
                         "index": page_index,
                         "signature": expected_signature,
@@ -785,25 +978,19 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
                         "polygons": polygons,
                         "ocr_payload": ocr_payload,
                         "review_crops": review_crops,
+                        "review_auto_crop_witness": auto_crop_witness,
                         "display_size": display_size,
                         "display_image": display_image,
+                        "appearance_mode": local_appearance,
                         "view_scale": local_view_scale,
                     }
             except Exception:
                 payload = None
             finally:
-                with self._prefetch_lock:
-                    self._prefetch_inflight.discard(page_index)
-                    if payload is not None and not self._prefetch_closed:
-                        self._prefetched_pages[page_index] = payload
-                        # Keep memory bounded to nearby pages even if the
-                        # user navigates rapidly back and forth.
-                        while len(self._prefetched_pages) > 4:
-                            stale = max(
-                                self._prefetched_pages,
-                                key=lambda i: abs(i - local_anchor_index),
-                            )
-                            self._prefetched_pages.pop(stale, None)
+                _complete_prefetch_worker(self, project, page_index, payload, {
+                    "image": image, "display_image": display_image,
+                    "review_crops": review_crops,
+                })
 
         # Optional prefetch must not disrupt the active ReviewWindow if the
         # OS cannot start another background thread. No worker ran, so its
@@ -822,22 +1009,37 @@ def change_page(self, deps: ReviewPageDeps, delta: int) -> None:
     if getattr(self, "_filter_rows_active", False):
         self.change_filter_batch(delta)
         return
+    if not ready_for_transition(self.parent):
+        return
     target = self.parent.current_index + delta
     # Commit review edits without repainting the page we are about to leave.
     # The parent is told that the current PDIC has already been saved, which
     # also prevents stale main-canvas Entry widgets from overwriting the
     # newer proofreading text during navigation.
-    # A Next-page click is an explicit operator action; unlike background
-    # autosave it may request informed consent to rejoin an old manual record.
-    self.__dict__["_r3_navigation_explicit_save"] = True
-    try:
-        saved = self.save(redraw_main=False)
-    finally:
-        self.__dict__.pop("_r3_navigation_explicit_save", None)
+    saved = self.save(redraw_main=False)
     if saved is False:
         return
+    # The parent skip flag covers all old-page saves, not just PDIC.
+    # Preserve illustration-mode edits before granting it; never touch PPP
+    # while a background task owns that file.
+    polygon_mode = getattr(self.parent, "polygon_draw_var", None)
+    try:
+        if (not getattr(self.parent, "_batch_active", False)
+                and polygon_mode is not None and polygon_mode.get()):
+            self.parent._save_current_page_by_mode(sync_editors=False)
+    except (OSError, RuntimeError, ValueError, TclError):
+        self.parent.status_var.set("校对文字保存已完成，但插图保存未确认；已取消切页，请重试。")
+        return
     preloaded = self._take_prefetched_page(target)
-    self.parent.change_page(
-        delta, preloaded=preloaded, current_already_saved=True, async_allowed=False
-    )
+    try:
+        self.parent.change_page(
+            delta, preloaded=preloaded, current_already_saved=True, async_allowed=False
+        )
+    finally:
+        if preloaded is not None:
+            # A completed page commit may adopt the source and render crops.
+            # A refused commit owns neither. Tk has copied the display pixels.
+            keep = (getattr(self.parent, "image", None),
+                    *getattr(self, "_review_display_crops", ()))
+            _release_prefetch_pixels(preloaded, keep=keep)
 

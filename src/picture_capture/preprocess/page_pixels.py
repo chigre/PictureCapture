@@ -8,8 +8,10 @@ scans, construct OCR engines or apply higher-level denoising policy.
 The shared analysis_image owner re-exports the exact function objects.
 """
 
+from collections.abc import Iterator
+
 import numpy as np
-from PIL import Image, ImageFilter, ImageOps
+from PIL import ExifTags, Image, ImageFilter, ImageOps
 
 
 def normalize_page_rgb(image: Image.Image) -> Image.Image:
@@ -22,7 +24,19 @@ def normalize_page_rgb(image: Image.Image) -> Image.Image:
 
     For ordinary opaque RGB pages, pixel values are preserved exactly.
     """
-    oriented = ImageOps.exif_transpose(image)
+    # Unrotated gray/alpha scans already detach their pixels during RGB
+    # conversion or white compositing. Avoid cloning a full scan before that
+    # operation. Keep the EXIF helper for every other mode/orientation; in
+    # particular converting indexed transparency can mutate the input palette.
+    oriented = None
+    if image.mode in {"1", "L", "LA", "RGBA"}:
+        image.load()  # Some decoders expose EXIF/alpha only after load.
+        if (image.mode in {"1", "L", "LA", "RGBA"}
+                and "transparency" not in image.info
+                and image.getexif().get(ExifTags.Base.Orientation, 1) == 1):
+            oriented = image
+    if oriented is None:
+        oriented = ImageOps.exif_transpose(image)
     transferred = False
     try:
         has_alpha = "A" in oriented.getbands() or "transparency" in oriented.info
@@ -55,27 +69,145 @@ def normalize_page_rgb(image: Image.Image) -> Image.Image:
             oriented.close()
 
 
+def normalize_owned_decoder_rgb(opened: Image.Image, normalize_rgb_fn=normalize_page_rgb) -> Image.Image:
+    """Normalize an exclusively owned file decoder and release its pixels.
+
+    Pillow's context manager closes the backing stream, not the ImagingCore.
+    Call this only for a newly opened decoder, never for a live page. Preserve
+    an injected normalizer's ownership transfer if it returns the input.
+    """
+    normalized = None
+    try:
+        if normalize_rgb_fn is normalize_page_rgb:
+            normalized = _transfer_owned_opaque_rgb(opened)
+        if normalized is None:
+            normalized = normalize_rgb_fn(opened)
+        return normalized
+    finally:
+        if normalized is not opened and isinstance(opened, Image.Image):
+            opened.close()
+
+
+def _transfer_owned_opaque_rgb(opened: Image.Image) -> Image.Image | None:
+    """Move the private core of a decoded opaque, unrotated PNG/JPEG.
+
+    ImageOps.exif_transpose otherwise clones an entire unrotated RGB scan.
+    Only these exact built-in, single-frame, loaded non-mapped decoders
+    own their pixel core exclusively. The caller immediately closes the
+    decoder; the plain Image wrapper retains the independently owned core.
+    Never use this for an arbitrary image, injected normalizer, alpha,
+    orientation transform, memory map or another decoder plugin.
+    """
+    if getattr(opened, "mode", None) != "RGB":
+        return None
+    if getattr(opened, "format", None) == "PNG":
+        from PIL.PngImagePlugin import PngImageFile
+        decoder_type = PngImageFile
+    elif getattr(opened, "format", None) == "JPEG":
+        from PIL.JpegImagePlugin import JpegImageFile
+        decoder_type = JpegImageFile
+    else:
+        return None
+    if type(opened) is not decoder_type:
+        return None
+    opened.load()
+    if (opened.mode != "RGB" or "transparency" in opened.info
+            or opened.getexif().get(ExifTags.Base.Orientation, 1) != 1
+            or getattr(opened, "map", None) is not None or opened.readonly
+            or getattr(opened, "n_frames", 1) != 1):
+        return None
+    # Pillow's own Image.copy uses _new(core.copy()). The decoder is
+    # private and about to be retired, so transfer the same core and
+    # copied metadata instead. Keep the ordinary canonical path if this
+    # optional Pillow construction seam is unavailable.
+    try:
+        return Image.Image._new(opened, opened.im)
+    except (AttributeError, TypeError):
+        return None
+
+
+def decoder_has_normalized_gray_pixels(opened: Image.Image, normalize_rgb_fn) -> bool:
+    """Whether the canonical decoder normalization guarantees equal RGB bands.
+
+    Call after normalization: lazy decoders can change mode during load.
+    The decoded mode remains available after releasing the owned decoder.
+    Never infer monochrome pixels from RGB extrema or an injected converter.
+    """
+    return (normalize_rgb_fn is normalize_page_rgb and isinstance(opened, Image.Image)
+            and opened.mode in {"1", "L", "LA"})
+
+
+def _iter_box_sums(
+    mask: np.ndarray,
+    radii: tuple[tuple[int, int], ...],
+    *,
+    compact: bool = False,
+) -> Iterator[np.ndarray]:
+    """Yield independent sums; opt-in compact counts for bounded boolean windows."""
+    if not radii:
+        return
+
+    normalized = tuple(
+        (max(0, int(radius_y)), max(0, int(radius_x)))
+        for radius_y, radius_x in radii
+    )
+    # Boolean masks already have exactly the required 0/1 values.
+    # Copy directly into the int32 integral rather than allocating uint8.
+    if isinstance(mask, np.ndarray) and mask.dtype in (np.dtype(bool), np.dtype(np.uint8)):
+        source = np.asarray(mask)
+    else:
+        source = np.asarray(mask, dtype=np.uint8)
+    height, width = source.shape
+    # A window cannot reach more than the entire image. Bound zero padding
+    # even when the requested radius is far larger than a small crop.
+    max_ry = max(ry for ry, _ in normalized)
+    max_rx = max(rx for _, rx in normalized)
+    if max_ry >= height or max_rx >= width:
+        max_ry = min(max_ry, max(0, height - 1))
+        max_rx = min(max_rx, max(0, width - 1))
+        normalized = tuple((min(ry, max_ry), min(rx, max_rx)) for ry, rx in normalized)
+
+    # Inclusion-exclusion is valid modulo 65536 even when the whole-page
+    # prefix wraps. For boolean windows with at most 65535 pixels, the final
+    # local count is exact in uint16. The default still returns int32.
+    dtype = (np.uint16 if compact and source.dtype == np.bool_
+             and all((2 * ry + 1) * (2 * rx + 1) <= 65535 for ry, rx in normalized)
+             else np.int32)
+
+    # Build the padded integral image in one allocation. The historical
+    # version allocated one full-page array per cumulative-sum pass and copied
+    # again to add the leading zero border. In-place accumulation preserves the
+    # exact integer integral while reducing full-page memory churn.
+    integral = np.zeros(
+        (height + 2 * max_ry + 1, width + 2 * max_rx + 1),
+        dtype=dtype,
+    )
+    integral[
+        1 + max_ry:1 + max_ry + height,
+        1 + max_rx:1 + max_rx + width,
+    ] = source
+    np.cumsum(integral, axis=0, dtype=dtype, out=integral)
+    np.cumsum(integral, axis=1, dtype=dtype, out=integral)
+
+    del source
+    for radius_y, radius_x in normalized:
+        top = max_ry - radius_y
+        bottom = max_ry + radius_y + 1
+        left = max_rx - radius_x
+        right = max_rx + radius_x + 1
+        total = (
+            integral[bottom:bottom + height, right:right + width]
+            - integral[top:top + height, right:right + width]
+        )
+        total -= integral[bottom:bottom + height, left:left + width]
+        total += integral[top:top + height, left:left + width]
+        yield total
+        del total
+
+
 def _box_sum(mask: np.ndarray, radius_y: int, radius_x: int) -> np.ndarray:
-    """Backward-compatible local foreground count helper."""
-    ry = max(0, int(radius_y))
-    rx = max(0, int(radius_x))
-    src = np.pad(
-        np.asarray(mask, dtype=np.uint8),
-        ((ry, ry), (rx, rx)),
-        mode="constant",
-    )
-    integral = np.pad(
-        src.cumsum(axis=0, dtype=np.int32).cumsum(axis=1, dtype=np.int32),
-        ((1, 0), (1, 0)),
-    )
-    height = 2 * ry + 1
-    width = 2 * rx + 1
-    return (
-        integral[height:, width:]
-        - integral[:-height, width:]
-        - integral[height:, :-width]
-        + integral[:-height, :-width]
-    )
+    """Backward-compatible single window, using the shared integral owner."""
+    return next(_iter_box_sums(mask, ((radius_y, radius_x),)))
 
 
 def _generic_analysis_ink(
@@ -88,20 +220,16 @@ def _generic_analysis_ink(
         if gray is None
         else np.asarray(gray, dtype=np.uint8)
     )
-    local_u8 = np.asarray(
+    local_u8 = np.array(
         gray_image.filter(ImageFilter.BoxBlur(5)),
         dtype=np.uint8,
     )
-    # Historical condition:
-    #   gray <= 150 or (gray <= 205 and gray + 20 <= local)
-    # For uint8, guard local >= 20 before subtracting to avoid underflow.
-    return (
-        (gray_u8 <= 150)
-        | (
-            (gray_u8 <= 205)
-            & (local_u8 >= 20)
-            & (gray_u8 <= (local_u8 - 20))
-        )
-    )
+    # gray <= 150 or (gray <= 205 and gray + 20 <= local)
+    # is exactly gray <= clamp(local - 20, 150, 205).
+    # Clamp before subtraction to avoid uint8 underflow. Reuse the private
+    # blurred buffer instead of creating several full-page boolean arrays.
+    np.clip(local_u8, 170, 225, out=local_u8)
+    local_u8 -= 20
+    return gray_u8 <= local_u8
 
 

@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     import tkinter as tk
-    from pathlib import Path
 
 
 @dataclass(frozen=True)
@@ -29,9 +28,8 @@ class ReviewAppearanceDeps:
 
 
 def _schedule_review_font_apply(self, deps: ReviewAppearanceDeps) -> None:
-    tk = deps.tk
-    font = deps.font
     """Apply review-font edits quickly while coalescing rapid Spinbox typing."""
+    tk = deps.tk
     if self._review_font_apply_job is not None:
         try:
             self.after_cancel(self._review_font_apply_job)

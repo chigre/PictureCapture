@@ -5,6 +5,7 @@ and restores their original module identity after import.
 """
 from __future__ import annotations
 from dataclasses import dataclass
+from itertools import pairwise
 from .layout_transform import LayoutTransform
 
 
@@ -21,7 +22,9 @@ class ColumnPath:
             return self.points[0][1]
         if y >= self.points[-1][0]:
             return self.points[-1][1]
-        for (y0, x0), (y1, x1) in zip(self.points, self.points[1:]):
+        segments = (pairwise(self.points) if type(self.points) is list
+                    else zip(self.points, self.points[1:]))
+        for (y0, x0), (y1, x1) in segments:
             if y0 <= y <= y1:
                 if y1 == y0:
                     return x0

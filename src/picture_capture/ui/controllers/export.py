@@ -10,6 +10,7 @@ implementation remains in ``processing`` and project path policy remains in
 import os
 import shutil
 import threading
+import unicodedata
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -34,6 +35,33 @@ from ...training.export_composed import (
 )
 from ...text.encoding import read_text_detected
 from ...training.export_complete_dialog import show_training_export_complete
+
+
+def _training_name_conflict(pages: list[Path]) -> tuple[Path, Path] | None:
+    """Detect portable name collisions in the flat training artifact layout."""
+    owners: dict[tuple[str, str], Path] = {}
+    for page in pages:
+        stem = page.stem
+        # Reserve optional OCR names too: two selected pages must not acquire
+        # a conflicting output name if a sidecar appears during the export.
+        names = [
+            ("images", page.name), ("annotations", f"{stem}.json"),
+            ("artifacts", f"{stem}.pdic"), ("artifacts", f"{stem}.ppp"),
+            ("artifacts", f"{stem}_auto_baseline.json"),
+            ("artifacts", f"{stem}_auto_baseline.pdic"),
+            *[("ocr", f"{stem}{suffix}") for suffix in (
+                ".json", "_manual_selection.json", "_ocr_diagnostics.txt",
+                "_ocr_comparison.txt", "_issues.tsv", "_ocr_engines.tsv",
+                "_fusion.tsv",
+            )],
+        ]
+        for folder, name in names:
+            key = (folder, unicodedata.normalize("NFC", name.casefold()))
+            previous = owners.get(key)
+            if previous is not None:
+                return previous, page
+            owners[key] = page
+    return None
 
 
 def _training_scope_label(app: Any, indices: list[int]) -> str:
@@ -84,10 +112,20 @@ class ExportController:
         app = self.app
         if not app.guard():
             return
-        export_ocred(
-            qt_root(app.project.root) / f"{app.current_page.stem}.OCRed",
-            [entry.word for entry in app._ordered_entries_reading_order()],
-        )
+        project, page = app.project, app.current_page
+        try:
+            # The active ReviewWindow or canvas editor may own newer text
+            # than the Entry objects. Export only after its save confirms.
+            app.save_pdic(silent=True)
+            if app.project is not project or app.current_page != page:
+                raise RuntimeError("导出期间页面已切换")
+            export_ocred(
+                qt_root(project.root) / f"{page.stem}.OCRed",
+                [entry.word for entry in app._ordered_entries_reading_order()],
+            )
+        except Exception as exc:
+            app.show_error("当前文本导出失败", exc)
+            return
         app.status_var.set("当前文本已导出")
 
     def import_text(self) -> None:
@@ -153,6 +191,17 @@ class ExportController:
             messagebox.showinfo(
                 "导出训练标记包",
                 "主界面当前页面范围内没有已保存的 .pdic 页面。请先人工确认并保存画线结果。",
+                parent=app,
+            )
+            return
+
+        conflict = _training_name_conflict([project.images[index] for index in indices])
+        if conflict is not None:
+            first, second = conflict
+            messagebox.showinfo(
+                "导出训练标记包",
+                f"所选页面的训练文件名冲突：{first.name} 与 {second.name}。\n"
+                "请调整页面范围或在项目中解决重名后再导出；未生成训练包。",
                 parent=app,
             )
             return
@@ -366,7 +415,10 @@ class ExportController:
         project = app.project
         settings = app.settings
 
+        uncertain_write_index = None
+
         def worker(index: int, _position: int, _total: int):
+            nonlocal uncertain_write_index
             page = project.images[index]
             target = pdic_path(page)
             entries = read_pdic(target)
@@ -382,19 +434,33 @@ class ExportController:
             after = [(e.word, int(e.x), int(e.y)) for e in ordered]
             previous = project.images[index - 1].stem if index > 0 else "@"
             following = project.images[index + 1].stem if index + 1 < len(project.images) else "@"
+            uncertain_write_index = index
             write_pdic_atomic(target, ordered, width, (page.stem, previous, following))
+            uncertain_write_index = None
             return (index, len(ordered), before != after)
 
         def done(completed: int, total: int, stopped: bool, results, error) -> None:
-            if error is not None:
+            if app.project is not project:
                 return
+            if error is not None and not results and uncertain_write_index is None:
+                return
+            reload_current = (
+                app.current_index in existing if error is None else
+                any(result and result[0] == app.current_index for result in results)
+                or uncertain_write_index == app.current_index
+            )
+            # Establish the reload fence even if a writer raised after the
+            # atomic replacement. Never save the stale canvas over that file.
+            if reload_current:
+                app._batch_reload_required_page = app.current_page
+                if app.load_page(app.current_index, skip_current_save=True) is False:
+                    return
             changed = sum(1 for result in results if result and result[2])
             records = sum(int(result[1]) for result in results if result)
-            if app.current_index in existing:
-                app.load_page(app.current_index, skip_current_save=True)
-            state = "已停止" if stopped else "完成"
+            state = "发生错误" if error is not None else ("已停止" if stopped else "完成")
             app.status_var.set(
                 f"修复排序{state}：处理 {completed}/{total} 页；实际改序 {changed} 页；{records} 条记录"
+                + ("；仅统计已确认页面，请核对未确认页面。" if error is not None else "")
             )
 
         app._start_batch_task(
@@ -545,8 +611,9 @@ class ExportController:
             # Keep only one page in memory at a time. This is substantially
             # faster than per-line writes on Windows/network disks while still
             # avoiding the old project-wide list/join memory spike.
+            # Use the same decoder as open, restore and PicDic index export.
             page_lines = [
-                raw for raw in source.read_text(encoding="utf-8-sig").splitlines()
+                raw for raw in read_text_detected(source)[0].splitlines()
                 if raw.strip()
             ]
             count = len(page_lines)
@@ -668,7 +735,11 @@ class ExportController:
                     parsed_holder["stats"] = stats
             return mapping, stats
 
+        # Track an attempted durable write until its own success is confirmed.
+        uncertain_write_index = None
+
         def worker(index: int, _position: int, _total: int):
+            nonlocal uncertain_write_index
             mapping, stats = ensure_parsed()
             page = pages[index]
             entries = [replace(entry) for entry in mapping.get(page.stem, [])]
@@ -679,7 +750,9 @@ class ExportController:
                 derive_nominal_geometry(width, height, settings_snapshot),
                 read_page_sections(page),
             )
+            uncertain_write_index = index
             write_pdic_atomic(pdic_path(page), entries, width, pages_meta[index])
+            uncertain_write_index = None
             return {
                 "index": index,
                 "records": len(entries),
@@ -690,8 +763,19 @@ class ExportController:
             }
 
         def done(completed, total_pages, stopped, results, error):
-            if error is not None:
+            if app.project is not project:
                 return
+            if error is not None and not results and uncertain_write_index is None:
+                return
+            # Guard the live canvas before status persistence: the page may
+            # already have been replaced even if its writer raised later.
+            reload_current = (
+                any(isinstance(row, dict) and row.get("index") == app.current_index
+                    for row in results)
+                or (error is not None and uncertain_write_index == app.current_index)
+            )
+            if reload_current:
+                app._batch_reload_required_page = app.current_page
             rebuilt = 0
             records = 0
             empty_pages = 0
@@ -711,12 +795,20 @@ class ExportController:
                 records += int(result.get("records", 0) or 0)
                 empty_pages += int(bool(result.get("empty")))
 
-            app._clear_word_fill_checks_for_indices(completed_indices, persist=True)
-            for index in completed_indices:
-                app._update_page_row(index)
-            app._schedule_page_cell_overlay_refresh()
-            if app.current_index in completed_indices:
-                app.load_page(app.current_index, skip_current_save=True)
+            if completed_indices or error is None:
+                app._clear_word_fill_checks_for_indices(completed_indices, persist=True)
+                for index in completed_indices:
+                    app._update_page_row(index)
+                app._schedule_page_cell_overlay_refresh()
+            if reload_current:
+                if app.load_page(app.current_index, skip_current_save=True) is False:
+                    return
+            if error is not None:
+                app.status_var.set(
+                    f"批量任务发生错误：已确认完成 {len(completed_indices)}/{total_pages} 页；"
+                    "请核对未确认页面，已确认结果已保留。"
+                )
+                return
 
             unmatched = int(stats.get("unmatched", 0) or 0)
             if stopped:

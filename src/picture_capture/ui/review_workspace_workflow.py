@@ -6,18 +6,34 @@ No imports from the heavyweight app module or native OCR engines.
 """
 from __future__ import annotations
 
+from .widgets.headword_delete import bind_headword_keyboard
+
+from ..preprocess.page_pixels import decoder_has_normalized_gray_pixels, normalize_owned_decoder_rgb
+from .rgb_resize import (
+    compact_review_crop, dense_review_auto_fit_width, dense_review_gray_source,
+    finish_compact_review_crop, resize_review_crop,
+)
+from .overlay_layout_helpers import review_auto_fit_zoom as _canonical_review_auto_fit_zoom
+from .review_initial_priority import release_initial_crop_priority
+from .review_trace_lifecycle import note_review_crop_delivery, owned_review_crop_delivery
+
 from dataclasses import dataclass
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
+from threading import Event
+from tkinter import TclError, Text as _NativeText
 from typing import TYPE_CHECKING
 
-from ..proofreading.simplified_review import source_word_conflicts
+from ..proofreading.direct_review_save import automatic_record, matches_simplified_source
 from ..runtime.source_file_stamp import source_file_digest, source_file_stamp
 
 if TYPE_CHECKING:
     import tkinter as tk
     from PIL import Image
+
+
+_NATIVE_TEXT_INSERT = _NativeText.insert
 
 
 def _read_crop_source_bytes(path: Path) -> bytes:
@@ -56,7 +72,6 @@ class ReviewWorkspaceDeps:
 def _build(self, deps: ReviewWorkspaceDeps) -> None:
     ttk = deps.ttk
     tk = deps.tk
-    Image = deps.Image
     font = deps.font
     preferred_font_family = deps.preferred_font_family
     AUTO_FONT_FAMILY = deps.AUTO_FONT_FAMILY
@@ -253,10 +268,9 @@ def _build(self, deps: ReviewWorkspaceDeps) -> None:
     self.rows_window = self.canvas.create_window((0, 0), window=self.rows, anchor="nw")
     self.rows.bind("<Configure>", lambda _e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
     self.canvas.bind("<Configure>", self._review_canvas_configured)
-    for widget in (self.canvas, self.rows):
-        widget.bind("<MouseWheel>", self.scroll_rows)
-        widget.bind("<Button-4>", lambda e: self.scroll_rows_linux(-1))
-        widget.bind("<Button-5>", lambda e: self.scroll_rows_linux(1))
+    from .review_wheel_bindings import bind_review_wheel_widgets, initialize_review_wheel_host
+    initialize_review_wheel_host(self, self.rows)
+    bind_review_wheel_widgets(self, self.canvas)
 
     # Right: only the reference list starts open; all helpers start folded.
     review_info = self._review_collapsible_section(
@@ -618,7 +632,16 @@ def _build(self, deps: ReviewWorkspaceDeps) -> None:
     self.word_list.pack(fill="both", expand=True, pady=(4, 0))
     self._configure_word_list_appearance()
     self.word_list.bind("<ButtonRelease-1>", self.use_selected_word)
-    self.refresh_wordslist_display()
+    # Initial reference indexing starts after the first crop is dispatched.
+
+
+def retire_review_render(view):
+    """Cancel only the private read-only crop worker owned by this view."""
+    release_initial_crop_priority(view)
+    cancel = getattr(view, "_review_render_cancel", None)
+    if cancel is not None:
+        cancel.set()
+        view._review_render_cancel = None
 
 
 def _request_render_rows(
@@ -674,47 +697,141 @@ def _request_render_rows(
         (id(source), int(entry.x), int(entry.y), str(entry.word))
         for source, entry in zip(source_entries, ordered_snapshot)
     )
+    cancel = Event()
+    prior_cancel = getattr(self, "_review_render_cancel", None)
 
     def worker():
+        if cancel.is_set():
+            return None
         # Decode exactly the bytes whose digest travels with the crops.
         source_bytes = _read_crop_source_bytes(page)
+        if cancel.is_set():
+            return None
         source_digest = sha256(source_bytes).digest()
+        if cancel.is_set():
+            return None
         with BytesIO(source_bytes) as snapshot, Image.open(snapshot) as opened:
-            image = normalize_page_rgb(opened)
+            image = normalize_owned_decoder_rgb(opened, normalize_page_rgb)
+            grayscale = decoder_has_normalized_gray_pixels(opened, normalize_page_rgb)
         del source_bytes
-        review_settings, geometry = _review_crop_context(
-            image, settings, viewer_width, page_index,
-        )
-        # Every editor row uses the visible text length, not obsolete
-        # regular/oversized classification or OCR-detected glyph height.
-        raw_crops: list[Image.Image] = []
-        for index, entry in enumerate(ordered_snapshot):
-            next_entry = (
-                ordered_snapshot[index + 1]
-                if index + 1 < len(ordered_snapshot) else None
-            )
-            box = _review_line_box(
-                entry, geometry, image, review_settings, next_entry,
-                editor_text=editor_texts[index],
-            )
-            raw_crops.append(image.crop(box).convert("RGB"))
-        effective_zoom = review_zoom
-        if requested_auto_zoom and raw_crops:
-            widest_crop = max(crop.width for crop in raw_crops)
-            effective_zoom = review_auto_fit_zoom(
-                widest_crop, auto_image_area_width, 0.99,
-            )
-        crops = [
-            crop.resize(
-                (
+        crops: list[Image.Image] = []
+        gray_page = None
+        transferred = False
+        try:
+            try:
+                if cancel.is_set():
+                    return None
+                review_settings, geometry = _review_crop_context(
+                    image, settings, viewer_width, page_index,
+                )
+
+                def row_box(index, entry):
+                    next_entry = (
+                        ordered_snapshot[index + 1]
+                        if index + 1 < len(ordered_snapshot) else None
+                    )
+                    return _review_line_box(
+                        entry, geometry, image, review_settings, next_entry,
+                        editor_text=editor_texts[index],
+                    )
+
+                # Dense fixed and native auto-fit reductions can share one
+                # gray page. The native fit depends only on the widest integral
+                # crop; alternate fit functions and sparse rows keep their
+                # original staging and invocation order.
+                boxes = None
+                native_auto_fit = requested_auto_zoom and review_auto_fit_zoom is _canonical_review_auto_fit_zoom
+                if (grayscale and len(ordered_snapshot) >= 64
+                        and (native_auto_fit or (not requested_auto_zoom and review_zoom < 1.0))):
+                    boxes = []
+                    for index, entry in enumerate(ordered_snapshot):
+                        if cancel.is_set():
+                            return None
+                        boxes.append(row_box(index, entry))
+                    if cancel.is_set():
+                        return None
+                    planned_zoom = review_zoom
+                    if native_auto_fit:
+                        widest = dense_review_auto_fit_width(boxes)
+                        planned_zoom = (review_auto_fit_zoom(widest, auto_image_area_width, 0.99)
+                                        if widest is not None else 1.0)
+                    gray_page = dense_review_gray_source(image, boxes, grayscale=grayscale, zoom=planned_zoom)
+                    if gray_page is not None:
+                        image.close()
+
+                # Every editor row uses the visible text length, not obsolete
+                # regular/oversized classification or OCR-detected glyph height.
+                for index, entry in enumerate(ordered_snapshot):
+                    if cancel.is_set():
+                        return None
+                    box = boxes[index] if boxes is not None else row_box(index, entry)
+                    crop = (gray_page if gray_page is not None else image).crop(box)
+                    crops.append(crop)
+                    if gray_page is not None:
+                        continue
+                    if crop.mode != "RGB":
+                        converted = crop.convert("RGB")
+                        crop.close()
+                        crops[-1] = converted
+                    elif grayscale and (requested_auto_zoom or review_zoom < 1.0):
+                        # Keep proven monochrome strips compact until the
+                        # whole source page has been released.
+                        compact = compact_review_crop(
+                            crop, grayscale=grayscale, zoom=review_zoom,
+                            auto_width=auto_image_area_width if requested_auto_zoom else None,
+                        )
+                        if compact is not crop:
+                            crop.close()
+                            crops[-1] = compact
+            finally:
+                if gray_page is not None:
+                    gray_page.close()
+                else:
+                    image.close()
+            if cancel.is_set():
+                return None
+            effective_zoom = review_zoom
+            if requested_auto_zoom and crops:
+                widest_crop = max(crop.width for crop in crops)
+                effective_zoom = review_auto_fit_zoom(
+                    widest_crop, auto_image_area_width, 0.99,
+                )
+            # Replace independent crops one at a time: avoid holding both complete
+            # unscaled and scaled page crop lists, or copying unchanged pixels.
+            for index, crop in enumerate(crops):
+                if cancel.is_set():
+                    return None
+                size = (
                     max(1, round(crop.width * effective_zoom)),
                     max(1, round(crop.height * effective_zoom)),
-                ),
-                Image.Resampling.LANCZOS,
-            )
-            for crop in raw_crops
-        ]
-        return crops, effective_zoom, source_digest
+                )
+                if crop.mode == "L":
+                    resized = finish_compact_review_crop(
+                        crop, size, Image.Resampling.LANCZOS, resize=resize_review_crop,
+                    )
+                    crop.close()
+                    crops[index] = resized
+                elif crop.size != size:
+                    resized = resize_review_crop(crop, size, Image.Resampling.LANCZOS, grayscale=grayscale)
+                    crop.close()
+                    crops[index] = resized
+            # Keep the independent full-content verification after crop
+            # generation, but finish it in the same worker. An additional
+            # worker round-trip only delays the final Tk ownership check.
+            if cancel.is_set():
+                return None
+            witness = source_file_digest(page, stamp=source_file_stamp)
+            if cancel.is_set():
+                return None
+            if witness[1] != source_digest:
+                raise OSError("源图已变化，请重新加载页面后重试")
+            transferred = True
+            return crops, effective_zoom, witness
+        finally:
+            if not transferred:
+                for crop in crops:
+                    crop.close()
+
 
     def owner_is_current() -> bool:
         try:
@@ -777,41 +894,51 @@ def _request_render_rows(
         return True
 
     def done(payload) -> None:
-        if not owner_is_current():
+        if getattr(self, "_review_render_cancel", None) is cancel:
+            self._review_render_cancel = None
+        if payload is None:
             return
-        crops, effective_zoom, source_digest = payload
-
-        def verify_source():
-            witness = source_file_digest(page, stamp=source_file_stamp)
-            if witness[1] != source_digest:
+        crops, effective_zoom, witness = payload
+        if cancel.is_set() or not owner_is_current():
+            for crop in crops:
+                crop.close()
+            return
+        try:
+            # A timestamp-preserving rewrite can survive even the
+            # change-time check. Verify the complete bytes before paint.
+            if source_file_digest(page, stamp=source_file_stamp) != witness:
                 raise OSError("源图已变化，请重新加载页面后重试")
-            return witness
-
-        def verified(witness) -> None:
-            if not owner_is_current():
+        except OSError as exc:
+            for crop in crops:
+                crop.close()
+            failed(exc, "")
+            return
+        try:
+            with owned_review_crop_delivery(self, crops) as delivery:
+                if requested_auto_zoom:
+                    self.review_zoom = max(0.01, float(effective_zoom))
+                    self.review_zoom_var.set(f"自动 {_format_layout_percent(self.review_zoom * 100.0)}%")
+                    self.parent.settings.review_zoom_percent = 0.0
+                target_focus = self._review_render_focus_index
+                delivery.offered = True
+                self.render_rows(preloaded_crops=crops)
+            # Refused native renders preserve the existing human editor
+            # buffers. Do not focus or scroll them as if a new page painted.
+            if delivery.entered and not delivery.adopted:
                 return
-            try:
-                # A timestamp-preserving rewrite can survive even the
-                # change-time check. Verify the complete bytes before paint.
-                if source_file_digest(page, stamp=source_file_stamp) != witness:
-                    raise OSError("源图已变化，请重新加载页面后重试")
-            except OSError as exc:
-                failed(exc, "")
-                return
-            if requested_auto_zoom:
-                self.review_zoom = max(0.01, float(effective_zoom))
-                self.review_zoom_var.set(f"自动 {_format_layout_percent(self.review_zoom * 100.0)}%")
-                self.parent.settings.review_zoom_percent = 0.0
-            target_focus = self._review_render_focus_index
-            self.render_rows(preloaded_crops=crops)
             if reset_scroll:
                 self._reset_rows_scroll_top()
             if self.editors:
                 self.focus_index(min(target_focus, len(self.editors) - 1))
-
-        launch(verify_source, verified)
+        finally:
+            release_initial_crop_priority(self)
 
     def failed(exc, detail) -> None:
+        release_initial_crop_priority(self)
+        if getattr(self, "_review_render_cancel", None) is cancel:
+            self._review_render_cancel = None
+        if cancel.is_set():
+            return
         if detail:
             print(detail)
         try:
@@ -840,6 +967,10 @@ def _request_render_rows(
                 return
         except (tk.TclError, RuntimeError, ValueError, TypeError, AttributeError):
             return
+        from .review_structural_redraw import cancel_unrendered_canvas_append
+        if cancel_unrendered_canvas_append(self):
+            self.parent.status_var.set(f"无法绘制新增词条；已撤回未显示的新标记，现有输入仍保留。{exc}")
+            return
         self.parent.status_var.set(f"校对裁剪生成失败：{exc}")
         if not self.rows.winfo_children():
             ttk.Label(
@@ -851,19 +982,27 @@ def _request_render_rows(
     # the user may explicitly request the crops again after the failure.
     def launch(work, on_done) -> None:
         try:
-            self.parent._start_ui_worker(
+            generation = self.parent._start_ui_worker(
                 self._review_render_worker_key, work, on_done, failed,
             )
         except (OSError, RuntimeError, tk.TclError) as exc:
             failed(exc, "")
+            return
+        if isinstance(generation, int) and generation < 0:
+            failed(RuntimeError("校对裁剪后台任务未能启动"), "")
+            return
+        # Only retire the old generation after the replacement actually
+        # started. Failed thread launch restores the previous worker.
+        self._review_render_cancel = cancel
+        if prior_cancel is not None:
+            prior_cancel.set()
 
     launch(worker, done)
 
 
 def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Image] | None = None) -> None:
+    note_review_crop_delivery(self, preloaded_crops)
     tk = deps.tk
-    Image = deps.Image
-    font = deps.font
     _entry_font_spec = deps._entry_font_spec
     _review_editor_font_size = deps._review_editor_font_size
     resolve_content_font_family = deps.resolve_content_font_family
@@ -884,13 +1023,35 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
         self._request_render_rows(focus_index=self.active_index)
         return
     pending_original_words = {}
+    pending_append = None
     if self._rendered_page_stem and self._rendered_page_stem == current_stem:
+        from .review_structural_redraw import committed_baseline, pending_append_rows
+        committed = committed_baseline(self)
+        pending_append = pending_append_rows(self)
+        if pending_append is None and "_pending_canvas_append" in vars(self):
+            self.parent.status_var.set("新增词条的校对行已变化；保留现有输入，请核对后再刷新。")
+            return
+        if committed is None and "_committed_redraw" in vars(self):
+            self.parent.status_var.set("删除或撤销后输入已变化；已保留现有编辑框，请核对后重试。")
+            return
+        if pending_append:
+            from ..proofreading.main_editor_sync import bridge_main_canvas_text_into_review
+            try:
+                before = tuple(var.get() for var in self.vars)
+                bridge_main_canvas_text_into_review(self)
+                if tuple(var.get() for var in self.vars) != before:
+                    # The previous crop worker did not see this Main input.
+                    self._request_render_rows(focus_index=self.active_index)
+                    return
+            except (RuntimeError, tk.TclError):
+                self.parent.status_var.set("主窗口与校对窗口文字尚未确认；已保留两边输入，请核对后刷新。")
+                return
         from ..proofreading.review_pending_text import capture_pending_review_words
         try:
             pending_original_words = capture_pending_review_words(
                 getattr(self, "row_entries", ()),
                 getattr(self, "vars", ()),
-                getattr(self, "_review_render_original_words", {}),
+                committed if committed is not None else getattr(self, "_review_render_original_words", {}),
                 getattr(self.parent, "entries", ()),
             )
         except RuntimeError:
@@ -903,7 +1064,7 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
         # redraw has no provable row owner. Continuing below would destroy the
         # human text buffers despite that failed provenance check.
         # Initial/legacy views with no simplified editors may still render.
-        if getattr(self, "simplified_vars", ()):
+        if committed is None and pending_append is None and getattr(self, "simplified_vars", ()):
             from .review_simplified_workflow import _owned_rendered_simplified_rows
             if _owned_rendered_simplified_rows(self) is None:
                 self.parent.status_var.set(
@@ -911,7 +1072,13 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
                     "人工文字仍保留，请核对后重试。"
                 )
                 return
-        self._capture_simplified_edits(self._rendered_page_stem)
+        if pending_append:
+            from .review_simplified_workflow import capture_bound_simplified_rows
+            capture_bound_simplified_rows(self, current_stem, pending_append, simplified_entry_key)
+        elif committed is None:
+            self._capture_simplified_edits(self._rendered_page_stem)
+    vars(self).pop("_committed_redraw", None)
+    vars(self).pop("_pending_canvas_append", None)
     # Pending height-switch jobs belong to the outgoing rendered rows.
     for job in getattr(self, "_review_crop_height_jobs", {}).values():
         try:
@@ -925,34 +1092,30 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
     ) + 1
     for child in self.rows.winfo_children():
         child.destroy()
+    from .review_trace_lifecycle import release_review_row_traces
+    release_review_row_traces(self)
     self.vars.clear(); self.row_entries.clear(); self.editors.clear(); self.editor_frames.clear(); self.simplified_vars.clear(); self.simplified_editors.clear(); self.simplified_search_buttons.clear(); self.simplified_actual_values.clear(); self.simplified_manual_flags.clear(); self.simplified_auto_refresh_flags.clear(); self.editor_crop_widths.clear(); self.thumbnails.clear()
     if getattr(self, "_active_crop_page_stem", None) != current_stem:
         self._active_crop_fixed_size = None
         self._active_crop_page_stem = current_stem
     from .review_transaction_actions import history_page_changed
     history_page_changed(self, current_stem)
+    if self._rendered_page_stem != current_stem:
+        from .review_simplified_workflow import discard_clean_simplified_pages
+        discard_clean_simplified_pages(self)
     self._rendered_page_stem = current_stem
     self.__dict__.pop("_r3_simplified_capture_blocked", None)
     simplified_records = self._simplified_page_records(current_stem) if current_stem else {}
     self._review_display_crops = list(preloaded_crops)
+    note_review_crop_delivery(self, preloaded_crops, adopted=True)
     self._review_row_pictures.clear()
     words = self.parent._project_words if self.parent.project else set()
     from .review_crop_sequence import create_review_crop_with_index
-    for index, entry in enumerate(ordered):
-        next_entry = ordered[index + 1] if index + 1 < len(ordered) else None
-        # Crop and LANCZOS resize are completed by a worker before this
-        # UI-only materialization step. ImageTk creation stays on Tk.
-        crop = preloaded_crops[index]
-        self.editor_crop_widths.append(crop.width)
-        # Each inline slice already has its text-dependent crop height:
-        # one-character headwords use 大字头切图高, others use ordinary.
-        photo = self._ordinary_review_photo(index)
-        picture, sequence_label, crop_row = create_review_crop_with_index(
-            self, self.rows, photo=photo, index=index, total=len(ordered),
-        )
-        self.thumbnails.append(photo)
-        self._review_row_pictures.append(picture)
-        var = tk.StringVar(value=pending_original_words.get(id(entry), entry.word))
+    from .review_wheel_bindings import bind_review_wheel_widgets
+    from .overlay_delete_button import fixed_overlay_control_font
+    # All rows use the same settings and Tk display during this synchronous
+    # render. Avoid repeated installed-font enumeration and Font creation.
+    if ordered:
         # Review zoom changes only the cropped line image.  Text-entry font
         # size is a user setting and remains fixed while zooming the image.
         editor_font_size = _review_editor_font_size(self.parent.settings)
@@ -961,8 +1124,10 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
             self.parent.settings.review_entry_font_family,
             self.parent.settings.ocr_language,
         )
-        review_weight = "bold" if self.parent.settings.review_entry_font_bold else "normal"
-        review_slant = "italic" if self.parent.settings.review_entry_font_italic else "roman"
+        review_font_spec = _entry_font_spec(
+            review_family, editor_font_size,
+            self.parent.settings.review_entry_font_bold, self.parent.settings.review_entry_font_italic,
+        )
         simplified_family = resolve_content_font_family(
             self,
             getattr(
@@ -975,11 +1140,25 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
         simplified_font_size = max(6, int(getattr(self.parent.settings, "review_simplified_font_size", editor_font_size)))
         simplified_bold = bool(getattr(self.parent.settings, "review_simplified_font_bold", self.parent.settings.review_entry_font_bold))
         simplified_italic = bool(getattr(self.parent.settings, "review_simplified_font_italic", self.parent.settings.review_entry_font_italic))
-        measure_font = font.Font(
-            family=review_family, size=editor_font_size, weight=review_weight, slant=review_slant
+        simplified_font_spec = _entry_font_spec(
+            simplified_family, simplified_font_size, simplified_bold, simplified_italic,
         )
-        char_px = max(1, measure_font.measure("0"))
-        editor_width_chars = max(8, min(140, round(crop.width / char_px)))
+        delete_control_font = fixed_overlay_control_font(self.rows, self.parent.settings.ocr_language)
+    for index, entry in enumerate(ordered):
+        # Crop and LANCZOS resize are completed by a worker before this
+        # UI-only materialization step. ImageTk creation stays on Tk.
+        crop = preloaded_crops[index]
+        self.editor_crop_widths.append(crop.width)
+        # Each inline slice already has its text-dependent crop height:
+        # one-character headwords use 大字头切图高, others use ordinary.
+        photo = self._ordinary_review_photo(index)
+        picture, sequence_label, crop_row = create_review_crop_with_index(
+            self, self.rows, photo=photo, index=index, total=len(ordered),
+            control_font=delete_control_font,
+        )
+        self.thumbnails.append(photo)
+        self._review_row_pictures.append(picture)
+        var = tk.StringVar(value=pending_original_words.get(id(entry), entry.word))
         editor_bg, editor_fg, selection_bg, selection_fg = (
             self._review_membership_colors(entry.word in words)
         )
@@ -995,12 +1174,9 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
         # Membership colors are intentionally pale status colors in both
         # themes. Keep this frame out of the generic dark mapper.
         editor_frame._pc_skip_classic_appearance = True
-        from .overlay_delete_button import fixed_overlay_control_font
         delete_button = tk.Button(
             editor_frame, text="[X]", width=3, takefocus=False,
-            font=fixed_overlay_control_font(
-                editor_frame, self.parent.settings.ocr_language,
-            ),
+            font=delete_control_font,
             relief="flat", bd=0, padx=1, pady=0, cursor="hand2",
             fg="#8b1a1a", bg="#f3eeee", activebackground="#f4d9d9",
             command=lambda i=index: self.delete_review_entry(i),
@@ -1008,10 +1184,7 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
         delete_button.grid(row=0, column=0, sticky="nsw", padx=(0, 2))
         editor = tk.Entry(
             editor_frame, textvariable=var, width=1,
-            font=_entry_font_spec(
-                review_family, editor_font_size,
-                self.parent.settings.review_entry_font_bold, self.parent.settings.review_entry_font_italic,
-            ),
+            font=review_font_spec,
             bg=editor_bg,
             disabledbackground=editor_bg,
             foreground=editor_fg,
@@ -1032,31 +1205,22 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
         )
         simplified_key = simplified_entry_key(entry.x, entry.y)
         saved_simplified = simplified_records.get(simplified_key)
-        source_conflict = source_word_conflicts(saved_simplified, entry.word)
-        saved_manual = bool(saved_simplified.get("manual", False)) if saved_simplified else False
-        saved_text = str(saved_simplified.get("text", "")) if saved_simplified is not None else None
-        if source_conflict:
-            # Never display an old human correction as this PDIC word merely
-            # because another Entry reused the original pixel coordinate.
-            saved_manual = True
-            saved_text = "⚠来源词条不一致，请核对原词"
-        # v2.12.11: once a simplified record exists on disk, its text is the
-        # source of truth on reopen, regardless of whether it was originally
-        # generated by OpenCC or manually edited.  OpenCC is only used to
-        # seed rows that have no persisted record yet.
-        auto_refresh = saved_simplified is None
-        if saved_simplified is not None:
-            simplified_actual = saved_text
-        else:
-            simplified_actual = self._auto_simplified_value(entry.word)
+        original = var.get().strip()
+        # A stale source is a request to regenerate, never a disabled row.
+        regenerate = not matches_simplified_source(saved_simplified, original, str(entry.word))
+        if regenerate:
+            saved_simplified = automatic_record(self, entry, original)
+            simplified_records[simplified_key] = saved_simplified
+            self._simplified_dirty_pages.add(current_stem)
+        saved_manual = bool(saved_simplified.get("manual", False))
+        simplified_actual = str(saved_simplified.get("text", ""))
+        auto_refresh = True
         simplified_var = tk.StringVar(
-            value=self._simplified_display_from_value(entry.word, simplified_actual, saved_manual)
+            value=self._simplified_display_from_value(original, simplified_actual, saved_manual)
         )
         simplified_editor = tk.Entry(
             editor_frame, textvariable=simplified_var, width=1,
-            font=_entry_font_spec(
-                simplified_family, simplified_font_size, simplified_bold, simplified_italic,
-            ),
+            font=simplified_font_spec,
             bg="#f4f4f4", foreground="#303030",
             relief="flat", bd=0, highlightthickness=0, justify="left",
         )
@@ -1064,10 +1228,6 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
             row=0, column=2, sticky="nsew", padx=(6, 0),
             ipady=max(0, int(self.parent.settings.review_entry_vertical_padding)),
         )
-        if source_conflict:
-            simplified_editor.configure(
-                state="disabled", disabledforeground="#8b1a1a",
-            )
         simplified_search_button = tk.Button(
             editor_frame, text="网查", width=4, takefocus=False,
             relief="flat", bd=0, padx=2, pady=0, cursor="hand2",
@@ -1090,31 +1250,33 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
             simplified_search_button.configure(state="disabled")
         editor.bind("<FocusIn>", lambda _e, i=index: self.set_active(i))
         editor.bind("<KeyPress-grave>", lambda _e, i=index: self.delete_review_entry(i))
-        editor.bind("<KeyPress>", self.parent._entry_keypress_batch_guard)
-        editor.bind("<<Paste>>", lambda _e: None if self.parent._claim_page_for_manual_edit() else "break")
-        editor.bind("<<Cut>>", lambda _e: None if self.parent._claim_page_for_manual_edit() else "break")
+        bind_headword_keyboard(
+            editor, self.parent._entry_keypress_batch_guard,
+            clipboard_guard=lambda _e: None if self.parent._claim_page_for_manual_edit() else "break",
+        )
         editor.bind("<KeyRelease>", lambda e, i=index: self.on_key(e, i))
         editor.bind("<Return>", lambda _e, i=index: self.focus_index(i + 1))
         editor.bind("<Up>", lambda _e, i=index: self.focus_index(i - 1))
         editor.bind("<Down>", lambda _e, i=index: self.focus_index(i + 1))
         simplified_editor.bind("<FocusIn>", lambda _e, i=index: self._focus_simplified_editor(i))
         simplified_editor.bind("<KeyPress-grave>", lambda _e, i=index: self.delete_review_entry(i))
-        simplified_editor.bind("<KeyPress>", self.parent._entry_keypress_batch_guard)
-        simplified_editor.bind("<<Paste>>", lambda _e, i=index: self._claim_simplified_clipboard_edit(i))
-        simplified_editor.bind("<<Cut>>", lambda _e, i=index: self._claim_simplified_clipboard_edit(i))
+        bind_headword_keyboard(
+            simplified_editor, self.parent._entry_keypress_batch_guard,
+            clipboard_guard=lambda _e, i=index: self._claim_simplified_clipboard_edit(i),
+        )
         simplified_editor.bind("<KeyRelease>", lambda e, i=index: self.on_simplified_key(e, i))
         # IME/text-service and native menu edits may not emit KeyRelease.
         simplified_editor.bind("<FocusOut>", lambda e, i=index: self.on_simplified_key(e, i))
         simplified_editor.bind("<Return>", lambda _e, i=index: self.focus_index(i + 1))
-        for widget in (picture, sequence_label, crop_row, delete_button, editor_frame, editor, simplified_editor, simplified_search_button):
-            widget.bind("<MouseWheel>", self.scroll_rows)
-            widget.bind("<Button-4>", lambda e: self.scroll_rows_linux(-1))
-            widget.bind("<Button-5>", lambda e: self.scroll_rows_linux(1))
+        bind_review_wheel_widgets(
+            self, delete_button, editor_frame, editor, simplified_editor,
+            simplified_search_button, stable_host=self.rows,
+        )
         self.vars.append(var); self.row_entries.append(entry); self.editors.append(editor); self.editor_frames.append(editor_frame)
         self._review_crop_single_flags.append(_focused_review_is_single_character(var.get()))
         var.trace_add("write", lambda *_args, i=index: self._schedule_review_crop_height_update(i))
         # Preview original-word edits on the main canvas immediately without
-        # touching Entry.word/PDIC before the source-pinned paired save.
+        # touching Entry.word/PDIC before the direct save.
         from ..proofreading.main_editor_sync import bind_review_word_preview
         bind_review_word_preview(self, index)
         self.simplified_vars.append(simplified_var); self.simplified_editors.append(simplified_editor)
@@ -1122,16 +1284,6 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
         self.simplified_actual_values.append(simplified_actual)
         self.simplified_manual_flags.append(saved_manual)
         self.simplified_auto_refresh_flags.append(auto_refresh)
-        materialized_record = {
-            "x": int(entry.x), "y": int(entry.y), "source_word": entry.word,
-            "text": "" if simplified_actual is None else str(simplified_actual), "manual": saved_manual,
-        }
-        # Materialize OpenCC only when this row has never had a saved
-        # simplified record.  Merely reopening a page must not rewrite an
-        # existing automatic or manual value.
-        if saved_simplified is None:
-            simplified_records[simplified_key] = materialized_record
-            self._simplified_dirty_pages.add(current_stem)
     # Base words are from the still-owned Entry objects, NOT unsaved Tk
     # text. This makes later same-page redraws distinguish a human edit
     # from an externally mutated Entry during an in-flight worker.
@@ -1151,6 +1303,8 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
         self._set_editor_membership_color(
             row_index, row_entry.word in words
         )
+    if pending_append is not None:
+        self.parent.redraw()
 
 
 def _change_review_mode(self, deps: ReviewWorkspaceDeps) -> None:
@@ -1158,9 +1312,21 @@ def _change_review_mode(self, deps: ReviewWorkspaceDeps) -> None:
     if self.review_mode_var.get() != "single":
         self.parent.status_var.set("已选择筛选模式；设置条件后点击【筛选】才会刷新工作区。")
         return
-    self._flush_focused_changes_now()
+    # Switching modes is not consent to replay an uncertain write.
+    uncertain = bool(getattr(self, "_filter_save_uncertain_pages", None)
+                     or getattr(self, "_filter_save_launch_failed", False))
+    if not uncertain:
+        try:
+            self._flush_focused_changes_now()
+        except (OSError, RuntimeError, ValueError, TclError):
+            if getattr(self, "_filter_rows_active", False):
+                self.review_mode_var.set("filter")
+            self.parent.status_var.set("筛选校对保存未完成，已保留当前编辑，请检查后重试。")
+            return
     if getattr(self, "_filter_rows_active", False) and (
         self._filter_save_running or self._filter_pending_changes
+        or getattr(self, "_filter_save_uncertain_pages", None)
+        or getattr(self, "_filter_save_launch_failed", False)
     ):
         # The save was scheduled asynchronously, not committed. Preserve
         # its visible editor rows and their original page/XY ownership until
@@ -1196,6 +1362,8 @@ def _clear_review_workspace(self, deps: ReviewWorkspaceDeps, message: str = "") 
     ttk = deps.ttk
     for child in self.rows.winfo_children():
         child.destroy()
+    from .review_trace_lifecycle import release_review_row_traces
+    release_review_row_traces(self)
     self.vars.clear()
     self.row_entries.clear()
     self.editors.clear()
@@ -1208,6 +1376,10 @@ def _clear_review_workspace(self, deps: ReviewWorkspaceDeps, message: str = "") 
     self.simplified_auto_refresh_flags.clear()
     self.editor_crop_widths.clear()
     self.thumbnails.clear()
+    # The ordinary rows no longer exist; do not retain their PIL crops
+    # or destroyed labels throughout a focused filtering session.
+    self._review_display_crops = []
+    self._review_row_pictures = []
     self.filter_vars = []
     self.filter_editors = []
     self.filter_thumbnails = []
@@ -1288,15 +1460,28 @@ def _render_word_list_rows(self, deps: ReviewWorkspaceDeps, words: list[str]) ->
         self.word_list.configure(state="normal")
         self.word_list.delete("1.0", "end")
         digits = max(1, len(str(len(words))))
-        for offset, global_index in enumerate(self.word_window_indices):
-            self.word_list.insert(
-                "end", f"{global_index + 1:>{digits}}", ("wordslist_number",)
-            )
-            self.word_list.insert(
-                "end", f"  {words[global_index]}", ("wordslist_word",)
-            )
-            if offset + 1 < len(self.word_window_indices):
-                self.word_list.insert("end", "\n")
+        if (type(self.word_list) is _NativeText
+                and getattr(self.word_list.insert, "__func__", None) is _NATIVE_TEXT_INSERT):
+            # Tk Text accepts alternating text and tag-list objects. Keep
+            # each segment's tags and avoid repeated Python/Tcl crossings.
+            segments = []
+            for offset, global_index in enumerate(self.word_window_indices):
+                segments.extend((f"{global_index + 1:>{digits}}", ("wordslist_number",),
+                                 f"  {words[global_index]}", ("wordslist_word",)))
+                if offset + 1 < len(self.word_window_indices):
+                    segments.extend(("\n", ()))
+            if segments:
+                self.word_list.insert("end", *segments)
+        else:
+            for offset, global_index in enumerate(self.word_window_indices):
+                self.word_list.insert(
+                    "end", f"{global_index + 1:>{digits}}", ("wordslist_number",)
+                )
+                self.word_list.insert(
+                    "end", f"  {words[global_index]}", ("wordslist_word",)
+                )
+                if offset + 1 < len(self.word_window_indices):
+                    self.word_list.insert("end", "\n")
         self.word_list.configure(state="disabled")
     except tk.TclError:
         return

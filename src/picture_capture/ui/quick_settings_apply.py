@@ -6,6 +6,7 @@ seams and settings fields remain controlled by the owning GUI instance.
 from __future__ import annotations
 from typing import Any
 import tkinter as tk
+from ..proofreading.main_editor_sync import stage_main_only_editor_draft_for_view
 
 
 def apply_quick_settings(self, show_status: bool = True, persist: bool = False, silent_errors: bool = False, *, deps: dict[str, Any]) -> bool:
@@ -17,6 +18,8 @@ def apply_quick_settings(self, show_status: bool = True, persist: bool = False, 
     re = deps["re"]
     if getattr(self, "_batch_active", False):
         self.status_var.set("批量任务运行中，参数修改将在任务结束后再进行。")
+        return False
+    if not stage_main_only_editor_draft_for_view(self):
         return False
     try:
         previous_ocr_language = str(getattr(self.settings, "ocr_language", "") or "")
@@ -258,7 +261,10 @@ def choose_overlay_color(self, setting_name: str, button: tk.Button, *, deps: di
     self._quick_parameter_changed(immediate=True)
 
 def _apply_overlay_visibility_toggle(self, setting_name: str, variable: tk.BooleanVar) -> None:
-    """ apply overlay visibility toggle."""
+    """Apply a visual setting without discarding an active headword draft."""
+    if not stage_main_only_editor_draft_for_view(self):
+        variable.set(bool(getattr(self.settings, setting_name)))
+        return
     setattr(self.settings, setting_name, bool(variable.get()))
     if setting_name == "show_rulers" and not bool(variable.get()):
         self._hide_ruler_hint()

@@ -1920,7 +1920,7 @@ class PictureCaptureApp(tk.Tk):
         """Stable main-window Tk callback, physically implemented under ui/."""
         return _main_appearance_policy.set_appearance_mode(self, mode,persist=persist, deps={"normalize_appearance_preference": normalize_appearance_preference, "APPEARANCE_MODE_LABELS": APPEARANCE_MODE_LABELS})
 
-    def _apply_resolved_appearance(self, mode: object) -> None:
+    def _apply_resolved_appearance(self, mode: object) -> bool:
         """Historical public appearance entrypoint with live UI dependencies."""
         return _appearance_resolution.apply_resolved_appearance(
             self, mode, deps={
@@ -2454,7 +2454,9 @@ class PictureCaptureApp(tk.Tk):
     def _ppp_read_path(page: Path) -> Path:
         return ppp_read_path_for_image(page)
 
-    def _save_normalized_ppp(self) -> bool:
+    def _save_normalized_ppp(self, *, strict: bool = False) -> bool:
+        if strict:
+            return self._illustration_controller_for_call().persist_current(strict=True)
         return self._illustration_controller_for_call().persist_current()
 
     def associate_illustrations(self) -> None:
@@ -2893,7 +2895,7 @@ class PictureCaptureApp(tk.Tk):
         return _review_selection._queue_proofreading_add_evidence(self, _review_selection_deps(), x, y)
 
 
-    def _flush_proofreading_add_evidence(self) -> None:
+    def _flush_proofreading_add_evidence(self) -> bool | None:
         return _review_selection._flush_proofreading_add_evidence(self, _review_selection_deps())
 
 
@@ -2901,7 +2903,7 @@ class PictureCaptureApp(tk.Tk):
         return _review_selection._queue_proofreading_candidate_evidence(self, _review_selection_deps(), cand, selected)
 
 
-    def _flush_proofreading_candidate_evidence(self) -> None:
+    def _flush_proofreading_candidate_evidence(self) -> bool | None:
         return _review_selection._flush_proofreading_candidate_evidence(self, _review_selection_deps())
 
 

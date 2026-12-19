@@ -102,6 +102,7 @@ if TYPE_CHECKING:
 
 _ENGINE_CACHE: dict[tuple[str, str, str, bool], Any] = {}
 _ENGINE_CACHE_LOCK = threading.RLock()
+_ENGINE_INITIALIZATIONS: dict[tuple[str, str, str, bool], Any] = {}
 _SYLLABLE_SEPARATORS = "·•∙‧.:+"
 _RAW_OCR_THRESHOLD = 0.20
 
@@ -349,6 +350,7 @@ def get_paddle_engine(settings: AppSettings) -> Any:
             "_paddle_language": _paddle_language,
             "resolve_paddle_device": resolve_paddle_device,
             "_ENGINE_CACHE": _ENGINE_CACHE,
+            "initializations": _ENGINE_INITIALIZATIONS,
             "_ENGINE_CACHE_LOCK": _ENGINE_CACHE_LOCK,
             "clear_paddle_engine_cache": clear_paddle_engine_cache,
             "os": os,

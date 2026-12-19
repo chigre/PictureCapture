@@ -8,14 +8,11 @@ from __future__ import annotations
 from typing import Any, TYPE_CHECKING
 if TYPE_CHECKING:
     from PIL import Image
-    from .. import main_workspace_build
-    from ...models import AppSettings
 
 
 def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None = None, *, deps: dict[str, Any]) -> None:
     tk = deps["tk"]
     ttk = deps["ttk"]
-    Image = deps["Image"]
     fit_window_to_work_area = deps["fit_window_to_work_area"]
     _build_modern_dialog_heading = deps["_build_modern_dialog_heading"]
     effective_project_profile_id = deps["effective_project_profile_id"]

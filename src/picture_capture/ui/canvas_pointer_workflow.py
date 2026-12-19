@@ -4,6 +4,8 @@ Original PictureCaptureApp Tk callbacks remain on the class; this leaf owns
 their implementation and uses only dependencies captured at call time.
 """
 from __future__ import annotations
+from .section_draft import persist_sections
+from ..proofreading.main_editor_sync import stage_main_only_editor_draft_for_view
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -230,12 +232,16 @@ def _restore_cursor_guides_after_section_edit(self, deps: CanvasPointerDeps) -> 
 def _finish_section_editing(self, deps: CanvasPointerDeps) -> bool:
     if not self._section_editing:
         return False
-    self._persist_current_page_sections()
+    if not stage_main_only_editor_draft_for_view(self):
+        return False
+    persist_sections(self)
     self._set_section_editing(False)
     self.status_var.set(
         f"SECTION 编辑完成：当前页 {len(self.page_sections)} 个 SECTION"
     )
     self.redraw()
+    from .review_structural_redraw import refresh_review_order_after_sections
+    refresh_review_order_after_sections(self)
     return True
 
 def _nearest_section_boundary(self, deps: CanvasPointerDeps, source_x: int, source_y: int) -> tuple[int, str] | None:
@@ -278,12 +284,14 @@ def _drag_page_section_boundary_to(self, deps: CanvasPointerDeps, source_x: int,
     self._draw_page_sections(geometry)
 
 def toggle_polygon_drawing(self, deps: CanvasPointerDeps) -> None:
-    if self.ref_box_controller.pointer_active:
-        self.ref_box_controller.stop_edit()
     if self._batch_active:
         self.status_var.set("批量任务期间暂不编辑 PPP；可校对已开放的 PDIC。")
         return
     if not self.guard(): return
+    if not stage_main_only_editor_draft_for_view(self):
+        return
+    if self.ref_box_controller.pointer_active:
+        self.ref_box_controller.stop_edit()
     active = not self.polygon_draw_var.get()
     self.polygon_draw_var.set(active)
     if active:
@@ -355,6 +363,8 @@ def canvas_left_click(self, deps: CanvasPointerDeps, event: tk.Event) -> None:
         if event.state & 1:
             segment = nearest_polygon_segment(self.polygons, x, y, view_scale=self.view_scale)
             if segment:
+                if not stage_main_only_editor_draft_for_view(self):
+                    return
                 ri, index, point = segment
                 self.polygons[ri].points.insert(index, point)
                 self._drag_polygon_vertex = (ri, index)
@@ -369,6 +379,8 @@ def canvas_left_click(self, deps: CanvasPointerDeps, event: tk.Event) -> None:
             ri, side = edge
             side_name = {"left": "左边", "right": "右边", "top": "上边", "bottom": "下边"}.get(side, side)
             self.status_var.set(f"正在编辑PPP：拖动插图 {ri + 1} 的{side_name}")
+            return
+        if not stage_main_only_editor_draft_for_view(self):
             return
         self.new_polygon.append((x, y))
         self.redraw()
@@ -391,13 +403,34 @@ def canvas_left_click(self, deps: CanvasPointerDeps, event: tk.Event) -> None:
         return
     col = column_index_for_click(x, geometry, y)
     source_x, source_y = geometry.canonical_to_source(geometry.column_starts[col], canonical_y)
+    from .review_structural_redraw import finish_canvas_append, prepare_canvas_append
+    try:
+        review_append = prepare_canvas_append(self)
+    except (RuntimeError, tk.TclError):
+        self.status_var.set("校对行尚未绑定完成；现有输入保留，请刷新校对后再添加词条。")
+        return
+    if review_append is not None and any(
+        (entry.x, entry.y) == (source_x, source_y) for entry in self.entries
+    ):
+        self.status_var.set("该位置已有词条；请在校对窗口修改原词，或选取新的位置。")
+        return
+    # Ordinary main-only redraw replaces the live widgets without a Review
+    # receipt. A canvas click need not move focus out of the current editor.
+    # Stage the draft before adding a marker; leave Review-owned edits with
+    # their existing paired transaction.
+    if not stage_main_only_editor_draft_for_view(self):
+        return
     # Only an actual canvas click may initiate a manual-add evidence event.
     queue_add = getattr(self, "_queue_proofreading_add_evidence", None)
     if callable(queue_add):
         queue_add(source_x, source_y)
     self.entries.append(WordEntry("", source_x, source_y))
+    added = self.entries[-1]
     self._sort_entries_reading_order()
-    self.redraw()
+    if review_append is None:
+        self.redraw()
+    else:
+        finish_canvas_append(review_append, added)
 
 def canvas_left_drag(self, deps: CanvasPointerDeps, event: tk.Event) -> str | None:
     if self.ref_box_controller.pointer_active:
@@ -447,11 +480,18 @@ def canvas_left_release(self, deps: CanvasPointerDeps, _event: tk.Event) -> str 
         return "break"
     if self._drag_section_boundary is not None:
         self._drag_section_boundary = None
+        if not stage_main_only_editor_draft_for_view(self):
+            if vars(self).get("_pending_section_page") is None:
+                self._pending_section_page = self.current_page
+            self.status_var.set("主界面文字暂不可读取；SECTION 草稿仍保留，请核对文字后重试保存。")
+            return "break"
         try:
-            self._persist_current_page_sections()
+            persist_sections(self)
             self._sort_entries_reading_order()
             gap_count = self._section_gap_entry_count()
             self.redraw()
+            from .review_structural_redraw import refresh_review_order_after_sections
+            refresh_review_order_after_sections(self)
             if gap_count:
                 self.status_var.set(
                     f"SECTION 边界已保存；有 {gap_count} 条现有词条落在 SECTION 间空白，请调整边界。"
@@ -468,11 +508,19 @@ def canvas_left_release(self, deps: CanvasPointerDeps, _event: tk.Event) -> str 
     self._drag_polygon_vertex = None
     self._drag_polygon_edge = None
     if self.current_page is not None:
+        if not stage_main_only_editor_draft_for_view(self):
+            if vars(self).get("_pending_ppp_page") is None:
+                self._pending_ppp_page = self.current_page
+            self.status_var.set("主界面文字暂不可读取；PPP 草稿仍保留，请核对文字后重试保存。")
+            return "break"
         try:
             self._sync_polygon_label_texts()
-            if self._illustration_controller_for_call().persist_current(redraw=True):
+            if self._illustration_controller_for_call().persist_current(redraw=True, strict=True):
                 self.status_var.set("PPP轮廓已调整并保存")
         except Exception as exc:
+            if vars(self).get("_pending_ppp_page") is None:
+                self._pending_ppp_page = self.current_page
+            self.status_var.set("PPP轮廓保存未确认，当前编辑仍保留，请检查文件后重试。")
             self.show_error("保存PPP轮廓失败", exc)
     return "break"
 
@@ -491,6 +539,12 @@ def canvas_right_click(self, deps: CanvasPointerDeps, event: tk.Event) -> None:
         return
     if self.polygon_draw_var.get():
         if not self.guard(): return
+        from .controllers.illustration import can_edit_ppp
+        if not can_edit_ppp(self):
+            self.status_var.set("当前页尚不能编辑 PPP，已保留绘制点，请稍后重试。")
+            return
+        if not stage_main_only_editor_draft_for_view(self):
+            return
         points = self.new_polygon.copy()
         self.new_polygon.clear()
         if len(points) >= 3:

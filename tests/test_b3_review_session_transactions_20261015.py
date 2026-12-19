@@ -314,8 +314,9 @@ def test_ui_wiring_exposes_explicit_review_save_undo_redo():
     assert 'self._review_flat_button(row1, "重做保存"' in review_source
     page_source = (Path(gui.__file__).parent / "ui/review_page_lifecycle.py").read_text("utf-8")
     entry_source = (Path(gui.__file__).parent / "ui/review_entry_actions.py").read_text("utf-8")
-    assert "record_review_after(self, transaction_before)" in page_source
-    assert "record_review_after(self, transaction_before, allow_unbound=True)" in entry_source
+    assert "direct_save_review(self)" in page_source
+    assert "direct_save_review(self, delete_entry=entry)" in entry_source
+    assert "capture_review_before" not in page_source
 
 
 
@@ -1182,8 +1183,8 @@ def test_r3_untouched_marker_recovery_preserves_complete_after_state(tmp_path):
     assert not marker.exists()
 
 
-def test_plain_undo_redo_discards_stale_simplified_cache_and_origin_pin(tmp_path):
-    """Restoring disk bytes must force the next Tk render to re-pin that version."""
+def test_plain_undo_redo_discards_stale_simplified_cache(tmp_path):
+    """Restoring disk bytes must invalidate the cached simplified display."""
     page, rows, review = _case(tmp_path)
     history = ReviewSessionHistory()
     before, after = _save_words(page, rows, review, "ONE", "two")
@@ -1192,14 +1193,8 @@ def test_plain_undo_redo_discards_stale_simplified_cache_and_origin_pin(tmp_path
         "x": 10, "y": 20, "source_word": "ONE", "text": "stale manual",
         "manual": True,
     }}}
-    review._r3_simplified_source_bytes = {page.stem: (
-        page.with_suffix(".review.json"), b"stale source bytes",
-    )}
     assert history.undo(review)
     assert page.stem not in review._simplified_page_cache
-    assert page.stem not in review._r3_simplified_source_bytes
     review._simplified_page_cache[page.stem] = {"10,20": {"source_word": "one"}}
-    review._r3_simplified_source_bytes[page.stem] = (page, b"old")
     assert history.redo(review)
     assert page.stem not in review._simplified_page_cache
-    assert page.stem not in review._r3_simplified_source_bytes

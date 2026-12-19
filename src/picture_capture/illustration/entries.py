@@ -52,7 +52,11 @@ def entry_path(project_root: Path, image_path: Path) -> Path:
 
 def file_ticket(project_root: Path, image_path: Path) -> str | None:
     try:
-        return sha256(entry_path(project_root, image_path).read_bytes()).hexdigest()
+        digest = sha256()
+        with entry_path(project_root, image_path).open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
     except FileNotFoundError:
         return None
 

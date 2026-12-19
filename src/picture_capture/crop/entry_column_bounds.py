@@ -17,7 +17,6 @@ def entry_crop_box_for_column(
 ) -> tuple[int, int, int, int]:
     """Whole-entry crop box with gutters divided between neighboring columns."""
     col = max(0, min(len(geometry.column_starts) - 1, int(col)))
-    canonical_width = geometry.transform.canonical_size(image.size)[0]
     extra_left_px = max(
         0, source_px_fn(int(extra_left)),
     )

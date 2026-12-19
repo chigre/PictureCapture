@@ -13,13 +13,13 @@ No persistent schema, PDIC/PPP/SECTION format, image coordinates, OCR behavior, 
 
 ## RED-first evidence
 
-Test-only commit [`fc30ef6a3ae5522985d538758ffdf9a45b8e0cb0`](https://github.com/chigre/Picture_Capture/commit/fc30ef6a3ae5522985d538758ffdf9a45b8e0cb0) added:
+Test-only commit [`fc30ef6a3ae5522985d538758ffdf9a45b8e0cb0`](https://github.com/chigre/PictureCapture/commit/fc30ef6a3ae5522985d538758ffdf9a45b8e0cb0) added:
 
 - populated witness map with missing epoch serial;
 - populated witness map with stale epoch serial;
 - positive control: legacy call with no witness map remains accepted.
 
-[RED CI #41504813347](https://github.com/chigre/Picture_Capture/actions/runs/41504813347) completed with the two intended failures in **all six** Windows/macOS/Ubuntu × Python 3.10/3.13 regression jobs. Each failure showed the helper returning `True` for a populated witness map with no matching serial.
+[RED CI #41504813347](https://github.com/chigre/PictureCapture/actions/runs/41504813347) completed with the two intended failures in **all six** Windows/macOS/Ubuntu × Python 3.10/3.13 regression jobs. Each failure showed the helper returning `True` for a populated witness map with no matching serial.
 
 | Matrix job | RED result |
 |---|---:|
@@ -34,15 +34,15 @@ These were expected RED-first failures; they were not treated as a passing gate.
 
 ## Minimal source correction
 
-Commit [`2fc347e3f806c5e2e961127fb2c5d83d191bf1df`](https://github.com/chigre/Picture_Capture/commit/2fc347e3f806c5e2e961127fb2c5d83d191bf1df) changes only `src/picture_capture/ui/focused_filter_workflow.py` (4 additions, 1 deletion): a populated witness map whose owner serial is missing or stale now returns `False`, allowing the existing caller to reject the epoch. The no-witness legacy path is unchanged.
+Commit [`2fc347e3f806c5e2e961127fb2c5d83d191bf1df`](https://github.com/chigre/PictureCapture/commit/2fc347e3f806c5e2e961127fb2c5d83d191bf1df) changes only `src/picture_capture/ui/focused_filter_workflow.py` (4 additions, 1 deletion): a populated witness map whose owner serial is missing or stale now returns `False`, allowing the existing caller to reject the epoch. The no-witness legacy path is unchanged.
 
 ## Exact source/test HEAD verification
 
 Source/test HEAD: `2fc347e3f806c5e2e961127fb2c5d83d191bf1df`.
 
-- [CI #41505337297](https://github.com/chigre/Picture_Capture/actions/runs/41505337297): **COMPLETED / SUCCESS**; six Windows/macOS/Ubuntu × Python 3.10/3.13 jobs and Risk-tier CI gate all succeeded.
-- [OCR Platform Smoke #41505337406](https://github.com/chigre/Picture_Capture/actions/runs/41505337406): **3/3 SUCCESS**.
-- [CodeQL / PR #663 #41505327430](https://github.com/chigre/Picture_Capture/actions/runs/41505327430): Analyze Python and Actions **2/2 SUCCESS**.
+- [CI #41505337297](https://github.com/chigre/PictureCapture/actions/runs/41505337297): **COMPLETED / SUCCESS**; six Windows/macOS/Ubuntu × Python 3.10/3.13 jobs and Risk-tier CI gate all succeeded.
+- [OCR Platform Smoke #41505337406](https://github.com/chigre/PictureCapture/actions/runs/41505337406): **3/3 SUCCESS**.
+- [CodeQL / PR #663 #41505327430](https://github.com/chigre/PictureCapture/actions/runs/41505327430): Analyze Python and Actions **2/2 SUCCESS**.
 - Documentation architecture check: **SKIPPED**, not counted as PASS.
 
 | Matrix job | GREEN result |

@@ -7,25 +7,38 @@ one-page atomic publication.  It deliberately contains no Tk/UI orchestration;
 controllers decide scope, confirmation, batch lifetime and refresh behavior.
 """
 
+from dataclasses import dataclass
 import os
 from pathlib import Path
 import re
 
 from ..io.formats import write_pdic
+from ..models import IMAGE_EXTENSIONS
 from ..models import Entry as WordEntry
 from ..persistence.project_storage import note_page_artifact_edit
 
 
-def build_page_lookup(
-    page_stems: list[str],
-) -> tuple[dict[str, str], dict[int, str], dict[int, str]]:
-    """Build O(1) exact/numeric/suffix lookup tables for project page stems."""
-    exact: dict[str, str] = {}
+@dataclass(frozen=True)
+class _PageTokenLookup:
+    literal: set[str]
+    folded: dict[str, str | None]
+    numeric: dict[int, str]
+    suffix: dict[int, str]
+
+
+def build_page_lookup(page_stems: list[str]) -> _PageTokenLookup:
+    """Index exact stems and unique legacy aliases for constant-time lookup."""
+    literal = set(page_stems)
+    folded: dict[str, str | None] = {}
     numeric_candidates: dict[int, list[str]] = {}
     suffix_candidates: dict[int, list[str]] = {}
     for stem in page_stems:
-        exact[stem.casefold()] = stem
-        if stem.isdigit():
+        key = stem.casefold()
+        if key not in folded:
+            folded[key] = stem
+        elif folded[key] != stem:
+            folded[key] = None
+        if stem.isdecimal():
             numeric_candidates.setdefault(int(stem), []).append(stem)
         match = re.search(r"(\d+)$", stem)
         if match:
@@ -40,28 +53,47 @@ def build_page_lookup(
         for number, values in suffix_candidates.items()
         if len(values) == 1
     }
-    return exact, numeric, suffix
+    return _PageTokenLookup(literal, folded, numeric, suffix)
 
 
 def resolve_page_token(
     token: str,
     page_stems: list[str],
-    lookup: tuple[dict[str, str], dict[int, str], dict[int, str]] | None = None,
+    lookup: _PageTokenLookup | None = None,
 ) -> str | None:
-    """Resolve one legacy page token without guessing ambiguous numeric suffixes."""
-    cleaned = Path(str(token).strip()).stem.strip()
-    if not cleaned:
+    """Resolve a literal stem first, then only unambiguous legacy aliases."""
+    index = lookup or build_page_lookup(page_stems)
+    raw = str(token)
+    if raw and raw in index.literal:
+        return raw
+    normalized = raw.strip()
+    if not normalized:
         return None
-    exact, numeric, suffix = lookup or build_page_lookup(page_stems)
-    hit = exact.get(cleaned.casefold())
-    if hit:
-        return hit
-    if cleaned.isdigit():
+    # The writer stores the image stem, which may itself contain dots or end
+    # in an image extension. Resolve it before interpreting a legacy filename.
+    path = Path(normalized)
+    cleaned = path.name
+    if cleaned in index.literal:
+        return cleaned
+    key = cleaned.casefold()
+    if key in index.folded:
+        return index.folded[key]  # A collision must not fall through.
+    extension = path.suffix.casefold()
+    if extension in IMAGE_EXTENSIONS or extension == ".pdic":
+        cleaned = path.stem
+        if cleaned in index.literal:
+            return cleaned
+        cleaned = cleaned.strip()
+        if cleaned in index.literal:
+            return cleaned
+        key = cleaned.casefold()
+        if key in index.folded:
+            return index.folded[key]
+    if cleaned.isdecimal():
         number = int(cleaned)
-        hit = numeric.get(number)
-        if hit:
-            return hit
-        return suffix.get(number)
+        if number in index.numeric:
+            return index.numeric[number]
+        return index.suffix.get(number)
     return None
 
 
@@ -72,9 +104,16 @@ def parse_merged_pdic_text(
     """Parse a whole-dictionary PDIC backup into independent per-page entries."""
     mapping: dict[str, list[WordEntry]] = {stem: [] for stem in page_stems}
     lookup = build_page_lookup(page_stems)
+    split_stems: dict[str, list[list[str]]] = {}
+    for stem in page_stems:
+        if "#" in stem:
+            parts = stem.split("#")
+            split_stems.setdefault(parts[0], []).append(parts)
     matched = 0
     unmatched = 0
     nonblank = 0
+    last_token: str | None = None
+    page: str | None = None
     for line_no, raw in enumerate(text.splitlines(), 1):
         if not raw.strip():
             continue
@@ -89,7 +128,27 @@ def parse_merged_pdic_text(
             y = int(float(fields[2]))
         except (TypeError, ValueError) as exc:
             raise ValueError(f"整体 PDIC 第 {line_no} 行坐标无效") from exc
-        page = resolve_page_token(fields[5], page_stems, lookup)
+        # A merged export normally contains long runs of the same page.
+        # Reuse only the preceding exact token (including a resolved miss),
+        # after validating every record's coordinates and field count.
+        token = fields[5]
+        # The old format cannot escape a literal '#'. Only stop when the
+        # current-page field can actually encode a known split stem and
+        # enough fields remain for both neighbours; unrelated extended rows
+        # and ordinary backups keep their established interpretation.
+        if len(fields) > 8:
+            for parts in split_stems.get(token, ()):
+                end = 5 + len(parts)
+                if len(fields) >= end + 2 and fields[5:end] == parts:
+                    page_name = "#".join(parts)
+                    raise ValueError(
+                        f"整体 PDIC 第 {line_no} 行可能属于页面 {page_name!r}；"
+                        "旧格式不能区分页名中的 #，为避免恢复到错误页面，未覆盖备份目标。"
+                        "请核对原来的逐页 PDIC。"
+                    )
+        if token != last_token:
+            page = resolve_page_token(token, page_stems, lookup)
+            last_token = token
         if page is None:
             unmatched += 1
             continue

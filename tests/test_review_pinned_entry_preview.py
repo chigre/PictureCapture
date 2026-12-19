@@ -311,3 +311,93 @@ def test_typing_single_character_schedules_a_debounced_height_switch():
     app.ReviewWindow._schedule_review_crop_height_update(review, 0)
     assert cancelled
     assert not review._review_crop_height_jobs
+
+
+@pytest.mark.parametrize("colored", [False, True])
+def test_large_active_preview_uses_exact_shared_gray_resize(monkeypatch, colored):
+    import picture_capture.app as app
+
+    source = Image.new("RGB", (600, 400), (120, 120, 120))
+    if colored:
+        source.putpixel((17, 19), (10, 20, 70))
+    settings = AppSettings(review_extended_crop_height_multiplier=2.5)
+    row = Entry(word="𠯩", x=0, y=0)
+    # Extended source box is 600x250, downsampled to the fixed active size.
+    with source.crop((0, 0, 600, 250)) as raw:
+        with raw.resize((300, 125), Image.Resampling.LANCZOS) as expected:
+            exact = expected.tobytes()
+    original_resize = Image.Image.resize
+    seen, photos = [], []
+
+    def observe(image, *args, **kwargs):
+        if image.size == (600, 250):
+            seen.append(image.mode)
+        return original_resize(image, *args, **kwargs)
+
+    monkeypatch.setattr(Image.Image, "resize", observe)
+    monkeypatch.setattr(app, "_review_crop_context", lambda *_: (settings, None))
+    monkeypatch.setattr(app, "_review_line_box", lambda *_a, **_k: (0, 0, 600, 100))
+    monkeypatch.setattr(app.ImageTk, "PhotoImage", lambda image: photos.append(image.tobytes()) or object())
+    visible = Image.new("RGB", (300, 50))
+    review = SimpleNamespace(
+        parent=SimpleNamespace(image=source, settings=settings, current_index=0,
+                               canvas=SimpleNamespace(winfo_width=lambda: 700), appearance_mode="light"),
+        vars=[SimpleNamespace(get=lambda: "𠯩")], _bound_row_entries=lambda: [row],
+        _review_display_crops=[visible], review_zoom=0.5,
+        _active_crop_fixed_size=None, _active_crop_fixed_zoom=None,
+        active_crop_label=SimpleNamespace(configure=lambda **_: None),
+        active_crop_host=SimpleNamespace(configure=lambda **_: None),
+    )
+    try:
+        app.ReviewWindow._update_active_crop_preview(review, 0)
+        assert review._active_crop_fixed_size == (300, 125)
+        assert seen == ["RGB" if colored else "L"]
+        assert photos == [exact]
+        assert source.getpixel((0, 0)) == (120, 120, 120)
+    finally:
+        source.close()
+        visible.close()
+
+
+@pytest.mark.parametrize("colored", [False, True])
+def test_changed_large_row_crop_uses_exact_shared_gray_resize(monkeypatch, colored):
+    import picture_capture.app as app
+    from pathlib import Path
+
+    source = Image.new("RGB", (600, 200), (120, 120, 120))
+    if colored:
+        source.putpixel((17, 19), (10, 20, 70))
+    with source.resize((300, 100), Image.Resampling.LANCZOS) as expected:
+        exact = expected.tobytes()
+    original_resize = Image.Image.resize
+    seen = []
+    def observe(image, *args, **kwargs):
+        if image.size == (600, 200):
+            seen.append(image.mode)
+        return original_resize(image, *args, **kwargs)
+    monkeypatch.setattr(Image.Image, "resize", observe)
+    settings = AppSettings()
+    row = Entry(word="𠯩", x=0, y=0)
+    monkeypatch.setattr(app, "_review_crop_context", lambda *_: (settings, None))
+    monkeypatch.setattr(app, "_review_line_box", lambda *_a, **_k: (0, 0, 600, 200))
+    first_crop = Image.new("RGB", (300, 100))
+    review = SimpleNamespace(
+        parent=SimpleNamespace(image=source, current_page=Path("scan.png"), current_index=0,
+                               settings=settings, canvas=SimpleNamespace(winfo_width=lambda: 700),
+                               _start_ui_worker=lambda _key, worker, done: done(worker())),
+        vars=[SimpleNamespace(get=lambda: "𠯩")], _bound_row_entries=lambda: [row],
+        _review_crop_render_generation=1, _review_crop_height_jobs={},
+        _review_display_crops=[first_crop], _review_row_pictures=[SimpleNamespace(configure=lambda **_: None)],
+        thumbnails=[None], editor_crop_widths=[300], _review_render_worker_key="review",
+        review_zoom=0.5, active_index=0, _active_crop_fixed_size=None,
+        winfo_exists=lambda: True, _ordinary_review_photo=lambda _i: None,
+        _update_active_crop_preview=lambda _i: None, _review_crop_single_flags=[False],
+    )
+    try:
+        app.ReviewWindow._refresh_review_row_crop(review, 0)
+        assert seen == ["RGB" if colored else "L"]
+        assert review._review_display_crops[0].tobytes() == exact
+    finally:
+        first_crop.close()
+        review._review_display_crops[0].close()
+        source.close()

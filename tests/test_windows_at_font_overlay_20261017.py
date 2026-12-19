@@ -66,3 +66,60 @@ def test_horizontal_entry_widget_remains_selected_from_reading_mode():
     assert 'horizontal = self.settings.layout_writing_mode == "horizontal-tb"' in src
     assert "if horizontal:\n        editor = tk.Entry(" in src
     assert "editor_font = _entry_font_spec(" in src
+
+
+def test_font_inventory_reused_only_for_current_widget_and_render_scope(monkeypatch):
+    calls = []
+    families = ["@SimSun", "SimSun", "Arial"]
+    def inventory(widget):
+        calls.append(widget)
+        return tuple(families)
+
+    monkeypatch.setattr(ui_compat.tkfont, "families", inventory)
+    canvas, other = object(), object()
+    with ui_compat.font_inventory_scope():
+        for _ in range(100):
+            assert ui_compat.preferred_font_family(canvas, ["SimSun"]) == "SimSun"
+            assert ui_compat.preferred_font_family(canvas, ["Arial"]) == "Arial"
+        assert ui_compat.preferred_font_family(other, ["Arial"]) == "Arial"
+        assert calls == [canvas, other]
+    families[:] = ["NewFont"]
+    with ui_compat.font_inventory_scope():
+        assert ui_compat.preferred_font_family(canvas, ["NewFont"]) == "NewFont"
+    assert calls == [canvas, other, canvas]
+
+
+def test_font_inventory_scope_resets_after_exception_and_nested_render(monkeypatch):
+    calls = []
+    def inventory(widget):
+        calls.append(widget)
+        return ("Arial",)
+    monkeypatch.setattr(ui_compat.tkfont, "families", inventory)
+    canvas = object()
+    with pytest.raises(RuntimeError):
+        with ui_compat.font_inventory_scope():
+            ui_compat.preferred_font_family(canvas, ["Arial"])
+            with ui_compat.font_inventory_scope():
+                ui_compat.preferred_font_family(canvas, ["Arial"])
+            ui_compat.preferred_font_family(canvas, ["Arial"])
+            raise RuntimeError("render aborted")
+    ui_compat.preferred_font_family(canvas, ["Arial"])
+    assert calls == [canvas, canvas, canvas]
+
+
+def test_failed_font_inventory_does_not_poison_scope(monkeypatch):
+    calls = []
+    def inventory(widget):
+        calls.append(widget)
+        if len(calls) == 1:
+            raise ui_compat.tk.TclError("transient font query")
+        return ("Arial",)
+    monkeypatch.setattr(ui_compat.tkfont, "families", inventory)
+    monkeypatch.setattr(ui_compat.tkfont, "nametofont",
+                        lambda *a, **kw: SimpleNamespace(actual=lambda _: "Fallback"))
+    canvas = object()
+    with ui_compat.font_inventory_scope():
+        assert ui_compat.preferred_font_family(canvas, ["Arial"]) == "Fallback"
+        assert ui_compat.preferred_font_family(canvas, ["Arial"]) == "Arial"
+        assert ui_compat.preferred_font_family(canvas, ["Arial"]) == "Arial"
+    assert calls == [canvas, canvas]

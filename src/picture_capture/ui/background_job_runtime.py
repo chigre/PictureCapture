@@ -4,10 +4,17 @@ Historical app class names and signatures stay stable; current Tk modules,
 thread/queue callbacks, and OCR runtime helpers are injected per invocation.
 """
 from __future__ import annotations
-from typing import Any, TYPE_CHECKING
-if TYPE_CHECKING:
-    import tkinter as tk
-    from ..models import AppSettings
+from typing import Any
+
+
+def _worker_poll_delay(handlers, fallback: int) -> int:
+    """Deliver interactive page/crop results quickly; leave bulk jobs alone."""
+    for key, _generation in handlers:
+        if key in {"project-load", "page-load"} or key.startswith(
+            ("review-render-", "focused-filter-render-")
+        ):
+            return 15
+    return fallback
 
 
 def start_ui_worker(
@@ -42,13 +49,27 @@ def start_ui_worker(
     if wait_on_close:
         self._ui_worker_close_wait.add(token)
 
+    # The worker needs the delivery queue, not the Tk owner.
+    delivery_queue = self._ui_worker_queue
+
     def runner() -> None:
         try:
             result = worker()
             event = ("done", key, generation, result, None, None)
-        except Exception as exc:
-            event = ("error", key, generation, None, exc, traceback.format_exc())
-        self._ui_worker_queue.put(event)
+        except BaseException as exc:
+            # Even a worker interruption must retire its active/close-wait
+            # token through the ordinary error path. Never acknowledge success.
+            try:
+                detail = traceback.format_exc()
+                error = exc if isinstance(exc, Exception) else RuntimeError(
+                    f"Background worker interrupted: {type(exc).__name__}"
+                )
+            except BaseException:
+                # Error reporting must not prevent terminal delivery.
+                detail = None
+                error = RuntimeError("Background worker failed; traceback unavailable")
+            event = ("error", key, generation, None, error, detail)
+        delivery_queue.put(event)
 
     def rollback_reservation() -> None:
         # Restore only the prior generation displaced by this attempted
@@ -70,7 +91,8 @@ def start_ui_worker(
         # can still service a restored same-key worker, or harmlessly drain
         # once when this was the only attempted worker.
         if self._ui_worker_poll_job is None:
-            self._ui_worker_poll_job = self.after(40, self._poll_ui_worker_queue)
+            delay = _worker_poll_delay(self._ui_worker_handlers, 40)
+            self._ui_worker_poll_job = self.after(delay, self._poll_ui_worker_queue)
         threading.Thread(
             target=runner, name=f"PictureCapture-{key}-{generation}", daemon=True,
         ).start()
@@ -140,29 +162,43 @@ def poll_ui_worker_queue(self, *, deps: dict[str, Any]) -> None:
         self._ui_worker_active.discard(token)
         self._ui_worker_close_wait.discard(token)
         handler = self._ui_worker_handlers.pop(token, None)
-        if (
+        owned = (
             not self._ui_close_requested
             and generation == self._ui_worker_generations.get(key)
             and handler is not None
-        ):
-            on_done, on_error = handler
-            try:
-                if kind == "done":
-                    on_done(result)
-                elif on_error is not None:
-                    on_error(exc, detail)
-                else:
-                    if detail:
-                        print(detail)
-                    self.show_error(f"{key}失败", exc)
-            except tk.TclError:
-                pass
-            except Exception as callback_exc:
-                traceback.print_exc()
+        )
+        try:
+            if owned:
+                on_done, on_error = handler
                 try:
-                    self.show_error(f"{key}完成处理失败", callback_exc)
+                    if kind == "done":
+                        on_done(result)
+                    elif on_error is not None:
+                        on_error(exc, detail)
+                    else:
+                        if detail:
+                            print(detail)
+                        self.show_error(f"{key}失败", exc)
                 except tk.TclError:
                     pass
+                except Exception as callback_exc:
+                    traceback.print_exc()
+                    try:
+                        self.show_error(f"{key}完成处理失败", callback_exc)
+                    except tk.TclError:
+                        pass
+        finally:
+            if kind == "done" and key in {"page-load", "project-load"}:
+                from .page_load_payload import release_page_worker_result
+                release_page_worker_result(key, result, getattr(self, "image", None))
+            elif kind == "done" and not owned and key.startswith("review-render-"):
+                from .review_trace_lifecycle import release_discarded_review_render
+                release_discarded_review_render(result)
+            elif kind == "done" and not owned and key.startswith(
+                ("focused-filter-render-", "focused-filter-prefetch-")
+            ):
+                from .focused_crop_delivery import discard_focused_crop_payload
+                discard_focused_crop_payload(result)
 
     if self._ui_close_requested and not self._ui_worker_close_wait:
         try:
@@ -175,7 +211,8 @@ def poll_ui_worker_queue(self, *, deps: dict[str, Any]) -> None:
         (self._ui_worker_handlers or self._ui_worker_close_wait or self._ui_worker_active)
         and not self._ui_worker_shutdown
     ):
-        if not schedule_ui_worker_poll(self, 8 if processed >= 48 else 60):
+        delay = 8 if processed >= 48 else _worker_poll_delay(self._ui_worker_handlers, 60)
+        if not schedule_ui_worker_poll(self, delay):
             _handle_poll_registration_failure(self)
 
 

@@ -9,7 +9,6 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    import tkinter as tk
     from pathlib import Path
 
 @dataclass(frozen=True)
@@ -188,7 +187,10 @@ def import_legacy_words(self, deps: LexiconCompareDeps) -> bool:
         else:
             holder["words"] = [line.split("#", 1)[0].strip() for line in lines]
 
+    uncertain_write_index = None
+
     def worker(item, _position: int, _total: int):
+        nonlocal uncertain_write_index
         ensure_parsed()
         if item == "__parse__":
             return {"parsed": len(holder["lines"] or [])}
@@ -199,9 +201,21 @@ def import_legacy_words(self, deps: LexiconCompareDeps) -> bool:
             groups = holder["groups"] if isinstance(holder["groups"], dict) else {}
             rows = list(groups.get(page.stem, []))
             if rows:
+                target = pdic_path(page)
+                # Rich imports preserve original row text, so they bypass the
+                # ordinary PDIC writer. Honor the same pending R3 ownership.
+                marker = target.with_name(f".{target.name}.r3-inflight.json")
+                try:
+                    marker.lstat()
+                except FileNotFoundError:
+                    pass
+                else:
+                    raise RuntimeError("Unresolved R3 transaction; refusing PDIC write")
+                uncertain_write_index = index
                 write_text_atomic(
-                    pdic_path(page), "\n".join(rows) + "\n", encoding="utf-8",
+                    target, "\n".join(rows) + "\n", encoding="utf-8",
                 )
+                uncertain_write_index = None
                 changed = True
         else:
             words = holder["words"] if isinstance(holder["words"], list) else []
@@ -216,21 +230,34 @@ def import_legacy_words(self, deps: LexiconCompareDeps) -> bool:
             if entries:
                 with Image.open(page) as opened:
                     width = int(opened.width)
+                uncertain_write_index = index
                 write_pdic(pdic_path(page), entries, width, pages_meta[index])
+                uncertain_write_index = None
                 changed = True
         return {"index": index, "changed": changed}
 
     def done(_completed, _total, stopped, results, error):
-        if error is not None:
+        if self.project is not project:
             return
         changed_indices = {
             int(row["index"]) for row in results
             if isinstance(row, dict) and row.get("changed") and "index" in row
         }
-        if self.project is project and self.current_index in changed_indices:
-            self._request_page_load(
-                self.current_index, current_already_saved=True, force=True,
-            )
+        if self.current_index in changed_indices or (
+            error is not None and uncertain_write_index == self.current_index
+        ):
+            # A later failure must not leave stale editor data eligible to
+            # overwrite a confirmed or possibly published PDIC.
+            self._batch_reload_required_page = self.current_page
+            if self.load_page(self.current_index, skip_current_save=True) is False:
+                return
+        if error is not None:
+            if changed_indices or uncertain_write_index is not None:
+                self.status_var.set(
+                    f"旧版数据导入发生错误：已确认写入 {len(changed_indices)} 页；"
+                    "请核对未确认页面，已确认结果已保留。"
+                )
+            return
         count = len(holder["lines"] or [])
         suffix = "（提前停止）" if stopped else ""
         self.status_var.set(f"已导入旧版数据：{count} 条{suffix}")

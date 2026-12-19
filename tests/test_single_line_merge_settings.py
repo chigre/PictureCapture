@@ -194,10 +194,10 @@ def test_single_line_merge_is_output_only_and_page_worker_reads_crop_option():
     assert "_trim_white_border(opened)" in merge_source
     assert "split_single_lines(" in worker_source
     assert "write_manifest=False" in worker_source
-    assert "merge_page_line_images(" in worker_source
-    assert worker_source.index("split_single_lines(") < worker_source.index(
-        "merge_page_line_images("
-    )
+    assert "if merge_by_page:" in worker_source
+    assert "_export_single_line_crops(" in worker_source
+    assert "merge=merge" in worker_source
+    assert "merge_page_line_images(" not in worker_source
     assert "load_merge_by_page(project_root)" in worker_source
     assert "character_height" not in merge_source
     assert "row_padding" not in merge_source

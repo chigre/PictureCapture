@@ -125,3 +125,78 @@ def test_normal_pdic_ppp_bytes_and_source_pixel_coordinates(tmp_path):
     assert "1,2" in ppp.read_text(encoding="utf-8")
     assert "3,4" in ppp.read_text(encoding="utf-8")
     assert not list(tmp_path.glob(".*.tmp"))
+
+@pytest.mark.parametrize("size", [0, 1, 65536, 1048575, 1048576, 1048577, 2097169])
+def test_unchanged_text_comparison_is_bounded_and_byte_exact(tmp_path, monkeypatch, size):
+    target = tmp_path / "sidecar.txt"
+    payload = b"x" * size
+    target.write_bytes(payload)
+    stamp = target.stat().st_mtime_ns
+    actual_open = Path.open
+    reads = []
+
+    class ObservedReader:
+        def __init__(self, stream):
+            self.stream = stream
+        def __enter__(self):
+            self.stream.__enter__()
+            return self
+        def __exit__(self, *args):
+            return self.stream.__exit__(*args)
+        def read(self, count=-1):
+            assert 0 < count <= 1024 * 1024
+            reads.append(count)
+            return self.stream.read(count)
+
+    def observed_open(path, mode="r", *args, **kwargs):
+        stream = actual_open(path, mode, *args, **kwargs)
+        if path == target and mode == "rb":
+            return ObservedReader(stream)
+        return stream
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", observed_open)
+        patch.setattr(formats, "write_text_atomic",
+                      lambda *_a, **_k: pytest.fail("unchanged bytes must not be rewritten"))
+        assert formats.write_text_if_changed(target, payload.decode("ascii")) is False
+    assert reads and target.stat().st_mtime_ns == stamp
+    assert target.read_bytes() == payload
+    for different in (payload + b"!", payload[:-1] if payload else b"z",
+                      b"!" + payload[1:] if payload else b"z"):
+        target.write_bytes(different)
+        assert formats._file_bytes_equal(target, payload) is False
+    assert formats.write_text_if_changed(target, payload.decode("ascii")) is True
+    assert target.read_bytes() == payload
+
+
+def test_text_compare_does_not_hide_read_failure_after_mismatch(tmp_path, monkeypatch):
+    target = tmp_path / "sidecar.txt"
+    target.write_bytes(b"original")
+    failure = PermissionError("synthetic late read failure")
+    actual_open = Path.open
+
+    class FailingReader:
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+        calls = 0
+        def read(self, count):
+            self.calls += 1
+            if self.calls == 1:
+                return b"mismatch"
+            raise failure
+
+    def injected(path, mode="r", *args, **kwargs):
+        if path == target and mode == "rb":
+            return FailingReader()
+        return actual_open(path, mode, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", injected)
+        patch.setattr(formats, "write_text_atomic",
+                      lambda *_a, **_k: pytest.fail("read error must not authorize a write"))
+        with pytest.raises(PermissionError) as caught:
+            formats.write_text_if_changed(target, "new")
+        assert caught.value is failure
+    assert target.read_bytes() == b"original"

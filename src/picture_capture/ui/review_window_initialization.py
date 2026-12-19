@@ -8,13 +8,12 @@ from __future__ import annotations
 from typing import Any, TYPE_CHECKING
 if TYPE_CHECKING:
     from PIL import ImageTk
-    from ..models import AppSettings, Entry as WordEntry
+    from ..models import Entry as WordEntry
 
 
 def initialize_review_window(self: Any, parent: Any, *, deps: dict[str, Any]) -> None:
     tk = deps["tk"]
     font = deps["font"]
-    ImageTk = deps["ImageTk"]
     _review_window_dimensions = deps["_review_window_dimensions"]
     _format_layout_percent = deps["_format_layout_percent"]
     normalize_content_font_setting = deps["normalize_content_font_setting"]
@@ -22,8 +21,6 @@ def initialize_review_window(self: Any, parent: Any, *, deps: dict[str, Any]) ->
     _format_review_height_percent = deps["_format_review_height_percent"]
     _effective_review_regular_crop_height = deps["_effective_review_regular_crop_height"]
     _effective_review_single_cjk_line_height = deps["_effective_review_single_cjk_line_height"]
-    OCR_COMPARE_KEY_TO_LABEL = deps["OCR_COMPARE_KEY_TO_LABEL"]
-    WORDSLIST_LOCATOR_KEY_TO_LABEL = deps["WORDSLIST_LOCATOR_KEY_TO_LABEL"]
     LexicalLookupResult = deps["LexicalLookupResult"]
     threading = deps["threading"]
     queue = deps["queue"]
@@ -298,6 +295,8 @@ def initialize_review_window(self: Any, parent: Any, *, deps: dict[str, Any]) ->
     self._build()
     self.after_idle(self._initialize_review_layout_and_rows)
     self.protocol("WM_DELETE_WINDOW", self._close_review)
+    from .review_page_lifecycle import bind_review_prefetch_retirement
+    bind_review_prefetch_retirement(self)
     self._update_title()
     # Traces are installed after the widgets are built so construction does
     # not trigger an unnecessary project-settings write.
@@ -338,3 +337,17 @@ def initialize_review_window(self: Any, parent: Any, *, deps: dict[str, Any]) ->
     )
     for _var in self.digit_map_vars:
         _var.trace_add("write", lambda *_args: self._save_digit_map())
+    # These variables are private to this window. In particular, do not
+    # include focused_page_range_var: it is shared with the parent.
+    self._review_owned_trace_vars = (
+        self.review_font_family_var, self.review_font_size_var,
+        self.review_font_bold_var, self.review_font_italic_var,
+        self.review_simplified_font_family_var, self.review_simplified_font_size_var,
+        self.review_simplified_font_bold_var, self.review_simplified_font_italic_var,
+        self.review_left_padding_var, self.review_vertical_padding_var,
+        self.review_line_height_var, self.review_line_height_px_var,
+        self.review_row_padding_var, self.review_row_padding_px_var,
+        self.review_regular_crop_height_var, self.review_regular_crop_height_px_var,
+        self.review_single_cjk_line_height_var, self.review_single_cjk_line_height_px_var,
+        self.review_extended_crop_multiplier_var, *self.digit_map_vars,
+    )

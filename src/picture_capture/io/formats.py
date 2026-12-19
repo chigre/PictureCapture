@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import os
+import re
 import tempfile
 
 from ..models import Entry, PolygonRegion
@@ -77,6 +78,20 @@ def native_text_bytes(text: str, *, encoding: str = "utf-8") -> bytes:
     """Match default text-mode newline translation for unpublished proposals."""
     return text.replace("\n", os.linesep).encode(encoding)
 
+def _file_bytes_equal(target: Path, payload: bytes) -> bool:
+    """Compare complete file bytes with bounded temporary memory."""
+    chunk_size = max(65536, min(1024 * 1024, len(payload)))
+    offset = 0
+    equal = True
+    with target.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(chunk_size), b""):
+            end = offset + len(chunk)
+            if equal and (end > len(payload) or chunk != payload[offset:end]):
+                equal = False
+            offset = end
+    return equal and offset == len(payload)
+
+
 def write_text_if_changed(path: Path, text: str, *, encoding: str = "utf-8") -> bool:
     """Skip atomic replacement when the serialized content is already identical.
 
@@ -87,7 +102,7 @@ def write_text_if_changed(path: Path, text: str, *, encoding: str = "utf-8") -> 
     # write_text_atomic uses text mode; Windows stores its LF lines as CRLF.
     payload = native_text_bytes(text, encoding=encoding)
     try:
-        if target.read_bytes() == payload:
+        if _file_bytes_equal(target, payload):
             return False
     except FileNotFoundError:
         pass
@@ -107,8 +122,8 @@ def parse_pdic_bytes(path: Path, data: bytes) -> list[Entry]:
     return _parse_pdic_text(path, decode_text_bytes(data)[0])
 
 
-def _parse_pdic_text(path: Path, text: str) -> list[Entry]:
-    entries: list[Entry] = []
+def _iter_pdic_fields(path: Path, text: str):
+    """Validate every row using the same coordinates as the full reader."""
     for number, raw in enumerate(text.splitlines(), 1):
         if not raw.strip():
             continue
@@ -119,6 +134,23 @@ def _parse_pdic_text(path: Path, text: str) -> list[Entry]:
             x, y = int(float(fields[1])), int(float(fields[2]))
         except ValueError as exc:
             raise ValueError(f"{path.name} 第 {number} 行坐标无效") from exc
+        yield fields, x, y
+
+
+def count_pdic_entries(path: Path) -> int:
+    """Count validated markers without allocating Entry objects.
+
+    Do not stop at the first valid row: malformed later records must fail
+    exactly as they do in read_pdic. Encoding detection is unchanged.
+    """
+    if not path.exists():
+        return 0
+    return sum(1 for _ in _iter_pdic_fields(path, read_text_detected(path)[0]))
+
+
+def _parse_pdic_text(path: Path, text: str) -> list[Entry]:
+    entries: list[Entry] = []
+    for fields, x, y in _iter_pdic_fields(path, text):
         entries.append(
             Entry(
                 word=fields[0],
@@ -132,6 +164,30 @@ def _parse_pdic_text(path: Path, text: str) -> list[Entry]:
     return entries
 
 
+# Both readers use str.splitlines(): no record separator can be literal
+# text in PDIC or OCRed. Keep tabs and map CRLF to two spaces as before.
+_RECORD_LINE_BREAKS = "\r\n\v\f\x1c\x1d\x1e\x85\u2028\u2029"
+_LINE_TRANSLATION = str.maketrans(dict.fromkeys(_RECORD_LINE_BREAKS, " "))
+_RECORD_LINE_BREAK = re.compile(f"[{_RECORD_LINE_BREAKS}]")
+_PDIC_WORD_TRANSLATION = {**_LINE_TRANSLATION, ord("#"): "＃"}
+_PDIC_WORD_UNSAFE = re.compile(f"[#{_RECORD_LINE_BREAKS}]")
+
+
+def flatten_record_line_breaks(text: str) -> str:
+    """Keep one line-oriented record; do not change its other characters."""
+    return text.translate(_LINE_TRANSLATION) if _RECORD_LINE_BREAK.search(text) else text
+
+
+def canonical_pdic_word(word: str) -> str:
+    """Return the editable headword that will survive a PDIC round trip."""
+    # Record breaks are whitespace. Trim first so no outer breaks need
+    # reprocessing, while retaining validation of non-string input.
+    word = word.strip()
+    if _PDIC_WORD_UNSAFE.search(word):
+        return word.translate(_PDIC_WORD_TRANSLATION)
+    return word
+
+
 def serialize_pdic_text(entries: list[Entry], image_width: int, pages: tuple[str, str, str]) -> str:
     """Serialize PDIC without touching disk; the caller owns publication."""
     current, previous, following = pages
@@ -139,7 +195,7 @@ def serialize_pdic_text(entries: list[Entry], image_width: int, pages: tuple[str
     for entry in entries:
         x_percent = round(entry.x / image_width * 100, 2) if image_width else 0
         y_percent = round(entry.y / image_width * 100, 2) if image_width else 0
-        word = entry.word.replace("\r", " ").replace("\n", " ").replace("#", "＃").strip()
+        word = canonical_pdic_word(entry.word)
         records.append(
             f"{word}#{entry.x}#{entry.y}#{x_percent:g}#{y_percent:g}#"
             f"{current}#{previous}#{following}"
@@ -200,15 +256,35 @@ def read_picdic_index_records(path: Path, fallback_page: str = "") -> list[str]:
 
 
 def read_ppp(path: Path) -> list[PolygonRegion]:
-    regions: list[PolygonRegion] = []
     if not path.exists():
-        return regions
-    for raw in read_text_detected(path)[0].splitlines():
+        return []
+    return _parse_ppp_text(read_text_detected(path)[0])
+
+
+def parse_ppp_bytes(data: bytes) -> list[PolygonRegion]:
+    """Parse the exact captured PPP bytes with the legacy encoding policy."""
+    return _parse_ppp_text(decode_text_bytes(data)[0])
+
+
+def count_ppp_regions(path: Path) -> int:
+    """Count validated PPP rows without retaining polygons or coordinate pairs."""
+    if not path.exists():
+        return 0
+    return _count_ppp_text(read_text_detected(path)[0])
+
+
+def _iter_ppp_fields(text: str):
+    for raw in text.splitlines():
         if not raw.strip():
             continue
         fields = raw.split("\t")
-        if len(fields) < 3:
-            continue
+        if len(fields) >= 3:
+            yield fields
+
+
+def _parse_ppp_text(text: str) -> list[PolygonRegion]:
+    regions: list[PolygonRegion] = []
+    for fields in _iter_ppp_fields(text):
         points: list[tuple[int, int]] = []
         for token in fields[2].split("|"):
             if not token or "," not in token:
@@ -217,6 +293,21 @@ def read_ppp(path: Path) -> list[PolygonRegion]:
             points.append((int(float(x)), int(float(y))))
         regions.append(PolygonRegion(label=fields[1], points=points))
     return regions
+
+
+def _count_ppp_text(text: str) -> int:
+    count = 0
+    for fields in _iter_ppp_fields(text):
+        # Validate every coordinate in the historical order, including
+        # float-to-int failures in later rows. Never retain vertex objects.
+        for token in fields[2].split("|"):
+            if not token or "," not in token:
+                continue
+            x, y = token.split(",", 1)
+            int(float(x))
+            int(float(y))
+        count += 1
+    return count
 
 
 def write_ppp(path: Path, regions: list[PolygonRegion], page_stem: str) -> bool:

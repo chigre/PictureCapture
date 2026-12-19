@@ -1,6 +1,6 @@
 # Picture_Capture 全库静态架构复审与路线图重排（2026-10-28）
 
-> PC-CQ v1.3.0，关联 [#503](https://github.com/chigre/Picture_Capture/issues/503) / [#562](https://github.com/chigre/Picture_Capture/issues/562)，**唯一活跃开发 [Draft PR #663](https://github.com/chigre/Picture_Capture/pull/663)**。此文是源码树全量清点 + 高风险执行路径定向审查，不是对每行代码形式验证或真实词典验收。以下基线指标截至提交 `66ad88c276b6965c075eeb72583b42dd0aa7f3ac`；后续 HEAD 必须重新核算。
+> PC-CQ v1.3.0，关联 [#503](https://github.com/chigre/PictureCapture/issues/503) / [#562](https://github.com/chigre/PictureCapture/issues/562)，**唯一活跃开发 [Draft PR #663](https://github.com/chigre/PictureCapture/pull/663)**。此文是源码树全量清点 + 高风险执行路径定向审查，不是对每行代码形式验证或真实词典验收。以下基线指标截至提交 `66ad88c276b6965c075eeb72583b42dd0aa7f3ac`；后续 HEAD 必须重新核算。
 
 ## 1. 范围、证据分级与可复查快照
 
@@ -8,7 +8,7 @@
 - 受检合并 Draft PR #663：`66ad88c276b6965c075eeb72583b42dd0aa7f3ac`（Git tree `3d75640dfc5769d06417642712ee28be40541328`）。两个树的 Git API `recursive=1` 均为 `truncated=false`，包括根文件/子模块/测试的完整路径和 Git blob 尺寸。
 - 变更规模：**711 commits、551 changed files**（GitHub PR 元数据），不是 551 个独立已验收功能。main→PR `src/picture_capture/**/*.py` **398→551**；`tests/**/*.py` **443→614**；测试数是测试文件数，不是通过数、功能覆盖率或独立金标准。
 - 本次定向阅读的实际 owner：`proofreading/transactions.py`、`ui/review_candidate_delete_actions.py`、`ocr/batch_publication.py`、`ui/focused_filter_workflow.py`、`ocr/headword_core_runtime.py`、`runtime/processing_core_runtime.py`、`scripts/architecture_guard.py`、`.github/workflows/ci.yml` 与规划/状态/验收规程。
-- 当前确证自动化：[PR #663 六平台 CI #40559523622](https://github.com/chigre/Picture_Capture/actions/runs/40559523622) **completed/success 6/6**，含 Risk-tier 总门禁；[OCR Platform Smoke #40559523187](https://github.com/chigre/Picture_Capture/actions/runs/40559523187) **completed/success 3/3**。这仅认证旧的、精确 `66ad88c276b6965c075eeb72583b42dd0aa7f3ac`，**不覆盖本次文档修订新 HEAD**。Documentation architecture check 因 CI 风险分类可为 skipped，不应计作执行过。
+- 当前确证自动化：[PR #663 六平台 CI #40559523622](https://github.com/chigre/PictureCapture/actions/runs/40559523622) **completed/success 6/6**，含 Risk-tier 总门禁；[OCR Platform Smoke #40559523187](https://github.com/chigre/PictureCapture/actions/runs/40559523187) **completed/success 3/3**。这仅认证旧的、精确 `66ad88c276b6965c075eeb72583b42dd0aa7f3ac`，**不覆盖本次文档修订新 HEAD**。Documentation architecture check 因 CI 风险分类可为 skipped，不应计作执行过。
 - **未执行**：真实 Windows 人工词典页扫描、OCR/普通/组合模式、R3 20 步 Undo/Redo、候选 checkbox/manual_selection 交互、自动保存、跨 SECTION/关闭重开、PDIC/PPP/crop 原图坐标一致性、崩溃/断电破坏性测试；没有当前真实词典 P/R/F1、人工校对节时或性能加速结论。
 - 审计等级：**E1** Git tree/可定位源码事实；**E2** CI 合成与跨平台测试；**E3** 用户真实工作流/词典实测（当前无证据）。不可用 E2 代替 E3。
 

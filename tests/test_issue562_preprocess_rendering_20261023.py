@@ -315,7 +315,7 @@ def test_preview_uses_reanalyzed_disk_pixels_even_if_main_window_holds_old_image
         )
         monkeypatch.setattr(api, "analyze_preprocess_page", lambda *_a, **_kw: replace(analysis))
         deps = SimpleNamespace(
-            Image=Image, ImageTk=SimpleNamespace(PhotoImage=lambda image: image),
+            Image=Image, ImageTk=SimpleNamespace(PhotoImage=lambda image: image.copy()),
             themed_display_image=lambda image, _: image,
             geometry_corrected_image=lambda image, _: image.convert("RGB"),
             overlay_excluded_regions=lambda image, _: image,
@@ -443,3 +443,141 @@ def test_source_replaced_during_encoding_keeps_previous_image(tmp_path, monkeypa
         exporter(page, state, destination)
     assert destination.read_bytes() == previous
     assert sorted(path.name for path in tmp_path.iterdir()) == [destination.name, page.name]
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_native_size_preprocess_preview_preserves_pixels_without_resizing(
+    monkeypatch, theme,
+):
+    from picture_capture.ui.appearance import themed_display_image
+
+    with Image.new("RGB", (96, 80), (61, 133, 217)) as source:
+        expected = themed_display_image(source, theme)
+        try:
+            expected_pixels = expected.tobytes()
+        finally:
+            if expected is not source:
+                expected.close()
+        view = SimpleNamespace(
+            image=source, appearance_mode=theme,
+            _preprocess_photo=None, _preprocess_photo_cache_key=None,
+            _preprocess_corrected_image=None, _preprocess_corrected_image_key=None,
+        )
+        injected = SimpleNamespace(
+            Image=Image, ImageTk=SimpleNamespace(PhotoImage=lambda image: image.tobytes()),
+            themed_display_image=themed_display_image,
+            geometry_corrected_image=None, overlay_excluded_regions=None,
+        )
+
+        def unexpected_resize(*_args, **_kwargs):
+            pytest.fail("A same-size preview must not allocate a resize copy")
+
+        monkeypatch.setattr(Image.Image, "resize", unexpected_resize)
+        assert _get_preprocess_display_photo(view, injected, source.size, None) == expected_pixels
+        assert source.getpixel((10, 10)) == (61, 133, 217)
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_corrected_native_preview_matches_crop_overlay_and_preserves_cached_source(
+    tmp_path, analysis, theme,
+):
+    from picture_capture.ui.appearance import themed_display_image
+
+    page = tmp_path / "page.png"
+    with Image.new("RGB", (40, 60), (61, 133, 217)) as source:
+        source.save(page)
+        view = SimpleNamespace(current_page=page, image=source, appearance_mode=theme,
+                               _preprocess_photo=None, _preprocess_photo_cache_key=None,
+                               _preprocess_corrected_image=None, _preprocess_corrected_image_key=None)
+        resized = source.resize(source.size, Image.Resampling.LANCZOS)
+        themed = themed_display_image(resized, theme)
+        with api.overlay_excluded_regions(themed, analysis.crop_box) as expected:
+            expected_pixels = expected.tobytes()
+        if themed is not resized:
+            themed.close()
+        resized.close()
+        captured = []
+        def copy_into_tk(image):
+            captured.append(image)
+            return image.tobytes()
+        deps = SimpleNamespace(Image=Image, ImageTk=SimpleNamespace(PhotoImage=copy_into_tk),
+                               themed_display_image=themed_display_image,
+                               geometry_corrected_image=lambda image, _: image.convert("RGB"),
+                               overlay_excluded_regions=api.overlay_excluded_regions)
+        assert _get_preprocess_display_photo(view, deps, source.size, analysis) == expected_pixels
+        assert view._preprocess_corrected_image.getpixel((10, 10)) == (61, 133, 217)
+        assert source.getpixel((10, 10)) == (61, 133, 217)
+        with pytest.raises(ValueError, match="closed"):
+            captured[0].getpixel((10, 10))
+
+
+def test_preprocess_resize_pixels_are_released_if_theme_fails():
+    captured = []
+    def theme_fails(image, _):
+        captured.append(image)
+        raise RuntimeError("theme failed")
+    with Image.new("RGB", (96, 80), "white") as source:
+        view = SimpleNamespace(image=source, appearance_mode="light",
+                               _preprocess_photo=None, _preprocess_photo_cache_key=None,
+                               _preprocess_corrected_image=None, _preprocess_corrected_image_key=None)
+        deps = SimpleNamespace(Image=Image, ImageTk=None, themed_display_image=theme_fails,
+                               geometry_corrected_image=None, overlay_excluded_regions=None)
+        with pytest.raises(RuntimeError, match="theme failed"):
+            _get_preprocess_display_photo(view, deps, (48, 40), None)
+        assert source.getpixel((10, 10)) == (255, 255, 255)
+        assert view._preprocess_photo_cache_key is None
+        with pytest.raises(ValueError, match="closed"):
+            captured[0].getpixel((10, 10))
+
+
+@pytest.mark.parametrize("mode", ["RGB", "RGBA", "L", "P"])
+@pytest.mark.parametrize("box", [(4, 6, 34, 56), (0, 0, 40, 60), (-9, 40, 44, 20), (1, 2, 3, 4)])
+@pytest.mark.parametrize("alpha", [1, 94, 254])
+def test_crop_overlay_rgb_fast_path_matches_historical_rgba(source, mode, box, alpha):
+    from PIL import ImageDraw
+
+    with source.convert(mode) as sample:
+        if mode == "RGBA":
+            sample.putalpha(source.getchannel("R"))
+        if mode == "P":
+            sample.info["transparency"] = 0
+        before = sample.tobytes()
+        fill, outline = (255, 225, 110, alpha), (218, 164, 24, 255 - alpha)
+        with api.normalize_page_rgb(sample) as normalized, normalized.convert("RGBA") as base:
+            w, h = base.size
+            x0, y0, x1, y1 = [max(0, min(limit, v)) for v, limit in zip(box, (w,h,w,h))]
+            with Image.new("RGBA", base.size) as layer:
+                draw = ImageDraw.Draw(layer)
+                if y0 > 0:
+                    draw.rectangle((0, 0, w, y0), fill=fill)
+                if y1 < h:
+                    draw.rectangle((0, y1, w, h), fill=fill)
+                if x0 > 0 and y1 > y0:
+                    draw.rectangle((0, y0, x0, y1), fill=fill)
+                if x1 < w and y1 > y0:
+                    draw.rectangle((x1, y0, w, y1), fill=fill)
+                draw.rectangle((x0, y0, max(x0, x1-1), max(y0, y1-1)), outline=outline, width=3)
+                with Image.alpha_composite(base, layer) as combined, combined.convert("RGB") as expected:
+                    with api.overlay_excluded_regions(sample, box, fill=fill, outline=outline) as actual:
+                        assert actual.tobytes() == expected.tobytes()
+        assert sample.tobytes() == before
+
+
+def test_opaque_overlay_does_not_allocate_full_alpha_composite(source, monkeypatch):
+    def reject_composite(*_):
+        pytest.fail("An opaque RGB page does not need a separate RGBA composite")
+    monkeypatch.setattr(Image, "alpha_composite", reject_composite)
+    with api.overlay_excluded_regions(source, (4, 6, 34, 56)) as actual:
+        assert actual.size == source.size and actual.mode == "RGB"
+
+
+@pytest.mark.parametrize("mode", ["RGB", "RGBA"])
+def test_overlay_respects_borrowed_normalizer_output(mode):
+    with Image.new(mode, (40, 60), (20, 90, 160, 150) if mode == "RGBA" else (20, 90, 160)) as image:
+        before = image.tobytes()
+        with rendering.overlay_excluded_regions(
+            image, (4, 6, 34, 56), normalizer=lambda source: source,
+        ) as result:
+            assert result is not image and result.mode == "RGB"
+            assert image.tobytes() == before
+        assert image.tobytes() == before

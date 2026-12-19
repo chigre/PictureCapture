@@ -50,6 +50,23 @@ def test_saved_pdic_is_authoritative_even_after_layout_moves_and_rescues():
     assert report["final_only"][0]["reason"] == "post_ocr_layout_or_symbol"
 
 
+def test_ocr_candidate_provenance_uses_the_actual_written_canonical_headword(tmp_path):
+    path = tmp_path / "001.pdic"
+    detected = [_entry("中#文\u2028後續", 12, 120, cid="c1-y120", source="paddle")]
+    assert write_pdic(path, detected, 640, ("001", "@", "@"))
+    saved = read_pdic(path)
+    candidates = [{
+        "candidate_id": "c1-y120", "selected": True,
+        "source_x": 12, "source_y": 120, "word": detected[0].word,
+    }]
+    report = build_final_decisions(detected, saved, candidates)
+    assert report["pdic_rows"] == [["中＃文 後續", 12, 120]]
+    row = report["candidate_decisions"][0]
+    assert (row["final_source_x"], row["final_source_y"], row["final_entry_source"]) == (
+        12, 120, "paddle",
+    )
+
+
 def test_ambiguous_quantized_candidate_id_is_not_silently_inherited():
     detected = [_entry("one", 10, 100, cid="c1-y100")]
     candidates = [

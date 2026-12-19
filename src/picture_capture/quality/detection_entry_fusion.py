@@ -126,7 +126,6 @@ def fuse_detection_entries(
         ordinary_index: latent_order[rank]
         for ordinary_index, rank in latent_pairs
     }
-    used_latent = set(ordinary_to_latent.values())
 
     # Oversized single-Han heads are taller than one ordinary text row. The
     # ordinary VB detector can therefore fire twice inside the same physical

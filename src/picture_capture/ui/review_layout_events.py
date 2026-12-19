@@ -6,6 +6,7 @@ passed by the root app at invocation, never captured at import time.
 """
 from __future__ import annotations
 from typing import Any, TYPE_CHECKING
+from .review_initial_priority import begin_initial_crop_priority, release_initial_crop_priority
 
 if TYPE_CHECKING:
     import tkinter as tk
@@ -139,19 +140,34 @@ def _initialize_review_layout_and_rows(self, *, deps: dict[str, Any]) -> None:
             return
     except tk.TclError:
         return
-    self._fit_review_left_pane_to_toolbar()
     try:
-        self.update_idletasks()
-    except tk.TclError:
-        return
-    if self._review_auto_zoom_job is not None:
+        self._fit_review_left_pane_to_toolbar()
         try:
-            self.after_cancel(self._review_auto_zoom_job)
+            self.update_idletasks()
         except tk.TclError:
-            pass
-        self._review_auto_zoom_job = None
-    self._review_auto_zoom_width = self._review_image_area_width()
-    self._request_render_rows(focus_index=0)
+            return
+        if self._review_auto_zoom_job is not None:
+            try:
+                self.after_cancel(self._review_auto_zoom_job)
+            except tk.TclError:
+                pass
+            self._review_auto_zoom_job = None
+        self._review_auto_zoom_width = self._review_image_area_width()
+        # Reserve a bounded head start for the interactive crop. The reference
+        # worker waits without consuming CPU and can still start independently.
+        begin_initial_crop_priority(self)
+        self._request_render_rows(focus_index=0)
+    finally:
+        # Independent reference lookup remains available even after an
+        # unsuccessful layout or crop attempt, provided the view is live.
+        try:
+            alive = self.winfo_exists()
+        except tk.TclError:
+            alive = False
+        if not alive or getattr(self, "_review_render_cancel", None) is None:
+            release_initial_crop_priority(self)
+        if alive:
+            self.refresh_wordslist_display()
 
 def _review_image_area_width(self, canvas_width: int | None = None, *, deps: dict[str, Any]) -> int:
     tk = deps["tk"]

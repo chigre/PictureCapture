@@ -21,12 +21,9 @@ GROUPS = [
 
 @pytest.mark.parametrize("filename,module,symbol,factory,names", GROUPS)
 def test_physical_implementation_delegates_maintain_original_native_abi(
-    filename, module, symbol, factory, names,
+    filename, module, symbol, factory, names, main_app_adapter_ast,
 ):
-    app_ast = ast.parse((ROOT / "app.py").read_text(encoding="utf-8"))
-    app_cls = next(n for n in app_ast.body if isinstance(n, ast.ClassDef)
-                   and n.name == "PictureCaptureApp")
-    callbacks = {n.name: n for n in app_cls.body if isinstance(n, ast.FunctionDef)}
+    callbacks = main_app_adapter_ast
     owner_ast = ast.parse((ROOT / "ui" / filename).read_text(encoding="utf-8"))
     owned = {n.name: n for n in owner_ast.body if isinstance(n, ast.FunctionDef)}
     assert set(names) <= set(owned)
@@ -108,3 +105,38 @@ def test_wordslist_reload_rejects_missing_project_and_preserves_current_state(tm
     errors=[]
     lexicon._request_wordslist_reload(view,deps,on_error=lambda e:errors.append(e))
     assert len(errors)==1 and isinstance(errors[0],ValueError)
+
+
+def test_page_range_missing_diagnostic_is_bounded(monkeypatch):
+    import re
+
+    pages = [Path("0001.png"), Path("0002.png")]
+    deps = SimpleNamespace(re=re)
+    view = SimpleNamespace(project=SimpleNamespace(images=pages),
+                           _page_number=lambda p: page_scope._page_number(deps, p))
+    builtin_range = range
+    visits = []
+
+    def bounded_range(*args):
+        for number in builtin_range(*args):
+            visits.append(number)
+            assert len(visits) <= 15, "must not enumerate the full missing range"
+            yield number
+
+    monkeypatch.setattr(page_scope, "range", bounded_range, raising=False)
+    with pytest.raises(ValueError, match="不存在") as error:
+        page_scope._parse_page_spec(view, deps, "1-1000000000000")
+    assert len(visits) == 15
+    assert str(error.value).endswith("3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14 …")
+
+
+def test_nondecimal_page_names_do_not_break_numeric_selection():
+    import re
+
+    deps = SimpleNamespace(re=re)
+    view = SimpleNamespace(project=SimpleNamespace(images=[
+        Path("².png"), Path("①.png"), Path("0001.png"), Path("0002.png"),
+    ]), _page_number=lambda p: page_scope._page_number(deps, p))
+    assert page_scope._parse_page_spec(view, deps, "1-2") == [2, 3]
+    with pytest.raises(ValueError, match="格式错误"):
+        page_scope._parse_page_spec(view, deps, "²")

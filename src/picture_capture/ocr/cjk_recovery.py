@@ -775,7 +775,6 @@ def refine_separator_y_adaptive(
     line_h = max(3, int(round(reference_line_height)))
     coarse_y = int(min(height - 1, max(lower_bound, coarse_y)))
     if content_top is None:
-        runtime_width = max(1, int(gray.shape[1]))
         row_padding = int(settings.row_padding)
         content_top = coarse_y + max(0, row_padding)
     content_top = int(min(height - 1, max(lower_bound, content_top)))

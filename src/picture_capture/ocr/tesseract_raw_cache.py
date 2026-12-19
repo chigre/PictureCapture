@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from ..io.formats import write_text_atomic
+from ..io.formats import _file_bytes_equal, native_text_bytes, write_text_atomic
 
 
 CACHE_FORMAT = "picture-capture-tesseract-raw-v1"
@@ -100,7 +100,15 @@ class TesseractRawCache:
         payload = {
             "format": CACHE_FORMAT, "key": self.key, "records": self.records,
         }
-        write_text_atomic(
-            self.path,
-            json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
-        )
+        text = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        # This derived cache needs no new publication when its exact native
+        # bytes already match. Never adopt a symlink as an unchanged target.
+        try:
+            if not self.path.is_symlink() and self.path.is_file() and _file_bytes_equal(
+                self.path, native_text_bytes(text),
+            ):
+                return
+        except OSError:
+            # Preserve the previous writer attempt for absent/unreadable files.
+            pass
+        write_text_atomic(self.path, text)

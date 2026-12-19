@@ -3,6 +3,7 @@
 Runs on the original Tk event thread with the existing public callbacks.
 """
 from __future__ import annotations
+from .section_draft import retry_sections
 from typing import Any
 
 from .review_page_sync import focused_review_save_pending
@@ -12,7 +13,18 @@ def on_close(self, *, deps: dict[str, Any]) -> None:
     messagebox = deps["messagebox"]
     tk = deps["tk"]
     settings_path = deps["settings_path"]
+    if getattr(self, "_project_switch_committing", False):
+        self.status_var.set("项目正在切换，请完成后再退出。")
+        return
+    if getattr(self, "_batch_finishing", False):
+        self.status_var.set("批量任务正在确认结果，请完成后再退出。")
+        return
+    if getattr(self, "_batch_reload_required_page", None) is not None:
+        self.status_var.set("当前页写入状态未确认，请重新加载并核对后再退出。")
+        return
     if getattr(self, "_batch_active", False):
+        if getattr(self, "_batch_close_after_stop", False):
+            return
         if not messagebox.askyesno(
             "批量任务正在运行",
             "当前批量任务尚未结束。是否停止任务并在当前页处理完成后退出？",
@@ -84,8 +96,9 @@ def on_close(self, *, deps: dict[str, Any]) -> None:
 
     try:
         if self.project and self.current_page and self.image is not None:
+            retry_sections(self)
             self.save_pdic(silent=True)
-            self._save_normalized_ppp()
+            self._save_normalized_ppp(strict=True)
             self.settings.to_json(settings_path(self.project.root))
         else:
             self._flush_deferred_page_save()
@@ -111,6 +124,17 @@ def on_close(self, *, deps: dict[str, Any]) -> None:
         except tk.TclError:
             pass
         self._ui_worker_poll_job = None
+    # The page index and viewport may queue display-only callbacks while
+    # saving. Cancel them only after the close is no longer reversible.
+    for name in ("_page_meta_job", "_page_list_sort_job",
+                 "_page_overlay_refresh_job", "_workspace_width_fit_job"):
+        job = getattr(self, name, None)
+        if job is not None:
+            try:
+                self.after_cancel(job)
+            except tk.TclError:
+                pass
+            setattr(self, name, None)
     self.destroy()
 
 
@@ -128,6 +152,9 @@ def transformed_geometry_pending(settings: Any) -> bool:
 
 def guard(self, *, deps: dict[str, Any]) -> bool:
     messagebox = deps["messagebox"]
+    if getattr(self, "_batch_finishing", False) or getattr(self, "_batch_reload_required_page", None) is not None:
+        self.status_var.set("批量结果尚未确认，请重新加载页面后再编辑。")
+        return False
     if self._preprocess_mode_active():
         self.status_var.set("预处理模式中：普通编辑已锁定，请先退出预处理模式。")
         return False

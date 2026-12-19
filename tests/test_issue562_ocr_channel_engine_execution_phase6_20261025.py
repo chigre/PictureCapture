@@ -93,3 +93,39 @@ def test_live_candidate_class_and_paddle_preprocessor_patch(monkeypatch):
     s.run_paddle_raw=lambda *_a, **_kw: ({"mock":1},)
     result=s.run_paddle_records(image)
     assert result.text=="patched" and seen == [0.5,("paddle","patched")]
+
+def test_paddle_raw_private_normalized_image_released_before_inference(monkeypatch):
+    import pytest
+    import numpy as np
+
+    for alias in (False, True):
+        for fail in (False, True):
+            source = Image.new("RGB", (7, 11), (7, 11, 13))
+            normalized = source if alias else source.copy()
+            expected = np.asarray(normalized).tobytes()
+            monkeypatch.setattr(ocr_channel, "normalize_page_rgb", lambda _: normalized)
+
+            class Engine:
+                def predict(self, pixels, **kwargs):
+                    assert pixels.shape == (11, 7, 3)
+                    assert pixels.tobytes() == expected
+                    assert source.getpixel((0, 0)) == (7, 11, 13)
+                    if not alias:
+                        with pytest.raises(ValueError):
+                            normalized.getpixel((0, 0))
+                    if fail:
+                        raise ValueError("injected prediction failure")
+                    return iter([{"ok": True}])
+
+            session = ocr_channel.OcrChannelSession(AppSettings())
+            try:
+                if fail:
+                    with pytest.raises(RuntimeError, match="injected prediction failure"):
+                        session.run_paddle_raw(source, engine=Engine())
+                else:
+                    assert session.run_paddle_raw(source, engine=Engine()) == ({"ok": True},)
+                assert source.getpixel((0, 0)) == (7, 11, 13)
+            finally:
+                if not alias:
+                    normalized.close()
+                source.close()

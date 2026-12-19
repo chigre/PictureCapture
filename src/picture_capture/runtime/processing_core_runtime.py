@@ -237,11 +237,35 @@ def _derive_geometry_canonical(image: Image.Image, settings: AppSettings) -> Geo
     )
 
 
+_GEOMETRY_FAST_PATH_OWNERS = (
+    normalize_page_rgb, LayoutTransform, LayoutTransform.canonical_image_for_analysis,
+    LayoutTransform.canonical_size, _derive_geometry_canonical,
+    _geometry_construction.derive_geometry_canonical,
+    _geometry_construction.derive_geometry,
+    derive_nominal_geometry, _derive_nominal_geometry_canonical,
+)
+
+
 def derive_geometry(image: Image.Image, settings: AppSettings) -> Geometry:
+    # Preserve historical live patch points. Only the unchanged built-in
+    # geometry/normalization owners can skip their pixel-copy stage.
+    live = (
+        normalize_page_rgb, LayoutTransform, getattr(LayoutTransform, "canonical_image_for_analysis", None),
+        getattr(LayoutTransform, "canonical_size", None), _derive_geometry_canonical,
+        _geometry_construction.derive_geometry_canonical,
+        _geometry_construction.derive_geometry,
+        derive_nominal_geometry, _derive_nominal_geometry_canonical,
+    )
+    options = (
+        {"nominal_fn": derive_nominal_geometry}
+        if all(a is b for a, b in zip(live, _GEOMETRY_FAST_PATH_OWNERS))
+        else {}
+    )
     return _geometry_construction.derive_geometry(
         image, settings,
         normalize_rgb_fn=normalize_page_rgb, transform_cls=LayoutTransform,
         derive_canonical_fn=_derive_geometry_canonical,
+        **options,
     )
 
 def _page_geometry_context(
@@ -663,6 +687,17 @@ def column_index_for_click(x: int, geometry: Geometry, y: int = 0) -> int:
     return _reading_order.column_index_for_click(x, geometry, y)
 
 
+_DEFAULT_PUBLIC_COLUMN_CLASSIFIER = column_index_for_click
+_DEFAULT_LEAF_COLUMN_CLASSIFIER = _reading_order.column_index_for_click
+
+
+def _reading_order_column_classifier():
+    if (column_index_for_click is _DEFAULT_PUBLIC_COLUMN_CLASSIFIER
+            and _reading_order.column_index_for_click is _DEFAULT_LEAF_COLUMN_CLASSIFIER):
+        return _DEFAULT_LEAF_COLUMN_CLASSIFIER
+    return column_index_for_click
+
+
 def entry_reading_order_key(
     entry: Entry,
     geometry: Geometry,
@@ -671,7 +706,7 @@ def entry_reading_order_key(
     """Preserve SECTION/column/V/U ordering and live historical patch points."""
     return _reading_order.entry_reading_order_key(
         entry, geometry, page_sections,
-        column_fn=column_index_for_click, section_fn=section_index_for_v,
+        column_fn=_reading_order_column_classifier(), section_fn=section_index_for_v,
     )
 
 
@@ -682,7 +717,7 @@ def sort_entries_reading_order(
 ) -> list[Entry]:
     return _reading_order.sort_entries_reading_order(
         entries, geometry, page_sections,
-        column_fn=column_index_for_click, section_fn=section_index_for_v,
+        column_fn=_reading_order_column_classifier(), section_fn=section_index_for_v,
         normalize_fn=normalize_page_sections,
     )
 
@@ -694,7 +729,7 @@ def sort_entries_column_y(
 ) -> list[Entry]:
     return _reading_order.sort_entries_column_y(
         entries, geometry, page_sections,
-        column_fn=column_index_for_click, section_fn=section_index_for_v,
+        column_fn=_reading_order_column_classifier(), section_fn=section_index_for_v,
         normalize_fn=normalize_page_sections,
     )
 
@@ -752,6 +787,17 @@ def ocr_existing_entry_words_from_markers(
     )
 
 
+def _entry_text_reading_deps():
+    return {
+        "_page_geometry_context": _page_geometry_context,
+        "sort_entries_reading_order": sort_entries_reading_order,
+        "line_box": line_box,
+        "run_tesseract": run_tesseract,
+        "resolved_tesseract_language": resolved_tesseract_language,
+        "process_ocr_text": process_ocr_text,
+    }
+
+
 def ocr_entries(
     image: Image.Image,
     entries: list[Entry],
@@ -765,16 +811,48 @@ def ocr_entries(
     return _legacy_entry_text_reading.ocr_entries_impl(
         image, entries, settings, replace_rules,
         profile_page_index=profile_page_index, page_sections=page_sections,
-        deps={
-            "_page_geometry_context": _page_geometry_context,
-            "sort_entries_reading_order": sort_entries_reading_order,
-            "line_box": line_box,
-            "run_tesseract": run_tesseract,
-            "resolved_tesseract_language": resolved_tesseract_language,
-            "process_ocr_text": process_ocr_text,
-        },
+        deps=_entry_text_reading_deps(),
     )
 
+
+
+def _batch_prepared_ocr_reader(
+    providers, *, _reader=ocr_entries, _context=_page_geometry_context,
+    _normalize=normalize_page_rgb, _effective=effective_page_settings,
+    _template=page_template_analysis_image, _geometry=derive_geometry,
+    _sort=sort_entries_reading_order,
+):
+    """Return a page-local reader only for the unmodified geometry pipeline.
+
+    Capture original hooks at definition time: a caller supplying a custom
+    reader or replacing a geometry provider must keep its historical behavior.
+    No cross-page cache, process-wide patch or mutable shared page state.
+    """
+    if ocr_entries is not _reader or _page_geometry_context is not _context:
+        return None
+    for name, original in (
+        ("ocr_entries", _reader),
+        ("normalize_page_rgb", _normalize),
+        ("effective_page_settings", _effective),
+        ("page_template_analysis_image", _template),
+        ("derive_geometry", _geometry),
+        ("sort_entries_reading_order", _sort),
+    ):
+        if providers.get(name) is not original or globals()[name] is not original:
+            return None
+
+    def read(image, entries, settings, rules, *, effective, geometry, page_index, sections):
+        # The batch owns a detached EXIF-oriented RGB image. Borrow it for
+        # the synchronous recognition pass; the existing reader must not
+        # close it. The same geometry and effective settings served sorting.
+        deps = _entry_text_reading_deps()
+        deps["_page_geometry_context"] = lambda *_: (image, effective, image, geometry)
+        return _legacy_entry_text_reading.ocr_entries_impl(
+            image, entries, settings, rules,
+            profile_page_index=page_index, page_sections=sections, deps=deps,
+        )
+
+    return read
 
 def _save_crop(
     image: Image.Image, output: Path, box: tuple[int, int, int, int],
@@ -812,10 +890,21 @@ def split_single_lines(
     write_manifest: bool = True,
 ) -> list[CropRecord]:
     """Historical SW crop export with staged transaction and manifest."""
+    return _export_single_line_crops(
+        image_path, entries, settings, output_dir, profile_page_index=profile_page_index,
+        page_sections=page_sections, write_manifest=write_manifest,
+    )
+
+
+def _export_single_line_crops(
+    image_path: Path, entries: list[Entry], settings: AppSettings, output_dir: Path,
+    *, profile_page_index: int, page_sections: list[PageSection] | None,
+    write_manifest: bool, merge: _single_line_export.SingleLinePageMerge | None = None,
+) -> list[CropRecord]:
     return _single_line_export.split_single_lines_impl(
         image_path, entries, settings, output_dir,
         profile_page_index=profile_page_index,
-        page_sections=page_sections, write_manifest=write_manifest,
+        page_sections=page_sections, write_manifest=write_manifest, merge=merge,
         deps={
             "Image": Image,
             "normalize_page_rgb": normalize_page_rgb,
@@ -824,6 +913,7 @@ def split_single_lines(
             "sort_entries_reading_order": sort_entries_reading_order,
             "_stage_crop": _stage_crop,
             "line_box": line_box,
+            "clamp_box": clamp_box,
             "CropRecord": CropRecord,
             "_stage_text_file": _stage_text_file,
             "_publish_file_transaction": _publish_file_transaction,

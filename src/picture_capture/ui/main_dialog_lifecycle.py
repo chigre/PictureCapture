@@ -122,14 +122,16 @@ def open_review(self, *, deps: dict[str, Any]) -> None:
         return
     if not (self.guard() and self.entries):
         return
-    if self.review_window is not None:
+    replacing_destroyed = self.review_window is not None
+    if replacing_destroyed:
         try:
             if self.review_window.winfo_exists():
                 self.review_window.lift()
                 self.review_window.focus_force()
                 return
-        except tk.TclError:
-            pass
+        except (tk.TclError, RuntimeError, AttributeError):
+            self.status_var.set("校对窗口状态暂不可确认；保留现有窗口与文字，请重试打开。")
+            return
         self.review_window = None
     # Capture any text still being edited on the main canvas before the
     # review window starts using the shared Entry objects.
@@ -137,17 +139,22 @@ def open_review(self, *, deps: dict[str, Any]) -> None:
     # Keep the established behavior: proofreading starts with both main
     # canvas OCR aids disabled, even though their controls now live in the
     # main Auxiliary Options section.
+    settings_changed = bool(
+        getattr(self.settings, "review_main_show_ocr_choices", False)
+        or getattr(self.settings, "review_main_show_ocr_background", False)
+    )
     self.settings.review_main_show_ocr_choices = False
     self.settings.review_main_show_ocr_background = False
-    if hasattr(self, "quick_bool_vars"):
-        for name in ("review_main_show_ocr_choices", "review_main_show_ocr_background"):
-            if name in self.quick_bool_vars:
-                self.quick_bool_vars[name].set(False)
+    for name in ("review_main_show_ocr_choices", "review_main_show_ocr_background"):
+        variable = getattr(self, "quick_bool_vars", {}).get(name)
+        if variable is not None and variable.get():
+            variable.set(False)
     review = ReviewWindow(self)
     self.review_window = review
-    # Proofreading owns OCR selection while it is open, so simplify the
-    # main canvas immediately (unless the user re-enables either aid).
-    self.redraw()
+    # Do not destroy every current canvas editor only to draw the same page.
+    # Review attaches its active highlight when the first rows are ready.
+    if settings_changed or replacing_destroyed:
+        self.redraw()
 
 
 def show_text_report(self, title: str, text: str, *, deps: dict[str, Any]) -> None:

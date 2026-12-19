@@ -10,18 +10,18 @@
 
 The focused save helper `apply_focused_review_page_updates()` checked the image/SECTION source immediately after `_write_pdic_atomic()`. It subsequently called `read_pdic()`, verified complete ordered words and X/Y, compared all eight serialized PDIC fields and confirmed edited coordinates, but returned success without checking the source again. External image/SECTION drift *during* PDIC readback could thus be silently accepted.
 
-Test-only commit [`636351b1`](https://github.com/chigre/Picture_Capture/commit/636351b14e805d4f05ac347b054e64ad413687a8) adds `tests/test_g3_r4_focused_save_postreadback_source_20261103.py`, using only disposable 8×8 BMP, synthetic PDIC and SECTION. Four interleavings modify/replace SECTION bytes, remove SECTION, create a previously absent SECTION, or replace image pixels during the *second* `read_pdic()` call, after the existing post-publication source verification. Both attested and legacy no-witness stable-source saves are positive controls.
+Test-only commit [`636351b1`](https://github.com/chigre/PictureCapture/commit/636351b14e805d4f05ac347b054e64ad413687a8) adds `tests/test_g3_r4_focused_save_postreadback_source_20261103.py`, using only disposable 8×8 BMP, synthetic PDIC and SECTION. Four interleavings modify/replace SECTION bytes, remove SECTION, create a previously absent SECTION, or replace image pixels during the *second* `read_pdic()` call, after the existing post-publication source verification. Both attested and legacy no-witness stable-source saves are positive controls.
 
-[RED CI #41602730257](https://github.com/chigre/Picture_Capture/actions/runs/41602730257) completed **FAILURE on all six** Windows/macOS/Ubuntu × Python 3.10/3.13 matrix jobs, with exactly four intended `DID NOT RAISE RuntimeError` failures on this test per job. Ubuntu 3.13: 4 failed, 5442 passed, 3 skipped; Windows 3.10: 4 failed, 5443 passed, 2 skipped. RED Risk-tier CI gate **FAILED**, as expected; documentation architecture check **SKIPPED**, not PASS. This RED is evidence of the gap, not a release acceptance.
+[RED CI #41602730257](https://github.com/chigre/PictureCapture/actions/runs/41602730257) completed **FAILURE on all six** Windows/macOS/Ubuntu × Python 3.10/3.13 matrix jobs, with exactly four intended `DID NOT RAISE RuntimeError` failures on this test per job. Ubuntu 3.13: 4 failed, 5442 passed, 3 skipped; Windows 3.10: 4 failed, 5443 passed, 2 skipped. RED Risk-tier CI gate **FAILED**, as expected; documentation architecture check **SKIPPED**, not PASS. This RED is evidence of the gap, not a release acceptance.
 
 ## Minimal correction and GREEN evidence
 
-Source commit [`8a0259b9`](https://github.com/chigre/Picture_Capture/commit/8a0259b9a5175b8f760838862963530e01f2b1db) changes **only** `src/picture_capture/proofreading/focused_pdic_updates.py` (+6 lines): before the final successful return, when a caller provided the accepted focused image/SECTION witness, invoke `verify_focused_save_source(page, expected_source)` *after* PDIC readback, ordered-row comparison, eight-field comparison and edited-coordinate validation.
+Source commit [`8a0259b9`](https://github.com/chigre/PictureCapture/commit/8a0259b9a5175b8f760838862963530e01f2b1db) changes **only** `src/picture_capture/proofreading/focused_pdic_updates.py` (+6 lines): before the final successful return, when a caller provided the accepted focused image/SECTION witness, invoke `verify_focused_save_source(page, expected_source)` *after* PDIC readback, ordered-row comparison, eight-field comparison and edited-coordinate validation.
 
 **Exact source/test HEAD checks:**
-- [CI #41603256021](https://github.com/chigre/Picture_Capture/actions/runs/41603256021): **SUCCESS**, six OS/Python jobs, Risk tier and Risk-tier CI gate **SUCCESS**; Ubuntu Python 3.13 reports **5,446 passed / 3 skipped**. Documentation architecture check **SKIPPED**, not PASS.
-- [OCR #41603256004](https://github.com/chigre/Picture_Capture/actions/runs/41603256004): **SUCCESS, 3/3**.
-- [CodeQL #41603250733](https://github.com/chigre/Picture_Capture/actions/runs/41603250733): **SUCCESS, Analyze (python) and Analyze (actions) 2/2**.
+- [CI #41603256021](https://github.com/chigre/PictureCapture/actions/runs/41603256021): **SUCCESS**, six OS/Python jobs, Risk tier and Risk-tier CI gate **SUCCESS**; Ubuntu Python 3.13 reports **5,446 passed / 3 skipped**. Documentation architecture check **SKIPPED**, not PASS.
+- [OCR #41603256004](https://github.com/chigre/PictureCapture/actions/runs/41603256004): **SUCCESS, 3/3**.
+- [CodeQL #41603250733](https://github.com/chigre/PictureCapture/actions/runs/41603250733): **SUCCESS, Analyze (python) and Analyze (actions) 2/2**.
 
 This documentation commit has its own later HEAD and requires independently checked exact-head gates; the source-head results above cannot prove those gates.
 

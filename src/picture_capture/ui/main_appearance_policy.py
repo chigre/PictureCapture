@@ -6,7 +6,6 @@ style functions into these pure-owner UI methods on each invocation.
 from __future__ import annotations
 from typing import Any
 import tkinter as tk
-from tkinter import ttk
 
 
 def configure_global_appearance(self, *, deps: dict[str, Any]) -> None:
@@ -463,6 +462,9 @@ def set_appearance_mode(self, mode: object, *, persist: bool = True, deps: dict[
     APPEARANCE_MODE_LABELS = deps["APPEARANCE_MODE_LABELS"]
     """Set light/dark/system preference without changing project data."""
     preference = normalize_appearance_preference(mode)
+    if preference != "system" and self._apply_resolved_appearance(preference) is False:
+        self.appearance_mode_var.set(APPEARANCE_MODE_LABELS[self.appearance_preference])
+        return
     self.appearance_preference = preference
     label = APPEARANCE_MODE_LABELS[preference]
     if self.appearance_mode_var.get() != label:
@@ -470,7 +472,5 @@ def set_appearance_mode(self, mode: object, *, persist: bool = True, deps: dict[
     self._cancel_system_appearance_poll()
     if preference == "system":
         self._schedule_system_appearance_poll(delay_ms=0)
-    else:
-        self._apply_resolved_appearance(preference)
     if persist:
         self._save_session_state()

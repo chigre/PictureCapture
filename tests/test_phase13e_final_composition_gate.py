@@ -24,7 +24,7 @@ def test_normal_processing_does_not_invoke_compatibility_shim():
 
 def test_gui_unlined_and_remaining_full_consumers_use_explicit_composition():
     files = {
-        "bootstrap/gui.py": ("core_services = build_core_services()",),
+        "bootstrap/gui.py": ("from .core import build_core_services",),
         "unlined/physical_rows_resolver.py": ("infer_composed_physical_page_layout(",),
         "layout/core_understanding.py": ("infer_composed_physical_page_layout as infer_dictionary_page_layout",),
         "layout/current_page.py": ("understanding = understand_composed_page(",),
@@ -44,4 +44,10 @@ def test_gui_unlined_and_remaining_full_consumers_use_explicit_composition():
             assert "install_physical_indent_inference" not in imports
             assert "install_robust_line_starts()" not in content
             assert "install_physical_indent_inference()" not in content
-            assert "core_services = build_core_services()" in content
+            owner = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
+                         and node.name == "prepare_gui_application")
+            calls = [node for node in ast.walk(owner) if isinstance(node, ast.Call)
+                     and isinstance(node.func, ast.Name) and node.func.id == "build_core_services"]
+            assert len(calls) == 1
+            assert any(isinstance(node, (ast.Expr, ast.Assign)) and node.value is calls[0]
+                       for node in owner.body)

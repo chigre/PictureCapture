@@ -26,7 +26,28 @@ def read_records(path: Path) -> dict[str, dict]:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except Exception:
         return {}
+    return _normalize_records(payload)
+
+
+def parse_records_bytes(raw: bytes | None) -> dict[str, dict]:
+    return parse_records_with_collisions(raw)[0]
+
+
+def parse_records_with_collisions(raw: bytes | None) -> tuple[dict, dict]:
+    """Keep raw same-coordinate groups for lossless ordinary Review saves."""
+    if raw is None:
+        return {}, {}
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except Exception:
+        return {}, {}
+    collisions = {}
+    return _normalize_records(payload, collisions), collisions
+
+
+def _normalize_records(payload, collisions=None) -> dict[str, dict]:
     rows = payload.get("entries", []) if isinstance(payload, dict) else []
+    first = {}
     result: dict[str, dict] = {}
     for item in rows if isinstance(rows, list) else []:
         if not isinstance(item, dict):
@@ -34,9 +55,14 @@ def read_records(path: Path) -> dict[str, dict]:
         try:
             x = int(item.get("x"))
             y = int(item.get("y"))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue
         key = entry_key(x, y)
+        if collisions is not None:
+            if key in first:
+                collisions.setdefault(key, [first[key]]).append(item)
+            else:
+                first[key] = item
         result[key] = {
             "x": x,
             "y": y,
@@ -47,10 +73,13 @@ def read_records(path: Path) -> dict[str, dict]:
     return result
 
 
-def serialize_records_text(page: str, records: dict[str, dict]) -> str:
+def serialize_records_text(page: str, records: dict[str, dict], *, collisions=None) -> str:
     """Serialize the existing simplified sidecar schema without publishing it."""
     rows: list[dict] = []
     for key, item in records.items():
+        if collisions and key in collisions:
+            rows.extend(collisions[key])
+            continue
         if not isinstance(item, dict):
             continue
         try:

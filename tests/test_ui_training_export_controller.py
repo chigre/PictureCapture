@@ -3,6 +3,8 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 import picture_capture.ui.controllers.export as export_module
 from picture_capture.ui.controllers.export import ExportController
 
@@ -183,3 +185,34 @@ def test_phase5f_training_export_ownership_is_explicit():
     assert "app._start_ui_worker(" in controller
     assert "def export_training_package_selected_range(self) -> None:" in compat
     assert "_export_controller_for_call().export_training_package()" in compat
+
+@pytest.mark.parametrize("names", [
+    ("001.png", "001.jpg"), ("Page.png", "page.jpg"),
+    ("é.png", "e\u0301.jpg"), ("001.png", "001_auto_baseline.jpg"),
+    ("001.png", "001_manual_selection.jpg"),
+])
+def test_training_export_refuses_colliding_flat_artifacts_before_start(monkeypatch, tmp_path, names):
+    pages = [tmp_path / name for name in names]
+    for page in pages:
+        page.with_suffix(".pdic").write_text("x", encoding="utf-8")
+    app = _App(tmp_path, pages)
+    notices = []
+    monkeypatch.setattr(export_module, "pdic_path", lambda page: page.with_suffix(".pdic"))
+    monkeypatch.setattr(export_module.messagebox, "showinfo",
+                        lambda title, message, **kw: notices.append(message))
+    monkeypatch.setattr(export_module.messagebox, "askyesno",
+                        lambda *a, **kw: pytest.fail("conflict must precede confirmation"))
+    monkeypatch.setattr(export_module, "training_exports_root",
+                        lambda *_: pytest.fail("conflict must precede output setup"))
+    ExportController(app).export_training_package()
+    assert app.batch is None
+    assert len(notices) == 1 and "训练文件名冲突" in notices[0]
+    assert all(name in notices[0] for name in names)
+
+
+def test_training_name_check_is_scoped_to_exported_pages():
+    assert export_module._training_name_conflict([Path("001.png"), Path("002.jpg")]) is None
+    assert export_module._training_name_conflict([Path("001.png")]) is None
+    assert export_module._training_name_conflict([
+        Path("001.png"), Path("001_ocr_diagnostics.jpg"),
+    ]) is None  # distinct extensions for their derived OCR artifacts

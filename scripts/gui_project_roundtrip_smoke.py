@@ -15,6 +15,7 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from PIL import Image, ImageChops, ImageDraw
@@ -35,7 +36,7 @@ from picture_capture.persistence.page_sections import (
 )
 from picture_capture.persistence.project_storage import page_sections_path_for_image
 from picture_capture.proofreading.section import section_snapshot_for_source_point
-from picture_capture.proofreading.simplified_review import entry_key, read_records
+from picture_capture.proofreading.simplified_review import entry_key, read_records, write_records
 
 
 def _assert(condition: bool, message: str) -> None:
@@ -109,6 +110,19 @@ def _pump_until(app, predicate, *, seconds: float, description: str) -> None:
     )
 
 
+def _drain_fixture_readers() -> None:
+    """Wait only for scan readers owned by this one-process fixture after Tk closes."""
+    prefixes = ("ReviewPrefetch-", "pc-thumb", "PictureCapture-review-render-",
+                "PictureCapture-page-load-", "PictureCapture-project-load-")
+    deadline = time.monotonic() + 8
+    for worker in threading.enumerate():
+        if worker.name.startswith(prefixes):
+            worker.join(timeout=max(0.0, deadline - time.monotonic()))
+    remaining = [worker.name for worker in threading.enumerate() if worker.name.startswith(prefixes)]
+    if remaining:
+        raise RuntimeError(f"scan readers did not stop before fixture cleanup: {remaining}")
+
+
 def main() -> int:
     from picture_capture.bootstrap.application import build_application
 
@@ -116,7 +130,7 @@ def main() -> int:
     complete = threading.Event()
 
     def watchdog() -> None:
-        if complete.wait(95):
+        if complete.wait(150):
             return
         print("[managed-project-smoke] hard timeout", flush=True)
         faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
@@ -155,6 +169,119 @@ def main() -> int:
                     "initial GUI PDIC markers do not match saved source XY",
                 )
                 _assert(len(app.polygons) == 1, "initial GUI PPP polygon missing")
+
+                # Exercise two real projects, the original asynchronous Tk
+                # callbacks, and an injected failure at the actual PPP writer.
+                from picture_capture.ui.controllers import illustration as illustration_owner
+                other_root = (Path(temp) / "other-dictionary").resolve()
+                other_first, _other_second = _sample_project(other_root)
+                original_project = app.project
+                original_image = app.image
+                original_polygons = list(app.polygons)
+                original_ppp_hash = _source_hash(ppp_read_path_for_image(first))
+                unsaved = PolygonRegion("", [(20, 20), (45, 20), (45, 45), (20, 45)])
+                app.polygons.append(unsaved)
+                with patch.object(illustration_owner, "write_ppp", side_effect=OSError("synthetic write failure")):
+                    app._load_project(other_root)
+                    app.update()
+                _assert(app.project is original_project and app.current_page == first
+                        and app.image is original_image and app.current_index == 0,
+                        "failed PPP save discarded the current Tk project/page")
+                _assert(any(region is unsaved for region in app.polygons),
+                        "failed PPP save discarded unsaved polygon edits")
+                _assert(_source_hash(ppp_read_path_for_image(first)) == original_ppp_hash,
+                        "failed PPP save mutated the original file")
+                _assert("保存未确认" in app.status_var.get(),
+                        "failed PPP save did not report project-switch refusal")
+                _assert(not app._ui_worker_key_active("project-load"),
+                        "failed PPP save launched a target project worker")
+                app.polygons = original_polygons
+                print("[managed-project-smoke] strict PPP failure: old session and edit retained", flush=True)
+
+                # Change the target scan after actual decoding, immediately
+                # before the real Tk completion callback. No fake loader.
+                start_worker = app._start_ui_worker
+                delivered = []
+                def intercept_start(key, worker, on_done, on_error=None, **kwargs):
+                    if key != "project-load":
+                        return start_worker(key, worker, on_done, on_error, **kwargs)
+                    def deliver(result):
+                        with Image.new("RGB", (640, 460), "gray") as replacement:
+                            replacement.save(other_first)
+                        on_done(result)
+                        delivered.append(True)
+                    return start_worker(key, worker, deliver, on_error, **kwargs)
+                with patch.object(app, "_start_ui_worker", side_effect=intercept_start):
+                    app._load_project(other_root)
+                    _pump_until(app, lambda: bool(delivered), seconds=15,
+                                description="changed target project completion")
+                _assert(app.project is original_project and app.current_page == first
+                        and app.image is original_image,
+                        "stale project payload replaced the active session")
+                _assert("无法核验" in app.status_var.get(),
+                        "stale project payload was not reported as refused")
+                print("[managed-project-smoke] stale target refused before session commit", flush=True)
+
+                # Inject a late refusal at the final target page gate, after
+                # ownership has already transferred. The real old-project
+                # installer must rebuild the previous saved page and index.
+                real_load_page = app.load_page
+                late_refusal = []
+                def refuse_target(index, **kwargs):
+                    if app.project.root == other_root:
+                        late_refusal.append(True)
+                        return False
+                    return real_load_page(index, **kwargs)
+                with patch.object(app, "load_page", side_effect=refuse_target):
+                    app._load_project(other_root)
+                    _pump_until(app, lambda: bool(late_refusal)
+                                and not app._ui_worker_key_active("project-load"),
+                                seconds=15, description="late project commit refusal")
+                _assert(app.project is original_project and app.current_page == first
+                        and app.current_index == 0 and app.image is not None
+                        and len(app.entries) == 2 and len(app.polygons) == 1,
+                        "late project commit refusal did not restore original page")
+                _assert("已重新打开原项目" in app.status_var.get(),
+                        "late project failure did not report actual restoration")
+                original_image = app.image
+                print("[managed-project-smoke] late project refusal restored old saved page", flush=True)
+
+                # Reopen the now-current target, then switch back with an
+                # actual worker and verify page identity and saved geometry.
+                app._load_project(other_root)
+                _pump_until(app, lambda: app.project.root == other_root
+                            and app.current_page == other_first and app.image is not None,
+                            seconds=15, description="successful target project retry")
+                app._load_project(root)
+                _pump_until(app, lambda: app.project.root == root
+                            and app.current_page == first and app.image is not None,
+                            seconds=15, description="return to original project")
+                _assert(len(app.entries) == 2 and len(app.polygons) == 1,
+                        "project retry/return lost original PDIC or PPP")
+                for index, target in ((1, second), (0, first)):
+                    _assert(app._request_page_load(index), "real async page request refused")
+                    _pump_until(app, lambda: app.current_page == target
+                                and app._pending_page_index is None,
+                                seconds=15, description="real async page navigation")
+                _assert(len(app.entries) == 2 and len(app.polygons) == 1,
+                        "async page roundtrip lost original PDIC or PPP")
+                print("[managed-project-smoke] real project retry, return and async page roundtrip: OK", flush=True)
+
+                # A corrupt scan must not transfer page ownership or replace
+                # the canvas with a mismatched image on the synchronous path.
+                valid_second = second.read_bytes()
+                old_image = app.image
+                old_entries = app.entries
+                try:
+                    second.write_bytes(b"invalid image")
+                    _assert(app.load_page(1, skip_current_save=True) is False,
+                            "corrupt synchronous page was accepted")
+                    _assert(app.current_page == first and app.current_index == 0
+                            and app.image is old_image and app.entries is old_entries,
+                            "corrupt page changed live page ownership")
+                finally:
+                    second.write_bytes(valid_second)
+                print("[managed-project-smoke] corrupt target page retained old canvas and data", flush=True)
 
                 # Round 64: exercise the ORIGINAL user-facing detection
                 # actions and OCR-engine preflight on the live Tk workspace.
@@ -689,6 +816,157 @@ def main() -> int:
                     "backup preparation did not commit the paired simplified correction",
                 )
 
+                # Keep the same real ReviewWindow and temporary project.
+                # Exercise the actual ordinary Save -> Next -> Previous
+                # callbacks, not a mocked writer or the backup path alone.
+                xy = (entry.x, entry.y)
+
+                def current_review_row():
+                    return next(
+                        i for i, row in enumerate(review.row_entries)
+                        if (row.x, row.y) == xy
+                    )
+
+                def assert_review_disk(word, text):
+                    words = {(row.x, row.y): row.word
+                             for row in read_pdic(pdic_path(first))}
+                    _assert(words.get(xy) == word and len(words) == 2,
+                            "ordinary review lost the saved word or marker")
+                    saved = read_records(simplified_review_path_for_image(first))
+                    record = saved[entry_key(*xy)]
+                    _assert(record["source_word"] == word
+                            and record["text"] == text and record["manual"] is True,
+                            "ordinary review lost the current manual simplified word")
+
+                _pump_until(
+                    app, lambda: review._rendered_page_stem == first.stem
+                    and len(review.vars) == len(review.simplified_vars) == len(app.entries) == 2,
+                    seconds=10, description="review rows after backup",
+                )
+                i = current_review_row()
+                explicit_word, explicit_text = "synthetic＃proofread save", "显式保存"
+                review.vars[i].set("synthetic#proofread\u2028save")
+                review.simplified_vars[i].set(explicit_text)
+                _assert(review.save() is True, "ordinary explicit review Save refused")
+                assert_review_disk(explicit_word, explicit_text)
+                _assert(review.vars[i].get() == explicit_word
+                        and review.row_entries[i].word == explicit_word,
+                        "ordinary review still displays the pre-serialized headword")
+
+                i = current_review_row()
+                next_input = "synthetic-proofread#next"
+                next_word, next_text = "synthetic-proofread＃next", "翻页保存"
+                review.vars[i].set(next_input)
+                review.simplified_vars[i].set(next_text)
+                review.change_page(1)
+                _pump_until(
+                    app, lambda: app.current_page == second
+                    and review._rendered_page_stem == second.stem
+                    and not review.vars and not review.simplified_vars,
+                    seconds=10, description="ordinary review Next",
+                )
+                assert_review_disk(next_word, next_text)
+                _assert(not app.entries, "ordinary Next leaked first-page markers")
+                # Recreate the old writer's source hint against the genuine
+                # canonical PDIC bytes, before the page/sidecar are reopened.
+                saved_path = simplified_review_path_for_image(first)
+                old_records = read_records(saved_path)
+                old_records[entry_key(*xy)]["source_word"] = next_input
+                write_records(saved_path, first.stem, old_records)
+                review.change_page(-1)
+                _pump_until(
+                    app, lambda: app.current_page == first
+                    and review._rendered_page_stem == first.stem
+                    and len(review.vars) == len(review.simplified_vars) == len(app.entries) == 2,
+                    seconds=10, description="ordinary review reopen",
+                )
+                i = current_review_row()
+                _assert(review.vars[i].get() == next_word
+                        and review.simplified_vars[i].get() == next_text,
+                        "ordinary review reopen did not display saved current text")
+                _assert(review.save() is True, "ordinary resave of legacy correction refused")
+                assert_review_disk(next_word, next_text)
+
+                # The canvas must not redraw stale Review rows or bypass its
+                # paired writer while both windows own the same live page.
+                disk_files = (pdic_path(first), simplified_review_path_for_image(first))
+                before_delete = tuple(path.read_bytes() for path in disk_files)
+                deleted = next(row for row in app.entries if (row.x, row.y) != xy)
+                deleted_i = next(j for j, row in enumerate(review.row_entries) if row is deleted)
+                deleted_word = review.vars[deleted_i].get()
+                final_word, final_text = "synthetic-main-delete-survivor", "保留简体"
+                review.vars[i].set(final_word)
+                review.simplified_vars[i].set(final_text)
+                review.vars[deleted_i].set("未保存的词条")
+                app.delete_entry(deleted)
+                _assert(any(row is deleted for row in app.entries)
+                        and review.vars[deleted_i].get() == "未保存的词条"
+                        and tuple(path.read_bytes() for path in disk_files) == before_delete,
+                        "main delete discarded the target's unsaved Review text")
+                review.vars[deleted_i].set(deleted_word)
+
+                from picture_capture.proofreading import direct_review_save as review_writer
+                with patch.object(review_writer, "_publish_review_files", side_effect=OSError("synthetic delete failure")):
+                    app.delete_entry(deleted)
+                _assert(any(row is deleted for row in app.entries)
+                        and review.vars[i].get() == final_word
+                        and review.simplified_vars[i].get() == final_text
+                        and tuple(path.read_bytes() for path in disk_files) == before_delete,
+                        "failed main deletion changed live rows, drafts or the committed file pair")
+
+                app.delete_entry(deleted)
+                _pump_until(
+                    app, lambda: len(app.entries) == len(review.vars) == len(review.simplified_vars) == 1,
+                    seconds=10, description="main delete refreshes the ordinary Review window",
+                )
+                _assert([(row.word, row.x, row.y) for row in read_pdic(disk_files[0])]
+                        == [(final_word, *xy)], "main delete lost the surviving PDIC word")
+                records = read_records(disk_files[1])
+                _assert(set(records) == {entry_key(*xy)}
+                        and records[entry_key(*xy)]["text"] == final_text,
+                        "main delete lost or misaligned the surviving simplified text")
+                _assert(review.save() is True, "ordinary Review Save refused after main delete")
+
+                addition_before = tuple(path.read_bytes() for path in disk_files)
+                survivor = app.entries[0]
+                main_editor = next(editor for editor, row in app.entry_editor_bindings if row is survivor)
+                main_editor.delete(0, "end")
+                main_editor.insert(0, "synthetic-main-add-survivor")
+                for point in ((100, 250), (100, 250), (100, 315)):
+                    with patch.object(app, "original_xy", return_value=point):
+                        app.canvas_left_click(SimpleNamespace(state=0))
+                _assert(len(app.entries) == 3, "duplicate main add reused an occupied marker")
+                app.redraw()
+                _assert(main_editor.winfo_exists() and main_editor.get() == "synthetic-main-add-survivor",
+                        "redraw during a provisional canvas add discarded raw main input")
+                # The old Tk editor remains live until crops arrive. Read
+                # the final text at repaint, not the value at click time.
+                review.simplified_vars[0].set("新增期间输入")
+                _pump_until(
+                    app, lambda: len(app.entries) == len(review.vars) == len(review.simplified_vars) == 3,
+                    seconds=10, description="rapid main additions refresh ordinary Review",
+                )
+                survivor_i = next(i for i, row in enumerate(review.row_entries) if row is survivor)
+                _assert(review.vars[survivor_i].get() == "synthetic-main-add-survivor"
+                        and review.simplified_vars[survivor_i].get() == "新增期间输入"
+                        and tuple(path.read_bytes() for path in disk_files) == addition_before,
+                        "main additions lost edits or published before Save")
+                additions = [(i, row) for i, row in enumerate(review.row_entries) if row is not survivor]
+                for index, (i, _) in enumerate(additions):
+                    review.vars[i].set(f"synthetic-main-add-{index}")
+                    review.simplified_vars[i].set(f"新增{index}")
+                _assert(review.save() is True, "ordinary Review Save refused after two main additions")
+                words = {(row.x, row.y): row.word for row in read_pdic(disk_files[0])}
+                saved = read_records(disk_files[1])
+                _assert(len(words) == len(saved) == 3
+                        and words[xy] == "synthetic-main-add-survivor"
+                        and saved[entry_key(*xy)]["text"] == "新增期间输入",
+                        "main additions lost saved survivor data")
+                for index, (_, row) in enumerate(additions):
+                    _assert(words[(row.x, row.y)] == f"synthetic-main-add-{index}"
+                            and saved[entry_key(row.x, row.y)]["text"] == f"新增{index}",
+                            "new original and simplified words persisted at different markers")
+
                 for path in (first, second):
                     _assert(
                         _source_hash(path) == original_hashes[path.name],
@@ -700,14 +978,21 @@ def main() -> int:
                     "two-page navigation; v3 Profile; production crop PNG pixel parity, " 
                     "PWWords/widths/plan; GUI CropController async parity; "
                     "SECTION edit/save/reopen/evidence; OCR guard and ordinary dispatch; "
-                    "proofreading close refusal and PDIC backup; "
+                    "proofreading close refusal, PDIC backup, ordinary Save/Next/reopen/main delete/add; "
                     "source image immutable",
                     flush=True,
                 )
             return 0
+        except Exception:
+            # Windows fixture cleanup can report a second exception if a
+            # scan is still open; retain the original test traceback in CI.
+            import traceback
+            traceback.print_exc()
+            raise
         finally:
             try:
                 app.destroy()
+                _drain_fixture_readers()
             finally:
                 complete.set()
 

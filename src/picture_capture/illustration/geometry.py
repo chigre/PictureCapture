@@ -5,7 +5,6 @@ with immutable before/after page snapshots, including stable object IDs.
 """
 from __future__ import annotations
 from dataclasses import replace
-from math import hypot
 from typing import Iterable
 from uuid import uuid4
 from .entries import IllustratedEntry

@@ -21,6 +21,8 @@ from dataclasses import replace
 import threading
 from typing import Any, Iterator
 
+from PIL import Image as _PillowImage
+
 from .. import paddle_headwords_core as _legacy_core
 from ..models import AppSettings
 from ..ocr_channel import (
@@ -109,7 +111,11 @@ def _channel_paddle_band_runner(
         max_long_side=getattr(settings, "paddle_max_input_side", 2800),
         mode=getattr(settings, "paddle_preprocessing", "original"),
     )
-    results = session.run_paddle_raw(prepared, engine=engine)
+    try:
+        results = session.run_paddle_raw(prepared, engine=engine)
+    finally:
+        if prepared is not band and isinstance(prepared, _PillowImage.Image):
+            prepared.close()
     if not results:
         return []
     records = [_legacy_record(row) for row in normalize_paddle_result(results[0])]

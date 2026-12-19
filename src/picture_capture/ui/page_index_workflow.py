@@ -5,12 +5,22 @@ Dependencies bind at each call, without importing heavyweight app.py.
 """
 from __future__ import annotations
 
+from .section_draft import ready_for_transition
+from .review_initial_priority import review_foreground_crop_pending
+from .page_metadata_timer import schedule_page_metadata_step
+from ..proofreading.main_editor_sync import stage_main_only_editor_draft_for_view
 from dataclasses import dataclass
+from time import monotonic
 from typing import Any, TYPE_CHECKING
+from ..runtime.environment import casefold_lookup_scope
+from ..io.formats import (
+    count_pdic_entries, count_ppp_regions,
+    read_pdic as _canonical_read_pdic, read_ppp as _canonical_read_ppp,
+)
+from ..io.gui_io import read_pdic as _gui_read_pdic
 
 if TYPE_CHECKING:
     import tkinter as tk
-    from pathlib import Path
 
 @dataclass(frozen=True)
 class PageIndexDeps:
@@ -88,7 +98,7 @@ def _apply_page_list_display_columns(self, deps: PageIndexDeps, *, save: bool = 
 
 
 def _page_list_configured(self, deps: PageIndexDeps, _event=None) -> None:
-    """Keep visible page-list columns filling the full Treeview width."""
+    """Refresh content-sized columns and visible overlays after resizing."""
     self._fit_page_list_columns()
     self._schedule_page_cell_overlay_refresh()
 
@@ -105,7 +115,6 @@ def _fit_page_list_columns(self, deps: PageIndexDeps) -> None:
             visible = tuple(self.tk.splitlist(self.page_list.cget("columns")))
         if not visible:
             return
-        available = max(1, int(self.page_list.winfo_width()) - 2)
     except (tk.TclError, ValueError):
         return
 
@@ -115,9 +124,16 @@ def _fit_page_list_columns(self, deps: PageIndexDeps) -> None:
     page_names = (
         page.stem for page in getattr(self.project, "images", ())
     ) if self.project else ()
-    page_width = max(
-        (body_font.measure(name) for name in page_names), default=0
-    ) + 10
+    names = tuple(page_names)
+    # Resizing the sidebar does not change the content-sized page column.
+    # Invalidate on actual page names, font attributes or Tk scaling changes.
+    width_key = (names, body_font.actual(), float(self.tk.call("tk", "scaling")))
+    cached = self.__dict__.get("_page_name_width_cache")
+    if cached is not None and cached[0] == width_key:
+        page_width = cached[1]
+    else:
+        page_width = max((body_font.measure(name) for name in names), default=0) + 10
+        self._page_name_width_cache = (width_key, page_width)
     base = {
         "bookmark": 25, "page": max(52, page_width),
         "section": 36, "lined": 36,
@@ -248,16 +264,63 @@ def _update_page_list_sort_headings(self, deps: PageIndexDeps) -> None:
         self.page_list.heading(column, text=label + (arrow if column == active else ""))
 
 
+def _snapshot_page_list_rows(tree, deps):
+    """Read the live flat native index in one Tcl call, with legacy fallback."""
+    tree_class = getattr(getattr(deps, "ttk", None), "Treeview", None)
+    if (type(tree) is tree_class and "item" not in vars(tree)
+            and "get_children" not in vars(tree) and tree.tk.wantobjects()):
+        try:
+            raw = tree.tk.call(
+                "apply", (("widget",),
+                           "set rows {}; foreach iid [$widget children {}] {"
+                           "lappend rows [list $iid [$widget item $iid -values]]"
+                           "}; return $rows"),
+                str(tree),
+            )
+            if raw == "":
+                return []
+            if isinstance(raw, tuple):
+                rows = []
+                for iid, values in raw:
+                    if type(iid) is not str or not (isinstance(values, tuple) or values == ""):
+                        break
+                    rows.append((iid, tuple(values)))
+                else:
+                    return rows
+        except (deps.tk.TclError, TypeError, ValueError):
+            pass
+    return [(iid, tuple(tree.item(iid, "values"))) for iid in tree.get_children("")]
+
+
 def _apply_page_list_sort(self, deps: PageIndexDeps, *, ensure_current_visible: bool = False) -> None:
     _sorted_page_list_rows = deps._sorted_page_list_rows
     if not hasattr(self, "page_list") or not self._page_list_sort_column:
         return
-    rows = [(iid, tuple(self.page_list.item(iid, "values"))) for iid in self.page_list.get_children("")]
+    rows = _snapshot_page_list_rows(self.page_list, deps)
     ordered = _sorted_page_list_rows(
         rows, self._page_list_sort_column, self._page_list_sort_descending
     )
-    for position, (iid, _values) in enumerate(ordered):
-        self.page_list.move(iid, "", position)
+    order = tuple(iid for iid, _values in ordered)
+    if order != tuple(iid for iid, _values in rows):
+        self.page_list.set_children("", *order)
+        previews = self.__dict__.get("_page_thumbnails")
+        reordered = getattr(previews, "rows_reordered", None)
+        if callable(reordered):
+            reordered()
+    # Keep the compact mirror in the authoritative sort order without
+    # rebuilding rows or scrolling during background metadata refresh.
+    mini = self.__dict__.get("workspace_mini_page_list")
+    if mini is not None:
+        try:
+            mini_order = mini.get_children()
+            if mini_order != order and set(mini_order) == set(order):
+                mini.set_children("", *order)
+            if ensure_current_visible and self.current_index >= 0:
+                iid = str(self.current_index)
+                if mini.exists(iid):
+                    mini.see(iid)
+        except deps.tk.TclError:
+            pass
     self._update_page_list_sort_headings()
     self._schedule_page_cell_overlay_refresh()
     # Background metadata refreshes may re-sort the list many times.  Never
@@ -302,12 +365,20 @@ def _sort_page_list(self, deps: PageIndexDeps, column: str) -> None:
 
 def _page_list_column_at(self, deps: PageIndexDeps, x: int) -> str | None:
     """Return the logical Treeview column under a display-space X coordinate."""
-    tk = deps.tk
     token = str(self.page_list.identify_column(x) or "")
     try:
         display_index = int(token.lstrip("#")) - 1
     except ValueError:
         return None
+    tree_class = getattr(getattr(deps, "ttk", None), "Treeview", None)
+    if type(self.page_list) is tree_class:
+        if display_index < 0:
+            return None
+        try:
+            # Tk resolves named, numeric and reordered display columns.
+            return str(self.page_list.column(token, "id")) or None
+        except deps.tk.TclError:
+            return None
     raw = self.page_list.cget("displaycolumns")
     display = tuple(self.tk.splitlist(raw))
     if not display or display == ("#all",):
@@ -340,18 +411,34 @@ def _set_page_section_count(self, deps: PageIndexDeps, index: int, count: int) -
         return
     count = max(0, min(10, int(count)))
     page = self.project.images[index]
+    if index == self.current_index:
+        if self.current_page == page and not stage_main_only_editor_draft_for_view(self):
+            return
+        if not ready_for_transition(self):
+            return
     existing = read_page_sections(page)
+    needs_geometry = count > 0 and len(existing) != count
 
     if index == self.current_index and self.current_page == page and self.image is not None:
-        image = self.image
-        geometry = self._get_cached_display_geometry()
-        effective_settings = effective_page_settings(self.settings, image.size, index)
+        image_size = self.image.size
+        if needs_geometry:
+            geometry = self._get_cached_display_geometry()
+        effective_settings = effective_page_settings(self.settings, image_size, index)
     else:
         with Image.open(page) as opened:
             image = normalize_page_rgb(opened)
-        effective_settings = effective_page_settings(self.settings, image.size, index)
-        analysis_image = page_template_analysis_image(image, effective_settings, index)
-        geometry = derive_geometry(analysis_image, effective_settings)
+        try:
+            image_size = image.size
+            effective_settings = effective_page_settings(self.settings, image_size, index)
+            if needs_geometry:
+                analysis_image = page_template_analysis_image(image, effective_settings, index)
+                try:
+                    geometry = derive_geometry(analysis_image, effective_settings)
+                finally:
+                    if analysis_image is not image:
+                        analysis_image.close()
+        finally:
+            image.close()
 
     if count == 0:
         sections: list[PageSection] = []
@@ -371,7 +458,7 @@ def _set_page_section_count(self, deps: PageIndexDeps, index: int, count: int) -
     transform = LayoutTransform(
         str(getattr(effective_settings, "layout_transform", "identity") or "identity")
     )
-    canonical_width, canonical_height = transform.canonical_size(image.size)
+    canonical_width, canonical_height = transform.canonical_size(image_size)
     write_page_sections(
         page, sections,
         canonical_width=canonical_width,
@@ -389,6 +476,8 @@ def _set_page_section_count(self, deps: PageIndexDeps, index: int, count: int) -
         self._sort_entries_reading_order()
         self._set_section_editing(count > 0)
         self.redraw()
+        from .review_structural_redraw import refresh_review_order_after_sections
+        refresh_review_order_after_sections(self)
         if count > 0:
             self.status_var.set(
                 f"SECTION 编辑：当前页 {count} 个；拖动虚线定位Section，双击左键确认并退出编辑。"
@@ -509,39 +598,68 @@ def jump_to_bookmark(self, deps: PageIndexDeps, direction: int) -> None:
     if not self.project or self.current_index < 0:
         return
     bookmarks = self._bookmark_stems()
-    bookmarked = [
-        index for index, page in enumerate(self.project.images)
-        if page.stem in bookmarks
-    ]
-    candidates = (
-        [index for index in bookmarked if index < self.current_index]
-        if direction < 0 else
-        [index for index in bookmarked if index > self.current_index]
-    )
-    if not candidates:
-        self.status_var.set("当前页之前没有书签" if direction < 0 else "当前页之后没有书签")
-        return
-    self._request_page_load(max(candidates) if direction < 0 else min(candidates))
+    pages = self.project.images
+    if bookmarks:
+        # Search outward in project order, not the sorted Treeview order.
+        # Stop at the nearest match without building two index lists.
+        indices = (
+            range(min(self.current_index, len(pages)) - 1, -1, -1)
+            if direction < 0 else
+            range(self.current_index + 1, len(pages))
+        )
+        for index in indices:
+            if pages[index].stem in bookmarks:
+                self._request_page_load(index)
+                return
+    self.status_var.set("当前页之前没有书签" if direction < 0 else "当前页之后没有书签")
 
 
 def _center_page_list_iid(self, deps: PageIndexDeps, iid: str) -> None:
     """Place one page row as close as possible to the vertical viewport center."""
     tk = deps.tk
     try:
-        children = tuple(self.page_list.get_children(""))
-        if not children or iid not in children:
+        tree = self.page_list
+        project = getattr(self, "project", None)
+        generation = self.__dict__.get("_page_meta_generation")
+        selected_page = getattr(self, "current_index", None)
+
+        def owns_view():
+            return (getattr(self, "page_list", None) is tree
+                    and getattr(self, "project", None) is project
+                    and self.__dict__.get("_page_meta_generation") == generation
+                    and getattr(self, "current_index", None) == selected_page)
+
+        tree.update_idletasks()
+        # Idle callbacks can open another project or navigate to another page.
+        # Even an identical iid does not transfer the previous scroll intent.
+        if not owns_view():
             return
-        self.page_list.update_idletasks()
-        first, last = self.page_list.yview()
+        # Query the live order after idle callbacks, which can sort or rebuild
+        # the page index. Keep the potentially large child list inside Tcl.
+        try:
+            result = tree.tk.call(
+                "apply", (("widget", "iid"),
+                          "set rows [$widget children {}]; list [llength $rows] [lsearch -exact $rows $iid]"),
+                str(tree), iid,
+            )
+            count, position = map(int, tree.tk.splitlist(result))
+        except (AttributeError, ValueError, tk.TclError):
+            children = tuple(tree.get_children(""))
+            count, position = len(children), children.index(iid)
+        if count <= 0 or position < 0:
+            return
+        first, last = tree.yview()
         visible_fraction = max(0.0, min(1.0, float(last) - float(first)))
         if visible_fraction <= 0.0:
             return
-        position = children.index(iid)
-        row_center = (position + 0.5) / len(children)
+        row_center = (position + 0.5) / count
         target = row_center - visible_fraction / 2.0
         max_start = max(0.0, 1.0 - visible_fraction)
-        self.page_list.yview_moveto(max(0.0, min(max_start, target)))
-        self._schedule_page_cell_overlay_refresh()
+        if not owns_view():
+            return
+        tree.yview_moveto(max(0.0, min(max_start, target)))
+        if owns_view():
+            self._schedule_page_cell_overlay_refresh()
     except (AttributeError, ValueError, tk.TclError):
         return
 
@@ -555,20 +673,34 @@ def _set_page_list_selection(self, deps: PageIndexDeps, index: int, *, ensure_vi
     """
     if not hasattr(self, "page_list"):
         return
+    tree = self.page_list
+    project = getattr(self, "project", None)
+    generation = self.__dict__.get("_page_meta_generation")
+    current = getattr(self, "current_index", None)
     iid = str(index)
-    if not self.page_list.exists(iid):
+
+    def owns_view():
+        return (getattr(self, "page_list", None) is tree
+                and getattr(self, "project", None) is project
+                and self.__dict__.get("_page_meta_generation") == generation
+                and getattr(self, "current_index", None) == current)
+
+    if not tree.exists(iid):
         return
-    selected = tuple(self.page_list.selection())
+    selected = tuple(tree.selection())
     stale = tuple(value for value in selected if value != iid)
-    if stale:
-        self.page_list.selection_remove(*stale)
-    if iid not in selected:
-        self.page_list.selection_set(iid)
-    if self.page_list.focus() != iid:
-        self.page_list.focus(iid)
-    if ensure_visible:
-        self.page_list.see(iid)
-        self._center_page_list_iid(iid)
+    if stale and owns_view():
+        tree.selection_remove(*stale)
+    if iid not in selected and owns_view():
+        tree.selection_set(iid)
+    if not owns_view():
+        return
+    if tree.focus() != iid and owns_view():
+        tree.focus(iid)
+    if ensure_visible and owns_view():
+        tree.see(iid)
+        if owns_view():
+            self._center_page_list_iid(iid)
 
 
 def _clear_lined_cell_overlays(self, deps: PageIndexDeps) -> None:
@@ -590,66 +722,71 @@ def _visible_page_list_iids(self, deps: PageIndexDeps) -> list[str]:
 
 
 def _refresh_lined_cell_overlays(self, deps: PageIndexDeps) -> None:
-    """Paint status-cell labels for visible rows; grid paints afterwards."""
+    """Reconcile status-cell labels for visible rows; grid paints afterwards."""
     tk = deps.tk
     _fill_status_cell_style = deps._fill_status_cell_style
     if not hasattr(self, "page_list"):
         return
-    self._clear_lined_cell_overlays()
     visible_iids = self._visible_page_list_iids()
     if not visible_iids:
+        self._clear_lined_cell_overlays()
         return
+    tree = self.page_list
 
-    # Legacy quick warning: only mismatched line-count cells are pale red.
+    def sync(mapping_name, wanted):
+        # Only retain labels whose tree, page index and semantic colors/text
+        # still match. A changed style gets a fresh light-theme baseline.
+        mapping = self.__dict__.setdefault(mapping_name, {})
+        for index, label in tuple(mapping.items()):
+            target = wanted.get(index)
+            if (target is None or label.master is not tree
+                    or not label.winfo_exists()
+                    or getattr(label, "_pc_page_status_spec", None) != target[0]):
+                try:
+                    label.destroy()
+                except tk.TclError:
+                    pass
+                mapping.pop(index, None)
+        for index, (spec, bbox) in wanted.items():
+            label = mapping.get(index)
+            if label is None:
+                text, bg, fg = spec
+                label = tk.Label(tree, text=text, bg=bg, fg=fg,
+                                 bd=0, highlightthickness=0, anchor="w", padx=4, pady=0)
+                label.bind("<Button-1>", lambda _e, i=index: self._select_page_from_lined_overlay(i))
+                label.bind("<MouseWheel>", self._list_mousewheel)
+                label._pc_page_status_spec = spec
+                mapping[index] = label
+            if getattr(label, "_pc_page_status_bbox", None) != bbox:
+                x, y, width, height = bbox
+                label.place(x=x, y=y, width=width, height=height)
+                label._pc_page_status_bbox = bbox
+            # New labels previously stacked above existing siblings. Retain
+            # that order for reused labels without rebuilding their bindings.
+            label.lift()
+
+    lined, fill = {}, {}
     for iid in visible_iids:
         try:
             index = int(iid)
         except (TypeError, ValueError):
             continue
-        if index not in self._word_fill_mismatch_pages:
-            continue
-        bbox = self.page_list.bbox(iid, "lined")
-        if not bbox:
-            continue
-        x, y, width, height = bbox
-        text = str(self.page_list.set(iid, "lined"))
-        label = tk.Label(
-            self.page_list, text=text, bg="#f8d7da", fg="#6b1f25",
-            bd=0, highlightthickness=0, anchor="w", padx=4, pady=0,
-        )
-        label.place(x=x, y=y, width=width, height=height)
-        label.bind("<Button-1>", lambda _e, i=index: self._select_page_from_lined_overlay(i))
-        label.bind("<MouseWheel>", self._list_mousewheel)
-        self._page_lined_overlays[index] = label
-
-    # The fill-status cell itself carries the semantic status color.
-    if "_page_fill_status_overlays" not in self.__dict__:
-        self._page_fill_status_overlays = {}
-    if not self.project:
-        return
-    for iid in visible_iids:
-        try:
-            index = int(iid)
-        except (TypeError, ValueError):
-            continue
-        status_text = str(self.page_list.set(iid, "fill_status") or "")
-        style = _fill_status_cell_style(status_text)
-        if style is None:
-            continue
-        bbox = self.page_list.bbox(iid, "fill_status")
-        if not bbox:
-            continue
-        x, y, width, height = bbox
-        bg, fg = style
-        label = tk.Label(
-            self.page_list, text=status_text, bg=bg, fg=fg,
-            bd=0, highlightthickness=0, anchor="w", padx=4, pady=0,
-        )
-        label.place(x=x, y=y, width=width, height=height)
-        label.bind("<Button-1>", lambda _e, i=index: self._select_page_from_lined_overlay(i))
-        label.bind("<MouseWheel>", self._list_mousewheel)
-        self._page_fill_status_overlays[index] = label
-    self._apply_current_appearance(self.page_list)
+        if index in self._word_fill_mismatch_pages:
+            bbox = tree.bbox(iid, "lined")
+            if bbox:
+                lined[index] = ((str(tree.set(iid, "lined")), "#f8d7da", "#6b1f25"), tuple(bbox))
+        if self.project:
+            text = str(tree.set(iid, "fill_status") or "")
+            style = _fill_status_cell_style(text)
+            if style is not None:
+                bbox = tree.bbox(iid, "fill_status")
+                if bbox:
+                    bg, fg = style
+                    fill[index] = ((text, bg, fg), tuple(bbox))
+    sync("_page_lined_overlays", lined)
+    sync("_page_fill_status_overlays", fill)
+    if self.project:
+        self._apply_current_appearance(tree)
 
 
 def _page_metadata(self, deps: PageIndexDeps, index: int) -> str:
@@ -658,10 +795,20 @@ def _page_metadata(self, deps: PageIndexDeps, index: int) -> str:
     if not self.project or not (0 <= index < len(self.project.images)):
         return ""
     page = self.project.images[index]
-    if index == self.current_index and self.current_page is not None:
+    if index == self.current_index and self.current_page == page:
         return str(len(self.entries))
     try:
-        return str(len(read_pdic(pdic_path(page))))
+        path = pdic_path(page)
+        # The real app binds the GUI forwarding reader, not the formats
+        # callable. A page-list count needs only validated PDIC records,
+        # not Entry allocation or classification sidecar matching. Keep
+        # explicitly injected readers for compatibility adapters.
+        count = (
+            count_pdic_entries(path)
+            if read_pdic is _canonical_read_pdic or read_pdic is _gui_read_pdic
+            else len(read_pdic(path))
+        )
+        return str(count)
     except (OSError, ValueError):
         return "0"
 
@@ -679,11 +826,13 @@ def _page_illustration_count_text(self, deps: PageIndexDeps, index: int) -> str:
         return ""
     current_index = self.__dict__.get("current_index", -1)
     current_page = self.__dict__.get("current_page")
-    if index == current_index and current_page is not None:
+    page = self.project.images[index]
+    if index == current_index and current_page == page:
         count = len(self.__dict__.get("polygons", []))
     else:
         try:
-            count = len(read_ppp(self._ppp_read_path(self.project.images[index])))
+            path = self._ppp_read_path(page)
+            count = count_ppp_regions(path) if read_ppp is _canonical_read_ppp else len(read_ppp(path))
         except (AttributeError, OSError, TypeError, ValueError):
             count = 0
     return str(count) if count > 0 else ""
@@ -693,23 +842,51 @@ def _update_page_row(self, deps: PageIndexDeps, index: int) -> None:
     Path = deps.Path
     if not self.project or not hasattr(self, "page_list") or not (0 <= index < len(self.project.images)):
         return
+    project = self.project
+    page = project.images[index]
+    tree = self.page_list
+    mini = self.__dict__.get("workspace_mini_page_list")
+    generation = self.__dict__.get("_page_meta_generation")
     iid = str(index)
-    if not self.page_list.exists(iid):
+
+    def owns_row():
+        return (getattr(self, "project", None) is project
+                and getattr(self, "page_list", None) is tree
+                and self.__dict__.get("_page_meta_generation") == generation
+                and 0 <= index < len(project.images)
+                and project.images[index] == page)
+    if not tree.exists(iid):
         return
-    old_values = tuple(self.page_list.item(iid, "values"))
+    old_values = tuple(tree.item(iid, "values"))
     section = self._page_section_count_text(index)
     lined = self._page_metadata(index)
     fill_status = self._word_fill_status_text(index)
     illustrations = self._page_illustration_count_text(index)
-    page = self.project.images[index]
-    page_stem = str(getattr(page, "stem", Path(str(page.name)).stem))
+    try:
+        stem = page.stem
+    except AttributeError:
+        stem = Path(str(page.name)).stem
+    page_stem = str(stem)
     bookmark = "●" if page_stem in self._bookmark_stems() else ""
+    # Metadata collaborators may enter an alternate project or reseed the
+    # list. Never publish an old page's values into the same numeric IID.
+    if not owns_row() or not tree.exists(iid):
+        return
     new_values = (bookmark, page_stem, section, lined, fill_status, illustrations)
-    self.page_list.item(iid, values=new_values)
-    # Avoid Tk's __getattr__ when the shell is not initialized.
-    mini = self.__dict__.get("workspace_mini_page_list")
-    if mini is not None and mini.exists(iid):
-        mini.item(iid, values=new_values)
+    changed = tuple(map(str, old_values)) != new_values
+    if changed:
+        tree.item(iid, values=new_values)
+    if not owns_row():
+        return
+    # Never acquire a replacement mini tree after reading the old page.
+    if (mini is not None and self.__dict__.get("workspace_mini_page_list") is mini
+            and mini.exists(iid)):
+        if changed or tuple(map(str, mini.item(iid, "values"))) != new_values:
+            if not owns_row() or self.__dict__.get("workspace_mini_page_list") is not mini:
+                return
+            mini.item(iid, values=new_values)
+    if not owns_row():
+        return
     active_column = self._page_list_sort_column
     if active_column:
         new_index = {
@@ -730,20 +907,78 @@ def _update_page_row(self, deps: PageIndexDeps, index: int) -> None:
         new_value = new_values[new_index]
         if str(old_value) != str(new_value):
             self._schedule_page_list_resort()
+    # Metadata for offscreen rows must still update both row models, but
+    # cannot alter a visible status overlay, cell border or thumbnail.
+    # Scroll, sort and configure callbacks independently repaint the new
+    # viewport. A mapped native tree must also report a currently laid-out
+    # row before an empty bbox can prove that an item is offscreen; otherwise
+    # retain the existing conservative refresh for unlaid-out/test widgets.
+    if not owns_row():
+        return
+    tree_class = getattr(getattr(deps, "ttk", None), "Treeview", None)
+    if tree_class is not None and isinstance(tree, tree_class):
+        try:
+            if (tree.winfo_ismapped() and not tree.bbox(iid)
+                    and tree.identify_row(tree.winfo_height() // 2)):
+                return
+        except deps.tk.TclError:
+            pass
     self._schedule_page_cell_overlay_refresh()
 
 
 def _refresh_page_metadata_step(self, deps: PageIndexDeps, generation: int, start: int) -> None:
     if generation != self._page_meta_generation or not self.project:
         return
-    batch = 8
-    stop = min(len(self.project.images), start + batch)
-    for index in range(start, stop):
-        self._update_page_row(index)
-    if stop < len(self.project.images):
-        self._page_meta_job = self.after(1, lambda g=generation, s=stop: self._refresh_page_metadata_step(g, s))
-    else:
-        self._page_meta_job = None
+    # Metadata reads can be slow on large or network-backed projects. A
+    # row-count limit alone still lets consecutive callbacks consume all Tk
+    # time before mouse input, Review jobs or idle geometry can be serviced.
+    # While the first ordinary or focused Review crop is in flight, give
+    # its editor delivery priority over the background page inventory. Keep
+    # making progress (one row per callback) rather than pausing it;
+    # on first editor, failed/cancelled worker or close, resume the
+    # original generation at the normal budget.
+    review = self.__dict__.get("review_window")
+    worker_active = getattr(self, "_ui_worker_key_active", None)
+    interactive = review_foreground_crop_pending(review, worker_active)
+    project = self.project
+    job_at_start = self.__dict__.get("_page_meta_job")
+    timer_at_start = self.__dict__.get("_page_meta_timer_owner")
+    deadline = monotonic() + (0.002 if interactive else 0.006)
+    limit = min(len(project.images), start + (1 if interactive else 8))
+    next_index = start
+    state = self.__dict__.get("_page_meta_directory_index")
+    if start == 0 or state is None or state[0] != generation:
+        state = (generation, {})
+        self._page_meta_directory_index = state
+    try:
+        with casefold_lookup_scope(state[1]):
+            while (next_index < min(limit, len(project.images))
+                   and generation == self._page_meta_generation
+                   and self.project is project
+                   and self.__dict__.get("_page_meta_directory_index") is state
+                   and self.__dict__.get("_page_meta_timer_owner") is timer_at_start):
+                self._update_page_row(next_index)
+                next_index += 1
+                if monotonic() >= deadline:
+                    break
+        if (generation == self._page_meta_generation and self.project is project
+                and self.__dict__.get("_page_meta_directory_index") is state
+                and self.__dict__.get("_page_meta_job") == job_at_start
+                and self.__dict__.get("_page_meta_timer_owner") is timer_at_start):
+            if next_index < len(project.images):
+                schedule_page_metadata_step(
+                    self, generation, next_index,
+                    delay=48 if interactive else 12, state=state,
+                )
+                return
+            self._page_meta_job = None
+            self._page_meta_timer_owner = None
+    except BaseException:
+        if self.__dict__.get("_page_meta_directory_index") is state:
+            self.__dict__.pop("_page_meta_directory_index", None)
+        raise
+    if self.__dict__.get("_page_meta_directory_index") is state:
+        self.__dict__.pop("_page_meta_directory_index", None)
 
 
 def _refresh_page_quality_colors(self, deps: PageIndexDeps) -> None:
@@ -752,11 +987,12 @@ def _refresh_page_quality_colors(self, deps: PageIndexDeps) -> None:
     if not self.project:
         return
     self._page_meta_generation += 1
+    self.__dict__.pop("_page_meta_directory_index", None)
     generation = self._page_meta_generation
     if self._page_meta_job:
         try: self.after_cancel(self._page_meta_job)
         except tk.TclError: pass
-    self._page_meta_job = self.after_idle(lambda g=generation: self._refresh_page_metadata_step(g, 0))
+    schedule_page_metadata_step(self, generation, 0)
 
 
 

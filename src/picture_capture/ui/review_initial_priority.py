@@ -1,0 +1,47 @@
+"""Bounded CPU reservation for the first ordinary Review editor."""
+from __future__ import annotations
+
+from threading import Event
+from time import monotonic
+
+
+_INITIAL_CROP_GRACE_SECONDS = 0.35
+
+
+def begin_initial_crop_priority(view):
+    """Called by Tk just before dispatching the initial crop worker."""
+    view._initial_crop_priority = (Event(), monotonic() + _INITIAL_CROP_GRACE_SECONDS)
+
+
+def release_initial_crop_priority(view):
+    """Release a waiting reference worker at a terminal paint/error/close."""
+    gate = vars(view).pop("_initial_crop_priority", None)
+    if gate is not None:
+        gate[0].set()
+
+
+def wait_initial_crop_priority(gate, cancelled):
+    """Worker-only wait; expiry is measured from dispatch, not each reload."""
+    if gate is not None:
+        ready, deadline = gate
+        while not cancelled() and not ready.is_set():
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                break
+            ready.wait(min(0.025, remaining))
+
+
+def review_foreground_crop_pending(view, worker_active):
+    """Reserve optional background capacity for an empty ordinary/focused editor.
+
+    Never prioritize scan/prefetch/save work. Once real editors exist, or the
+    direct worker retires, background page inventory resumes normally.
+    """
+    if (view is None or getattr(view, "_prefetch_closed", False)
+            or not callable(worker_active)):
+        return False
+    if getattr(view, "_filter_rows_active", False):
+        return (not getattr(view, "filter_vars", ())
+                and worker_active(f"focused-filter-render-{id(view)}"))
+    key = getattr(view, "_review_render_worker_key", None)
+    return bool(key and not getattr(view, "vars", ()) and worker_active(key))

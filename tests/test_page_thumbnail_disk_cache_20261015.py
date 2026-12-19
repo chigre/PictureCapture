@@ -362,3 +362,357 @@ def test_previous_v4_bilevel_cache_is_invalidated_in_flat_folder(tmp_path, monke
         assert cached.info[disk.FINGERPRINT_KEY] == disk.source_fingerprint(source)
         assert cached.getpixel((0, 0)) != (255, 0, 0)
     assert len(list(disk.thumbnail_cache_dir(tmp_path).glob("*.png"))) == 1
+
+
+def test_disposable_thumbnail_cache_does_not_require_disk_fsync(tmp_path, monkeypatch):
+    scan = make_scan(tmp_path / "scan.png", (80, 120, 160))
+    original = scan.read_bytes()
+    def forbidden(_fd):
+        raise AssertionError("disposable cache must not block on fsync")
+    monkeypatch.setattr(disk.os, "fsync", forbidden)
+    preview = disk.get_page_thumbnail(tmp_path, scan)
+    cache = disk.thumbnail_cache_path(tmp_path, scan)
+    assert preview.getpixel((0, 0)) == (80, 120, 160)
+    assert cache.is_file()
+    # Even a truncated cache is disposable; source data must never change.
+    cache.write_bytes(b"interrupted")
+    assert disk.get_page_thumbnail(tmp_path, scan).getpixel((0, 0)) == (80, 120, 160)
+    assert scan.read_bytes() == original
+    assert not list(cache.parent.glob(".thumbnail-*.tmp"))
+
+
+def test_thumbnail_atomic_replace_failure_preserves_previous_cache(tmp_path, monkeypatch):
+    scan = make_scan(tmp_path / "scan.png", (80, 120, 160))
+    disk.get_page_thumbnail(tmp_path, scan)
+    cache = disk.thumbnail_cache_path(tmp_path, scan)
+    previous = cache.read_bytes()
+    make_scan(scan, (10, 30, 50))
+    changed = scan.read_bytes()
+    def deny_replace(*args):
+        raise PermissionError("cache destination locked")
+    monkeypatch.setattr(disk.os, "replace", deny_replace)
+    assert disk.get_page_thumbnail(tmp_path, scan).getpixel((0, 0)) == (10, 30, 50)
+    assert cache.read_bytes() == previous
+    assert scan.read_bytes() == changed
+    assert not list(cache.parent.glob(".thumbnail-*.tmp"))
+
+
+def test_verified_cache_is_decoded_from_same_open_file(tmp_path, monkeypatch):
+    from PIL import PngImagePlugin
+
+    source = make_scan(tmp_path / "scan.png", (80, 120, 160))
+    disk.get_page_thumbnail(tmp_path, source).close()
+    cache = disk.thumbnail_cache_path(tmp_path, source)
+    signature = disk.source_fingerprint(source)
+    replacement = tmp_path / "replacement.png"
+    with Image.new("RGB", (85, 120), "red") as image:
+        image.save(replacement, format="PNG", pnginfo=PngImagePlugin.PngInfo())
+
+    real_open = disk.Image.open
+    opened = []
+
+    def simulated_publication(fp, *args, **kwargs):
+        opened.append(fp)
+        # Simulate a pathname being rebound immediately after verification,
+        # without depending on Windows' sharing rules for open handles.
+        if len(opened) == 2 and isinstance(fp, (str, Path)):
+            fp = replacement
+        return real_open(fp, *args, **kwargs)
+
+    monkeypatch.setattr(disk.Image, "open", simulated_publication)
+    with disk._read_valid_thumbnail(cache, signature, disk._metadata_identity(source)) as thumbnail:
+        assert thumbnail.getpixel((0, 0)) == (80, 120, 160)
+    assert len(opened) == 2 and opened[0] is opened[1]
+    assert opened[0].closed
+
+
+def test_verified_cache_rejects_png_crc_corruption(tmp_path):
+    source = make_scan(tmp_path / "scan.png", (80, 120, 160))
+    disk.get_page_thumbnail(tmp_path, source).close()
+    cache = disk.thumbnail_cache_path(tmp_path, source)
+    signature = disk.source_fingerprint(source)
+    content = bytearray(cache.read_bytes())
+    # Corrupt only the first IDAT CRC; all metadata and image bytes survive.
+    offset = 8
+    while offset < len(content):
+        length = int.from_bytes(content[offset:offset + 4], "big")
+        if content[offset + 4:offset + 8] == b"IDAT":
+            content[offset + 8 + length] ^= 1
+            break
+        offset += 12 + length
+    else:
+        raise AssertionError("fixture missing PNG IDAT")
+    cache.write_bytes(content)
+    assert disk._read_valid_thumbnail(cache, signature, disk._metadata_identity(source)) is None
+    with disk.get_page_thumbnail(tmp_path, source) as thumbnail:
+        assert thumbnail.getpixel((0, 0)) == (80, 120, 160)
+
+
+def test_generated_thumbnail_name_does_not_collide_with_literal_stem(tmp_path):
+    a = tmp_path / "vol1" / "001.jpg"
+    b = tmp_path / "vol2" / "001.png"
+    literal = tmp_path / ("001__" + disk._path_hash(a)[:12] + ".png")
+    paths = [a, b, literal]
+    names = disk.thumbnail_name_map(paths)
+    assert names[str(literal.resolve())] == literal.name
+    assert len({value.casefold() for value in names.values()}) == 3
+    assert disk.thumbnail_name_map(reversed(paths)) == names
+
+
+def test_long_multibyte_thumbnail_stem_has_byte_budget(tmp_path):
+    # Pure naming test: source need not exist or exceed local component limits.
+    a = tmp_path / "a" / ("𠀀" * 60 + ".jpg")
+    b = tmp_path / "b" / ("𠀀" * 60 + ".png")
+    names = disk.thumbnail_name_map([a, b])
+    assert len(set(names.values())) == 2
+    assert all(len(name.encode("utf-8")) <= 255 for name in names.values())
+    assert all(name.endswith(".png") for name in names.values())
+
+
+def test_windows_device_stem_with_extra_extension_is_sanitized(tmp_path):
+    path = tmp_path / "CON.preview.jpg"
+    assert disk._safe_stem(path) == "_CON.preview"
+
+
+def test_fingerprint_rejects_different_open_handle_even_with_unchanged_path(tmp_path, monkeypatch):
+    import pytest
+
+    source = make_scan(tmp_path / "scan.png", (10, 20, 30))
+    other = make_scan(tmp_path / "other.png", (30, 20, 10))
+    # Make the wrong file observably different even on Windows, where
+    # descriptor stat does not supply pathname-compatible inode identifiers.
+    other.write_bytes(other.read_bytes() + b"other file")
+    original_open = Path.open
+
+    def wrong_handle(path, *args, **kwargs):
+        if path == source.resolve() and args == ("rb",):
+            return original_open(other, *args, **kwargs)
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", wrong_handle)
+    with pytest.raises(OSError, match="changed before thumbnail fingerprint read"):
+        disk.source_fingerprint(source)
+
+
+def test_fingerprint_rejects_changed_open_file_during_sampling(tmp_path, monkeypatch):
+    import pytest
+
+    source = make_scan(tmp_path / "scan.png", (10, 20, 30))
+    original_fstat = disk.os.fstat
+    calls = []
+
+    def changed_fstat(fd):
+        info = original_fstat(fd)
+        calls.append(fd)
+        if len(calls) == 2:
+            return SimpleNamespace(st_dev=info.st_dev, st_ino=info.st_ino,
+                                   st_size=info.st_size + 1,
+                                   st_mtime_ns=info.st_mtime_ns, st_ctime_ns=info.st_ctime_ns)
+        return info
+
+    monkeypatch.setattr(disk.os, "fstat", changed_fstat)
+    with pytest.raises(OSError, match="changed during thumbnail fingerprint read"):
+        disk.source_fingerprint(source)
+
+
+def test_windows_descriptor_stat_uses_portable_fields():
+    path = SimpleNamespace(st_dev=42, st_ino=123456, st_size=100,
+                           st_mtime_ns=1_234_567_890, st_ctime_ns=7)
+    handle = SimpleNamespace(st_dev=0, st_ino=0, st_size=100,
+                             st_mtime_ns=1_000_000_000, st_ctime_ns=0)
+    assert disk._path_handle_match(path, handle, windows=True)
+    assert not disk._path_handle_match(path, handle, windows=False)
+    handle.st_size = 101
+    assert not disk._path_handle_match(path, handle, windows=True)
+    handle.st_size = 100
+    handle.st_mtime_ns = 2_000_000_000
+    assert not disk._path_handle_match(path, handle, windows=True)
+
+
+def test_thumbnail_closes_decoded_pixels_if_source_changes(tmp_path, monkeypatch):
+    import pytest
+
+    source = make_scan(tmp_path / "scan.png", (10, 20, 30))
+    image = Image.new("RGB", (32, 48))
+    versions = iter(["before", "after"])
+    monkeypatch.setattr(disk, "_fingerprint_resolved", lambda *_: next(versions))
+    monkeypatch.setattr(disk, "_build_thumbnail", lambda _: image)
+    with pytest.raises(OSError, match="changed during thumbnail decode"):
+        disk.get_page_thumbnail(tmp_path, source)
+    with pytest.raises(ValueError):
+        image.getpixel((0, 0))
+
+
+def test_thumbnail_closes_pixels_if_second_fingerprint_fails(tmp_path, monkeypatch):
+    import pytest
+
+    source = make_scan(tmp_path / "scan.png", (10, 20, 30))
+    image = Image.new("RGB", (32, 48))
+    calls = []
+    def fingerprint(*_):
+        calls.append(True)
+        if len(calls) > 1:
+            raise PermissionError("source no longer readable")
+        return "before"
+
+    monkeypatch.setattr(disk, "_fingerprint_resolved", fingerprint)
+    monkeypatch.setattr(disk, "_build_thumbnail", lambda _: image)
+    with pytest.raises(PermissionError):
+        disk.get_page_thumbnail(tmp_path, source)
+    with pytest.raises(ValueError):
+        image.getpixel((0, 0))
+
+
+def test_thumbnail_resize_failure_releases_owned_image(tmp_path, monkeypatch):
+    import pytest
+
+    image = Image.new("RGB", (32, 48))
+    def fail(*args, **kwargs):
+        raise RuntimeError("resize failed")
+
+    monkeypatch.setattr(image, "thumbnail", fail)
+    monkeypatch.setattr(disk, "get_page_thumbnail", lambda *args: image)
+    with pytest.raises(RuntimeError, match="resize failed"):
+        disk.display_page_thumbnail(tmp_path, tmp_path / "scan.png", 20)
+    with pytest.raises(ValueError):
+        image.getpixel((0, 0))
+
+
+def test_thumbnail_releases_full_decoder_before_resampling(tmp_path, monkeypatch):
+    import pytest
+
+    source = make_scan(tmp_path / "scan.png", (20, 30, 40))
+    original_normalize = disk.normalize_page_rgb
+    opened = []
+    def normalize(image):
+        opened.append(image)
+        result = original_normalize(image)
+        original_thumbnail = result.thumbnail
+        def resize(*args, **kwargs):
+            with pytest.raises(ValueError):
+                opened[0].getpixel((0, 0))
+            return original_thumbnail(*args, **kwargs)
+        monkeypatch.setattr(result, "thumbnail", resize)
+        return result
+
+    monkeypatch.setattr(disk, "normalize_page_rgb", normalize)
+    with disk._build_thumbnail(source) as result:
+        assert result.getpixel((0, 0)) == (20, 30, 40)
+        assert max(result.size) == 120
+
+
+def test_cache_hit_rechecks_source_and_closes_stale_pixels(tmp_path, monkeypatch):
+    import pytest
+
+    read = disk._read_valid_thumbnail
+    for kind in ("replace", "unlink", "modify"):
+        root = tmp_path / kind
+        scan = make_scan(root / "scan.png", (255, 0, 0))
+        with disk.get_page_thumbnail(root, scan):
+            pass
+        decoded = []
+
+        def changed(*args):
+            cached = read(*args)
+            assert cached is not None
+            decoded.append(cached)
+            if kind == "replace":
+                replacement = root / "replacement.png"
+                with Image.new("RGB", (80, 80), "blue") as image:
+                    image.save(replacement)
+                replacement.replace(scan)
+            elif kind == "unlink":
+                scan.unlink()
+            else:
+                with Image.new("RGB", (100, 64), "green") as image:
+                    image.save(scan)
+            return cached
+
+        with monkeypatch.context() as scoped:
+            scoped.setattr(disk, "_read_valid_thumbnail", changed)
+            with pytest.raises(OSError):
+                disk.get_page_thumbnail(root, scan)
+        assert len(decoded) == 1
+        with pytest.raises(ValueError):
+            decoded[0].getpixel((0, 0))
+        if kind != "unlink":
+            with disk.get_page_thumbnail(root, scan) as fresh:
+                expected = (0, 0, 255) if kind == "replace" else (0, 128, 0)
+                assert fresh.getpixel((0, 0)) == expected
+
+
+def _same_inode_scan_alias(tmp_path):
+    import errno
+    import os
+    import pytest
+
+    first = make_scan(tmp_path / "one.png", (12, 34, 56))
+    second = tmp_path / "two.png"
+    alias = tmp_path / "别名.png"
+    try:
+        os.link(first, second)
+        alias.symlink_to(first)
+    except NotImplementedError as exc:
+        pytest.skip(f"Filesystem does not support test hardlinks/symlinks: {exc}")
+    except OSError as exc:
+        if (exc.errno in {errno.EPERM, errno.EACCES, errno.ENOTSUP, errno.ENOSYS}
+                or getattr(exc, "winerror", None) in {50, 1314}):
+            pytest.skip(f"Filesystem does not permit test hardlinks/symlinks: {exc}")
+        raise
+    assert disk._file_version(first.stat()) == disk._file_version(second.stat())
+    return first, second, alias
+
+
+def test_cache_hit_rejects_retarget_before_delivery_with_same_source_stat(tmp_path, monkeypatch):
+    import pytest
+
+    first, second, scan = _same_inode_scan_alias(tmp_path)
+    with disk.get_page_thumbnail(tmp_path, scan):
+        pass
+    read = disk._read_valid_thumbnail
+    decoded = []
+
+    def retarget(*args, **kwargs):
+        preview = read(*args, **kwargs)
+        assert preview is not None
+        decoded.append(preview)
+        scan.unlink()
+        scan.symlink_to(second)
+        return preview
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(disk, "_read_valid_thumbnail", retarget)
+        with pytest.raises(OSError, match="changed during thumbnail cache read"):
+            disk.get_page_thumbnail(tmp_path, scan)
+    assert len(decoded) == 1
+    with pytest.raises(ValueError):
+        decoded[0].getpixel((0, 0))
+    assert disk._path_hash(first) != disk._path_hash(second)
+    with disk.get_page_thumbnail(tmp_path, scan) as fresh:
+        assert fresh.getpixel((0, 0)) == (12, 34, 56)
+    with Image.open(disk.thumbnail_cache_path(tmp_path, scan)) as saved:
+        assert saved.info[disk.SOURCE_KEY] == disk._path_hash(second)
+        assert saved.info[disk.SOURCE_FILENAME_KEY] == scan.name
+
+
+def test_cache_miss_rejects_retarget_after_decode_before_publication(tmp_path, monkeypatch):
+    import pytest
+
+    _, second, scan = _same_inode_scan_alias(tmp_path)
+    build = disk._build_thumbnail
+    decoded = []
+
+    def retarget(path):
+        preview = build(path)
+        decoded.append(preview)
+        scan.unlink()
+        scan.symlink_to(second)
+        return preview
+
+    monkeypatch.setattr(disk, "_build_thumbnail", retarget)
+    with pytest.raises(OSError, match="changed during thumbnail decode"):
+        disk.get_page_thumbnail(tmp_path, scan)
+    assert len(decoded) == 1
+    with pytest.raises(ValueError):
+        decoded[0].getpixel((0, 0))
+    assert not disk.thumbnail_cache_path(tmp_path, scan).exists()

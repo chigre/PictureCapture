@@ -8,6 +8,10 @@ Paddle import occurs here; source-pixel boxes and engine failures are unchanged.
 from __future__ import annotations
 from typing import Any, TYPE_CHECKING
 
+from PIL import Image as _PillowImage
+
+from .tesseract_subprocess import encode_tesseract_png
+
 if TYPE_CHECKING:
     from PIL import Image
     from ..ocr_channel import OcrChannelCandidate, OcrChannelRecord, OcrChannelResult
@@ -32,8 +36,14 @@ def run_paddle_raw(
 
     active = engine or self.get_paddle_engine()
     try:
+        normalized = normalize_page_rgb(image)
+        try:
+            pixels = np.asarray(normalized)
+        finally:
+            if normalized is not image and type(normalized) is _PillowImage.Image:
+                normalized.close()
         results = list(active.predict(
-            np.asarray(normalize_page_rgb(image)),
+            pixels,
             use_doc_orientation_classify=False,
             use_doc_unwarping=False,
             use_textline_orientation=bool(
@@ -67,7 +77,11 @@ def run_paddle_records(
             max_long_side=getattr(self.settings, "paddle_max_input_side", 2800),
             mode=getattr(self.settings, "paddle_preprocessing", "original"),
         )
-        results = self.run_paddle_raw(prepared, engine=engine)
+        try:
+            results = self.run_paddle_raw(prepared, engine=engine)
+        finally:
+            if prepared is not image and isinstance(prepared, _PillowImage.Image):
+                prepared.close()
         records: tuple[OcrChannelRecord, ...] = ()
         if results:
             records = normalize_paddle_result(results[0])
@@ -112,8 +126,9 @@ def run_tesseract_records(
         )
         if not resolved:
             raise RuntimeError("未找到 Tesseract OCR")
-        payload = BytesIO()
-        normalize_page_rgb(image).save(payload, format="PNG")
+        encoded = encode_tesseract_png(
+            image, normalize_rgb=normalize_page_rgb, buffer_factory=BytesIO,
+        )
         effective_psm = max(1, int(psm))
         command = [
             str(resolved),
@@ -127,7 +142,7 @@ def run_tesseract_records(
         ]
         proc = subprocess.run(
             command,
-            input=payload.getvalue(),
+            input=encoded,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             check=False,

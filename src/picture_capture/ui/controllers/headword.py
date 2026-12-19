@@ -19,6 +19,7 @@ from ...io.formats import pdic_path, read_pdic, write_pdic
 from ...persistence.page_sections import read_page_sections
 from ...processing import derive_nominal_geometry, sort_entries_reading_order
 from ...text.encoding import read_text_detected
+from ...runtime.source_file_stamp import source_file_stamp
 
 
 class HeadwordController:
@@ -36,9 +37,10 @@ class HeadwordController:
         self._fill_page_entries = fill_page_entries
 
     @staticmethod
-    def _file_signature(path: Path) -> tuple[str, int, int]:
-        stat = path.stat()
-        return (str(path.resolve()), int(stat.st_mtime_ns), int(stat.st_size))
+    def _file_signature(path: Path) -> tuple[str, tuple[int, ...]]:
+        resolved = path.resolve()
+        with resolved.open("rb") as stream:
+            return str(resolved), source_file_stamp(stream)
 
     def select_existing_headwords_file(self) -> None:
         """Choose the page-aware TXT used by subsequent fill operations."""
@@ -146,22 +148,35 @@ class HeadwordController:
         mapping_holder = {
             "value": app._word_fill_source_mapping,
             "present": app._word_fill_source_present_pages,
+            "validated": False,
         }
 
         def ensure_mapping() -> tuple[dict[str, list[str]], set[str]]:
             mapping = mapping_holder["value"]
             present = mapping_holder["present"]
-            if mapping is None or present is None:
-                text_data, _detected_encoding = read_text_detected(txt_path)
-                present = set()
-                mapping = self._parse_words_of_pages_text(
-                    text_data, page_stems, present_pages=present,
-                )
-                mapping_holder["value"] = mapping
-                mapping_holder["present"] = present
+            if not mapping_holder["validated"]:
+                if self._file_signature(txt_path) != current_signature:
+                    raise RuntimeError("词条文件已变化，请重新执行填充。")
+                if mapping is None or present is None:
+                    text_data, _detected_encoding = read_text_detected(txt_path)
+                    present = set()
+                    mapping = self._parse_words_of_pages_text(
+                        text_data, page_stems, present_pages=present,
+                    )
+                    if self._file_signature(txt_path) != current_signature:
+                        raise RuntimeError("词条文件在读取期间已变化，请重新执行填充。")
+                    mapping_holder["value"] = mapping
+                    mapping_holder["present"] = present
+                # Pin one verified mapping for the complete batch, including
+                # later pages. A new batch must verify its source again.
+                mapping_holder["validated"] = True
             return mapping, present
 
+        # Track an attempted durable write until its own success is confirmed.
+        uncertain_write_index = None
+
         def worker(index: int, _position: int, _total: int):
+            nonlocal uncertain_write_index
             mapping, present_pages = ensure_mapping()
             page = pages[index]
             entries = read_pdic(pdic_path(page))
@@ -179,7 +194,9 @@ class HeadwordController:
             # Empty pages stay empty; a page with TXT words but no lines must not
             # get a fabricated PDIC. Each completed page is its own commit point.
             if entries or pdic_path(page).exists():
+                uncertain_write_index = index
                 write_pdic(pdic_path(page), entries, width, pages_meta[index])
+                uncertain_write_index = None
             return {
                 "index": index,
                 "filled": filled,
@@ -190,10 +207,21 @@ class HeadwordController:
             }
 
         def done(completed, total_pages, stopped, results, error):
-            if error is not None:
+            if app.project is not project:
                 return
+            if error is not None and not results and uncertain_write_index is None:
+                return
+            # Guard the live canvas before status persistence: the page may
+            # already have been replaced even if its writer raised later.
+            reload_current = (
+                any(isinstance(row, dict) and row.get("index") == app.current_index
+                    for row in results)
+                or (error is not None and uncertain_write_index == app.current_index)
+            )
+            if reload_current:
+                app._batch_reload_required_page = app.current_page
             if (
-                app.project is project
+                error is None
                 and app._word_fill_source_path == txt_path
                 and app._word_fill_source_signature == current_signature
             ):
@@ -234,8 +262,15 @@ class HeadwordController:
 
             if completed_indices:
                 app._persist_word_fill_status()
-            if app.current_index in completed_indices:
-                app.load_page(app.current_index, skip_current_save=True)
+            if reload_current:
+                if app.load_page(app.current_index, skip_current_save=True) is False:
+                    return
+            if error is not None:
+                app.status_var.set(
+                    f"批量任务发生错误：已确认完成 {len(completed_indices)}/{total_pages} 页；"
+                    "请核对未确认页面，已确认结果已保留。"
+                )
+                return
 
             source_name = txt_path.name
             if stopped:

@@ -3956,7 +3956,22 @@ def test_round1_blocking_ui_paths_use_background_workers():
     assert "def _start_ui_worker(" in text
     worker_owner = (source.parent / "ui/background_job_runtime.py").read_text(encoding="utf-8")
     assert "_background_job_runtime.start_ui_worker(" in text
-    assert "self._ui_worker_queue.put(event)" in worker_owner
+    # Workers deliver through the captured queue without retaining the Tk owner.
+    import ast
+
+    start = next(
+        node for node in ast.parse(worker_owner).body
+        if isinstance(node, ast.FunctionDef) and node.name == "start_ui_worker"
+    )
+    runner = next(
+        node for node in start.body
+        if isinstance(node, ast.FunctionDef) and node.name == "runner"
+    )
+    assert "delivery_queue = self._ui_worker_queue" in ast.unparse(start)
+    assert "delivery_queue.put(event)" in ast.unparse(runner)
+    assert not any(
+        isinstance(node, ast.Name) and node.id == "self" for node in ast.walk(runner)
+    )
     assert "def _poll_ui_worker_queue(" in text
 
     settings_start = text.index("class SettingsDialog")
@@ -3987,7 +4002,8 @@ def test_round1_blocking_ui_paths_use_background_workers():
     page_load = project_session.index("def load_page(", page_request)
     page_block = project_session[page_request:page_load]
     assert "self.page_controller.request_page_load(" in page_block
-    assert "with Image.open(page) as opened:" in page_controller
+    assert "image, source_dpi, grayscale = decode_observed_page(" in page_controller
+    assert "page, before, open_image=Image.open, dpi=image_dpi" in page_controller
     assert 'app._start_ui_worker("page-load"' in page_controller
     select_start = project_session.index("def on_page_select(")
     assert "self.page_controller.on_page_select(_event)" in project_session[select_start:page_request]
@@ -3999,7 +4015,8 @@ def test_round1_blocking_ui_paths_use_background_workers():
     done_pos = project_block.index("    def done(result)")
     assert worker_pos < project_block.index("migrate_legacy_project(", worker_pos) < done_pos
     assert worker_pos < project_block.index("ProjectState.open(root)", worker_pos) < done_pos
-    assert worker_pos < project_block.index("with Image.open(page) as opened:", worker_pos) < done_pos
+    assert worker_pos < project_block.index("image, source_dpi, grayscale = decode_observed_page(", worker_pos) < done_pos
+    assert "page, before, open_image=Image.open, dpi=image_dpi" in project_block
     assert "self._start_ui_worker(" in project_block
     assert '"project-load", worker, done, failed, wait_on_close=True' in project_block
 
@@ -4024,13 +4041,13 @@ def test_round1_blocking_ui_paths_use_background_workers():
         if isinstance(node, ast.FunctionDef) and node.name == "details_with_cache"
     )
     assert any(
-        isinstance(node, ast.ListComp)
-        and isinstance(node.elt, ast.Call)
-        and isinstance(node.elt.func, ast.Name)
-        and node.elt.func.id == "recent_project_details"
-        and node.elt.args
-        and isinstance(node.elt.args[0], ast.Name)
-        and node.elt.args[0].id == "row"
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "recent_project_details"
+        and node.args
+        and isinstance(node.args[0], ast.Name)
+        and node.args[0].id == "row"
+        and any(kw.arg == "cache_index" for kw in node.keywords)
         for node in ast.walk(metadata_worker)
     )
     assert "load_project_center_preview(root, Path(preview_text))" in preview_source
@@ -5837,3 +5854,35 @@ def test_responsive_help_wrapping_does_not_self_trigger_on_label_configure():
     assert 'label.bind("<Configure>", schedule, add="+")' not in block
     assert "_pc_wrap_cache_key" in block
     assert "_pc_wrap_width" in block
+
+
+def test_page_template_copy_released_on_failure(monkeypatch):
+    from picture_capture.profile import semantics
+    import pytest
+
+    original_draw = semantics.ImageDraw.Draw
+    owned = []
+
+    def capture(image):
+        owned.append(image)
+        return original_draw(image)
+
+    monkeypatch.setattr(semantics.ImageDraw, "Draw", capture)
+    with Image.new("RGB", (150, 160), "black") as source:
+        settings = SimpleNamespace(profile_header_mode="present",
+                                   profile_header_percent="invalid")
+        with pytest.raises(ValueError):
+            semantics.page_template_analysis_image(source, settings)
+        assert len(owned) == 1 and owned[0] is not source
+        with pytest.raises(ValueError):
+            owned[0].getpixel((0, 0))
+        assert source.getpixel((0, 0)) == (0, 0, 0)
+
+        settings.profile_header_percent = 10
+        result = semantics.page_template_analysis_image(source, settings)
+        try:
+            assert result is owned[-1] and result is not source
+            assert result.getpixel((0, 0)) == (255, 255, 255)
+            assert source.getpixel((0, 0)) == (0, 0, 0)
+        finally:
+            result.close()

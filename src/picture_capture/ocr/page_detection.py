@@ -10,10 +10,11 @@ a cyclic core import. GUI and native engines remain lazy.
 """
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TYPE_CHECKING
 import json
+import math
 
 import numpy as np
 from PIL import Image
@@ -76,6 +77,71 @@ class PageDetectionDeps:
     _FINAL_LINE_DEDUP_RATIO: object
 
 
+def _load_cached_paddle_columns(cache_path: Path | None, signature: str, force_refresh: bool) -> list[dict[str, Any]] | None:
+    if cache_path is None or force_refresh:
+        return None
+    try:
+        cached = json.loads(cache_path.read_text(encoding="utf-8"))
+        if isinstance(cached, dict) and cached.get("signature") == signature:
+            columns = cached.get("columns")
+            if isinstance(columns, list):
+                return columns
+    except (OSError, ValueError, TypeError, RecursionError):
+        pass
+    return None
+
+
+def _cached_paddle_records(columns, col, record_type):
+    """Return None for a cache miss, distinguishing it from an empty OCR hit."""
+    if columns is None or col >= len(columns):
+        return None
+    column = columns[col]
+    if not isinstance(column, dict) or column.get("column", col) != col:
+        return None
+    rows = column.get("ocr_records")
+    if not isinstance(rows, list):
+        return None
+    records = []
+    for item in rows:
+        if not isinstance(item, dict):
+            return None
+        box = item.get("box")
+        parent_box = item.get("parent_box")
+        if (not isinstance(box, (list, tuple)) or len(box) != 4
+                or (parent_box is not None and (
+                    not isinstance(parent_box, (list, tuple))
+                    or len(parent_box) not in (0, 4)))):
+            return None
+        try:
+            confidence = float(item["confidence"])
+            if not math.isfinite(confidence):
+                return None
+            values = dict(
+                text=str(item["text"]), confidence=confidence,
+                box=tuple(int(value) for value in box),
+                recovery=str(item.get("recovery", "") or ""),
+                recovery_source_text=str(item.get("recovery_source_text", "") or ""),
+                parent_box=tuple(int(value) for value in parent_box) if parent_box else None,
+            )
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return None
+        records.append(record_type(**values))
+    return records
+
+
+def _normalized_rgb_snapshot(image, normalize_page_rgb):
+    """Take the NumPy snapshot before releasing a private normalized page."""
+    oriented = normalize_page_rgb(image)
+    try:
+        return np.asarray(oriented)
+    finally:
+        # Ordinary Pillow images expose packed bytes to NumPy, not a view
+        # into their ImagingCore. Preserve borrowed images and injected
+        # subclasses whose array protocol may have different ownership.
+        if oriented is not image and type(oriented) is Image.Image:
+            oriented.close()
+
+
 def detect_paddle_headwords(
     deps: PageDetectionDeps, 
     image: Image.Image,
@@ -136,7 +202,6 @@ def detect_paddle_headwords(
     _FINAL_LINE_DEDUP_RATIO = deps._FINAL_LINE_DEDUP_RATIO
     filter_records = record_filter or filter_headword_records
     signature = _cache_signature(image, geometry, settings)
-    runtime_width = geometry.transform.canonical_size(image.size)[0]
     pixel_scale = 1.0
     canonical_character_height = int(settings.character_height)
     user_rules = load_headword_filter_rules(filter_rules_path)
@@ -146,14 +211,7 @@ def detect_paddle_headwords(
         preset=effective_project_profile_id(settings, profile_path),
         language=settings.ocr_language,
     )
-    cached_columns: list[dict[str, Any]] | None = None
-    if cache_path and cache_path.exists() and not force_refresh:
-        try:
-            cached = json.loads(cache_path.read_text(encoding="utf-8"))
-            if cached.get("signature") == signature:
-                cached_columns = list(cached.get("columns") or [])
-        except (OSError, ValueError, TypeError):
-            cached_columns = None
+    cached_columns = _load_cached_paddle_columns(cache_path, signature, force_refresh)
 
     report_columns: list[dict[str, Any]] = []
     # Main-window engine checkboxes are authoritative. Arbitration is applied
@@ -190,8 +248,7 @@ def detect_paddle_headwords(
     # peak memory substantially on high-resolution scans.  This object is local
     # to the current page/call, so zoom changes, page changes, or later parameter
     # edits can never reuse pixels from another page.
-    oriented = normalize_page_rgb(image)
-    shared_source_rgb = np.asarray(oriented)
+    shared_source_rgb = _normalized_rgb_snapshot(image, normalize_page_rgb)
 
     for col, canonical_u in enumerate(geometry.column_starts):
         band, source_top, left_margin = unwrap_column_band(
@@ -206,20 +263,9 @@ def detect_paddle_headwords(
         analysis_band = geometry.transform.canonical_image_for_analysis(band)
         analysis_separator_band = geometry.transform.canonical_image_for_analysis(separator_band)
 
-        if cached_columns is not None and col < len(cached_columns):
-            records = [OCRRecord(
-                text=str(item["text"]),
-                confidence=float(item["confidence"]),
-                box=tuple(int(value) for value in item["box"]),  # type: ignore[arg-type]
-                recovery=str(item.get("recovery", "") or ""),
-                recovery_source_text=str(
-                    item.get("recovery_source_text", "") or ""
-                ),
-                parent_box=(
-                    tuple(int(value) for value in item["parent_box"])
-                    if item.get("parent_box") else None
-                ),
-            ) for item in cached_columns[col].get("ocr_records", [])]
+        cached_records = _cached_paddle_records(cached_columns, col, OCRRecord)
+        if cached_records is not None:
+            records = cached_records
         elif use_paddle:
             source_records = run_paddle_band(band, settings, engine=engine)
             records = _records_to_canonical_band(
@@ -477,6 +523,9 @@ def detect_paddle_headwords(
             "ocr_y_comparison": [],
             "review_candidates": [],
         })
+
+    # Column sampling is complete; arbitration and cache writing use records only.
+    del shared_source_rgb
 
     # Alphabetical order remains a weak warning only. It is computed before OCR
     # arbitration so a suspicious engine result can contribute to review issues.

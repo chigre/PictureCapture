@@ -9,11 +9,21 @@ from dataclasses import dataclass
 from time import perf_counter
 from typing import TYPE_CHECKING
 
+from ..io.formats import canonical_pdic_word
+from ..preprocess.page_pixels import normalize_owned_decoder_rgb, normalize_page_rgb as _native_normalize_page_rgb
+from PIL import Image as _PillowImage
 from ..proofreading.review_timing import ReviewTimingSession
 from ..proofreading.focused_pdic_updates import _exact_page_coordinate
 from ..proofreading.focused_visible_owner import unique_focused_visible_targets
 from .readonly_worker_launch import dispatch_readonly_ui_worker
 from .focused_crop_session_owner import accept_crop_terminal
+from .focused_save_timer import schedule_focused_save_flush
+from .focused_crop_cache import store_focused_crop_payload
+from .focused_crop_delivery import (
+    discard_focused_crop_payload, offer_focused_crop_payload,
+)
+from .focused_row_paint import paint_focused_rows
+from .focused_crop_batch import prepare_focused_crop_batch
 from .focused_scan_source_owner import _focused_scan_target_source_signature
 from ..proofreading.focused_crop_source_fingerprint import (
     focused_crop_source_witness, focused_save_source_from_crop_witness,
@@ -282,6 +292,8 @@ def run_focused_filter(self, deps: FocusedFilterDeps) -> None:
     self.review_mode_var.set("filter")
     self._filter_rows_active = True
     self._set_filter_navigation(True)
+    from .review_workspace_workflow import retire_review_render
+    retire_review_render(self)
     self.parent._invalidate_ui_worker(self._review_render_worker_key)
     # An old initial scan or prefetched crop must not publish in a new epoch.
     self.parent._invalidate_ui_worker(f"focused-filter-scan-{id(self)}")
@@ -898,100 +910,24 @@ def _prepare_filter_batch_payload(
     viewer_width: int, available_width: int, review_zoom: float,
     review_zoom_auto: bool,
 ) -> tuple[list[Image.Image], float, list[tuple[int, int]]]:
-    """Build filter crops off Tk so a prefetched batch can display immediately."""
-    read_pdic = deps.read_pdic
-    pdic_path = deps.pdic_path
-    normalize_page_rgb = deps.normalize_page_rgb
-    _review_crop_context = deps._review_crop_context
-    sort_entries_reading_order = deps.sort_entries_reading_order
-    read_page_sections = deps.read_page_sections
-    column_index = deps.column_index
-    _review_line_box = deps._review_line_box
-    review_auto_fit_zoom = deps.review_auto_fit_zoom
-    Image = deps.Image
-    raw_crops: list[Image.Image] = []
-    display_meta: list[tuple[int, int]] = []
-    page_cache: dict[int, tuple[Image.Image, object, list[WordEntry]]] = {}
-    for target in targets:
-        # The off-Tk worker is an independent crop boundary. Do not map a
-        # malformed page/XY token onto a valid marker, even for direct calls.
-        page_index = _source_page_index(target["page_index"])
-        if not 0 <= page_index < len(pages):
-            raise ValueError("focused crop page index out of range")
-        target_x = _exact_page_coordinate(target["x"])
-        target_y = _exact_page_coordinate(target["y"])
-        if page_index not in page_cache:
-            page = pages[page_index]
-            with Image.open(page) as opened:
-                image = normalize_page_rgb(opened)
-            review_settings, geometry = _review_crop_context(
-                image, settings, viewer_width, page_index,
-            )
-            ordered = sort_entries_reading_order(
-                read_pdic(pdic_path(page)), geometry, read_page_sections(page)
-            )
-            page_cache[page_index] = (image, (review_settings, geometry), ordered)
-        image, context, ordered = page_cache[page_index]
-        review_settings, geometry = context
-        matches = [
-            i for i, entry in enumerate(ordered)
-            if int(entry.x) == target_x
-            and int(entry.y) == target_y
-        ]
-        if len(matches) > 1:
-            preferred = [
-                i for i in matches
-                if str(ordered[i].word) == str(target.get("original_word") or "")
-            ]
-            matches = preferred or matches
-        if len(matches) != 1:
-            raw_crops.append(
-                Image.new("RGB", (max(40, available_width // 2), 36), "white")
-            )
-            display_meta.append((
-                int(target.get("column_number", 1) or 1),
-                int(target.get("sequence_number", 0) or 0),
-            ))
-            continue
-        row = matches[0]
-        entry = ordered[row]
-        try:
-            column_number = column_index(
-                int(entry.x), geometry, int(entry.y)
-            ) + 1
-        except Exception:
-            column_number = 1
-        display_meta.append((int(column_number), int(row + 1)))
-        next_entry = ordered[row + 1] if row + 1 < len(ordered) else None
-        box = _review_line_box(
-            entry, geometry, image, review_settings, next_entry
-        )
-        raw_crops.append(image.crop(box).convert("RGB"))
+    """Bind the current adapter seams before entering the pure crop owner."""
+    return prepare_focused_crop_batch(
+        deps, targets, pages, settings, viewer_width, available_width,
+        review_zoom, review_zoom_auto,
+        normalize_owned_decoder_rgb=normalize_owned_decoder_rgb,
+        native_normalize=_native_normalize_page_rgb, native_image_module=_PillowImage,
+        source_page_index=_source_page_index, exact_page_coordinate=_exact_page_coordinate,
+    )
 
-    effective_zoom = max(0.01, float(review_zoom))
-    if review_zoom_auto and raw_crops:
-        widest = max(crop.width for crop in raw_crops)
-        effective_zoom = review_auto_fit_zoom(
-            widest, available_width, 0.99
-        )
-    crops = [
-        crop.resize(
-            (
-                max(1, round(crop.width * effective_zoom)),
-                max(1, round(crop.height * effective_zoom)),
-            ),
-            Image.Resampling.LANCZOS,
-        )
-        for crop in raw_crops
-    ]
-    return crops, effective_zoom, display_meta
 
 def _cache_filter_batch_payload(self, deps: FocusedFilterDeps, cache_key: tuple[int, tuple], payload: tuple) -> None:
-    self._filter_batch_render_cache.pop(cache_key, None)
-    self._filter_batch_render_cache[cache_key] = payload
-    while len(self._filter_batch_render_cache) > 4:
-        oldest = next(iter(self._filter_batch_render_cache))
-        self._filter_batch_render_cache.pop(oldest, None)
+    """Publish to this Review owner's optional cache, not to the active editor.
+
+    The caller retains responsibility for source freshness and row admission.
+    Cache eviction only drops references; direct paint may still own the result.
+    """
+    cache = self._filter_batch_render_cache
+    store_focused_crop_payload(cache, cache_key, payload)
 
 def _apply_filter_batch_payload(
     self, deps: FocusedFilterDeps, batch_index: int, cache_key: tuple[int, tuple], payload: tuple,
@@ -1090,59 +1026,69 @@ def _schedule_filter_next_batch_preload(self, deps: FocusedFilterDeps) -> None:
         # The key was attested before scheduling. A page, PDIC or SECTION
         # changed during the worker must not be published under that old key.
         # This is a volatile content check, not a filesystem CAS transaction.
-        if focused_crop_source_witness(local_pages, local_targets) != cache_key[1][-1]:
-            raise ValueError("focused crop source changed during prefetch")
-        _focused_scan_target_source_signature(
-            local_targets, local_pages, project_root, deps,
-        )
-        if started is not None:
-            crop_seconds[0] = perf_counter() - started
+        try:
+            if focused_crop_source_witness(local_pages, local_targets) != cache_key[1][-1]:
+                raise ValueError("focused crop source changed during prefetch")
+            _focused_scan_target_source_signature(
+                local_targets, local_pages, project_root, deps,
+            )
+            if started is not None:
+                crop_seconds[0] = perf_counter() - started
+        except BaseException:
+            discard_focused_crop_payload(result)
+            raise
         return result
 
     def done(payload, local_key=cache_key, local_index=next_index) -> None:
-        # An old success callback must not steal a newer prefetch, even in
-        # the same scan epoch or under an identical cache key.
-        if terminal_claimed[0]:
-            return
-        if (
-            scan_epoch != getattr(self, "_filter_scan_serial", None)
-            or self._filter_prefetch_key != local_key
-            or getattr(self, "_filter_prefetch_dispatch_owner", None) is not dispatch_owner
-            or not accept_crop_terminal(self, _reject_active_filter_scan_epoch)
-        ):
-            return
-        terminal_claimed[0] = True
-        self._filter_prefetch_dispatch_owner = None
-        self._filter_prefetch_key = None
-        if not getattr(self, "_filter_rows_active", False):
-            return
         try:
-            current = self._filter_batch_snapshot(local_index)
-        except Exception:
-            current = None
-        if current is None or current[0] != local_key:
+            # An old success callback must not steal a newer prefetch, even in
+            # the same scan epoch or under an identical cache key.
+            if terminal_claimed[0]:
+                return
+            if (
+                scan_epoch != getattr(self, "_filter_scan_serial", None)
+                or self._filter_prefetch_key != local_key
+                or getattr(self, "_filter_prefetch_dispatch_owner", None) is not dispatch_owner
+                or not accept_crop_terminal(self, _reject_active_filter_scan_epoch)
+            ):
+                return
+            terminal_claimed[0] = True
+            self._filter_prefetch_dispatch_owner = None
+            self._filter_prefetch_key = None
+            if not getattr(self, "_filter_rows_active", False):
+                return
+            try:
+                current = self._filter_batch_snapshot(local_index)
+            except Exception:
+                current = None
+            if current is None or current[0] != local_key:
+                if (
+                    int(self.filtered_batch_index) == int(local_index)
+                    and not getattr(self, "_filter_save_running", False)
+                    and not getattr(self, "_filter_pending_changes", None)
+                ):
+                    self._clear_review_workspace(
+                        "本批裁剪来源已变化或不可核验；请重新筛选。"
+                    )
+                    self.parent.status_var.set(
+                        "当前批次原图、PDIC 或 SECTION 来源无法确认；请核对后重新筛选。"
+                    )
+                return
+            _record_focused_timing(self, timing_session, "crop", crop_seconds[0])
+            # Once offered, a compatibility cache/renderer may retain pixels.
+            # Never close them on a later duplicate callback.
+            offer_focused_crop_payload(payload)
+            self._cache_filter_batch_payload(local_key, payload)
+            # Never repaint over a human edit or an unresolved save, even when
+            # the completed prefetch still belongs to this exact source.
             if (
                 int(self.filtered_batch_index) == int(local_index)
                 and not getattr(self, "_filter_save_running", False)
                 and not getattr(self, "_filter_pending_changes", None)
             ):
-                self._clear_review_workspace(
-                    "本批裁剪来源已变化或不可核验；请重新筛选。"
-                )
-                self.parent.status_var.set(
-                    "当前批次原图、PDIC 或 SECTION 来源无法确认；请核对后重新筛选。"
-                )
-            return
-        _record_focused_timing(self, timing_session, "crop", crop_seconds[0])
-        self._cache_filter_batch_payload(local_key, payload)
-        # Never repaint over a human edit or an unresolved save, even when
-        # the completed prefetch still belongs to this exact source.
-        if (
-            int(self.filtered_batch_index) == int(local_index)
-            and not getattr(self, "_filter_save_running", False)
-            and not getattr(self, "_filter_pending_changes", None)
-        ):
-            self._apply_filter_batch_payload(local_index, local_key, payload)
+                self._apply_filter_batch_payload(local_index, local_key, payload)
+        finally:
+            discard_focused_crop_payload(payload)
 
     def failed(_exc, _detail, local_key=cache_key, local_index=next_index) -> None:
         if terminal_claimed[0]:
@@ -1194,6 +1140,7 @@ def _schedule_filter_next_batch_preload(self, deps: FocusedFilterDeps) -> None:
     # This also handles shutdown refusal (-1) without leaving the key held.
     dispatch_readonly_ui_worker(
         self.parent._start_ui_worker, worker_key, worker, done, failed,
+        on_discard=discard_focused_crop_payload,
     )
 
 def change_filter_batch(self, deps: FocusedFilterDeps, delta: int) -> None:
@@ -1234,7 +1181,9 @@ def change_filter_batch(self, deps: FocusedFilterDeps, delta: int) -> None:
         )
         return
     self._flush_focused_changes_now()
-    if self._filter_save_running or self._filter_pending_changes:
+    if (self._filter_save_running or self._filter_pending_changes
+            or getattr(self, "_filter_save_uncertain_pages", None)
+            or getattr(self, "_filter_save_launch_failed", False)):
         # A background writer being scheduled does not mean the original
         # batch's human corrections have reached PDIC. Preserve its visible
         # editors on write failure/uncertainty instead of losing the source
@@ -1345,54 +1294,64 @@ def _request_filter_batch_render(self, deps: FocusedFilterDeps) -> None:
         # The direct render is just as source-sensitive as N+1 prefetch:
         # do not associate a completed crop with pre-worker PDIC/SECTION/image
         # bytes if they changed during off-thread processing.
-        if focused_crop_source_witness(local_pages, local_targets) != cache_key[1][-1]:
-            raise ValueError("focused crop source changed during direct rendering")
-        _focused_scan_target_source_signature(
-            local_targets, local_pages, project_root, deps,
-        )
-        if started is not None:
-            crop_seconds[0] = perf_counter() - started
+        try:
+            if focused_crop_source_witness(local_pages, local_targets) != cache_key[1][-1]:
+                raise ValueError("focused crop source changed during direct rendering")
+            _focused_scan_target_source_signature(
+                local_targets, local_pages, project_root, deps,
+            )
+            if started is not None:
+                crop_seconds[0] = perf_counter() - started
+        except BaseException:
+            discard_focused_crop_payload(result)
+            raise
         return result
 
     def done(payload, local_index=int(self.filtered_batch_index), local_key=cache_key) -> None:
-        if terminal_claimed[0]:
-            return
-        if (
-            serial != self._filter_render_serial
-            or scan_epoch != getattr(self, "_filter_scan_serial", None)
-            or not getattr(self, "_filter_rows_active", False)
-            or int(self.filtered_batch_index) != int(local_index)
-            or not accept_crop_terminal(self, _reject_active_filter_scan_epoch)
-        ):
-            return
-        # Consume this delivery even when a human edit currently blocks
-        # display; a repeat after that edit is saved cannot resurrect it.
-        terminal_claimed[0] = True
-        # No asynchronous crop is authorized to replace an outstanding
-        # correction or a save whose durable outcome is still unknown.
-        if (
-            getattr(self, "_filter_save_running", False)
-            or getattr(self, "_filter_pending_changes", None)
-        ):
-            return
         try:
-            current = self._filter_batch_snapshot(local_index)
-        except Exception:
-            current = None
-        if current is None or current[0] != local_key:
-            # Reject the pre-change payload *before* publishing it into cache.
-            # A missing/changed sidecar needs an explicit new filter run;
-            # do not infer the new source owns this crop.
-            self._clear_review_workspace(
-                "本批裁剪来源已变化或不可核验；请重新筛选。"
-            )
-            self.parent.status_var.set(
-                "当前批次原图、PDIC 或 SECTION 来源无法确认；请核对后重新筛选。"
-            )
-            return
-        _record_focused_timing(self, timing_session, "crop", crop_seconds[0])
-        self._cache_filter_batch_payload(local_key, payload)
-        self._apply_filter_batch_payload(local_index, local_key, payload)
+            if terminal_claimed[0]:
+                return
+            if (
+                serial != self._filter_render_serial
+                or scan_epoch != getattr(self, "_filter_scan_serial", None)
+                or not getattr(self, "_filter_rows_active", False)
+                or int(self.filtered_batch_index) != int(local_index)
+                or not accept_crop_terminal(self, _reject_active_filter_scan_epoch)
+            ):
+                return
+            # Consume this delivery even when a human edit currently blocks
+            # display; a repeat after that edit is saved cannot resurrect it.
+            terminal_claimed[0] = True
+            # No asynchronous crop is authorized to replace an outstanding
+            # correction or a save whose durable outcome is still unknown.
+            if (
+                getattr(self, "_filter_save_running", False)
+                or getattr(self, "_filter_pending_changes", None)
+            ):
+                return
+            try:
+                current = self._filter_batch_snapshot(local_index)
+            except Exception:
+                current = None
+            if current is None or current[0] != local_key:
+                # Reject the pre-change payload *before* publishing it into cache.
+                # A missing/changed sidecar needs an explicit new filter run;
+                # do not infer the new source owns this crop.
+                self._clear_review_workspace(
+                    "本批裁剪来源已变化或不可核验；请重新筛选。"
+                )
+                self.parent.status_var.set(
+                    "当前批次原图、PDIC 或 SECTION 来源无法确认；请核对后重新筛选。"
+                )
+                return
+            _record_focused_timing(self, timing_session, "crop", crop_seconds[0])
+            # Once offered, a compatibility cache/renderer may retain pixels.
+            # Never close them on a later duplicate callback.
+            offer_focused_crop_payload(payload)
+            self._cache_filter_batch_payload(local_key, payload)
+            self._apply_filter_batch_payload(local_index, local_key, payload)
+        finally:
+            discard_focused_crop_payload(payload)
 
     def failed(_exc, _detail, local_index=int(self.filtered_batch_index)) -> None:
         if terminal_claimed[0]:
@@ -1425,21 +1384,19 @@ def _request_filter_batch_render(self, deps: FocusedFilterDeps) -> None:
     dispatch_readonly_ui_worker(
         self.parent._start_ui_worker,
         f"focused-filter-render-{id(self)}", worker, done, failed,
+        on_discard=discard_focused_crop_payload,
     )
 
 def _render_filter_batch(
     self, deps: FocusedFilterDeps, targets: list[dict], crops: list[Image.Image],
 ) -> None:
-    Image = deps.Image
-    tk = deps.tk
-    ttk = deps.ttk
-    ImageTk = deps.ImageTk
     resolve_content_font_family = deps.resolve_content_font_family
     _review_editor_font_size = deps._review_editor_font_size
     _entry_font_spec = deps._entry_font_spec
-    themed_display_image = deps.themed_display_image
     for child in self.rows.winfo_children():
         child.destroy()
+    from .review_trace_lifecycle import release_review_row_traces
+    release_review_row_traces(self)
     self.filter_vars = []
     self.filter_editors = []
     self.filter_thumbnails = []
@@ -1458,89 +1415,10 @@ def _render_filter_batch(
         self.parent.settings.review_entry_font_bold,
         self.parent.settings.review_entry_font_italic,
     )
-    reference_words = set(self.parent._project_words)
-    for index, target in enumerate(targets):
-        row = ttk.Frame(
-            self.rows, padding=(6, 4), style="PCR.Surface.TFrame"
-        )
-        row.grid(row=index, column=0, sticky="ew", padx=4, pady=(2, 5))
-        row.columnconfigure(0, weight=1)
-
-        header = ttk.Frame(row, style="PCR.Surface.TFrame")
-        header.grid(row=0, column=0, sticky="ew")
-        reason = "；".join(str(value) for value in target.get("reasons", ())) or "—"
-        ttk.Label(
-            header,
-            text=(
-                f"{target['page_name']} | 第{int(target.get('column_number', 1))}栏 | "
-                f"序号 {int(target.get('sequence_number', index + 1))} | 原因：{reason}"
-            ),
-            style="PCR.Header.TLabel",
-        ).pack(side="left")
-
-        crop = crops[index] if index < len(crops) else Image.new("RGB", (320, 36), "white")
-        photo = ImageTk.PhotoImage(
-            themed_display_image(crop, self.parent.appearance_mode)
-        )
-        self.filter_thumbnails.append(photo)
-        ttk.Label(
-            row, image=photo, style="PCR.Crop.TLabel",
-        ).grid(row=1, column=0, sticky="ew", pady=(4, 2))
-
-        value = str(target.get("current_word", target.get("original_word", "")))
-        variable = tk.StringVar(value=value)
-        self.filter_vars.append(variable)
-        editor_bg, editor_fg, selection_bg, selection_fg = (
-            self._review_membership_colors(value in reference_words)
-        )
-        editor_row = ttk.Frame(row, style="PCR.Surface.TFrame")
-        editor_row.grid(row=2, column=0, sticky="ew")
-        editor = tk.Entry(
-            editor_row, textvariable=variable, font=font_spec,
-            bg=editor_bg, foreground=editor_fg, insertbackground=editor_fg,
-            selectbackground=selection_bg, selectforeground=selection_fg,
-            relief="flat", bd=0, highlightthickness=1,
-            highlightbackground=editor_bg, highlightcolor=editor_bg,
-        )
-        editor._pc_skip_classic_appearance = True
-        editor.pack(
-            side="left", fill="x", expand=True,
-            ipady=max(0, int(self.parent.settings.review_entry_vertical_padding)),
-        )
-        ttk.Button(
-            editor_row, text="填充OCR结果",
-            command=lambda i=index: self._fill_filter_ocr_result(i),
-            style="PCR.Compact.TButton",
-        ).pack(side="right", padx=(5, 0))
-        self.filter_editors.append(editor)
-
-        def commit_bound_filter_var(
-            *_trace_args, i=index, expected_var=variable, expected_target=target,
-        ) -> None:
-            # A Tk StringVar write captures paste, cut, replacement and IME
-            # commits even when the platform emits no KeyRelease. An old
-            # variable may still outlive a batch redraw: never reuse its
-            # row index for a newly rendered page/XY owner.
-            if (
-                not getattr(self, "_filter_rows_active", False)
-                or i >= len(self.filter_vars)
-                or self.filter_vars[i] is not expected_var
-                or i >= len(self._filter_current_batch_targets)
-                or self._filter_current_batch_targets[i] is not expected_target
-            ):
-                return
-            self._commit_filter_editor_value(i)
-
-        variable.trace_add("write", commit_bound_filter_var)
-        editor.bind("<FocusIn>", lambda _event, i=index: self._set_filter_active(i))
-        editor.bind("<KeyRelease>", lambda event, i=index: self._on_filter_key(event, i))
-        editor.bind("<FocusOut>", lambda _event, callback=commit_bound_filter_var: callback())
-        editor.bind("<Return>", lambda _event, i=index: self._focus_filter_index(i + 1))
-        editor.bind("<Up>", lambda _event, i=index: self._focus_filter_index(i - 1))
-        editor.bind("<Down>", lambda _event, i=index: self._focus_filter_index(i + 1))
-        editor.bind("<MouseWheel>", self.scroll_rows)
-        editor.bind("<Button-4>", lambda e: self.scroll_rows_linux(-1))
-        editor.bind("<Button-5>", lambda e: self.scroll_rows_linux(1))
+    # The live project already owns a membership set. This synchronous
+    # Tk rendering pass only reads it; do not duplicate a large lexicon.
+    reference_words = self.parent._project_words
+    paint_focused_rows(self, deps, targets, crops, font_spec, reference_words)
     self.rows.columnconfigure(0, weight=1)
     self.filter_active_local_index = 0
     if self.filter_editors:
@@ -1655,7 +1533,7 @@ def _commit_filter_editor_value(self, deps: FocusedFilterDeps, index: int) -> No
     # _queue_focused_change validates the page/XY before changing the
     # displayed source target. Never publish this StringVar value ahead
     # of a failed source-identity check.
-    in_reference = value in set(self.parent._project_words)
+    in_reference = value in self.parent._project_words
     color = "#b3fddd" if in_reference else "#fce5e8"
     try:
         editor.configure(
@@ -1668,7 +1546,6 @@ def _commit_filter_editor_value(self, deps: FocusedFilterDeps, index: int) -> No
 
 
 def _on_filter_key(self, deps: FocusedFilterDeps, event: tk.Event, index: int) -> None:
-    tk = deps.tk
     if not (0 <= index < len(getattr(self, "filter_vars", []))):
         return
     self._set_filter_active(index)
@@ -1703,10 +1580,7 @@ def _queue_focused_change(self, deps: FocusedFilterDeps, target: dict, value: st
             status.set("筛选校对词条页码或原图 XY 坐标无效，拒绝保存此修改。")
         return
     original = str(target.get("original_word") or "")
-    clean = (
-        str(value or "").replace("\r", " ").replace("\n", " ")
-        .replace("#", "＃").strip()
-    )
+    clean = canonical_pdic_word(str(value or ""))
     target["current_word"] = clean
     if clean == original:
         page_changes = self._filter_pending_changes.get(page_index)
@@ -1732,7 +1606,7 @@ def _queue_focused_change(self, deps: FocusedFilterDeps, target: dict, value: st
             self.after_cancel(self._filter_save_job)
         except tk.TclError:
             pass
-    self._filter_save_job = self.after(160, self._flush_focused_changes)
+    schedule_focused_save_flush(self, 160)
 
 
 def _flush_focused_changes_now(self, deps: FocusedFilterDeps) -> None:
@@ -1766,6 +1640,10 @@ def _flush_focused_changes(self, deps: FocusedFilterDeps) -> None:
         )
         return
     if self._filter_save_running or not self._filter_pending_changes:
+        return
+    from .review_page_lifecycle import _refuse_batch_review_write
+    if _refuse_batch_review_write(self):
+        # Retain the pending changes for an explicit retry after the batch.
         return
     project = self.parent.project
     if project is None:
@@ -1817,7 +1695,23 @@ def _flush_focused_changes(self, deps: FocusedFilterDeps) -> None:
         self.parent.status_var.set(
             "筛选校对项目会话已变化，修改已保留；请重新核对原项目来源。"
         )
+        # Source drift can retire the scan epoch before the edit debounce
+        # reaches the writer. Report the same actionable save refusal as a
+        # worker-side preflight failure, without starting any writer.
+        # Repeated autosaves in the same refused epoch must not stack dialogs.
+        refusal = (getattr(self, "_filter_scan_serial", None), id(project),
+                   id(getattr(self, "_filter_scan_epoch_project", None)))
+        if (getattr(self, "_filter_save_session_refusal", None) != refusal
+                or getattr(self, "_filter_save_explicit_retry", False)):
+            self._filter_save_session_refusal = refusal
+            messagebox.showerror(
+                "筛选校对保存失败",
+                "筛选会话或页面来源已变化；本次未启动写入，人工修改已保留。"
+                "请核对原项目来源后显式重试。",
+                parent=self,
+            )
         return
+    self._filter_save_session_refusal = None
 
     timing_session = getattr(self, "_focused_timing_session", None)
     save_seconds = [None]
@@ -1885,11 +1779,7 @@ def _flush_focused_changes(self, deps: FocusedFilterDeps) -> None:
             if saved_word is None or "current_word" not in target:
                 continue
             page_index, x, y = point
-            current_word = (
-                str(target["current_word"] or "")
-                .replace("\r", " ").replace("\n", " ")
-                .replace("#", "＃").strip()
-            )
+            current_word = canonical_pdic_word(str(target["current_word"] or ""))
             row_key = (x, y)
             queued = self._filter_pending_changes.get(page_index, {}).get(row_key)
             if queued is not None:
@@ -2039,15 +1929,22 @@ def _flush_focused_changes(self, deps: FocusedFilterDeps) -> None:
             set(getattr(self, "_filter_save_uncertain_pages", set()))
             - settled_pages
         )
+        unresolved = bool(self._filter_save_uncertain_pages
+                          or getattr(self, "_filter_save_launch_failed", False))
+        if unresolved:
+            self._filter_close_after_save = False
         self.parent.status_var.set(
             f"筛选校对已保存 {len(saved)} 条修改"
             + (f"；{len(conflicts)} 条冲突" if conflicts else "")
             + ("；尚有未确认修改，请核对后重试" if recovered else "")
             + ("；主窗口存在较新编辑，未覆盖" if canvas_conflicts else "")
+            + ("；仍有页面写入未确认，请核对后显式重试" if unresolved else "")
         )
+        if unresolved:
+            return
         if self._filter_pending_changes and not conflicts and not recovered and not canvas_conflicts:
             # Newer edits after a successful write can be serialized next.
-            self._filter_save_job = self.after(1, self._flush_focused_changes)
+            schedule_focused_save_flush(self, 1)
         elif self._filter_close_after_save and not self._filter_pending_changes:
             self._filter_close_after_save = False
             self._finish_close_review()
@@ -2080,7 +1977,7 @@ def _flush_focused_changes(self, deps: FocusedFilterDeps) -> None:
             prior_uncertain
             | ({int(index) for index in snapshot} if page_outcomes else set())
         )
-        recovered = restore_unwritten(set())
+        restore_unwritten(set())
         self._filter_close_after_save = False
         uncertain_count = len(self._filter_save_uncertain_pages)
         self.parent.status_var.set(
