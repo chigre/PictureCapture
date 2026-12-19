@@ -108,7 +108,8 @@ def _bulk_sorted_reference(reference_words, cancelled):
     rather than assuming the sample proves the full dictionary. Work in
     bounded blocks so a retired source can stop during either pass.
     """
-    exact, positions = {}, {}
+    # Prove eligibility before allocating either large dictionary. An
+    # unsorted or mixed dictionary may fail at its very last word.
     previous = None
     for start in range(0, len(reference_words), 8192):
         if cancelled is not None and cancelled():
@@ -119,6 +120,11 @@ def _bulk_sorted_reference(reference_words, cancelled):
                 or not all(map(lt, block, islice(block, 1, None)))):
             return _BULK_REFERENCE_INELIGIBLE
         previous = block[-1]
+    exact, positions = {}, {}
+    for start in range(0, len(reference_words), 8192):
+        if cancelled is not None and cancelled():
+            return None
+        block = reference_words[start:start + 8192]
         exact.update(zip(block, range(start, start + len(block))))
     items = iter(exact.items())
     while True:
@@ -129,7 +135,10 @@ def _bulk_sorted_reference(reference_words, cancelled):
             break
         positions.update(block)
     keys = list(reference_words)
-    return keys, exact, positions, keys, list(range(len(keys)))
+    order = list(range(len(keys)))
+    if cancelled is not None and cancelled():
+        return None
+    return keys, exact, positions, keys, order
 
 
 def _reuse_reference_spellings(reference_words, unicodedata, cancelled=None):

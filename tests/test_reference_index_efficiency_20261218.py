@@ -185,8 +185,8 @@ def test_bulk_sorted_index_requires_full_proof_and_preserves_general_fallback(ki
         assert result[0] is not words and all(a is b for a, b in zip(result[0], words))
 
 
-@pytest.mark.parametrize("stop_at", [1, 3, 7])
-def test_bulk_reference_cancellation_during_proof_or_positions(stop_at):
+@pytest.mark.parametrize("stop_at", [1, 3, 7, 12, 17])
+def test_bulk_reference_cancellation_during_proof_build_or_publication(stop_at):
     words = [f"字典詞{i:06d}" for i in range(36000)]
     calls = []
     def cancelled():
@@ -204,3 +204,16 @@ def test_bulk_index_does_not_bypass_list_subclass_iteration(monkeypatch):
     monkeypatch.setattr(owner, "_bulk_sorted_reference",
                         lambda *args: pytest.fail("bulk must not bypass custom iteration"))
     assert owner._build_reference_indices(words, DEPS) == reference(words)
+
+
+def test_late_bulk_rejection_never_builds_index_ranges(monkeypatch):
+    words = [f"字典詞{i:06d}" for i in range(36000)]
+    words[-1] = words[-2]
+    import builtins
+    ranges = []
+    def observed_range(*args):
+        ranges.append(args)
+        return builtins.range(*args)
+    monkeypatch.setattr(owner, "range", observed_range, raising=False)
+    assert owner._bulk_sorted_reference(words, None) is owner._BULK_REFERENCE_INELIGIBLE
+    assert ranges == [(0, len(words), 8192)]
