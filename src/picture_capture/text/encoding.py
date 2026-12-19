@@ -3,7 +3,10 @@ from __future__ import annotations
 import codecs
 from pathlib import Path
 
-from charset_normalizer import from_bytes
+def from_bytes(data: bytes):
+    """Load the optional detector only when Unicode/legacy decoding needs it."""
+    from charset_normalizer import from_bytes as detect
+    return detect(data)
 
 
 _COMMON_CJK = frozenset(

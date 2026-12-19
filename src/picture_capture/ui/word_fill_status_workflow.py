@@ -31,7 +31,7 @@ def _load_word_fill_status(self, deps: WordFillStatusDeps) -> None:
     self._word_fill_check_status = {}
     self._word_fill_mismatch_pages.clear()
     path = self._word_fill_status_path()
-    if path is None or not path.exists() or not self.project:
+    if path is None or not self.project:
         return
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
@@ -108,12 +108,15 @@ def _persist_word_fill_status(self, deps: WordFillStatusDeps) -> None:
                 pass
 
 
-def _word_fill_status_text(self, deps: WordFillStatusDeps, index: int) -> str:
+def _word_fill_status_text(self, deps: WordFillStatusDeps | None, index: int) -> str:
     """Return the compact per-page text shown in the new fill-status column."""
-    if not self.project or not (0 <= index < len(self.project.images)):
+    project = self.project
+    if not project or not (0 <= index < len(project.images)):
         return "未核对"
-    stem = self.project.images[index].stem
-    item = self.__dict__.get("_word_fill_check_status", {}).get(stem)
+    status = self.__dict__.get("_word_fill_check_status", {})
+    if not status:
+        return "未核对"
+    item = status.get(project.images[index].stem)
     if not item:
         return "未核对"
     state = str(item.get("state", "")).lower()

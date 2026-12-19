@@ -31,12 +31,13 @@ def open_project_state(cls: type[Any], root: Path, *, deps: dict[str, Any]) -> A
         profile_path as active_profile_path,
         qt_root, settings_path as active_settings_path,
     )
+    ensured_storage = None
     if images and (is_managed_project(root) or not has_legacy_project_data(root)):
         try:
             from .. import __version__
         except Exception:
             __version__ = "unknown"
-        ensure_project_storage(root, __version__)
+        ensured_storage = ensure_project_storage(root, __version__)
     # Recover page-level PNG/manifest transactions before any export can start.
     # An uncommitted transaction is rolled back; committed ones finish cleanup.
     from ..crop.publish import recover_incomplete_crop_publications
@@ -88,9 +89,9 @@ def open_project_state(cls: type[Any], root: Path, *, deps: dict[str, Any]) -> A
     words_path = deps["resolve_wordslist_path"](root, settings.wordslist_path)
     words = deps["read_noncomment_lines"](words_path) if words_path.exists() else []
     active_qt = qt_root(root)
-    (active_qt / "PaddleOCR").mkdir(parents=True, exist_ok=True)
-    (active_qt / "PSW").mkdir(parents=True, exist_ok=True)
-    (active_qt / "PWW").mkdir(parents=True, exist_ok=True)
-    (active_qt / "PIC").mkdir(parents=True, exist_ok=True)
-    (active_qt / "PicDic").mkdir(parents=True, exist_ok=True)
+    # Managed storage already created these five directories. Preserve the
+    # legacy layout and a changed storage route after transaction recovery.
+    if ensured_storage is None or active_qt != ensured_storage / "QT":
+        for name in ("PaddleOCR", "PSW", "PWW", "PIC", "PicDic"):
+            (active_qt / name).mkdir(parents=True, exist_ok=True)
     return cls(root=root, images=images, settings=settings, words=words)

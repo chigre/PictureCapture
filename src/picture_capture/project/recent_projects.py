@@ -20,10 +20,14 @@ def default_recent_projects_path() -> Path:
 
 def _load_recent_projects(path: Path | None, *, include_card_cache: bool) -> list[dict[str, object]]:
     target = path or default_recent_projects_path()
-    candidates = (target,) if path is not None else (
-        target, *legacy_user_config_files("recent_projects.json")
-    )
-    for candidate in candidates:
+    def candidates():
+        # The current registry wins, even when it contains an empty list.
+        # Discover historical locations only on an actual fallback.
+        yield target
+        if path is None:
+            yield from legacy_user_config_files("recent_projects.json")
+
+    for candidate in candidates():
         try:
             value = json.loads(candidate.read_text(encoding="utf-8"))
             if isinstance(value, list):

@@ -550,9 +550,10 @@ def _populate_project_page_rows(self, project) -> None:
     rows = []
     for index, page in enumerate(project.images):
         # Blank SECTION means not loaded yet, not an authoritative zero.
+        stem = page.stem
         values = (
-            "●" if page.stem in bookmarks else "",
-            page.stem, "", "", self._word_fill_status_text(index), "",
+            "●" if stem in bookmarks else "",
+            stem, "", "", self._word_fill_status_text(index), "",
         )
         rows.append((str(index), values))
     insert_page_rows(self.page_list, rows)
@@ -1037,7 +1038,9 @@ def _load_project(
         else:
             self._update_page_list_sort_headings()
         self.view_scale = view_scale
-        self._set_page_list_selection(selected_index, ensure_visible=True)
+        # load_page selects/centers the committed row after the image and
+        # entries are installed. A speculative pre-commit center drains
+        # idle layout and scans the same live Treeview order a second time.
         if self.load_page(selected_index, preloaded=payload, skip_current_save=True) is False:
             return False
         # load_page may process idle callbacks while preparing the first canvas.
