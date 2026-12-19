@@ -5,6 +5,7 @@ thread/queue callbacks, and OCR runtime helpers are injected per invocation.
 """
 from __future__ import annotations
 from typing import Any
+from time import monotonic
 
 
 def _worker_poll_delay(handlers, fallback: int) -> int:
@@ -15,6 +16,46 @@ def _worker_poll_delay(handlers, fallback: int) -> int:
         ):
             return 15
     return fallback
+
+
+def _register_owned_poll(self, milliseconds):
+    """Register one callback before replacing the previous accepted owner."""
+    owner = object()
+    deadline = None if milliseconds is None else monotonic() + milliseconds / 1000
+    job = None
+
+    def run():
+        if (self.__dict__.get("_ui_worker_poll_owner") is not owner
+                or job is None or self._ui_worker_poll_job != job):
+            return
+        self._poll_ui_worker_queue()
+
+    job = self.after_idle(run) if milliseconds is None else self.after(milliseconds, run)
+    self._ui_worker_poll_job = job
+    self._ui_worker_poll_owner = owner
+    self._ui_worker_poll_deadline = deadline
+    if milliseconds is not None:
+        self._ui_worker_poll_idle_fallback_used = False
+
+
+def _expedite_interactive_poll(self, delay):
+    """Advance a known slower timer; retain the accepted observer on refusal."""
+    old_job = self._ui_worker_poll_job
+    deadline = self.__dict__.get("_ui_worker_poll_deadline")
+    if (delay != 15 or deadline is None
+            or deadline <= monotonic() + delay / 1000):
+        return
+    try:
+        _register_owned_poll(self, delay)
+    except Exception:
+        return
+    # A canceled callback may already be queued. The dispatch token, not the
+    # Tcl handle, is its authority. Avoid canceling a reused adapter handle.
+    if old_job != self._ui_worker_poll_job:
+        try:
+            self.after_cancel(old_job)
+        except Exception:
+            pass
 
 
 def start_ui_worker(
@@ -90,9 +131,11 @@ def start_ui_worker(
         # Keep an accepted poll if Thread construction/start later fails: it
         # can still service a restored same-key worker, or harmlessly drain
         # once when this was the only attempted worker.
+        delay = _worker_poll_delay(self._ui_worker_handlers, 40)
         if self._ui_worker_poll_job is None:
-            delay = _worker_poll_delay(self._ui_worker_handlers, 40)
-            self._ui_worker_poll_job = self.after(delay, self._poll_ui_worker_queue)
+            _register_owned_poll(self, delay)
+        else:
+            _expedite_interactive_poll(self, delay)
         threading.Thread(
             target=runner, name=f"PictureCapture-{key}-{generation}", daemon=True,
         ).start()
@@ -112,12 +155,12 @@ def schedule_ui_worker_poll(self, milliseconds: int = 40) -> bool:
     if self._ui_worker_poll_job is not None:
         return True
     try:
-        self._ui_worker_poll_job = self.after(milliseconds, self._poll_ui_worker_queue)
+        _register_owned_poll(self, milliseconds)
     except Exception:
         if getattr(self, "_ui_worker_poll_idle_fallback_used", False):
             return False
         try:
-            self._ui_worker_poll_job = self.after_idle(self._poll_ui_worker_queue)
+            _register_owned_poll(self, None)
         except Exception:
             return False
         self._ui_worker_poll_idle_fallback_used = True
@@ -149,6 +192,8 @@ def poll_ui_worker_queue(self, *, deps: dict[str, Any]) -> None:
     queue = deps["queue"]
     traceback = deps["traceback"]
     self._ui_worker_poll_job = None
+    self._ui_worker_poll_owner = None
+    self._ui_worker_poll_deadline = None
     if self._ui_worker_shutdown:
         return
     processed = 0
