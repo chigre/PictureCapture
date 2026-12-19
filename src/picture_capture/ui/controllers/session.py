@@ -24,18 +24,23 @@ class SessionController:
 
     def read_state(self) -> dict:
         app = self.app
-        candidates = (
-            app._session_path,
-            *legacy_user_config_files(SESSION_STATE_FILENAME),
-        )
-        for candidate in candidates:
+        def read_candidate(candidate):
             try:
-                if candidate.exists():
-                    raw = json.loads(candidate.read_text(encoding="utf-8"))
-                    if isinstance(raw, dict):
-                        return raw
+                raw = json.loads(candidate.read_text(encoding="utf-8"))
+                return raw if isinstance(raw, dict) else None
             except (OSError, ValueError, TypeError):
-                continue
+                return None
+
+        # The current session is the overwhelmingly common launch path.
+        # Do not discover historical configuration directories unless needed,
+        # or issue a separate exists() probe before the authoritative read.
+        current = read_candidate(app._session_path)
+        if current is not None:
+            return current
+        for candidate in legacy_user_config_files(SESSION_STATE_FILENAME):
+            state = read_candidate(candidate)
+            if state is not None:
+                return state
         return {}
 
     def save_state(self) -> None:
