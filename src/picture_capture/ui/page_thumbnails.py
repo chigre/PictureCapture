@@ -647,8 +647,14 @@ class PageThumbnailController:
         self._poll_job = None
         for result in self._tasks.collect():
             pending = self._worker_pending.get(result.page_index)
-            if pending is not None and pending[0] == result.ticket:
-                del self._worker_pending[result.page_index]
+            # A completion must own the currently registered ticket, not
+            # merely match the source and generation. A duplicate or retired
+            # result cannot publish pixels or mark a newer job as failed.
+            if pending is None or pending[0] != result.ticket:
+                continue
+            del self._worker_pending[result.page_index]
+            if pending[1] != result.identity:
+                continue
             generation, key = result.identity
             if (result.cancelled or generation != self._generation or
                 not self._visible_enabled() or

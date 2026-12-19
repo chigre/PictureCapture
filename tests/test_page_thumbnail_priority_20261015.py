@@ -652,3 +652,37 @@ def test_foreground_thumbnail_retry_is_cancelled_by_generation_clear(tmp_path):
     preview._clear_images()
     assert retry in cancelled and preview._refresh_job is None
     assert not preview._tasks.calls and preview._generation == 1
+
+
+def test_thumbnail_completion_requires_registered_ticket_and_identity(tmp_path, monkeypatch):
+    app = _FakeApp(tmp_path, 3)
+    preview = _controller(app, range(3))
+    preview._visible_order = ["0"]
+    writes = []
+    preview.tree.item = lambda *args, **kwargs: writes.append((args, kwargs))
+    monkeypatch.setattr(preview, "_dispatch_jobs", lambda: None)
+    key = preview._view_key(0)
+    token = (preview._generation, key)
+    for pending, ticket, identity, expected_pending in (
+        (None, 1, token, {}),
+        ((2, token), 1, token, {0: (2, token)}),
+        ((2, (preview._generation, ("other",))), 2, token, {}),
+    ):
+        preview._worker_pending = {} if pending is None else {0: pending}
+        preview._tasks.pending = [ThumbnailResult(ticket, 0, identity, None, "old failure")]
+        preview._collect_results()
+        assert preview._worker_pending == expected_pending
+        assert preview._worker_failures == {}
+        assert preview._warm_done == set()
+        assert writes == []
+
+    preview._worker_pending = {0: (3, token)}
+    preview._tasks.pending = [ThumbnailResult(3, 0, token, None, "live failure")]
+    preview._collect_results()
+    assert preview._worker_pending == {}
+    assert preview._worker_failures == {0: key}
+    assert preview._warm_done == {0}
+    assert len(writes) == 1
+    preview._tasks.pending = [ThumbnailResult(3, 0, token, None, "duplicate")]
+    preview._collect_results()
+    assert len(writes) == 1
