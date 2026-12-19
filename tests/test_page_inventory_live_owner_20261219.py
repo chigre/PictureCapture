@@ -82,3 +82,65 @@ def test_metadata_callback_does_not_continue_into_replacement_project():
     owner._refresh_page_metadata_step(app,None,1,0)
     assert calls==[0]
     assert "_page_meta_directory_index" not in vars(app)
+
+
+@pytest.mark.parametrize("change", ["project", "main_removed", "mini", "page", "generation"])
+def test_main_widget_publication_cannot_acquire_replacement_mini(change):
+    tree, mini, replacement = Tree(), Tree(), Tree()
+    app = NS(project=NS(images=[Path("page.png")]), page_list=tree,
+             workspace_mini_page_list=mini, _page_meta_generation=1,
+             _page_section_count_text=lambda _: "0", _page_metadata=lambda _: "2",
+             _word_fill_status_text=lambda _: "一致", _bookmark_stems=lambda: {"page"},
+             _page_illustration_count_text=lambda _: "3", _page_list_sort_column=None)
+    refresh = []
+    app._schedule_page_cell_overlay_refresh = lambda: refresh.append(True)
+    original_item = tree.item
+    def item(iid, option=None, **kw):
+        result = original_item(iid, option, **kw)
+        if kw:
+            if change == "project":
+                app.project = NS(images=[Path("page.png")])
+                app.workspace_mini_page_list = replacement
+            elif change == "main_removed":
+                del app.page_list
+            elif change == "mini":
+                app.workspace_mini_page_list = replacement
+            elif change == "page":
+                app.project.images[0] = Path("other.png")
+            else:
+                app._page_meta_generation += 1
+        return result
+    tree.item = item
+    owner._update_page_row(app, NS(Path=Path), 0)
+    assert len(tree.writes) == 1
+    assert not mini.writes and not replacement.writes
+    assert refresh == ([True] if change == "mini" else [])
+
+
+def test_replacement_project_timer_is_not_cleared_by_old_inventory():
+    app = NS(project=NS(images=[Path("a.png"), Path("b.png")]),
+             _page_meta_generation=1, _page_meta_job="old")
+    def update(index):
+        app.project = NS(images=[Path("new.png")])
+        app._page_meta_job = "replacement"
+    app._update_page_row = update
+    app.after = lambda *_: pytest.fail("retired inventory scheduled work")
+    owner._refresh_page_metadata_step(app, None, 1, 0)
+    assert app._page_meta_job == "replacement"
+
+
+def test_scheduled_inventory_continuation_is_bound_to_its_project(monkeypatch):
+    app = NS(project=NS(images=list(range(20))), _page_meta_generation=1,
+             _page_meta_job="old")
+    calls, timers = [], []
+    app._update_page_row = calls.append
+    app.after = lambda delay, cb: timers.append(cb) or "next"
+    app._refresh_page_metadata_step = lambda g, s: owner._refresh_page_metadata_step(app, None, g, s)
+    monkeypatch.setattr(owner, "monotonic", lambda: 0.0)
+    owner._refresh_page_metadata_step(app, None, 1, 0)
+    assert calls == list(range(8))
+    app.project = NS(images=list(range(20)))
+    app._page_meta_job = "replacement"
+    timers[0]()
+    assert calls == list(range(8))
+    assert app._page_meta_job == "replacement"

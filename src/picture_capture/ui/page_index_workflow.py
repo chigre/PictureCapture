@@ -809,8 +809,15 @@ def _update_page_row(self, deps: PageIndexDeps, index: int) -> None:
     project = self.project
     page = project.images[index]
     tree = self.page_list
+    mini = self.__dict__.get("workspace_mini_page_list")
     generation = self.__dict__.get("_page_meta_generation")
     iid = str(index)
+
+    def owns_row():
+        return (self.project is project and self.__dict__.get("page_list") is tree
+                and self.__dict__.get("_page_meta_generation") == generation
+                and 0 <= index < len(project.images)
+                and project.images[index] == page and tree.exists(iid))
     if not tree.exists(iid):
         return
     old_values = tuple(tree.item(iid, "values"))
@@ -826,20 +833,25 @@ def _update_page_row(self, deps: PageIndexDeps, index: int) -> None:
     bookmark = "●" if page_stem in self._bookmark_stems() else ""
     # Metadata collaborators may enter an alternate project or reseed the
     # list. Never publish an old page's values into the same numeric IID.
-    if (self.project is not project or self.page_list is not tree
-            or self.__dict__.get("_page_meta_generation") != generation
-            or not 0 <= index < len(project.images)
-            or project.images[index] != page or not tree.exists(iid)):
+    if not owns_row():
         return
     new_values = (bookmark, page_stem, section, lined, fill_status, illustrations)
     changed = tuple(map(str, old_values)) != new_values
     if changed:
         tree.item(iid, values=new_values)
-    # Avoid Tk's __getattr__ when the shell is not initialized.
-    mini = self.__dict__.get("workspace_mini_page_list")
-    if mini is not None and mini.exists(iid):
-        if changed or tuple(map(str, mini.item(iid, "values"))) != new_values:
+    # Alternate widgets may reenter during publication. Never acquire a
+    # replacement mini-list merely because it contains the same numeric IID.
+    if not owns_row():
+        return
+    if (mini is not None and self.__dict__.get("workspace_mini_page_list") is mini
+            and mini.exists(iid)):
+        mini_changed = changed or tuple(map(str, mini.item(iid, "values"))) != new_values
+        if (mini_changed and owns_row()
+                and self.__dict__.get("workspace_mini_page_list") is mini
+                and mini.exists(iid)):
             mini.item(iid, values=new_values)
+    if not owns_row():
+        return
     active_column = self._page_list_sort_column
     if active_column:
         new_index = {
@@ -867,10 +879,12 @@ def _update_page_row(self, deps: PageIndexDeps, index: int) -> None:
     # row before an empty bbox can prove that an item is offscreen; otherwise
     # retain the existing conservative refresh for unlaid-out/test widgets.
     tree_class = getattr(getattr(deps, "ttk", None), "Treeview", None)
-    if tree_class is not None and isinstance(self.page_list, tree_class):
+    if not owns_row():
+        return
+    if tree_class is not None and isinstance(tree, tree_class):
         try:
-            if (self.page_list.winfo_ismapped() and not self.page_list.bbox(iid)
-                    and self.page_list.identify_row(self.page_list.winfo_height() // 2)):
+            if (tree.winfo_ismapped() and not tree.bbox(iid)
+                    and tree.identify_row(tree.winfo_height() // 2)):
                 return
         except deps.tk.TclError:
             pass
@@ -895,26 +909,31 @@ def _refresh_page_metadata_step(self, deps: PageIndexDeps, generation: int, star
     deadline = monotonic() + (0.002 if interactive else 0.006)
     limit = min(len(project.images), start + (1 if interactive else 8))
     next_index = start
+    job = self.__dict__.get("_page_meta_job")
     state = self.__dict__.get("_page_meta_directory_index")
-    if start == 0 or state is None or state[0] != generation:
-        state = (generation, {})
+    if start == 0 or state is None or state[0] != generation or len(state) != 3 or state[2] is not project:
+        state = (generation, {}, project)
         self._page_meta_directory_index = state
     try:
         with casefold_lookup_scope(state[1]):
-            while (next_index < limit and generation == self._page_meta_generation
-                   and self.project is project):
+            while (next_index < min(limit, len(project.images))
+                   and generation == self._page_meta_generation
+                   and self.project is project
+                   and self.__dict__.get("_page_meta_directory_index") is state):
                 self._update_page_row(next_index)
                 next_index += 1
                 if monotonic() >= deadline:
                     break
         if (generation == self._page_meta_generation and self.project is project
-                and next_index < len(project.images)):
-            self._page_meta_job = self.after(
-                48 if interactive else 12,
-                lambda g=generation, s=next_index: self._refresh_page_metadata_step(g, s),
-            )
-            return
-        if generation == self._page_meta_generation:
+                and self.__dict__.get("_page_meta_directory_index") is state
+                and self.__dict__.get("_page_meta_job") == job):
+            if next_index < len(project.images):
+                def resume(g=generation, s=next_index):
+                    if (self.project is project
+                            and self.__dict__.get("_page_meta_directory_index") is state):
+                        self._refresh_page_metadata_step(g, s)
+                self._page_meta_job = self.after(48 if interactive else 12, resume)
+                return
             self._page_meta_job = None
     except BaseException:
         if self.__dict__.get("_page_meta_directory_index") is state:
