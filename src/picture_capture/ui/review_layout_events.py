@@ -207,6 +207,14 @@ def _apply_auto_review_zoom_resize(self, *, deps: dict[str, Any]) -> None:
     if not self.review_zoom_auto:
         return
     if getattr(self, "_filter_rows_active", False):
+        # A geometry-only callback has no publication authority while a human
+        # correction owns the displayed crop. In particular, do not start an
+        # epoch-wide source revalidation during the save debounce: the save
+        # worker independently checks the original image/SECTION witness and
+        # can reject a transient source change without retiring the editor.
+        from .review_page_sync import focused_review_save_pending
+        if focused_review_save_pending(self):
+            return
         self._request_filter_batch_render()
     else:
         self._request_render_rows(focus_index=self.active_index)

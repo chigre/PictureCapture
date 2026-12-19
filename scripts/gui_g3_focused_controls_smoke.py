@@ -355,6 +355,19 @@ def run():
                         != (section_original if section_original is not None else b""),
                         "synthetic SECTION mutation did not take effect",
                     )
+                    # Exercise the real delayed auto-zoom callback in the
+                    # save debounce window, independently of runner speed.
+                    # It may not retire the displayed editor; the actual
+                    # save worker must reject the stale SECTION witness.
+                    resize_job = review._review_auto_zoom_job
+                    if resize_job is not None:
+                        review.after_cancel(resize_job)
+                    review._apply_auto_review_zoom_resize()
+                    check(
+                        not review._filter_scan_epoch_invalidated
+                        and review._filter_pending_changes[0][(80, 76)] is queued,
+                        "automatic geometry refresh retired a pending human correction",
+                    )
                     _pump_until(
                         app,
                         lambda: (
