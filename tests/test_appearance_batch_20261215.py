@@ -66,3 +66,23 @@ def test_initial_light_style_skip_keeps_all_post_build_refreshes(monkeypatch, pr
     calls.clear()
     assert owner.apply_resolved_appearance(view, mode, deps=deps)
     assert calls == ["global", "workspace"] + refreshes
+
+
+@pytest.mark.parametrize("native", [True, False])
+def test_nonwindows_titlebar_skip_retains_custom_provider_traversal(monkeypatch, native):
+    from types import SimpleNamespace
+    from picture_capture.ui import main_appearance_policy as owner
+    calls = []
+    class Window:
+        def winfo_exists(self):
+            return True
+        def winfo_children(self):
+            calls.append("children")
+            return []
+    fake_tk = SimpleNamespace(Tk=Window, Toplevel=Window, TclError=tk.TclError)
+    monkeypatch.setattr(owner.sys, "platform", "linux")
+    provider = owner._NATIVE_TITLEBAR_APPEARANCE if native else lambda root, mode: calls.append("titlebar")
+    owner._apply_current_appearance(SimpleNamespace(appearance_mode="light"), Window(),
+        deps={"tk": fake_tk, "apply_classic_widget_appearance": lambda *a: calls.append("classic"),
+              "apply_native_titlebar_appearance": provider})
+    assert calls == (["classic"] if native else ["classic", "titlebar", "children"])

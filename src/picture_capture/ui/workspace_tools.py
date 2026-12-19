@@ -193,6 +193,45 @@ def _draw_rail_icon(canvas: tk.Canvas, kind: str) -> None:
 
 
 
+def _bind_shared_popup_wheel(popup, handlers):
+    """One Tcl callback per gesture, rather than three per menu descendant.
+
+    Insert the shared tag immediately after the widget's own tag: existing
+    instance handlers still run first, but the shared scroll handler can
+    stop the combobox/spinbox class and global wheel bindings just as before.
+    No user-controlled values are evaluated as Tcl scripts.
+    """
+    tag = f"PCWorkspaceWheel:{popup}"
+    root = popup._root()
+    registrations = []
+    for sequence, handler in handlers:
+        registrations.append((sequence, root.bind_class(tag, sequence, handler, add="+")))
+    stack = [popup]
+    while stack:
+        widget = stack.pop()
+        tags = tuple(widget.bindtags())
+        own = str(widget)
+        if tag not in tags and own in tags:
+            position = tags.index(own) + 1
+            widget.bindtags(tags[:position] + (tag,) + tags[position:])
+        stack.extend(widget.winfo_children())
+
+    def release(event):
+        if event.widget is not popup:
+            return
+        for sequence, command in registrations:
+            try:
+                root.unbind_class(tag, sequence)
+                if command:
+                    root.deletecommand(command)
+            except (tk.TclError, AttributeError):
+                pass
+        registrations.clear()
+
+    popup.bind("<Destroy>", release, add="+")
+    return tag
+
+
 def install_workspace_tools(app: Any, sidebar: ttk.Frame, sidebar_host: ttk.Frame) -> None:
     """Place a 120px icon rail beside the 260px normal-mode page index."""
     app.workspace_rail_width = DEFAULT_RAIL_WIDTH
@@ -342,14 +381,11 @@ def install_workspace_tools(app: Any, sidebar: ttk.Frame, sidebar_host: ttk.Fram
     # Give each control a direct wheel binding in addition to bind_all:
     # ttk comboboxes/spinboxes can consume MouseWheel at their class bindtag,
     # which otherwise prevents the event reaching the popup's scroll handler.
-    def bind_popup_wheel(widget: tk.Misc) -> None:
-        widget.bind("<MouseWheel>", scroll_menu_wheel, add="+")
-        widget.bind("<Button-4>", lambda e: scroll_menu(e, -3), add="+")
-        widget.bind("<Button-5>", lambda e: scroll_menu(e, 3), add="+")
-        for child in widget.winfo_children():
-            bind_popup_wheel(child)
-
-    bind_popup_wheel(popup)
+    _bind_shared_popup_wheel(popup, (
+        ("<MouseWheel>", scroll_menu_wheel),
+        ("<Button-4>", lambda e: scroll_menu(e, -3)),
+        ("<Button-5>", lambda e: scroll_menu(e, 3)),
+    ))
 
     rail_style = ttk.Style(app)
     # Explicit dimensions avoid the Windows light native theme adding several

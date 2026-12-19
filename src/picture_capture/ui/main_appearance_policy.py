@@ -6,6 +6,9 @@ style functions into these pure-owner UI methods on each invocation.
 from __future__ import annotations
 from typing import Any
 import tkinter as tk
+import sys
+
+from .appearance import apply_native_titlebar_appearance as _NATIVE_TITLEBAR_APPEARANCE
 
 
 def configure_global_appearance(self, *, deps: dict[str, Any]) -> None:
@@ -355,6 +358,12 @@ def _apply_current_appearance(self, root: tk.Misc, *, deps: dict[str, Any]) -> N
         if not isinstance(root, (tk.Tk, tk.Toplevel)):
             return
         apply_native_titlebar_appearance(root, self.appearance_mode)
+        # The native titlebar helper is explicitly Windows-only. Its root
+        # call is retained, but traversing every child to discover additional
+        # Toplevels cannot change anything on macOS or Linux. Keep alternate
+        # providers on the original traversal contract.
+        if sys.platform != "win32" and apply_native_titlebar_appearance is _NATIVE_TITLEBAR_APPEARANCE:
+            return
         # A transient Toplevel can disappear between the existence check
         # and the first child traversal (e.g. a tooltip during startup).
         stack = list(root.winfo_children())
