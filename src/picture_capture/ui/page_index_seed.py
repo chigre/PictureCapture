@@ -4,6 +4,8 @@ from __future__ import annotations
 from tkinter import ttk
 
 _NATIVE_INSERT = ttk.Treeview.insert
+_NATIVE_CHILDREN = ttk.Treeview.get_children
+_NATIVE_DELETE = ttk.Treeview.delete
 _BATCH_SIZE = 512
 _INSERT_ROWS = (
     "tree rows",
@@ -26,3 +28,22 @@ def insert_page_rows(tree, rows) -> None:
     else:
         for iid, values in rows:
             tree.insert("", "end", iid=iid, values=values)
+
+
+def clear_page_rows(tree) -> None:
+    """Delete the current attached rows without materializing their IDs in Python.
+
+    Keep alternate widgets and patched methods on the original path. The
+    native command receives a Tcl list as one argument, not an expanded
+    argument sequence; IDs are never interpolated into script source.
+    """
+    if (type(tree) is ttk.Treeview
+            and getattr(tree.get_children, "__func__", None) is _NATIVE_CHILDREN
+            and getattr(tree.delete, "__func__", None) is _NATIVE_DELETE):
+        tree.tk.call("apply", ("tree",
+                     "set rows [$tree children {}]; if {[llength $rows]} { $tree delete $rows }"),
+                     tree._w)
+    else:
+        children = tree.get_children()
+        if children:
+            tree.delete(*children)
