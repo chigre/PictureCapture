@@ -302,7 +302,12 @@ def _apply_page_list_sort(self, deps: PageIndexDeps, *, ensure_current_visible: 
     )
     order = tuple(iid for iid, _values in ordered)
     if order != tuple(iid for iid, _values in rows):
-        self.page_list.set_children("", *order)
+        tree = self.page_list
+        tree.set_children("", *order)
+        previews = self.__dict__.get("_page_thumbnails")
+        notify = getattr(previews, "rows_reordered", None)
+        if getattr(previews, "tree", None) is tree and callable(notify):
+            notify()
     # Keep the compact mirror in the authoritative sort order without
     # rebuilding rows or scrolling during background metadata refresh.
     mini = self.__dict__.get("workspace_mini_page_list")

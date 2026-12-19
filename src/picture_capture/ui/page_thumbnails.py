@@ -444,9 +444,7 @@ class PageThumbnailController:
                 self._refresh_job = self.app.after(100, self._render_visible)
                 return
             self._empty_view_retries = 0
-            if rows != self._visible_order:
-                self._warm_priority_key = None
-            self._visible_order = rows
+            self._update_visible_order(rows)
             visible = set(rows)
             for iid in set(self._attached) - visible:
                 if self.tree.exists(iid):
@@ -478,6 +476,21 @@ class PageThumbnailController:
             self._dispatch_jobs()
         except tk.TclError:
             return
+
+    def _update_visible_order(self, rows: list[str]) -> None:
+        """Scrolling changes viewport priority, not the native background order."""
+        managed = (type(self.tree) is ttk.Treeview
+                   and getattr(self.app, "_page_thumbnails", None) is self
+                   and getattr(self.app, "page_list", None) is self.tree)
+        if rows != self._visible_order and not managed:
+            # Compatibility adapters can reorder rows without the native
+            # sorting owner, so keep their conservative invalidation.
+            self._warm_priority_key = None
+        self._visible_order = rows
+
+    def rows_reordered(self) -> None:
+        """Called by the page-index owner after an actual native reorder."""
+        self._warm_priority_key = None
 
     def _warm_priority(self, project: Any) -> tuple:
         try:
