@@ -320,10 +320,10 @@ class PageThumbnailController:
     def close(self) -> None:
         """Stop scheduling work without waiting for large scan decoding."""
         self._retire_cache_names()
-        self._clear_images()
+        self._clear_images(drain_retired=False)
         self._tasks.shutdown()
 
-    def _clear_images(self) -> None:
+    def _clear_images(self, *, drain_retired: bool = True) -> None:
         """Invalidate Tk-only images and ignore obsolete async completions."""
         self._generation += 1
         self._empty_view_retries = 0
@@ -347,6 +347,11 @@ class PageThumbnailController:
         self._attached.clear()
         self._photos.clear()
         self._visible_order = []
+        # A disabled thumbnail pane still owns up to two running/queued
+        # results. Drain their private pixels without starting new work.
+        # Destruction instead transfers cleanup to task shutdown.
+        if drain_retired and self._tasks.active:
+            self._schedule_poll()
 
     @staticmethod
     def _source_token(path: Path) -> tuple:
@@ -708,6 +713,10 @@ class PageThumbnailController:
                 release_collected_thumbnail(result)
         if self._visible_enabled():
             self._dispatch_jobs()
+        elif getattr(self._tasks, "active", 0):
+            # A worker may finish after an earlier empty poll. Continue only
+            # the bounded drain; disabled views cannot enqueue new decodes.
+            self._schedule_poll()
 
     def project_rows_ready(self) -> None:
         self._empty_view_retries = 0
