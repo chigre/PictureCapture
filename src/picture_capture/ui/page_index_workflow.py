@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from time import monotonic
 from typing import Any, TYPE_CHECKING
 from ..runtime.environment import casefold_lookup_scope
+from ..preprocess.page_pixels import normalize_page_rgb as _native_normalize_page_rgb, normalize_owned_decoder_rgb
+from PIL import Image as _NativeImage
 from ..io.formats import (
     count_pdic_entries, count_ppp_regions,
     read_pdic as _canonical_read_pdic, read_ppp as _canonical_read_ppp,
@@ -215,24 +217,54 @@ def _page_list_right_click(self, deps: PageIndexDeps, event: tk.Event) -> str | 
     return "break"
 
 
+def _schedule_owned_page_list_callback(self, job_attr, action, *, delay=None):
+    """Coalesce within a live viewport, not across replacement projects."""
+    tree = self.page_list
+    project = self.__dict__.get("project")
+    owner_attr = job_attr + "_owner"
+    key = (id(tree), id(project))
+    prior = self.__dict__.get(owner_attr)
+    if getattr(self, job_attr, None) is not None and prior is not None and prior[0] == key:
+        return
+    owner = (key, object())
+    job = None
+
+    def owns_view():
+        return (getattr(self, "page_list", None) is tree
+                and self.__dict__.get("project") is project)
+
+    def run():
+        if (job is None or getattr(self, job_attr, None) != job
+                or self.__dict__.get(owner_attr) is not owner):
+            return
+        setattr(self, job_attr, None)
+        self.__dict__.pop(owner_attr, None)
+        if owns_view():
+            action(owns_view)
+
+    job = self.after_idle(run) if delay is None else self.after(delay, run)
+    self.__dict__[owner_attr] = owner
+    setattr(self, job_attr, job)
+
+
 def _schedule_page_cell_overlay_refresh(self, deps: PageIndexDeps) -> None:
     """Coalesce visible table colors, cell borders and thumbnails on idle."""
     if not hasattr(self, "page_list"):
         return
-    if self._page_overlay_refresh_job is not None:
-        return
-
-    def run() -> None:
-        self._page_overlay_refresh_job = None
+    def paint(owns_view) -> None:
         self._refresh_lined_cell_overlays()
+        if not owns_view():
+            return
         grid = self.__dict__.get("_page_index_grid")
         if grid is not None:
             grid.repaint(dark="dark" in str(getattr(self, "appearance_mode", "")).lower())
+        if not owns_view():
+            return
         previews = self.__dict__.get("_page_thumbnails")
         if previews is not None:
             previews.request_visible()
 
-    self._page_overlay_refresh_job = self.after_idle(run)
+    _schedule_owned_page_list_callback(self, "_page_overlay_refresh_job", paint)
 
 
 def _page_list_scroll(self, deps: PageIndexDeps, *args) -> None:
@@ -337,12 +369,10 @@ def _apply_page_list_sort(self, deps: PageIndexDeps, *, ensure_current_visible: 
 def _schedule_page_list_resort(self, deps: PageIndexDeps) -> None:
     if not self._page_list_sort_column or not hasattr(self, "page_list"):
         return
-    if self._page_list_sort_job is not None:
-        return
-    def run() -> None:
-        self._page_list_sort_job = None
-        self._apply_page_list_sort(ensure_current_visible=False)
-    self._page_list_sort_job = self.after(80, run)
+    def sort(owns_view):
+        if owns_view() and self._page_list_sort_column:
+            self._apply_page_list_sort(ensure_current_visible=False)
+    _schedule_owned_page_list_callback(self, "_page_list_sort_job", sort, delay=80)
 
 
 def _sort_page_list(self, deps: PageIndexDeps, column: str) -> None:
@@ -410,13 +440,30 @@ def _set_page_section_count(self, deps: PageIndexDeps, index: int, count: int) -
     if not self.project or not (0 <= index < len(self.project.images)):
         return
     count = max(0, min(10, int(count)))
-    page = self.project.images[index]
+    project = self.project
+    page = project.images[index]
+    current_index = self.current_index
+    current_page = self.current_page
+    current_image = self.image
+    settings = self.settings
+
+    def owns_request():
+        return (self.project is project and 0 <= index < len(project.images)
+                and project.images[index] == page
+                and self.current_index == current_index
+                and self.current_page == current_page and self.image is current_image
+                and self.settings is settings)
+
     if index == self.current_index:
         if self.current_page == page and not stage_main_only_editor_draft_for_view(self):
             return
         if not ready_for_transition(self):
             return
+    if not owns_request():
+        return
     existing = read_page_sections(page)
+    if not owns_request():
+        return
     needs_geometry = count > 0 and len(existing) != count
 
     if index == self.current_index and self.current_page == page and self.image is not None:
@@ -426,7 +473,10 @@ def _set_page_section_count(self, deps: PageIndexDeps, index: int, count: int) -
         effective_settings = effective_page_settings(self.settings, image_size, index)
     else:
         with Image.open(page) as opened:
-            image = normalize_page_rgb(opened)
+            if Image is _NativeImage and normalize_page_rgb is _native_normalize_page_rgb:
+                image = normalize_owned_decoder_rgb(opened, normalize_page_rgb)
+            else:
+                image = normalize_page_rgb(opened)
         try:
             image_size = image.size
             effective_settings = effective_page_settings(self.settings, image_size, index)
@@ -440,6 +490,8 @@ def _set_page_section_count(self, deps: PageIndexDeps, index: int, count: int) -
         finally:
             image.close()
 
+    if not owns_request():
+        return
     if count == 0:
         sections: list[PageSection] = []
     elif len(existing) == count:
@@ -459,18 +511,26 @@ def _set_page_section_count(self, deps: PageIndexDeps, index: int, count: int) -
         str(getattr(effective_settings, "layout_transform", "identity") or "identity")
     )
     canonical_width, canonical_height = transform.canonical_size(image_size)
+    if not owns_request():
+        return
     write_page_sections(
         page, sections,
         canonical_width=canonical_width,
         canonical_height=canonical_height,
         layout_transform=transform.kind,
     )
+    # Disk publication belongs to the captured page. A subsequent navigation
+    # or project switch owns its own UI and must not be overwritten.
+    if not owns_request():
+        return
     iid = str(index)
     if hasattr(self, "page_list") and self.page_list.exists(iid):
         self.page_list.set(iid, "section", str(count))
         if self._page_list_sort_column == "section":
             self._schedule_page_list_resort()
 
+    if not owns_request():
+        return
     if index == self.current_index and self.current_page == page:
         self.page_sections = list(sections)
         self._sort_entries_reading_order()
@@ -624,12 +684,14 @@ def _center_page_list_iid(self, deps: PageIndexDeps, iid: str) -> None:
         project = self.__dict__.get("project")
         generation = self.__dict__.get("_page_meta_generation")
         selected_page = self.__dict__.get("current_index")
+        selected_path = self.__dict__.get("current_page")
 
         def owns_view():
             return (self.__dict__.get("page_list") is tree
                     and self.__dict__.get("project") is project
                     and self.__dict__.get("_page_meta_generation") == generation
-                    and self.__dict__.get("current_index") == selected_page)
+                    and self.__dict__.get("current_index") == selected_page
+                    and self.__dict__.get("current_page") == selected_path)
 
         tree.update_idletasks()
         # Idle callbacks can open another project or navigate to another page.
@@ -648,7 +710,7 @@ def _center_page_list_iid(self, deps: PageIndexDeps, iid: str) -> None:
         except (AttributeError, ValueError, tk.TclError):
             children = tuple(tree.get_children(""))
             count, position = len(children), children.index(iid)
-        if count <= 0 or position < 0:
+        if not owns_view() or count <= 0 or position < 0:
             return
         first, last = tree.yview()
         visible_fraction = max(0.0, min(1.0, float(last) - float(first)))
@@ -856,7 +918,7 @@ def _update_page_row(self, deps: PageIndexDeps, index: int) -> None:
                 and getattr(self, "page_list", None) is tree
                 and self.__dict__.get("_page_meta_generation") == generation
                 and 0 <= index < len(project.images)
-                and project.images[index] == page)
+                and project.images[index] == page and tree.exists(iid))
     if not tree.exists(iid):
         return
     old_values = tuple(tree.item(iid, "values"))
@@ -884,9 +946,10 @@ def _update_page_row(self, deps: PageIndexDeps, index: int) -> None:
     if (mini is not None and self.__dict__.get("workspace_mini_page_list") is mini
             and mini.exists(iid)):
         if changed or tuple(map(str, mini.item(iid, "values"))) != new_values:
-            if not owns_row() or self.__dict__.get("workspace_mini_page_list") is not mini:
+            if not owns_row():
                 return
-            mini.item(iid, values=new_values)
+            if self.__dict__.get("workspace_mini_page_list") is mini and mini.exists(iid):
+                mini.item(iid, values=new_values)
     if not owns_row():
         return
     active_column = self._page_list_sort_column
