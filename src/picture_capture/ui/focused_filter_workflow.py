@@ -17,6 +17,7 @@ from ..proofreading.focused_pdic_updates import _exact_page_coordinate
 from ..proofreading.focused_visible_owner import unique_focused_visible_targets
 from .readonly_worker_launch import dispatch_readonly_ui_worker
 from .focused_crop_session_owner import accept_crop_terminal
+from .focused_save_timer import schedule_focused_save_flush
 from .focused_crop_cache import store_focused_crop_payload
 from .focused_crop_delivery import (
     discard_focused_crop_payload, offer_focused_crop_payload,
@@ -1605,7 +1606,7 @@ def _queue_focused_change(self, deps: FocusedFilterDeps, target: dict, value: st
             self.after_cancel(self._filter_save_job)
         except tk.TclError:
             pass
-    self._filter_save_job = self.after(160, self._flush_focused_changes)
+    schedule_focused_save_flush(self, 160)
 
 
 def _flush_focused_changes_now(self, deps: FocusedFilterDeps) -> None:
@@ -1943,7 +1944,7 @@ def _flush_focused_changes(self, deps: FocusedFilterDeps) -> None:
             return
         if self._filter_pending_changes and not conflicts and not recovered and not canvas_conflicts:
             # Newer edits after a successful write can be serialized next.
-            self._filter_save_job = self.after(1, self._flush_focused_changes)
+            schedule_focused_save_flush(self, 1)
         elif self._filter_close_after_save and not self._filter_pending_changes:
             self._filter_close_after_save = False
             self._finish_close_review()
