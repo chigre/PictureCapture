@@ -49,3 +49,36 @@ def test_bomless_utf16_with_ascii_delimiters_remains_readable(tmp_path, encoding
     assert read_text_detected(path) == (text, encoding)
     assert detect_text_file_encoding(path) == encoding
     assert list(iter_text_lines_detected(path)) == ["000001\t中國詞條\n", "000002\t中國"]
+
+
+def test_streamed_words_use_one_open_and_close_on_early_exit(tmp_path, monkeypatch):
+    from pathlib import Path
+    path = tmp_path / "wordlist.txt"
+    path.write_bytes("字典\r\n第二行\n最後".encode("utf-8"))
+    native = Path.open
+    opened = []
+    def observe(self, *args, **kwargs):
+        handle = native(self, *args, **kwargs)
+        if self == path:
+            opened.append(handle)
+        return handle
+    monkeypatch.setattr(Path, "open", observe)
+    lines = iter_text_lines_detected(path)
+    assert next(lines) == "字典\n"
+    assert len(opened) == 1 and not opened[0].closed
+    lines.close()
+    assert opened[0].closed
+    opened.clear()
+    assert list(iter_text_lines_detected(path)) == ["字典\n", "第二行\n", "最後"]
+    assert len(opened) == 1 and opened[0].closed
+
+
+def test_streamed_words_keep_injected_encoding_detector(tmp_path, monkeypatch):
+    from picture_capture.text import encoding
+    path = tmp_path / "legacy.txt"
+    path.write_bytes(b"\xe9\r\n")
+    calls = []
+    monkeypatch.setattr(encoding, "detect_text_file_encoding",
+                        lambda source: calls.append(source) or "cp1252")
+    assert list(encoding.iter_text_lines_detected(path)) == ["é\n"]
+    assert calls == [path]

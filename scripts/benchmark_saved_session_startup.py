@@ -312,6 +312,12 @@ def _summarize(samples: list[dict], mode: str, labels) -> dict:
     metrics = ("ready_seconds", "settled_marker_seconds", "startup_to_editable_seconds",
                "review_from_marker_seconds", "startup_to_reference_index_seconds",
                "review_from_click_to_accepted_input_seconds", "startup_to_accepted_input_seconds")
+    process_metrics = ("process_ready_seconds", "process_settled_marker_seconds",
+                       "process_startup_to_accepted_input_seconds")
+    if any(any(key in row for key in process_metrics) for row in samples):
+        if not all(all(key in row for key in process_metrics) for row in samples):
+            raise RuntimeError("inconsistent process timing fields across trials")
+        metrics += process_metrics
     summary = {"exact_output_parity": True, "first_fresh_process": {
         label: {key: next(r[key] for r in samples if r["case"] == label) for key in metrics}
         for label in labels
@@ -339,7 +345,14 @@ def _record_process_launch(record: dict, launch_ns: int) -> None:
     entry_ns = record.pop("script_entry_ns")
     if not isinstance(entry_ns, int) or not launch_ns <= entry_ns <= perf_counter_ns():
         raise RuntimeError("invalid child process launch timestamp")
-    record["phase_seconds"]["process_launch_to_script_entry"] = (entry_ns - launch_ns) / 1e9
+    phase = record["phase_seconds"]
+    phase["process_launch_to_script_entry"] = (entry_ns - launch_ns) / 1e9
+    # Trial clocks omit synthetic session writing. Include launch and script
+    # setup in actual actionable latency without including fixture creation.
+    overhead = phase["process_launch_to_script_entry"] + phase.get("script_entry_to_application_import", 0)
+    for key in ("ready_seconds", "settled_marker_seconds", "startup_to_accepted_input_seconds"):
+        if key in record:
+            record["process_" + key] = record[key] + overhead
 
 
 def _run(args) -> dict:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import codecs
+from io import TextIOWrapper
 from pathlib import Path
 
 def from_bytes(data: bytes):
@@ -86,7 +87,11 @@ def detect_text_file_encoding(
     path = Path(path)
     with path.open("rb") as handle:
         data = handle.read(max(4096, int(sample_size)))
+    return _detect_text_sample(data)
 
+
+def _detect_text_sample(data: bytes) -> str:
+    """Use the same bounded-prefix policy for path and open-stream readers."""
     if data.startswith(codecs.BOM_UTF8):
         return "utf-8-sig"
     # UTF-32 LE starts with the UTF-16 LE BOM; match the longer BOM first.
@@ -126,9 +131,22 @@ def detect_text_file_encoding(
     return "cp1252"
 
 
+_NATIVE_DETECT_TEXT_FILE_ENCODING = detect_text_file_encoding
+
+
 def iter_text_lines_detected(path: str | Path):
-    """Yield decoded lines without materializing the entire file in memory."""
+    """Detect and stream from one file handle; preserve alternate detectors."""
     path = Path(path)
-    encoding = detect_text_file_encoding(path)
-    with path.open("r", encoding=encoding, newline=None) as handle:
-        yield from handle
+    if detect_text_file_encoding is not _NATIVE_DETECT_TEXT_FILE_ENCODING:
+        encoding = detect_text_file_encoding(path)
+        with path.open("r", encoding=encoding, newline=None) as handle:
+            yield from handle
+        return
+    # Reopening a large wordlist repeats filesystem work and can select a
+    # different file after an atomic replacement. Detect from the same handle
+    # that supplies text, with the identical bounded prefix and newline policy.
+    with path.open("rb") as source:
+        encoding = _detect_text_sample(source.read(512 * 1024))
+        source.seek(0)
+        with TextIOWrapper(source, encoding=encoding, newline=None) as handle:
+            yield from handle

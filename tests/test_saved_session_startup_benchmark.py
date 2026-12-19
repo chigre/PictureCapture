@@ -105,3 +105,17 @@ def test_process_launch_timestamp_uses_actual_child_clock():
     assert "script_entry_ns" not in record
     with pytest.raises(RuntimeError, match="invalid child process"):
         benchmark._record_process_launch({"script_entry_ns": launch - 1, "phase_seconds": {}}, launch)
+
+
+def test_process_latency_includes_launch_and_script_setup_without_double_counting():
+    from time import perf_counter_ns
+    now = perf_counter_ns()
+    sample = {"script_entry_ns": now - 100_000_000,
+              "phase_seconds": {"script_entry_to_application_import": 0.04},
+              "ready_seconds": 1.0, "settled_marker_seconds": 1.1,
+              "startup_to_accepted_input_seconds": 1.6}
+    benchmark._record_process_launch(sample, now - 120_000_000)
+    assert sample["process_ready_seconds"] == pytest.approx(1.06)
+    assert sample["process_settled_marker_seconds"] == pytest.approx(1.16)
+    assert sample["process_startup_to_accepted_input_seconds"] == pytest.approx(1.66)
+    assert sample["ready_seconds"] == 1.0
