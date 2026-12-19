@@ -246,3 +246,33 @@ def test_startup_without_saved_project_still_restores_layout():
                           _ui_worker_key_active=lambda _: False)
     session_controller.SessionController(app).restore_last_session()
     assert calls == ["layout"]
+
+
+def test_startup_current_session_skips_legacy_discovery_and_exists_probe(tmp_path, monkeypatch):
+    path = tmp_path / "session_state.json"
+    path.write_text('{"last_page_index": 8}', encoding="utf-8")
+    def unexpected(*args, **kwargs):
+        pytest.fail("valid current session should need only its direct read")
+    monkeypatch.setattr(session_controller, "legacy_user_config_files", unexpected)
+    monkeypatch.setattr(Path, "exists", unexpected)
+    controller = session_controller.SessionController(SimpleNamespace(_session_path=path))
+    assert controller.read_state() == {"last_page_index": 8}
+
+
+@pytest.mark.parametrize("primary", [None, "{bad", "[]", "{}", "invalid UTF-8"])
+def test_startup_session_preserves_legacy_precedence_and_empty_dict(tmp_path, monkeypatch, primary):
+    path = tmp_path / "session_state.json"
+    legacy = tmp_path / "legacy.json"
+    legacy.write_text('{"last_page_index": 12}', encoding="utf-8")
+    if primary == "invalid UTF-8":
+        path.write_bytes(b"\xff")
+    elif primary is not None:
+        path.write_text(primary, encoding="utf-8")
+    calls = []
+    def discover(filename):
+        calls.append(filename)
+        return (legacy,)
+    monkeypatch.setattr(session_controller, "legacy_user_config_files", discover)
+    controller = session_controller.SessionController(SimpleNamespace(_session_path=path))
+    assert controller.read_state() == ({} if primary == "{}" else {"last_page_index": 12})
+    assert calls == ([] if primary == "{}" else [session_controller.SESSION_STATE_FILENAME])
