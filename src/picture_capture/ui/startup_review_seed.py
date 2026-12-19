@@ -1,0 +1,127 @@
+"""One-shot, byte-proven startup scan reuse for the first ordinary Review.
+
+No live main-canvas pixels are borrowed by a worker. The optional private
+snapshot is capped, expired, and independently verified by the existing
+Review full-content checks. All failures fall back to ordinary decoding.
+"""
+from __future__ import annotations
+
+from contextlib import contextmanager
+from hashlib import sha256
+from io import BytesIO
+from threading import Lock
+
+from PIL import Image
+from ..preprocess.page_pixels import normalize_page_rgb
+
+_NATIVE_OPEN = Image.open
+_MAX_COMPRESSED = 8 * 1024 * 1024
+_MAX_PIXELS = 16_000_000  # Pillow RGB core uses at most 64 MB
+_LIFETIME_MS = 30_000
+
+
+def native_review_seed_eligible(open_image, normalize):
+    return open_image is _NATIVE_OPEN and normalize is normalize_page_rgb
+
+
+class StartupReviewSeed:
+    def __init__(self, page, digest, image, grayscale):
+        self.page = page
+        self.digest = digest
+        self._image = image
+        self.grayscale = grayscale
+        self._lock = Lock()
+
+    def take(self, page, digest):
+        """Transfer pixels once, only for the exact compressed bytes."""
+        with self._lock:
+            image, self._image = self._image, None
+        if image is None:
+            return None
+        if page != self.page or digest != self.digest:
+            image.close()
+            return None
+        return image, self.grayscale
+
+    def close(self):
+        with self._lock:
+            image, self._image = self._image, None
+        if image is not None:
+            image.close()
+
+
+class StartupScanCapture:
+    """Wrap only the native saved-page decoder, retaining exact byte provenance."""
+    def __init__(self, page, expected, open_image, normalize, *, enabled):
+        self.page = page
+        self.open_image = open_image
+        self.digest = None
+        self.enabled = bool(enabled and expected is not None
+            and native_review_seed_eligible(open_image, normalize)
+            and page.suffix.lower() in {".png", ".jpg", ".jpeg"}
+            and 0 < expected[0][3] <= _MAX_COMPRESSED)
+
+    @contextmanager
+    def open(self, source):
+        if self.enabled:
+            data = source.read(_MAX_COMPRESSED + 1)
+            if len(data) <= _MAX_COMPRESSED:
+                # Decode precisely the immutable bytes that are hashed.
+                with BytesIO(data) as stream, self.open_image(stream) as opened:
+                    if (opened.width * opened.height <= _MAX_PIXELS
+                            and getattr(opened, "n_frames", 1) == 1
+                            and opened.format in {"PNG", "JPEG"}):
+                        self.digest = sha256(data).digest()
+                    yield opened
+                return
+            source.seek(0)
+        with self.open_image(source) as opened:
+            yield opened
+
+    def snapshot(self, image, grayscale):
+        if (self.digest is None or type(image) is not Image.Image
+                or image.mode != "RGB" or image.width * image.height > _MAX_PIXELS):
+            return None
+        try:
+            pixels = image.copy()
+        except (MemoryError, OSError):
+            return None
+        return StartupReviewSeed(self.page, self.digest, pixels, grayscale)
+
+
+def clear_startup_review_seed(app):
+    cached = vars(app).pop("_startup_review_seed", None)
+    if cached is not None:
+        cached[2].close()
+
+
+def install_startup_review_seed(app, payload, image, page):
+    """Transfer only a committed native payload; expire even without Review."""
+    clear_startup_review_seed(app)
+    if payload is None or payload.get("image") is not image:
+        return
+    seed = payload.pop("startup_review_seed", None)
+    if not isinstance(seed, StartupReviewSeed):
+        return
+    if seed.page != page:
+        seed.close()
+        return
+    cached = (image, page, seed)
+    vars(app)["_startup_review_seed"] = cached
+
+    def expire():
+        if vars(app).get("_startup_review_seed") is cached:
+            clear_startup_review_seed(app)
+
+    try:
+        app.after(_LIFETIME_MS, expire)
+    except Exception:
+        clear_startup_review_seed(app)
+
+
+def current_startup_review_seed(app, page, image, open_image, normalize):
+    cached = vars(app).get("_startup_review_seed")
+    if (cached is None or cached[0] is not image or cached[1] != page
+            or not native_review_seed_eligible(open_image, normalize)):
+        return None
+    return cached[2]

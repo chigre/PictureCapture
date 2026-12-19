@@ -16,6 +16,7 @@ from .rgb_resize import (
 from .overlay_layout_helpers import review_auto_fit_zoom as _canonical_review_auto_fit_zoom
 from .review_initial_priority import release_initial_crop_priority
 from .review_trace_lifecycle import note_review_crop_delivery, owned_review_crop_delivery
+from .startup_review_seed import current_startup_review_seed
 
 from dataclasses import dataclass
 from hashlib import sha256
@@ -701,6 +702,7 @@ def _request_render_rows(
     )
     cancel = Event()
     prior_cancel = getattr(self, "_review_render_cancel", None)
+    review_seed = current_startup_review_seed(self.parent, page, parent_image, Image.open, normalize_page_rgb)
 
     def worker():
         if cancel.is_set():
@@ -712,9 +714,13 @@ def _request_render_rows(
         source_digest = sha256(source_bytes).digest()
         if cancel.is_set():
             return None
-        with BytesIO(source_bytes) as snapshot, Image.open(snapshot) as opened:
-            image = normalize_owned_decoder_rgb(opened, normalize_page_rgb)
-            grayscale = decoder_has_normalized_gray_pixels(opened, normalize_page_rgb)
+        seeded = review_seed.take(page, source_digest) if review_seed is not None else None
+        if seeded is None:
+            with BytesIO(source_bytes) as snapshot, Image.open(snapshot) as opened:
+                image = normalize_owned_decoder_rgb(opened, normalize_page_rgb)
+                grayscale = decoder_has_normalized_gray_pixels(opened, normalize_page_rgb)
+        else:
+            image, grayscale = seeded
         del source_bytes
         crops: list[Image.Image] = []
         gray_page = None

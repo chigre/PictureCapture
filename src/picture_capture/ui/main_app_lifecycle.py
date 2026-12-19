@@ -135,6 +135,8 @@ def on_close(self, *, deps: dict[str, Any]) -> None:
             except tk.TclError:
                 pass
             setattr(self, name, None)
+    from .startup_review_seed import clear_startup_review_seed
+    clear_startup_review_seed(self)
     self.destroy()
 
 

@@ -142,6 +142,9 @@ class PageLoadPayload(dict):
         if getattr(self, "_released", False):
             return
         self._released = True
+        seed = self.pop("startup_review_seed", None)
+        if seed is not None:
+            seed.close()
         owned = {id(image): image for image in
                  (self.get("image"), self.get("display_image"))
                  if isinstance(image, Image.Image) and image is not current_image}

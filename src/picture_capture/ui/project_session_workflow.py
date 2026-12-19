@@ -21,6 +21,7 @@ from .page_load_payload import (
 from .page_index_seed import clear_page_rows, insert_page_rows
 from .page_metadata_timer import schedule_page_metadata_step
 from .startup_page_target import startup_page_index
+from .startup_review_seed import StartupScanCapture, clear_startup_review_seed, install_startup_review_seed
 from .project_switch_guard import prepare_project_switch, verify_project_page_ready
 from typing import TYPE_CHECKING
 
@@ -696,6 +697,7 @@ def _load_project(
     canvas_available = max(500, int(self.canvas.winfo_width()) - 24)
     startup_fit = _startup_preset_fit(self)
     appearance_mode = self.appearance_mode
+    capture_review = previous_project is None and (target_page is not None or target_index is not None)
     self.status_var.set(f"正在后台打开项目：{root}")
 
     def worker():
@@ -727,14 +729,17 @@ def _load_project(
         page = project.images[selected_index]
         from ..preprocess.image_metadata_status import image_dpi
         before = observe_sources(project, page)
+        capture = StartupScanCapture(page, before, Image.open, normalize_page_rgb, enabled=capture_review)
         image, source_dpi, grayscale = decode_observed_page(
-            page, before, open_image=Image.open, dpi=image_dpi,
+            page, before, open_image=capture.open if capture.enabled else Image.open, dpi=image_dpi,
             normalize=lambda opened: normalize_owned_decoder_rgb(opened, normalize_page_rgb),
             grayscale=lambda opened: decoder_has_normalized_gray_pixels(opened, normalize_page_rgb),
         )
         display_image = None
+        review_seed = None
         transferred = False
         try:
+            review_seed = capture.snapshot(image, grayscale)
             entries = read_observed_pdic(pdic_path(page), before, reader=read_pdic)
             polygons = read_observed_ppp(ppp_read_path_for_image(page), before, reader=read_ppp)
             sections = prepare_observed_sections(
@@ -763,6 +768,7 @@ def _load_project(
                 "page_load_source_stamp": before if before == after else None,
                 "project_root": str(project.root), "index": selected_index, "image": image,
                 "source_dpi": source_dpi,
+                "startup_review_seed": review_seed,
                 "entries": entries, "polygons": polygons, "sections": sections,
                 "project_words_source": project.words, "project_words": project_words,
                 "ocr_payload": ocr_payload,
@@ -773,7 +779,8 @@ def _load_project(
             return project, selected_index, payload, view_scale, migration_detail
         finally:
             if not transferred:
-                PageLoadPayload(image=image, display_image=display_image).release_unadopted()
+                PageLoadPayload(image=image, display_image=display_image,
+                                startup_review_seed=review_seed).release_unadopted()
 
 
     def done(result) -> None:
@@ -857,6 +864,7 @@ def _load_project(
                 setattr(self, job_name, None)
         self._pending_page_index = None
         self._invalidate_ui_worker("page-load")
+        clear_startup_review_seed(self)
         self.current_page = None
         self.image = None
         self.entries = []
@@ -1267,6 +1275,8 @@ def load_page(
     self.current_index = index
     self.current_page = target_page
     self.image = next_image
+    install_startup_review_seed(self, preloaded if use_preloaded and isinstance(preloaded, PageLoadPayload) else None,
+                                next_image, target_page)
     self.page_sections = next_sections
     self.entries = next_entries
     self.polygons = next_polygons
