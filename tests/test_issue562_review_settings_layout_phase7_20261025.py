@@ -128,3 +128,24 @@ def test_auto_zoom_still_requests_ordinary_review_at_current_row():
     )
     app.ReviewWindow._apply_auto_review_zoom_resize(view)
     assert calls == [{"focus_index": 3}] and view._review_auto_zoom_job is None
+
+
+@pytest.mark.parametrize("case", ["same", "different", "cancelled", "retired", "existing_rows"])
+def test_resize_timer_does_not_restart_matching_initial_crop(case):
+    from threading import Event
+    calls = []
+    cancel = Event()
+    if case == "cancelled":
+        cancel.set()
+    view = SimpleNamespace(
+        review_zoom_auto=True, _filter_rows_active=False, active_index=0,
+        _review_auto_zoom_job="resize",
+        _review_render_cancel=cancel if case != "retired" else Event(),
+        _review_render_width_owner=(cancel, 640),
+        _review_image_area_width=lambda: 641 if case == "different" else 640,
+        vars=[object()] if case == "existing_rows" else [],
+        _request_render_rows=lambda **kwargs: calls.append(kwargs),
+    )
+    app.ReviewWindow._apply_auto_review_zoom_resize(view)
+    assert calls == ([] if case == "same" else [{"focus_index": 0}])
+    assert view._review_auto_zoom_job is None

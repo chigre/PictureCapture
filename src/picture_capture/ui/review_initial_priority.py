@@ -5,7 +5,11 @@ from threading import Event
 from time import monotonic
 
 
-_INITIAL_CROP_GRACE_SECONDS = 0.35
+# The four-trial startup diagnostic measured ~0.75 s from Review creation
+# to editable rows on a loaded runner. Avoid starting the large reference
+# index halfway through first paint; an absolute cap still prevents starvation
+# on a failed/slow crop. Normal successful paint releases the gate immediately.
+_INITIAL_CROP_GRACE_SECONDS = 0.8
 
 
 def begin_initial_crop_priority(view):

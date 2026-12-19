@@ -217,6 +217,16 @@ def _apply_auto_review_zoom_resize(self, *, deps: dict[str, Any]) -> None:
             return
         self._request_filter_batch_render()
     else:
+        # The first render may already have captured this exact usable width
+        # while native Configure events were settling. Do not cancel its
+        # decode and start over just because the delayed resize timer fires.
+        # Its existing terminal owner still checks all geometry and text.
+        inflight = getattr(self, "_review_render_width_owner", None)
+        cancel = getattr(self, "_review_render_cancel", None)
+        if (not getattr(self, "vars", ()) and inflight is not None
+                and cancel is not None and inflight[0] is cancel
+                and not cancel.is_set() and inflight[1] == self._review_image_area_width()):
+            return
         self._request_render_rows(focus_index=self.active_index)
 
 def _stored_review_zoom_percent(self, *, deps: dict[str, Any]) -> float:

@@ -994,6 +994,7 @@ def _request_render_rows(
         # Only retire the old generation after the replacement actually
         # started. Failed thread launch restores the previous worker.
         self._review_render_cancel = cancel
+        self._review_render_width_owner = (cancel, auto_image_area_width)
         if prior_cancel is not None:
             prior_cancel.set()
 
@@ -1119,24 +1120,26 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
         # Review zoom changes only the cropped line image.  Text-entry font
         # size is a user setting and remains fixed while zooming the image.
         editor_font_size = _review_editor_font_size(self.parent.settings)
-        review_family = resolve_content_font_family(
-            self,
-            self.parent.settings.review_entry_font_family,
-            self.parent.settings.ocr_language,
-        )
-        review_font_spec = _entry_font_spec(
-            review_family, editor_font_size,
-            self.parent.settings.review_entry_font_bold, self.parent.settings.review_entry_font_italic,
-        )
-        simplified_family = resolve_content_font_family(
-            self,
-            getattr(
-                self.parent.settings,
-                "review_simplified_font_family",
+        from .compat import font_inventory_scope
+        with font_inventory_scope():
+            review_family = resolve_content_font_family(
+                self,
                 self.parent.settings.review_entry_font_family,
-            ),
-            self.parent.settings.ocr_language,
-        )
+                self.parent.settings.ocr_language,
+            )
+            review_font_spec = _entry_font_spec(
+                review_family, editor_font_size,
+                self.parent.settings.review_entry_font_bold, self.parent.settings.review_entry_font_italic,
+            )
+            simplified_family = resolve_content_font_family(
+                self,
+                getattr(
+                    self.parent.settings,
+                    "review_simplified_font_family",
+                    self.parent.settings.review_entry_font_family,
+                ),
+                self.parent.settings.ocr_language,
+            )
         simplified_font_size = max(6, int(getattr(self.parent.settings, "review_simplified_font_size", editor_font_size)))
         simplified_bold = bool(getattr(self.parent.settings, "review_simplified_font_bold", self.parent.settings.review_entry_font_bold))
         simplified_italic = bool(getattr(self.parent.settings, "review_simplified_font_italic", self.parent.settings.review_entry_font_italic))

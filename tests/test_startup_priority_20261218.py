@@ -139,3 +139,11 @@ def test_initial_layout_reserves_before_dispatch_and_releases_without_worker(act
     assert view._review_auto_zoom_width == 650
     priority.release_initial_crop_priority(view)
     assert events[0][0].is_set()
+
+
+def test_initial_crop_reservation_has_one_bounded_deadline(monkeypatch):
+    monkeypatch.setattr(priority, "monotonic", lambda: 100.0)
+    view = SimpleNamespace()
+    priority.begin_initial_crop_priority(view)
+    assert view._initial_crop_priority[1] == pytest.approx(100.8)
+    priority.release_initial_crop_priority(view)
