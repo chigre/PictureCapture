@@ -108,3 +108,85 @@ def test_closed_or_switching_owner_cannot_adopt_already_queued_payload(tmp_path,
     finally:
         for image in payload.values():
             image.close()
+
+
+@pytest.mark.parametrize("boundary,expected_calls", [
+    ("before_open", []),
+    ("source_open", ["source"]),
+    ("identity", ["source", "identity"]),
+    ("reader", ["source", "identity", "reader"]),
+    ("header", ["source", "identity", "reader", "header"]),
+])
+def test_decode_cancellation_releases_handles_without_allocating_pixels(
+    tmp_path, monkeypatch, boundary, expected_calls,
+):
+    from contextlib import contextmanager
+    from picture_capture.ui import page_load_freshness as freshness
+
+    path = tmp_path / "scan.png"
+    with Image.new("RGB", (20, 30), "white") as image:
+        image.save(path)
+    with path.open("rb") as source:
+        identity = freshness.source_file_stamp(source)
+    expected = ((str(path), *identity),)
+    active = [boundary != "before_open"]
+    calls, handles, headers = [], [], []
+
+    def mark(name):
+        calls.append(name)
+        if boundary == name:
+            active[0] = False
+
+    original_open = Path.open
+    original_stamp = freshness.source_file_stamp
+    original_reader = freshness.duplicate_source_reader
+
+    def source_open(self, *args, **kwargs):
+        source = original_open(self, *args, **kwargs)
+        handles.append(source)
+        mark("source" if boundary != "source_open" else "source_open")
+        if boundary == "source_open":
+            calls[-1] = "source"
+        return source
+
+    def stamp(source):
+        result = original_stamp(source)
+        mark("identity")
+        return result
+
+    @contextmanager
+    def reader(source):
+        with original_reader(source) as decoder:
+            handles.append(decoder)
+            mark("reader")
+            yield decoder
+
+    def header(decoder):
+        result = Image.open(decoder)
+        headers.append(result)
+        mark("header")
+        return result
+
+    def unexpected_pixels(*args):
+        pytest.fail("retired source must not allocate or classify pixels")
+
+    monkeypatch.setattr(Path, "open", source_open)
+    monkeypatch.setattr(freshness, "source_file_stamp", stamp)
+    monkeypatch.setattr(freshness, "duplicate_source_reader", reader)
+    assert freshness.decode_observed_page(
+        path, expected, open_image=header, normalize=unexpected_pixels,
+        dpi=unexpected_pixels, grayscale=unexpected_pixels,
+        should_continue=lambda: active[0],
+    ) is None
+    assert calls == expected_calls
+    assert all(handle.closed for handle in handles)
+    assert all(image.fp is None for image in headers)
+
+
+def test_missing_inventory_index_retires_queued_decode(tmp_path):
+    _, app, jobs, loaded, errors = scene(tmp_path)
+    # Model an inventory reconciliation that has removed the target index.
+    app.project.images[:] = app.project.images[:1]
+    assert jobs[0][1]() is None
+    jobs[0][2](None)
+    assert not loaded and not errors
