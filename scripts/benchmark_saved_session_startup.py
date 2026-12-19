@@ -181,12 +181,14 @@ def _measure_worker_turns(app_class, enabled):
 
 def _profile_targets(module):
     from picture_capture.project import state_opening
+    from picture_capture.crop import publish
     from picture_capture.ui import project_session_workflow, review_workspace_workflow, review_reference_workflow, review_crop_geometry
     from picture_capture.ui.startup_review_seed import StartupScanCapture, StartupReviewSeed
     app = module.PictureCaptureApp
     review = module.ReviewWindow
     return [
         ("project_state_open", state_opening, "open_project_state"),
+        ("project_crop_recovery", publish, "recover_incomplete_crop_publications"),
         ("project_scan_decode", project_session_workflow, "decode_observed_page"),
         ("project_display_resize", project_session_workflow, "prepare_page_display"),
         ("startup_seed_gray_proof", StartupScanCapture, "display_gray_proof"),

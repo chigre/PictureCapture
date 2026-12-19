@@ -40,7 +40,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: 4a8fa01cd9bac5d3ae403ba4f2c574e96b883ca0
+          ref: e675dbdc4c156bba44f26e8b04c0ef8747b48322
           path: previous
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:

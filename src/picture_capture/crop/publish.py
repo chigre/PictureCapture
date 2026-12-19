@@ -62,9 +62,18 @@ def _journals(folder: Path):
 
 def _project_journals(root: Path):
     yield from _journals(root)
-    for folder in root.iterdir():
-        if folder.is_dir():
-            yield from _journals(folder)
+    # Legacy QT roots may contain tens of thousands of generated crops.
+    # Native directory-entry type information avoids constructing and
+    # stat'ing a Path for every regular file. Keep following directory
+    # symlinks, as Path.is_dir did; preserve its platform error policy.
+    with os.scandir(root) as entries:
+        for entry in entries:
+            try:
+                directory = entry.is_dir()
+            except OSError:
+                directory = Path(entry.path).is_dir()
+            if directory:
+                yield from _journals(Path(entry.path))
 
 
 def _hidden_crop_owner(project_root: Path, qt: Path) -> Callable[[Path], bool]:
