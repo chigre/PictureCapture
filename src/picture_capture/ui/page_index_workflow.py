@@ -614,7 +614,17 @@ def _center_page_list_iid(self, deps: PageIndexDeps, iid: str) -> None:
     tk = deps.tk
     try:
         tree = self.page_list
+        project = self.__dict__.get("project")
+        generation = self.__dict__.get("_page_meta_generation")
+        current_index = self.__dict__.get("current_index")
+        def owns_view():
+            return (self.__dict__.get("page_list") is tree
+                    and self.__dict__.get("project") is project
+                    and self.__dict__.get("_page_meta_generation") == generation
+                    and self.__dict__.get("current_index") == current_index)
         tree.update_idletasks()
+        if not owns_view():
+            return
         # Query the live order after idle callbacks, which can sort or rebuild
         # the page index. Keep the potentially large child list inside Tcl.
         try:
@@ -636,8 +646,11 @@ def _center_page_list_iid(self, deps: PageIndexDeps, iid: str) -> None:
         row_center = (position + 0.5) / count
         target = row_center - visible_fraction / 2.0
         max_start = max(0.0, 1.0 - visible_fraction)
+        if not owns_view():
+            return
         tree.yview_moveto(max(0.0, min(max_start, target)))
-        self._schedule_page_cell_overlay_refresh()
+        if owns_view():
+            self._schedule_page_cell_overlay_refresh()
     except (AttributeError, ValueError, tk.TclError):
         return
 
