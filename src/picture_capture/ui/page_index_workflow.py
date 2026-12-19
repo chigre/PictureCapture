@@ -615,7 +615,21 @@ def _center_page_list_iid(self, deps: PageIndexDeps, iid: str) -> None:
     tk = deps.tk
     try:
         tree = self.page_list
+        project = getattr(self, "project", None)
+        generation = self.__dict__.get("_page_meta_generation")
+        selected_page = getattr(self, "current_index", None)
+
+        def owns_view():
+            return (getattr(self, "page_list", None) is tree
+                    and getattr(self, "project", None) is project
+                    and self.__dict__.get("_page_meta_generation") == generation
+                    and getattr(self, "current_index", None) == selected_page)
+
         tree.update_idletasks()
+        # Idle callbacks can open another project or navigate to another page.
+        # Even an identical iid does not transfer the previous scroll intent.
+        if not owns_view():
+            return
         # Query the live order after idle callbacks, which can sort or rebuild
         # the page index. Keep the potentially large child list inside Tcl.
         try:
@@ -637,8 +651,11 @@ def _center_page_list_iid(self, deps: PageIndexDeps, iid: str) -> None:
         row_center = (position + 0.5) / count
         target = row_center - visible_fraction / 2.0
         max_start = max(0.0, 1.0 - visible_fraction)
+        if not owns_view():
+            return
         tree.yview_moveto(max(0.0, min(max_start, target)))
-        self._schedule_page_cell_overlay_refresh()
+        if owns_view():
+            self._schedule_page_cell_overlay_refresh()
     except (AttributeError, ValueError, tk.TclError):
         return
 
@@ -652,20 +669,34 @@ def _set_page_list_selection(self, deps: PageIndexDeps, index: int, *, ensure_vi
     """
     if not hasattr(self, "page_list"):
         return
+    tree = self.page_list
+    project = getattr(self, "project", None)
+    generation = self.__dict__.get("_page_meta_generation")
+    current = getattr(self, "current_index", None)
     iid = str(index)
-    if not self.page_list.exists(iid):
+
+    def owns_view():
+        return (getattr(self, "page_list", None) is tree
+                and getattr(self, "project", None) is project
+                and self.__dict__.get("_page_meta_generation") == generation
+                and getattr(self, "current_index", None) == current)
+
+    if not tree.exists(iid):
         return
-    selected = tuple(self.page_list.selection())
+    selected = tuple(tree.selection())
     stale = tuple(value for value in selected if value != iid)
-    if stale:
-        self.page_list.selection_remove(*stale)
-    if iid not in selected:
-        self.page_list.selection_set(iid)
-    if self.page_list.focus() != iid:
-        self.page_list.focus(iid)
-    if ensure_visible:
-        self.page_list.see(iid)
-        self._center_page_list_iid(iid)
+    if stale and owns_view():
+        tree.selection_remove(*stale)
+    if iid not in selected and owns_view():
+        tree.selection_set(iid)
+    if not owns_view():
+        return
+    if tree.focus() != iid and owns_view():
+        tree.focus(iid)
+    if ensure_visible and owns_view():
+        tree.see(iid)
+        if owns_view():
+            self._center_page_list_iid(iid)
 
 
 def _clear_lined_cell_overlays(self, deps: PageIndexDeps) -> None:
