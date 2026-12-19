@@ -188,6 +188,15 @@ def _profile_targets(module):
     review = module.ReviewWindow
     return [
         ("project_state_open", state_opening, "open_project_state"),
+        ("main_build_ui", app, "_build_ui"),
+        ("main_global_style", app, "_configure_global_appearance"),
+        ("main_workspace_style", app, "_configure_main_workspace_styles"),
+        ("main_apply_appearance", app, "_apply_current_appearance"),
+        ("project_page_rows", project_session_workflow, "_populate_project_page_rows"),
+        ("project_fill_status", app, "_load_word_fill_status"),
+        ("project_session_save", app, "_save_session_state"),
+        ("project_layout_restore", app, "_restore_workspace_layout"),
+        ("project_row_selection", app, "_set_page_list_selection"),
         ("project_crop_recovery", publish, "recover_incomplete_crop_publications"),
         ("project_scan_decode", project_session_workflow, "decode_observed_page"),
         ("project_display_resize", project_session_workflow, "prepare_page_display"),

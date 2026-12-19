@@ -43,7 +43,7 @@ def test_foreground_advances_poll_without_stealing_durable_completion(monkeypatc
     assert [delay for delay,_ in callbacks]==[40,60]
     now[0]=0.010
     start(key)
-    assert [delay for delay,_ in callbacks]==[40,60,15]
+    assert [delay for delay,_ in callbacks]==[40,60,8]
     assert app._ui_worker_close_wait=={("durable-save",1)}
     current=app._ui_worker_poll_job
     workers[0]()
@@ -76,7 +76,7 @@ def test_earlier_timer_registration_failure_preserves_old_poll_and_writer(monkey
     assert not app._ui_worker_close_wait
 
 
-@pytest.mark.parametrize("second,elapsed", [("page-load",.030),("focused-filter-prefetch-123",.001)])
+@pytest.mark.parametrize("second,elapsed", [("page-load",.035),("focused-filter-prefetch-123",.001)])
 def test_imminent_or_noninteractive_poll_is_not_replaced(monkeypatch,second,elapsed):
     app,now,callbacks,workers,cancels,delivered,start=harness(monkeypatch)
     start("durable-save",True)
@@ -88,3 +88,17 @@ def test_imminent_or_noninteractive_poll_is_not_replaced(monkeypatch,second,elap
         work()
     callbacks[0][1]()
     assert delivered==["durable-save",second]
+
+
+def test_interactive_poll_does_not_replace_already_earlier_interactive_observer(monkeypatch):
+    app,now,callbacks,workers,cancels,delivered,start=harness(monkeypatch)
+    start("page-load")
+    now[0]=.004
+    start("review-render-123")
+    assert [delay for delay,_ in callbacks]==[8]
+    assert not cancels
+    for work in workers:
+        work()
+    callbacks[0][1]()
+    assert delivered==["page-load","review-render-123"]
+    assert app._ui_worker_poll_job is None

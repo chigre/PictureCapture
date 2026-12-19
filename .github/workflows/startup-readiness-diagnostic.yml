@@ -40,7 +40,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: e675dbdc4c156bba44f26e8b04c0ef8747b48322
+          ref: ee088cf88dd9573eb0b5d5e43e0deb24a46a92dc
           path: previous
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
@@ -75,7 +75,7 @@ jobs:
           uv run --locked --no-sync python -m compileall -q ../previous/src/picture_capture src/picture_capture
           xvfb-run -a uv run --locked --no-sync python scripts/benchmark_saved_session_startup.py \
             --baseline ../previous --candidate . --pages 1000 --reference-words 360000 \
-            --mode maximized --mode compact --repeats 2 \
+            --mode maximized --mode compact --repeats 4 \
             --json ../startup-direct-comparison.json
       - name: Profile imports separately from timed trials
         working-directory: candidate

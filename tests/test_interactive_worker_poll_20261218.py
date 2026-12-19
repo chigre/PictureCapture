@@ -9,11 +9,11 @@ from picture_capture.ui import background_job_runtime as runtime
 
 
 @pytest.mark.parametrize("key,initial,ongoing", [
-    ("project-load", 15, 15),
-    ("page-load", 15, 15),
-    ("review-render-123", 15, 15),
-    ("review-render-123-height-1", 15, 15),
-    ("focused-filter-render-123", 15, 15),
+    ("project-load", 8, 8),
+    ("page-load", 8, 8),
+    ("review-render-123", 8, 8),
+    ("review-render-123-height-1", 8, 8),
+    ("focused-filter-render-123", 8, 8),
     ("focused-filter-prefetch-123", 40, 60),
     ("focused-filter-scan-rest-123", 40, 60),
     ("focused-filter-save-123", 40, 60),
