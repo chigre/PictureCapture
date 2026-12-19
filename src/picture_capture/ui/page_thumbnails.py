@@ -30,6 +30,7 @@ MIN_THUMBNAIL_WIDTH = 40
 MAX_THUMBNAIL_WIDTH = 120
 THUMBNAIL_STEP = 10
 PHOTO_CACHE_LIMIT = 96
+_WARM_PROBE_BUDGET = 32
 
 
 def normalized_thumbnail_width(value: object) -> int:
@@ -581,21 +582,31 @@ class PageThumbnailController:
         names = self._cache_names_for_project()
         candidates = iter(self._candidate_indices(project))
         submitted_visible = False
+        # Reserve a complete viewport pass, plus bounded background probes.
+        # Missing/unreadable scans never occupy a worker slot, so capacity
+        # alone would otherwise allow a single Tk callback to stat thousands.
+        budget = len(self._visible_order) + 1 + _WARM_PROBE_BUDGET
+        probes = 0
+        exhausted = False
         # Check capacity before advancing the generator: its next candidate
         # may require enumerating and rebuilding the entire warm queue.
-        while self._tasks.active < 2:
+        while self._tasks.active < 2 and probes < budget:
             try:
                 index = next(candidates)
             except StopIteration:
+                exhausted = True
                 break
+            probes += 1
+            # Pending terminals revalidate their source before publication.
+            # No second filesystem probe is needed merely to skip the ticket.
+            if index in self._worker_pending:
+                continue
             key = self._view_key(index)
             if key is None:
                 self._warm_done.add(index)
                 continue
             iid = str(index)
             if self._attached.get(iid) == key and index in self._warm_done:
-                continue
-            if index in self._worker_pending:
                 continue
             if self._worker_failures.get(index) == key:
                 continue
@@ -614,9 +625,20 @@ class PageThumbnailController:
                 index, token, Path(project.root),
                 Path(project.images[index]), names,
             )
-            if ticket is not None:
-                self._worker_pending[index] = (ticket, token)
-                submitted_visible |= iid in self._visible_order
+            if ticket is None:
+                # A refusing task owner cannot acquire another candidate.
+                # Let a live terminal or a later explicit refresh retry.
+                exhausted = True
+                break
+            self._worker_pending[index] = (ticket, token)
+            submitted_visible |= iid in self._visible_order
+        if (not exhausted and probes >= budget and self._tasks.active < 2
+                and len(self._warm_done) < len(project.images)
+                and self._refresh_job is None):
+            try:
+                self._refresh_job = self.app.after(12, self._render_visible)
+            except tk.TclError:
+                self._refresh_job = None
         self._schedule_poll(first_visible=submitted_visible)
 
     def _schedule_poll(self, *, first_visible: bool = False) -> None:
