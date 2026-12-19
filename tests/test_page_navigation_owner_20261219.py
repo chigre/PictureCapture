@@ -72,3 +72,26 @@ def test_selection_keeps_existing_single_row_contract():
     app,tree,calls=harness()
     owner._set_page_list_selection(app,None,2)
     assert calls==[("remove",("0",)),("select","2"),("focus",("2",)),("see","2"),("center","2")]
+
+
+@pytest.mark.parametrize("action", ["selection", "center", "missing_tree"])
+def test_uninitialized_tk_shell_does_not_delegate_missing_state(action):
+    # Tk.__getattr__ delegates to self.tk, which does not exist before
+    # initialization. The lightweight app compatibility shell must not
+    # trigger this recursive access for optional project/index state.
+    _, tree, calls = harness()
+    app = tk.Tk.__new__(tk.Tk)
+    app._schedule_page_cell_overlay_refresh = lambda: calls.append(("refresh",))
+    app._center_page_list_iid = lambda iid: owner._center_page_list_iid(app, NS(tk=tk), iid)
+    if action != "missing_tree":
+        app.page_list = tree
+    if action == "selection":
+        owner._set_page_list_selection(app, None, 2)
+        assert [item[0] for item in calls] == ["remove", "select", "focus", "see", "move", "refresh"]
+    elif action == "center":
+        owner._center_page_list_iid(app, NS(tk=tk), "2")
+        assert calls == [("move", 0.375), ("refresh",)]
+    else:
+        owner._set_page_list_selection(app, None, 2)
+        owner._center_page_list_iid(app, NS(tk=tk), "2")
+        assert not calls

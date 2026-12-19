@@ -618,16 +618,18 @@ def _center_page_list_iid(self, deps: PageIndexDeps, iid: str) -> None:
     """Place one page row as close as possible to the vertical viewport center."""
     tk = deps.tk
     try:
-        tree = self.page_list
-        project = getattr(self, "project", None)
+        tree = self.__dict__.get("page_list")
+        if tree is None:
+            return
+        project = self.__dict__.get("project")
         generation = self.__dict__.get("_page_meta_generation")
-        selected_page = getattr(self, "current_index", None)
+        selected_page = self.__dict__.get("current_index")
 
         def owns_view():
-            return (getattr(self, "page_list", None) is tree
-                    and getattr(self, "project", None) is project
+            return (self.__dict__.get("page_list") is tree
+                    and self.__dict__.get("project") is project
                     and self.__dict__.get("_page_meta_generation") == generation
-                    and getattr(self, "current_index", None) == selected_page)
+                    and self.__dict__.get("current_index") == selected_page)
 
         tree.update_idletasks()
         # Idle callbacks can open another project or navigate to another page.
@@ -671,19 +673,19 @@ def _set_page_list_selection(self, deps: PageIndexDeps, index: int, *, ensure_vi
     selection.  A stale first selected iid can otherwise be replayed by a
     later ``<<TreeviewSelect>>`` callback after sorting.
     """
-    if not hasattr(self, "page_list"):
+    if self.__dict__.get("page_list") is None:
         return
     tree = self.page_list
-    project = getattr(self, "project", None)
+    project = self.__dict__.get("project")
     generation = self.__dict__.get("_page_meta_generation")
-    current = getattr(self, "current_index", None)
+    current = self.__dict__.get("current_index")
     iid = str(index)
 
     def owns_view():
-        return (getattr(self, "page_list", None) is tree
-                and getattr(self, "project", None) is project
+        return (self.__dict__.get("page_list") is tree
+                and self.__dict__.get("project") is project
                 and self.__dict__.get("_page_meta_generation") == generation
-                and getattr(self, "current_index", None) == current)
+                and self.__dict__.get("current_index") == current)
 
     if not tree.exists(iid):
         return
