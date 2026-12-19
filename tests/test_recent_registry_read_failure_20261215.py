@@ -58,3 +58,13 @@ def test_legacy_fallback_when_primary_is_missing(tmp_path, monkeypatch):
     rows = owner.touch_recent_project(tmp_path / "new")
     assert len(rows) == 2 and rows[1] == row
     assert json.loads(registry.read_text(encoding="utf-8")) == rows
+
+
+@pytest.mark.parametrize("rows", [[], [{"path": "/example", "pinned": True}]])
+def test_current_registry_never_discovers_legacy_paths(tmp_path, monkeypatch, rows):
+    registry = tmp_path / "recent_projects.json"
+    registry.write_text(json.dumps(rows), encoding="utf-8")
+    monkeypatch.setattr(owner, "default_recent_projects_path", lambda: registry)
+    monkeypatch.setattr(owner, "legacy_user_config_files",
+                        lambda _: pytest.fail("current registry needs no legacy discovery"))
+    assert owner._load_recent_projects(None, include_card_cache=False) == rows

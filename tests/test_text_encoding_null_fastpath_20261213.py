@@ -51,3 +51,33 @@ def test_odd_length_null_ratio_at_threshold(tmp_path):
     assert detect_text_file_encoding(path) == "utf-16-le"
     with pytest.raises(UnicodeDecodeError):
         decode_text_bytes(data)
+
+
+def test_utf8_and_known_legacy_decoders_do_not_load_optional_detector():
+    import subprocess
+    import sys
+    result = subprocess.run([sys.executable, "-c", """
+import sys
+from picture_capture.text.encoding import decode_text_bytes, detect_text_file_encoding
+from pathlib import Path
+from tempfile import TemporaryDirectory
+assert "charset_normalizer" not in sys.modules
+assert decode_text_bytes("ordinary 字典".encode("utf-8"))[1] == "utf-8"
+with TemporaryDirectory() as d:
+    p = Path(d) / "wordlist.txt"
+    p.write_bytes("字典詞".encode("utf-8"))
+    assert detect_text_file_encoding(p) == "utf-8"
+assert "charset_normalizer" not in sys.modules
+"""], capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_detector_fallback_remains_patchable(monkeypatch):
+    from types import SimpleNamespace
+    from picture_capture.text import encoding
+    calls = []
+    monkeypatch.setattr(encoding, "from_bytes",
+                        lambda data: calls.append(data) or SimpleNamespace(best=lambda: None))
+    data = b"\xff"
+    assert encoding.decode_text_bytes(data) == ("ÿ", "cp1252")
+    assert calls == [data]

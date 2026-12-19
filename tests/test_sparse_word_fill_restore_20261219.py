@@ -52,3 +52,22 @@ def test_empty_status_does_not_enumerate_pages(tmp_path):
             _word_fill_mismatch_pages={1},_word_fill_status_path=lambda:p)
     status._load_word_fill_status(view,NS(json=json))
     assert view._word_fill_check_status=={} and view._word_fill_mismatch_pages==set()
+
+
+def test_missing_optional_status_uses_one_read_and_no_exists_probe(tmp_path, monkeypatch):
+    p = tmp_path / "absent.json"
+    view = NS(project=NS(images=[]), _word_fill_check_status={"old": {}},
+              _word_fill_mismatch_pages={1}, _word_fill_status_path=lambda: p)
+    monkeypatch.setattr(Path, "exists", lambda _: pytest.fail("read is the authoritative probe"))
+    status._load_word_fill_status(view, NS(json=json))
+    assert view._word_fill_check_status == {} and not view._word_fill_mismatch_pages
+
+
+def test_empty_fill_status_does_not_extract_page_stem():
+    class Page:
+        @property
+        def stem(self):
+            pytest.fail("empty status should not extract any stem")
+    view = NS(project=NS(images=[Page()]), _word_fill_check_status={})
+    assert status._word_fill_status_text(view, None, 0) == "未核对"
+    assert status._word_fill_status_text(view, None, 1) == "未核对"

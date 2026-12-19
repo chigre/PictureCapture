@@ -108,3 +108,36 @@ def test_custom_settings_loader_remains_authoritative(tmp_path, monkeypatch):
     assert settings_model.read_project_settings_snapshot(Alternate, tmp_path / "none") is None
     monkeypatch.setattr(models.AppSettings, "from_json", classmethod(lambda cls, path: replacement))
     assert settings_model.read_project_settings_snapshot(models.AppSettings, tmp_path / "none") is None
+
+
+def test_managed_reopen_does_not_recreate_qt_leaves_twice(tmp_path, monkeypatch):
+    from picture_capture import __version__
+    from picture_capture.persistence.project_storage import ensure_project_storage, qt_root
+    with Image.new("RGB", (24, 36), "white") as image:
+        image.save(tmp_path / "0001.png")
+    ensure_project_storage(tmp_path, __version__)
+    qt = qt_root(tmp_path)
+    leaves = {qt / name for name in ("PaddleOCR", "PSW", "PWW", "PIC", "PicDic")}
+    # Missing managed leaves are still recreated by the authoritative ensure.
+    (qt / "PSW").rmdir()
+    mkdir, calls = Path.mkdir, []
+    def observe(path, *args, **kwargs):
+        if path in leaves:
+            calls.append(path)
+        return mkdir(path, *args, **kwargs)
+    monkeypatch.setattr(Path, "mkdir", observe)
+    state = models.ProjectState.open(tmp_path)
+    assert state.images == [tmp_path / "0001.png"]
+    assert set(calls) == leaves and len(calls) == len(leaves)
+    assert all(path.is_dir() for path in leaves)
+
+
+def test_legacy_reopen_still_creates_all_qt_leaves(tmp_path):
+    from picture_capture.persistence.project_storage import qt_root, is_managed_project
+    with Image.new("RGB", (24, 36), "white") as image:
+        image.save(tmp_path / "0001.png")
+    models.AppSettings().to_json(tmp_path / "settings.json")
+    models.ProjectState.open(tmp_path)
+    assert not is_managed_project(tmp_path)
+    assert all((qt_root(tmp_path) / name).is_dir()
+               for name in ("PaddleOCR", "PSW", "PWW", "PIC", "PicDic"))
