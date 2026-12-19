@@ -36,11 +36,11 @@ jobs:
           # Fixed comparison point, before the December 20 startup batch.
           ref: 97081dabce932078492650bb88ecbd860040ce8b
           path: baseline
-      - name: Previous image-reuse revision for direct regression check
+      - name: Previous development revision for direct regression check
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ae9930441c12f0db2ce80e83ad1dbb7b6142a1ad
+          ref: 4a8fa01cd9bac5d3ae403ba4f2c574e96b883ca0
           path: previous
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
@@ -67,9 +67,12 @@ jobs:
             --baseline ../baseline --candidate . --pages 1000 --reference-words 360000 \
             --mode maximized --mode compact --repeats 4 \
             --json ../startup-readiness.json
-      - name: Direct regression check against previous image-reuse revision
+      - name: Direct regression check against previous development revision
         working-directory: candidate
         run: |
+          # Both checkouts have the same bytecode preparation before this
+          # direct warm-filesystem comparison; the fixed baseline above is unchanged.
+          uv run --locked --no-sync python -m compileall -q ../previous/src/picture_capture src/picture_capture
           xvfb-run -a uv run --locked --no-sync python scripts/benchmark_saved_session_startup.py \
             --baseline ../previous --candidate . --pages 1000 --reference-words 360000 \
             --mode maximized --mode compact --repeats 2 \

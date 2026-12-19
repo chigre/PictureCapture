@@ -729,7 +729,7 @@ def _request_render_rows(
         del source_bytes
         crops: list[Image.Image] = []
         gray_page = None
-        compact_source = grayscale and image.mode == "L"
+        compact_source = seeded is not None and grayscale and image.mode == "L"
         transferred = False
         try:
             try:

@@ -134,9 +134,54 @@ def _measure_stages(targets):
         yield samples
 
 
+@contextmanager
+def _measure_worker_turns(app_class, enabled):
+    """Distinguish worker execution from scheduling and Tk delivery delay."""
+    samples = {}
+    if not enabled:
+        yield samples
+        return
+    lock = Lock()
+    original = app_class._start_ui_worker
+
+    def add(label, seconds):
+        with lock:
+            samples.setdefault(label, []).append(seconds)
+
+    @wraps(original)
+    def start(app, key, worker, on_done, on_error=None, *, wait_on_close=False):
+        label = next((prefix for prefix in ("project-load", "page-load", "review-render-",
+                      "review-reference-index-") if key.startswith(prefix)), None)
+        if label is None:
+            return original(app, key, worker, on_done, on_error, wait_on_close=wait_on_close)
+        label = label.rstrip("-")
+        dispatched = perf_counter()
+        finished = None
+
+        def work():
+            nonlocal finished
+            begun = perf_counter()
+            add(label + ".dispatch", begun - dispatched)
+            try:
+                return worker()
+            finally:
+                finished = perf_counter()
+                add(label + ".work", finished - begun)
+
+        def done(result):
+            if finished is not None:
+                add(label + ".delivery", perf_counter() - finished)
+            return on_done(result)
+
+        return original(app, key, work, done, on_error, wait_on_close=wait_on_close)
+
+    with patch.object(app_class, "_start_ui_worker", start):
+        yield samples
+
+
 def _profile_targets(module):
     from picture_capture.project import state_opening
-    from picture_capture.ui import project_session_workflow, review_workspace_workflow, review_reference_workflow
+    from picture_capture.ui import project_session_workflow, review_workspace_workflow, review_reference_workflow, review_crop_geometry
     from picture_capture.ui.startup_review_seed import StartupScanCapture, StartupReviewSeed
     app = module.PictureCaptureApp
     review = module.ReviewWindow
@@ -154,11 +199,12 @@ def _profile_targets(module):
         ("main_quick_settings", app, "sync_quick_settings"),
         ("review_source_read", review_workspace_workflow, "_read_crop_source_bytes"),
         ("review_source_verify", review_workspace_workflow, "source_file_digest"),
-        ("review_crop_geometry", module, "_review_crop_context"),
+        ("review_crop_geometry", review_crop_geometry, "_review_crop_context"),
         ("review_tk_rows", review, "render_rows"),
         ("review_initial_layout", review, "_initialize_review_layout_and_rows"),
         ("review_crop_decode", review_workspace_workflow, "normalize_owned_decoder_rgb"),
         ("review_crop_resize", review_workspace_workflow, "resize_review_crop"),
+        ("review_compact_crop_finish", review_workspace_workflow, "finish_compact_review_crop"),
         ("review_focus", review, "focus_index"),
         ("review_adjacent_dispatch", review, "_schedule_adjacent_preload"),
         ("reference_index_build", review_reference_workflow, "_build_reference_indices"),
@@ -222,7 +268,9 @@ def _trial(project: Path, mode: str, reference_words: int, checkout: Path,
             fit_times.append(perf_counter() - then)
 
     targets = _profile_targets(module) if profile_stages else []
-    with patch.object(module.PictureCaptureApp, fit_name, measured_fit), _measure_stages(targets) as stages:
+    with (patch.object(module.PictureCaptureApp, fit_name, measured_fit),
+          _measure_stages(targets) as stages,
+          _measure_worker_turns(module.PictureCaptureApp, profile_stages) as turns):
         constructor_start = perf_counter()
         app = module.PictureCaptureApp()
         constructor_done = perf_counter()
@@ -327,7 +375,7 @@ def _trial(project: Path, mode: str, reference_words: int, checkout: Path,
                 "startup_to_editable_seconds": editable - start,
                 "startup_to_reference_index_seconds": indexed - start,
                 "native_fit_seconds": fit_times,
-                **({"inclusive_stage_seconds": {name: list(times) for name, times in stages.items()}}
+                **({"inclusive_stage_seconds": {name: list(times) for name, times in {**stages, **turns}.items()}}
                    if profile_stages else {}),
                 # Disjoint wall-clock intervals, not nested CPU attribution.
                 "script_entry_ns": _SCRIPT_ENTRY_NS,

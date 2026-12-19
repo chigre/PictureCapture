@@ -47,7 +47,8 @@ class StartupReviewSeed:
         if page != self.page or digest != self.digest:
             image.close()
             return None
-        if image.mode == "L" and not compact:
+        if image.mode == "L" and (not compact or "transparency" in image.info
+                                  or image.getexif().get(274, 1) != 1):
             # Restore canonical RGB only when Review actually uses the seed.
             # The idle cache occupies one byte per pixel.
             try:

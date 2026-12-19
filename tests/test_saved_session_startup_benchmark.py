@@ -150,3 +150,30 @@ def test_seed_pixel_bytes_reports_allocation_not_whole_process_rss(mode, expecte
     else:
         app._startup_review_seed = (None, None, SimpleNamespace(_image=None))
         assert benchmark._seed_pixel_bytes(app) == expected
+
+
+def test_worker_stage_profile_separates_dispatch_work_and_delivery(monkeypatch):
+    clock = [10.0]
+    monkeypatch.setattr(benchmark, "perf_counter", lambda: clock[0])
+    jobs = []
+    class App:
+        def _start_ui_worker(self, key, worker, done, error=None, *, wait_on_close=False):
+            jobs.append((key, worker, done, error, wait_on_close))
+            return 7
+    app = App()
+    original = App._start_ui_worker
+    delivered = []
+    def worker():
+        clock[0] += 0.25
+        return "result"
+    with benchmark._measure_worker_turns(App, True) as stages:
+        assert app._start_ui_worker("review-render-123", worker, delivered.append, wait_on_close=True) == 7
+        clock[0] += 0.1
+        result = jobs[0][1]()
+        clock[0] += 0.05
+        jobs[0][2](result)
+        assert stages == {"review-render.dispatch": [pytest.approx(0.1)],
+                          "review-render.work": [pytest.approx(0.25)],
+                          "review-render.delivery": [pytest.approx(0.05)]}
+        assert delivered == ["result"] and jobs[0][-1]
+    assert App._start_ui_worker is original

@@ -160,3 +160,37 @@ def test_canonical_fast_index_keeps_casefold_collisions_and_first_occurrence():
     assert result == reference(words)
     assert result[2]["字典詞000000"] == [0, 1]
     assert result[2]["word"] == [2, 3]
+
+
+@pytest.mark.parametrize("kind", ["sorted", "duplicate", "unsorted", "mixed"])
+def test_bulk_sorted_index_requires_full_proof_and_preserves_general_fallback(kind, monkeypatch):
+    words = [f"字典詞{i:06d}" for i in range(36000)]
+    if kind == "duplicate":
+        words[-1] = words[-2]
+    elif kind == "unsorted":
+        words[8192], words[8191] = words[8191], words[8192]
+    elif kind == "mixed":
+        words[-1] = "字典詞É"
+    native = owner._reuse_reference_spellings
+    calls = []
+    def observe(*args):
+        calls.append(True)
+        return native(*args)
+    monkeypatch.setattr(owner, "_reuse_reference_spellings", observe)
+    result = owner._build_reference_indices(words, DEPS)
+    assert result == reference(words)
+    assert calls == ([] if kind == "sorted" else [True])
+    if kind == "sorted":
+        assert result[0] is result[3]
+        assert result[0] is not words and all(a is b for a, b in zip(result[0], words))
+
+
+@pytest.mark.parametrize("stop_at", [1, 3, 7])
+def test_bulk_reference_cancellation_during_proof_or_positions(stop_at):
+    words = [f"字典詞{i:06d}" for i in range(36000)]
+    calls = []
+    def cancelled():
+        calls.append(True)
+        return len(calls) >= stop_at
+    assert owner._bulk_sorted_reference(words, cancelled) is None
+    assert len(calls) == stop_at

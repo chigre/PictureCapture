@@ -10,7 +10,7 @@ import unicodedata as _stdlib_unicodedata
 from bisect import bisect_left
 from dataclasses import dataclass
 from itertools import islice
-from operator import le
+from operator import le, lt
 from typing import TYPE_CHECKING
 from .review_initial_priority import wait_initial_crop_priority
 
@@ -98,6 +98,40 @@ def _fold_reference_key(unicodedata, key: str) -> str:
     return "".join(ch for ch in text if not unicodedata.combining(ch) and ch.isalnum())
 
 
+_BULK_REFERENCE_INELIGIBLE = object()
+
+
+def _bulk_sorted_reference(reference_words, cancelled):
+    """Build a proven strictly sorted canonical list without per-word dict probes.
+
+    Reject duplicates, other scripts/normalization and out-of-order words
+    rather than assuming the sample proves the full dictionary. Work in
+    bounded blocks so a retired source can stop during either pass.
+    """
+    exact, positions = {}, {}
+    previous = None
+    for start in range(0, len(reference_words), 8192):
+        if cancelled is not None and cancelled():
+            return None
+        block = reference_words[start:start + 8192]
+        if (not all(map(_CANONICAL_REFERENCE_WORD, block))
+                or (previous is not None and previous >= block[0])
+                or not all(map(lt, block, islice(block, 1, None)))):
+            return _BULK_REFERENCE_INELIGIBLE
+        previous = block[-1]
+        exact.update(zip(block, range(start, start + len(block))))
+    items = iter(exact.items())
+    while True:
+        if cancelled is not None and cancelled():
+            return None
+        block = {key: [index] for key, index in islice(items, 8192)}
+        if not block:
+            break
+        positions.update(block)
+    keys = list(reference_words)
+    return keys, exact, positions, keys, list(range(len(keys)))
+
+
 def _reuse_reference_spellings(reference_words, unicodedata, cancelled=None):
     """Index canonical spellings without retaining identical string copies."""
     keys, exact, positions = [], {}, {}
@@ -140,6 +174,12 @@ def _build_reference_indices(reference_words, deps: ReviewReferenceDeps, *, canc
         return None
     unicodedata = deps.unicodedata
     if _reference_reuse_enabled(reference_words, unicodedata):
+        # The common canonical, strictly sorted dictionary needs neither
+        # duplicate lookup nor a subsequent sorting pass. A full proof is
+        # mandatory; any failed block uses the established general owner.
+        bulk = _bulk_sorted_reference(reference_words, cancelled)
+        if bulk is not _BULK_REFERENCE_INELIGIBLE:
+            return bulk
         result = _reuse_reference_spellings(reference_words, unicodedata, cancelled)
         if result is None:
             return None
