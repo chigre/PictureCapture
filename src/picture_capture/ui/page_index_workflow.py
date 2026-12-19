@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from time import monotonic
 from typing import Any, TYPE_CHECKING
 from ..runtime.environment import casefold_lookup_scope
+from ..preprocess.page_pixels import normalize_page_rgb as _native_normalize_page_rgb, normalize_owned_decoder_rgb
+from PIL import Image as _NativeImage
 from ..io.formats import (
     count_pdic_entries, count_ppp_regions,
     read_pdic as _canonical_read_pdic, read_ppp as _canonical_read_ppp,
@@ -406,13 +408,30 @@ def _set_page_section_count(self, deps: PageIndexDeps, index: int, count: int) -
     if not self.project or not (0 <= index < len(self.project.images)):
         return
     count = max(0, min(10, int(count)))
-    page = self.project.images[index]
+    project = self.project
+    page = project.images[index]
+    current_index = self.current_index
+    current_page = self.current_page
+    current_image = self.image
+    settings = self.settings
+
+    def owns_request():
+        return (self.project is project and 0 <= index < len(project.images)
+                and project.images[index] == page
+                and self.current_index == current_index
+                and self.current_page == current_page and self.image is current_image
+                and self.settings is settings)
+
     if index == self.current_index:
         if self.current_page == page and not stage_main_only_editor_draft_for_view(self):
             return
         if not ready_for_transition(self):
             return
+    if not owns_request():
+        return
     existing = read_page_sections(page)
+    if not owns_request():
+        return
     needs_geometry = count > 0 and len(existing) != count
 
     if index == self.current_index and self.current_page == page and self.image is not None:
@@ -422,7 +441,10 @@ def _set_page_section_count(self, deps: PageIndexDeps, index: int, count: int) -
         effective_settings = effective_page_settings(self.settings, image_size, index)
     else:
         with Image.open(page) as opened:
-            image = normalize_page_rgb(opened)
+            if Image is _NativeImage and normalize_page_rgb is _native_normalize_page_rgb:
+                image = normalize_owned_decoder_rgb(opened, normalize_page_rgb)
+            else:
+                image = normalize_page_rgb(opened)
         try:
             image_size = image.size
             effective_settings = effective_page_settings(self.settings, image_size, index)
@@ -436,6 +458,8 @@ def _set_page_section_count(self, deps: PageIndexDeps, index: int, count: int) -
         finally:
             image.close()
 
+    if not owns_request():
+        return
     if count == 0:
         sections: list[PageSection] = []
     elif len(existing) == count:
@@ -455,18 +479,26 @@ def _set_page_section_count(self, deps: PageIndexDeps, index: int, count: int) -
         str(getattr(effective_settings, "layout_transform", "identity") or "identity")
     )
     canonical_width, canonical_height = transform.canonical_size(image_size)
+    if not owns_request():
+        return
     write_page_sections(
         page, sections,
         canonical_width=canonical_width,
         canonical_height=canonical_height,
         layout_transform=transform.kind,
     )
+    # Disk publication belongs to the captured page. A subsequent navigation
+    # or project switch owns its own UI and must not be overwritten.
+    if not owns_request():
+        return
     iid = str(index)
     if hasattr(self, "page_list") and self.page_list.exists(iid):
         self.page_list.set(iid, "section", str(count))
         if self._page_list_sort_column == "section":
             self._schedule_page_list_resort()
 
+    if not owns_request():
+        return
     if index == self.current_index and self.current_page == page:
         self.page_sections = list(sections)
         self._sort_entries_reading_order()
