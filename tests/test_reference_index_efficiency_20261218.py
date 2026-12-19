@@ -194,3 +194,13 @@ def test_bulk_reference_cancellation_during_proof_or_positions(stop_at):
         return len(calls) >= stop_at
     assert owner._bulk_sorted_reference(words, cancelled) is None
     assert len(calls) == stop_at
+
+
+def test_bulk_index_does_not_bypass_list_subclass_iteration(monkeypatch):
+    class Words(list):
+        def __iter__(self):
+            yield from reversed(self[:])
+    words = Words(f"字典詞{i:06d}" for i in range(36000))
+    monkeypatch.setattr(owner, "_bulk_sorted_reference",
+                        lambda *args: pytest.fail("bulk must not bypass custom iteration"))
+    assert owner._build_reference_indices(words, DEPS) == reference(words)

@@ -177,9 +177,12 @@ def _build_reference_indices(reference_words, deps: ReviewReferenceDeps, *, canc
         # The common canonical, strictly sorted dictionary needs neither
         # duplicate lookup nor a subsequent sorting pass. A full proof is
         # mandatory; any failed block uses the established general owner.
-        bulk = _bulk_sorted_reference(reference_words, cancelled)
-        if bulk is not _BULK_REFERENCE_INELIGIBLE:
-            return bulk
+        # List subclasses may provide custom iteration/consumption semantics.
+        # Slicing in bulk would bypass them, including their cancel boundaries.
+        if type(reference_words) in (list, tuple):
+            bulk = _bulk_sorted_reference(reference_words, cancelled)
+            if bulk is not _BULK_REFERENCE_INELIGIBLE:
+                return bulk
         result = _reuse_reference_spellings(reference_words, unicodedata, cancelled)
         if result is None:
             return None

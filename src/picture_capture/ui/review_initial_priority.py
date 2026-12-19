@@ -8,12 +8,15 @@ from time import monotonic
 # The four-trial startup diagnostic measured ~0.75 s from Review creation
 # to editable rows on a loaded runner. Avoid starting the large reference
 # index halfway through first paint; an absolute cap still prevents starvation
-# on a failed/slow crop. Normal successful paint releases the gate immediately.
+# on a failed/slow crop. Successful paint grants a short event-loop turn
+# for mapping editors and delivering input before CPU-heavy indexing starts.
 _INITIAL_CROP_GRACE_SECONDS = 0.8
+_FIRST_EDITOR_SETTLE_MS = 75
 
 
 def begin_initial_crop_priority(view):
     """Called by Tk just before dispatching the initial crop worker."""
+    release_initial_crop_priority(view)
     view._initial_crop_priority = (Event(), monotonic() + _INITIAL_CROP_GRACE_SECONDS)
 
 
@@ -22,6 +25,35 @@ def release_initial_crop_priority(view):
     gate = vars(view).pop("_initial_crop_priority", None)
     if gate is not None:
         gate[0].set()
+
+
+def finish_initial_crop_priority(view, *, painted):
+    """Give successfully mapped editors one short interaction turn.
+
+    A Python-heavy reference index otherwise competes for the GIL as Tk
+    drains the first widget-map/focus events. Failure/close still releases
+    immediately; the original absolute deadline is never extended.
+    """
+    gate = vars(view).get("_initial_crop_priority")
+    if gate is None:
+        return
+    if not painted:
+        release_initial_crop_priority(view)
+        return
+
+    def release():
+        # A queued callback may not release a newer review generation.
+        if vars(view).get("_initial_crop_priority") is gate:
+            release_initial_crop_priority(view)
+
+    remaining = max(0, int((gate[1] - monotonic()) * 1000))
+    if remaining <= 0:
+        release()
+        return
+    try:
+        view.after(min(_FIRST_EDITOR_SETTLE_MS, remaining), release)
+    except Exception:
+        release()
 
 
 def wait_initial_crop_priority(gate, cancelled):

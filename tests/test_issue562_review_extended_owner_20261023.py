@@ -68,7 +68,8 @@ def test_dispatch_captures_current_patchpoints(monkeypatch):
     assert gui._review_reference_deps().reference_sort_key is sentinel
     assert gui._review_appearance_deps().parse_review_crop_multiplier is sentinel
     assert gui._review_workspace_deps().appearance_palette is sentinel
-    assert len(chrome.ReviewWorkspaceDeps.__dataclass_fields__) == 19
+    assert len(chrome.ReviewWorkspaceDeps.__dataclass_fields__) == 20
+    assert chrome.ReviewWorkspaceDeps.__dataclass_fields__["compact_seed_allowed"].default is False
     assert len(reference.ReviewReferenceDeps.__dataclass_fields__) == 11
     assert len(appearance.ReviewAppearanceDeps.__dataclass_fields__) == 11
 

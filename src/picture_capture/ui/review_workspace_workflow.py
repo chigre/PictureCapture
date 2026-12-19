@@ -14,7 +14,7 @@ from .rgb_resize import (
     finish_compact_review_crop, resize_review_crop,
 )
 from .overlay_layout_helpers import review_auto_fit_zoom as _canonical_review_auto_fit_zoom
-from .review_initial_priority import release_initial_crop_priority
+from .review_initial_priority import finish_initial_crop_priority, release_initial_crop_priority
 from .review_trace_lifecycle import note_review_crop_delivery, owned_review_crop_delivery
 from .startup_review_seed import current_startup_review_seed
 
@@ -927,6 +927,7 @@ def _request_render_rows(
                 crop.close()
             failed(exc, "")
             return
+        painted = False
         try:
             with owned_review_crop_delivery(self, crops) as delivery:
                 if requested_auto_zoom:
@@ -944,8 +945,9 @@ def _request_render_rows(
                 self._reset_rows_scroll_top()
             if self.editors:
                 self.focus_index(min(target_focus, len(self.editors) - 1))
+                painted = delivery.adopted
         finally:
-            release_initial_crop_priority(self)
+            finish_initial_crop_priority(self, painted=painted)
 
     def failed(exc, detail) -> None:
         release_initial_crop_priority(self)

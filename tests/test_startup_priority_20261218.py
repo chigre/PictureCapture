@@ -173,3 +173,48 @@ def test_first_adjacent_prefetch_only_launches_for_live_initial_editor(change):
     jobs[0][1]()
     assert calls == (["initial"] if change == "none" else ["new"] if change == "superseded" else [])
     assert not hasattr(view, "_initial_adjacent_owner")
+
+
+@pytest.mark.parametrize("painted", [True, False])
+def test_initial_editor_settle_is_bounded_and_failure_releases_immediately(monkeypatch, painted):
+    monkeypatch.setattr(priority, "monotonic", lambda: 100.0)
+    jobs = []
+    view = SimpleNamespace(after=lambda delay, cb: jobs.append((delay, cb)))
+    priority.begin_initial_crop_priority(view)
+    gate = view._initial_crop_priority
+    priority.finish_initial_crop_priority(view, painted=painted)
+    if painted:
+        assert not gate[0].is_set() and jobs[0][0] == 75
+        jobs[0][1]()
+    else:
+        assert jobs == []
+    assert gate[0].is_set() and not hasattr(view, "_initial_crop_priority")
+
+
+def test_initial_editor_settle_never_extends_absolute_deadline_or_releases_newer_owner(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(priority, "monotonic", lambda: clock[0])
+    jobs = []
+    view = SimpleNamespace(after=lambda delay, cb: jobs.append((delay, cb)))
+    priority.begin_initial_crop_priority(view)
+    old = view._initial_crop_priority
+    clock[0] = 100.78
+    priority.finish_initial_crop_priority(view, painted=True)
+    assert 0 < jobs[0][0] <= 20
+    priority.begin_initial_crop_priority(view)
+    new = view._initial_crop_priority
+    assert old[0].is_set()
+    jobs[0][1]()
+    assert view._initial_crop_priority is new and not new[0].is_set()
+    priority.release_initial_crop_priority(view)
+
+
+def test_initial_editor_settle_releases_when_scheduler_refuses(monkeypatch):
+    monkeypatch.setattr(priority, "monotonic", lambda: 100.0)
+    def refuse(*args):
+        raise RuntimeError("closed interpreter")
+    view = SimpleNamespace(after=refuse)
+    priority.begin_initial_crop_priority(view)
+    gate = view._initial_crop_priority
+    priority.finish_initial_crop_priority(view, painted=True)
+    assert gate[0].is_set()
