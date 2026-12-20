@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
+
+from ..preprocess.gray_histogram import gray_histogram
 from PIL import Image, ImageFilter, ImageOps
 
 from ..preprocess.analysis_image import normalize_page_rgb
@@ -40,7 +42,7 @@ class _IndentedLaneEvidence:
 
 
 def _otsu(gray: np.ndarray) -> int:
-    hist = np.bincount(gray.ravel(), minlength=256).astype(np.float64)
+    hist = gray_histogram(gray)
     total = float(hist.sum())
     if total <= 0:
         return 127

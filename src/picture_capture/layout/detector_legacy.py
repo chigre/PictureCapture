@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from typing import Any, Iterable
 
 import numpy as np
+
+from ..preprocess.gray_histogram import gray_histogram
 from PIL import Image, ImageFilter, ImageOps
 
 from ..models import AppSettings
@@ -606,7 +608,7 @@ def _smooth_1d(values: np.ndarray, window: int) -> np.ndarray:
 
 
 def _otsu_threshold(gray: np.ndarray) -> int:
-    hist = np.bincount(gray.ravel(), minlength=256).astype(float)
+    hist = gray_histogram(gray)
     total = hist.sum()
     if total <= 0:
         return 200

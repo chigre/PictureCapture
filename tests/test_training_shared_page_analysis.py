@@ -175,10 +175,18 @@ def test_projection_estimate_exact_numeric_input_and_owned_result(monkeypatch, m
             for changed in (
                 replace(settings, columns=1),
                 replace(settings, layout_column_separator_mode="absent"),
-                replace(settings, darkness_threshold=300),
+                replace(settings, darkness_threshold=600),
                 replace(settings, analysis_threshold_mode="fixed" if mode != "fixed" else "auto"),
             ):
-                detector._projection_layout_estimate(source, changed)
+                previous_count = len(calls)
+                assert changed != settings
+                changed_expected = native(
+                    np.asarray(source.convert("L"), dtype=np.uint8),
+                    changed, source.size, 1.0,
+                )
+                changed_result = detector._projection_layout_estimate(source, changed)
+                assert changed_result == changed_expected
+                assert len(calls) == previous_count + 1
             assert len(calls) == 5
             source.putpixel((100, 100), (0, 0, 0) if source.getpixel((100, 100)) != (0, 0, 0)
                             else (255, 255, 255))

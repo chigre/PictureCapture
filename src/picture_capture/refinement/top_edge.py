@@ -9,9 +9,11 @@ from typing import Any
 
 import numpy as np
 
+from ..preprocess.gray_histogram import gray_histogram
+
 
 def _otsu_ink_threshold(region: np.ndarray) -> int:
-    hist = np.bincount(region.ravel(), minlength=256).astype(np.float64)
+    hist = gray_histogram(region)
     total = hist.sum()
     if not total:
         return 185
