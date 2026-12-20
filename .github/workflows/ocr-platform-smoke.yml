@@ -9,6 +9,7 @@ on:
       - "scripts/ocr_setup.py"
       - "scripts/verify_ocr_environment.py"
       - "scripts/paddle_model_runtime_smoke.py"
+      - "scripts/benchmark_real_tesseract_batch.py"
       - "scripts/build_locked_wheel.py"
       - "scripts/ci_install_ubuntu_packages.py"
       - "src/picture_capture/ocr/**"
@@ -23,6 +24,7 @@ on:
       - "scripts/ocr_setup.py"
       - "scripts/verify_ocr_environment.py"
       - "scripts/paddle_model_runtime_smoke.py"
+      - "scripts/benchmark_real_tesseract_batch.py"
       - "scripts/build_locked_wheel.py"
       - "scripts/ci_install_ubuntu_packages.py"
       - "src/picture_capture/ocr/**"
@@ -68,6 +70,14 @@ jobs:
 
       - name: Verify CPU OCR runtime
         run: uv run --no-sync python scripts/verify_ocr_environment.py --expect cpu --profile ocr-cpu
+
+      - name: Install real Tesseract benchmark fixtures
+        if: runner.os == 'Linux'
+        run: python scripts/ci_install_ubuntu_packages.py tesseract-ocr tesseract-ocr-eng fonts-dejavu-core
+
+      - name: Real Tesseract batch throughput and memory with exact publication parity
+        if: runner.os == 'Linux'
+        run: uv run --no-sync python scripts/benchmark_real_tesseract_batch.py
 
   paddle-model-inference:
     # Synthetic English test only. Model download is an explicit dependency
