@@ -217,3 +217,13 @@ def test_late_bulk_rejection_never_builds_index_ranges(monkeypatch):
     monkeypatch.setattr(owner, "range", observed_range, raising=False)
     assert owner._bulk_sorted_reference(words, None) is owner._BULK_REFERENCE_INELIGIBLE
     assert ranges == [(0, len(words), 8192)]
+
+
+def test_bulk_reference_order_shares_immutable_indices_without_changing_values():
+    words = [f"字典詞{i:06d}" for i in range(36000)]
+    keys, exact, positions, sorted_keys, order = owner._bulk_sorted_reference(words, None)
+    assert keys is sorted_keys and keys == words
+    assert order == list(range(len(words)))
+    for index in (0, 256, 257, 8191, 8192, len(words) - 1):
+        assert order[index] is exact[words[index]]
+        assert order[index] is positions[words[index]][0]

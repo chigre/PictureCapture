@@ -135,7 +135,11 @@ def _bulk_sorted_reference(reference_words, cancelled):
             break
         positions.update(block)
     keys = list(reference_words)
-    order = list(range(len(keys)))
+    # Strictly increasing unique keys were proved above. The insertion
+    # order of exact is therefore precisely the original page order.
+    # Reuse its integer objects rather than allocate another full range;
+    # positions already share those same immutable integer values.
+    order = list(exact.values())
     if cancelled is not None and cancelled():
         return None
     return keys, exact, positions, keys, order
