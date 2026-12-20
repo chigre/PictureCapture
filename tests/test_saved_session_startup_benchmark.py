@@ -166,14 +166,19 @@ def test_worker_stage_profile_separates_dispatch_work_and_delivery(monkeypatch):
     def worker():
         clock[0] += 0.25
         return "result"
+    def on_done(result):
+        delivered.append(result)
+        clock[0] += 0.075
+        return "committed"
     with benchmark._measure_worker_turns(App, True) as stages:
-        assert app._start_ui_worker("review-render-123", worker, delivered.append, wait_on_close=True) == 7
+        assert app._start_ui_worker("review-render-123", worker, on_done, wait_on_close=True) == 7
         clock[0] += 0.1
         result = jobs[0][1]()
         clock[0] += 0.05
-        jobs[0][2](result)
+        assert jobs[0][2](result) == "committed"
         assert stages == {"review-render.dispatch": [pytest.approx(0.1)],
                           "review-render.work": [pytest.approx(0.25)],
-                          "review-render.delivery": [pytest.approx(0.05)]}
+                          "review-render.delivery": [pytest.approx(0.05)],
+                          "review-render.callback": [pytest.approx(0.075)]}
         assert delivered == ["result"] and jobs[0][-1]
     assert App._start_ui_worker is original
