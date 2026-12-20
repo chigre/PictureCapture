@@ -155,7 +155,14 @@ def make_training_zip(
             for path in paths:
                 check_stop()
                 before = _staging_file_identity(path)
-                zf.write(path, arcname=path.relative_to(staging_root).as_posix())
+                relative = path.relative_to(staging_root)
+                # PNG/JPEG scans are already compressed. Keep their exact
+                # bytes and CRC without spending CPU re-deflating them; JSON
+                # diagnostics and every other member retain level-6 DEFLATE.
+                compressed_scan = (relative.parts[0] == "images"
+                                   and path.suffix.lower() in {".png", ".jpg", ".jpeg"})
+                zf.write(path, arcname=relative.as_posix(),
+                         compress_type=zipfile.ZIP_STORED if compressed_scan else zipfile.ZIP_DEFLATED)
                 if _staging_file_identity(path) != before:
                     raise OSError(f"训练标记包源文件在归档期间发生变化：{path.name}")
                 archived_versions.append((path, before))

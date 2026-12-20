@@ -39,6 +39,7 @@ from ..processing import column_index, derive_geometry, detect_entries
 from ..profile.semantics import effective_page_settings, page_template_analysis_image
 from .baseline import load_automatic_baseline, baseline_path_for_pdic
 from .page_geometry import capture_page_geometry, get_page_geometry
+from .export_session import training_stage_completed
 
 
 TRAINING_EXPORT_FORMAT_V3 = "picture-capture-training-v3"
@@ -286,6 +287,7 @@ def build_export_training_page(
             finally:
                 image.close()
 
+        training_stage_completed("correction_geometry")
         final_rows = list(annotation.get("ground_truth_lines") or [])
         captured = load_automatic_baseline(formats.pdic_path(page))
         baseline_provenance = "captured_at_automatic_draw"
@@ -323,6 +325,7 @@ def build_export_training_page(
         auto_pdic = artifacts_dir / f"{page.stem}_auto_baseline.pdic"
         _write_baseline_pdic(auto_pdic, automatic_rows, image_width, page.name)
 
+        training_stage_completed("automatic_baseline_and_corrections")
         page_design = None
         try:
             with Image.open(image_path) as opened:
@@ -340,6 +343,7 @@ def build_export_training_page(
         except Exception as exc:
             page_design = {"available": False, "error": f"{type(exc).__name__}: {exc}"}
 
+        training_stage_completed("page_design_diagnostics")
         annotation["format"] = TRAINING_EXPORT_FORMAT_V3
         annotation["automatic_baseline"] = {
             "provenance": baseline_provenance,
@@ -370,6 +374,7 @@ def build_export_training_page(
             "moved_count": int(summary["moved_count"]),
             "unchanged_count": int(summary["unchanged_count"]),
         })
+        training_stage_completed("v3_annotation_write")
         return record
 
     return export_training_page_v3

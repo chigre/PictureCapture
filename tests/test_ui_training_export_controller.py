@@ -107,6 +107,7 @@ def test_training_export_controller_preserves_staging_manifest_zip_and_scope(mon
     assert items[-1] == "__finalize__"
     assert len(items) == 3
     assert kwargs["item_label"](0) == "001.jpg"
+    assert kwargs["refresh_page_quality"] is False
 
     prepared = worker("__prepare__", 1, 3)
     record = worker(0, 2, 3)

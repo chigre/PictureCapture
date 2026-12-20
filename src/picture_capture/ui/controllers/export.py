@@ -35,6 +35,7 @@ from ...training.export_composed import (
 )
 from ...text.encoding import read_text_detected
 from ...training.export_complete_dialog import show_training_export_complete
+from ...training.export_session import training_page_session
 
 
 def _training_name_conflict(pages: list[Path]) -> tuple[Path, Path] | None:
@@ -273,9 +274,11 @@ class ExportController:
                     shutil.rmtree(staging, ignore_errors=True)
                     return {"final_zip": str(zip_path)}
                 index = int(item)
-                record = export_training_page(
-                    project.images[index], project.root, settings, staging, index,
-                )
+                with training_page_session(project.images[index], index,
+                                           should_stop=app._batch_stop_event.is_set):
+                    record = export_training_page(
+                        project.images[index], project.root, settings, staging, index,
+                    )
                 page_records.append(record)
                 return record
             except TrainingExportCancelled:
@@ -329,6 +332,7 @@ class ExportController:
 
         app._start_batch_task(
             "导出训练标记包", items, worker, done, item_label=labeler,
+            refresh_page_quality=False,
         )
 
     def build_picdic(self) -> None:

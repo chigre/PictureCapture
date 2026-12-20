@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .page_geometry import capture_geometry_key, remember_page_geometry
+from .export_session import training_stage_completed
 
 if TYPE_CHECKING:
     from ..models import AppSettings
@@ -86,6 +87,7 @@ def export_training_page(
 
     remember_page_geometry(geometry_key, image_target, settings, page_index,
                            geometry_deps, effective, geometry, width)
+    training_stage_completed("staged_image_and_geometry")
 
     pdic = pdic_path(page)
     pdic_rel = None
@@ -255,6 +257,7 @@ def export_training_page(
 
     annotation_path = annotations_dir / f"{page.stem}.json"
     annotation_path.write_text(json.dumps(annotation, ensure_ascii=False, indent=2), encoding="utf-8")
+    training_stage_completed("annotations_and_sidecars")
     return {
         "page": page.name,
         "annotation": annotation_path.relative_to(staging_root).as_posix(),
