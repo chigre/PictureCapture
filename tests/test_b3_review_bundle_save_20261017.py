@@ -368,8 +368,9 @@ def test_direct_save_then_next_page_without_historical_snapshot(tmp_path, monkey
     review._take_prefetched_page = lambda *_: None
     app.change_page = lambda delta, **kw: calls.append((delta, kw))
     review_page_lifecycle.change_page(review, None, 1)
-    assert calls == [(1, {"preloaded": None, "current_already_saved": True,
-                          "async_allowed": False})]
+    # A cache miss must not carry a completed save across the asynchronous
+    # boundary. The old editor can still receive text before page commit.
+    assert calls == [(1, {"current_already_saved": False, "async_allowed": True})]
     assert entry.word == "changed original"
     record = read_records(path)["10,20"]
     if opencc_available:

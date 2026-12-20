@@ -203,11 +203,16 @@ def test_unpublished_prefetch_closes_decoded_image(scene, failure, monkeypatch):
 
 
 def test_prefetched_page_transfer_releases_only_unadopted_pixels(scene):
+    # This exercises an immediate cache hit, not a replacement of an
+    # outstanding relative navigation request.
+    scene.app._pending_page_index = None
     warm(scene)
     cached = scene.review._prefetched_pages[1]
     scene.review.save = lambda **kw: True
     scene.review._take_prefetched_page = lambda i: lifecycle._take_prefetched_page(scene.review, scene.deps, i)
     def commit(delta, *, preloaded, **kw):
+        assert preloaded is cached
+        assert kw == {"current_already_saved": True, "async_allowed": False}
         scene.app.image = preloaded["image"]
         scene.review._review_display_crops = list(preloaded["review_crops"])
     scene.app.change_page = commit

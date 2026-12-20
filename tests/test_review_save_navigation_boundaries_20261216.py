@@ -37,7 +37,8 @@ def test_destroyed_review_allows_navigation():
 
 @pytest.mark.parametrize("fail", [False, True])
 @pytest.mark.parametrize("batch", [False, True])
-def test_review_pager_saves_independent_polygon_mode_before_skip_flag(fail, batch):
+@pytest.mark.parametrize("cache_hit", [False, True])
+def test_review_pager_saves_independent_polygon_mode_before_skip_flag(fail, batch, cache_hit):
     calls, notes = [], []
     def save_mode(**kwargs):
         calls.append(("ppp", kwargs))
@@ -50,14 +51,17 @@ def test_review_pager_saves_independent_polygon_mode_before_skip_flag(fail, batc
                              change_page=lambda *a, **kw: calls.append(("navigate", kw)))
     review = SimpleNamespace(parent=parent,
                              save=lambda **kw: calls.append(("pdic", kw)) or True,
-                             _take_prefetched_page=lambda target: calls.append(("prefetch", target)))
+                             _take_prefetched_page=lambda target: calls.append(("prefetch", target)) or
+                             ({"index": target} if cache_hit else None))
     lifecycle.change_page(review, None, 1)
     expected = [("pdic", {"redraw_main": False})]
     if not batch:
         expected.append(("ppp", {"sync_editors": False}))
     if batch or not fail:
-        expected += [("prefetch", 1), ("navigate", {"preloaded": None,
-            "current_already_saved": True, "async_allowed": False})]
+        navigation = ({"preloaded": {"index": 1}, "current_already_saved": True,
+                       "async_allowed": False} if cache_hit else
+                      {"current_already_saved": False, "async_allowed": True})
+        expected += [("prefetch", 1), ("navigate", navigation)]
         assert not notes
     else:
         assert "插图保存未确认" in notes[-1] and "private" not in notes[-1]
