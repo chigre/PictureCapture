@@ -61,8 +61,17 @@ def _fixture(root: Path, pages: int, reference_words: int, scan_mode: str = "RGB
             y = 180 + 120 * j
             draw.rectangle((80, y, 250, y + 24), fill=(25, 25, 25))
             draw.rectangle((400, y, 2500, y + 12), fill=(50, 50, 50))
-        with image.convert(scan_mode) as scan:
-            scan.save(first)
+        if scan_mode == "P":
+            # A three-color, binary transparent indexed scan exercises the
+            # real dictionary PNG normalization path without private scans.
+            with image.quantize(colors=3, dither=Image.Dither.NONE) as scan:
+                white_index = int(scan.getpixel((0, 0)))
+                palette = scan.getpalette("RGB")
+                assert palette[3*white_index:3*white_index+3] == [255, 255, 255]
+                scan.save(first, transparency=white_index)
+        else:
+            with image.convert(scan_mode) as scan:
+                scan.save(first)
     ensure_project_storage(root, __version__)
     AppSettings(
         columns=1, layout_writing_mode="horizontal-tb", layout_columns_policy="fixed",
@@ -589,7 +598,7 @@ def main() -> int:
     parser.add_argument("--candidate", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--baseline-installed", type=Path, help="installed package root for baseline")
     parser.add_argument("--candidate-installed", type=Path, help="installed package root for candidate")
-    parser.add_argument("--scan-mode", choices=["RGB", "1", "L", "LA", "RGBA"], default="RGB")
+    parser.add_argument("--scan-mode", choices=["RGB", "1", "L", "LA", "RGBA", "P"], default="RGB")
     parser.add_argument("--mode", choices=MODES, action="append")
     parser.add_argument("--pages", type=int, default=1000)
     parser.add_argument("--reference-words", type=int, default=360000)

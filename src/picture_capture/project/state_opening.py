@@ -10,8 +10,13 @@ from pathlib import Path
 from typing import Any
 
 
+# Small or absent reference lists do not justify a second worker at startup.
+_MIN_OVERLAP_WORD_BYTES = 512 * 1024
+
+
 def open_project_state(cls: type[Any], root: Path, *, deps: dict[str, Any], defer_words: bool = False) -> Any:
     """Open a dictionary project without silently migrating legacy folders."""
+    restore_requested = defer_words
     root = root.expanduser().resolve()
     if not root.is_dir():
         raise NotADirectoryError(root)
@@ -90,6 +95,11 @@ def open_project_state(cls: type[Any], root: Path, *, deps: dict[str, Any], defe
     def read_words():
         return deps["read_noncomment_lines"](words_path) if words_path.exists() else []
 
+    if defer_words:
+        try:
+            defer_words = words_path.stat().st_size >= _MIN_OVERLAP_WORD_BYTES
+        except OSError:
+            defer_words = False
     words = [] if defer_words else read_words()
     active_qt = qt_root(root)
     # Managed storage already created these five directories. Preserve the
@@ -102,4 +112,4 @@ def open_project_state(cls: type[Any], root: Path, *, deps: dict[str, Any], defe
         # The state is private to the opener. All storage recovery and
         # settings resolution have completed before concurrent readers start.
         return state, read_words
-    return state
+    return (state, None) if restore_requested else state

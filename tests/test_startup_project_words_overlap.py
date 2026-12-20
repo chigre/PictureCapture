@@ -11,6 +11,12 @@ from picture_capture.ui.startup_project_words import prepare_restore_words
 from picture_capture.persistence.project_storage import settings_path
 
 
+@pytest.fixture
+def allow_small_overlap(monkeypatch):
+    from picture_capture.project import state_opening
+    monkeypatch.setattr(state_opening, "_MIN_OVERLAP_WORD_BYTES", 0)
+
+
 def fixture(root):
     with Image.new("RGB", (32, 48), "white") as image:
         image.save(root / "001.png")
@@ -20,7 +26,7 @@ def fixture(root):
     AppSettings().to_json(path)
 
 
-def test_native_words_overlap_and_adopt_exact_list(tmp_path, monkeypatch):
+def test_native_words_overlap_and_adopt_exact_list(tmp_path, monkeypatch, allow_small_overlap):
     fixture(tmp_path)
     expected = ProjectState.open(tmp_path)
     started, release = Event(), Event()
@@ -46,7 +52,7 @@ def test_native_words_overlap_and_adopt_exact_list(tmp_path, monkeypatch):
         assert project.words == expected.words
 
 
-def test_reference_error_cannot_become_a_successful_restore(tmp_path, monkeypatch):
+def test_reference_error_cannot_become_a_successful_restore(tmp_path, monkeypatch, allow_small_overlap):
     fixture(tmp_path)
     def failed(_path):
         raise OSError("reference read failed")
@@ -72,3 +78,14 @@ def test_serial_template_can_change_words_before_completion(tmp_path):
     with prepare_restore_words(ProjectState, tmp_path, overlap=False) as (project, finish):
         project.words = ["replacement"]
         assert finish() == {"replacement"}
+
+
+def test_small_reference_list_keeps_serial_restore(tmp_path, monkeypatch):
+    fixture(tmp_path)
+    from concurrent.futures import ThreadPoolExecutor
+    def unexpected(*args, **kwargs):
+        pytest.fail("small wordlist must not start an additional worker")
+    monkeypatch.setattr(ThreadPoolExecutor, "__init__", unexpected)
+    with prepare_restore_words(ProjectState, tmp_path, overlap=True) as (project, finish):
+        assert project.words == ["甲", "乙", "甲"]
+        assert finish() == {"甲", "乙"}

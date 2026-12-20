@@ -182,3 +182,18 @@ def test_worker_stage_profile_separates_dispatch_work_and_delivery(monkeypatch):
                           "review-render.callback": [pytest.approx(0.075)]}
         assert delivered == ["result"] and jobs[0][-1]
     assert App._start_ui_worker is original
+
+
+def test_transparent_indexed_benchmark_fixture_preserves_scan_pixels(tmp_path, monkeypatch):
+    from PIL import Image
+    from picture_capture.preprocess.page_pixels import normalize_page_rgb
+    monkeypatch.setattr(benchmark, "WIDTH", 600)
+    monkeypatch.setattr(benchmark, "HEIGHT", 900)
+    indexed, rgb = tmp_path / "indexed", tmp_path / "rgb"
+    benchmark._fixture(indexed, 1, 5, "P")
+    benchmark._fixture(rgb, 1, 5, "RGB")
+    with Image.open(indexed / "page-0000.png") as source, Image.open(rgb / "page-0000.png") as expected:
+        assert source.mode == "P" and type(source.info["transparency"]) is int
+        with normalize_page_rgb(source) as actual:
+            assert actual.size == expected.size
+            assert actual.tobytes() == expected.tobytes()

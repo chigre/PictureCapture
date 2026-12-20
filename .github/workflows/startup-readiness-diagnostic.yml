@@ -42,6 +42,12 @@ jobs:
           persist-credentials: false
           ref: 68ff3f0229f2b77e663f96af7e986e29113c065c
           path: previous
+      - name: Latest green revision before this startup batch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: 9d174dad486d5aabeaeb0781ab1a104d30373b1e
+          path: batch-baseline
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           download-from-astral-mirror: "false"
@@ -84,6 +90,16 @@ jobs:
             --baseline ../previous --candidate . --pages 1000 --reference-words 360000 \
             --scan-mode L --mode maximized --mode compact --repeats 4 \
             --json ../startup-native-gray-comparison.json
+      - name: Current batch direct RGB and transparent indexed startup comparison
+        working-directory: candidate
+        run: |
+          uv run --locked --no-sync python -m compileall -q ../batch-baseline/src/picture_capture src/picture_capture
+          for mode in RGB P; do
+            xvfb-run -a uv run --locked --no-sync python scripts/benchmark_saved_session_startup.py \
+              --baseline ../batch-baseline --candidate . --pages 1000 --reference-words 360000 \
+              --scan-mode "$mode" --mode maximized --mode compact --repeats 4 \
+              --json "../startup-batch-$mode.json"
+          done
       - name: Profile imports separately from timed trials
         working-directory: candidate
         run: |
@@ -107,4 +123,6 @@ jobs:
             startup-stage-profile.json
             startup-direct-comparison.json
             startup-native-gray-comparison.json
+            startup-batch-RGB.json
+            startup-batch-P.json
           if-no-files-found: warn
