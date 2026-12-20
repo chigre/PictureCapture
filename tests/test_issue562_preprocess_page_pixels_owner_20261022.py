@@ -437,3 +437,66 @@ def test_owned_rgb_transfer_does_not_borrow_unsupported_decoder_pixels(tmp_path,
     finally:
         actual.close()
         expected.close()
+
+
+
+@pytest.mark.parametrize("count", [2, 4, 17, 128, 256])
+@pytest.mark.parametrize("transparent_last", [False, True])
+def test_indexed_png_binary_transparency_fast_path_exact_pixels_and_ownership(tmp_path, count, transparent_last):
+    """Short, full and arbitrary color palettes preserve the historical alpha result."""
+    rng = np.random.default_rng(20261220 + count)
+    path = tmp_path / "indexed.png"
+    alpha = count - 1 if transparent_last else 0
+    with Image.new("P", (17, 29)) as source:
+        source.putpalette(rng.integers(0, 256, count * 3, dtype=np.uint8).tolist())
+        source.putdata(rng.integers(0, count, 17*29).tolist())
+        source.save(path, transparency=alpha, dpi=(300, 300))
+    with Image.open(path) as opened:
+        opened.load()
+        before = (opened.tobytes(), opened.getpalette(), dict(opened.info))
+        with ImageOps.exif_transpose(opened) as oriented, oriented.convert("RGBA") as overlay:
+            with Image.new("RGB", overlay.size, "white") as expected:
+                expected.paste(overlay, (0, 0), overlay)
+                with pixels.normalize_page_rgb(opened) as actual:
+                    assert (actual.mode, actual.size, actual.info, actual.tobytes()) == (
+                        expected.mode, expected.size, expected.info, expected.tobytes())
+                    actual.putpixel((0, 0), (1, 2, 3))
+        assert (opened.tobytes(), opened.getpalette(), dict(opened.info)) == before
+        # A direct call establishes eligibility, rather than passing on fallback alone.
+        candidate = pixels._normalize_binary_transparent_indexed_png(opened)
+        assert candidate is not None
+        candidate.close()
+
+
+@pytest.mark.parametrize("case", ["alpha_table", "rotated", "opaque", "animated"])
+def test_indexed_png_complex_cases_keep_general_normalizer(tmp_path, case):
+    path = tmp_path / "complex.png"
+    with Image.new("P", (13, 19)) as image:
+        image.putpalette([0, 0, 0, 255, 0, 0, 0, 255, 0] + [0] * 759)
+        image.putdata([i % 3 for i in range(13 * 19)])
+        options = {}
+        if case == "alpha_table":
+            options["transparency"] = bytes([0, 128, 255])
+        elif case == "rotated":
+            options["transparency"] = 0
+            exif = Image.Exif()
+            exif[274] = 6
+            options["exif"] = exif
+        if case == "animated":
+            with image.copy() as second:
+                second.putpixel((0, 0), 2)
+                image.save(path, save_all=True, append_images=[second], transparency=0)
+        else:
+            image.save(path, **options)
+    with Image.open(path) as opened:
+        assert pixels._normalize_binary_transparent_indexed_png(opened) is None
+        with ImageOps.exif_transpose(opened) as oriented:
+            if "A" in oriented.getbands() or "transparency" in oriented.info:
+                with oriented.convert("RGBA") as overlay:
+                    expected = Image.new("RGB", overlay.size, "white")
+                    expected.paste(overlay, (0, 0), overlay)
+            else:
+                expected = oriented.convert("RGB")
+        with expected, pixels.normalize_page_rgb(opened) as actual:
+            assert (actual.mode, actual.size, actual.info, actual.tobytes()) == (
+                expected.mode, expected.size, expected.info, expected.tobytes())

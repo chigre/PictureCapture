@@ -14,6 +14,44 @@ import numpy as np
 from PIL import ExifTags, Image, ImageFilter, ImageOps
 
 
+def _normalize_binary_transparent_indexed_png(image: Image.Image) -> Image.Image | None:
+    """Expand a white-backed binary transparent PNG without a page-sized RGBA.
+
+    An RGB palette plus exactly one fully transparent index has a simple
+    per-index compositing result. Change that palette entry to white on a
+    private P-mode copy, then expand to RGB once. Do not change source indices,
+    palette, transparency, orientation or decoder ownership. Complex alpha
+    tables, animated PNGs, other formats and orientations keep the old path.
+    """
+    if image.mode != "P" or getattr(image, "format", None) != "PNG":
+        return None
+    from PIL.PngImagePlugin import PngImageFile
+
+    if type(image) is not PngImageFile or getattr(image, "n_frames", 1) != 1:
+        return None
+    image.load()
+    transparency = image.info.get("transparency")
+    if (image.mode != "P" or image.palette is None or image.palette.mode != "RGB"
+            or type(transparency) is not int or not 0 <= transparency <= 255
+            or image.getexif().get(ExifTags.Base.Orientation, 1) != 1):
+        return None
+    palette = image.getpalette("RGB")
+    if (not palette or len(palette) % 3 or len(palette) > 768
+            or transparency * 3 + 3 > len(palette)):
+        return None
+    palette[transparency * 3:transparency * 3 + 3] = [255, 255, 255]
+    # The P copy uses one byte per pixel, rather than the four-byte RGBA
+    # expansion in the general alpha path. Pillow's palette conversion also
+    # retains its native treatment of unspecified short-palette indices.
+    with image.copy() as indexed:
+        indexed.info.pop("transparency", None)
+        indexed.putpalette(palette, rawmode="RGB")
+        result = indexed.convert("RGB")
+        # The historical opaque white canvas has no inherited source metadata.
+        result.info.clear()
+        return result
+
+
 def normalize_page_rgb(image: Image.Image) -> Image.Image:
     """Return a detached, EXIF-oriented RGB page image.
 
@@ -24,6 +62,9 @@ def normalize_page_rgb(image: Image.Image) -> Image.Image:
 
     For ordinary opaque RGB pages, pixel values are preserved exactly.
     """
+    indexed = _normalize_binary_transparent_indexed_png(image)
+    if indexed is not None:
+        return indexed
     # Unrotated gray/alpha scans already detach their pixels during RGB
     # conversion or white compositing. Avoid cloning a full scan before that
     # operation. Keep the EXIF helper for every other mode/orientation; in
