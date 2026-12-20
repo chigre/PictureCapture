@@ -188,4 +188,70 @@ def test_ocr_preprocessing_uses_existing_quick_autosave_pipeline():
     assert "_quick_settings_apply.apply_quick_settings(" in app
     assert "for name, var in self.quick_vars.items():" in quick_owner
     assert 'self.quick_field_casts[name](var.get())' in quick_owner
-    assert 'self.settings.paddle_lens_mode = LENS_MODE_VALUES.get(' in quick_owner
+    assert 'stage("paddle_lens_mode", LENS_MODE_VALUES.get(' in quick_owner
+
+
+def _quick_apply_fixture():
+    import re
+    from types import SimpleNamespace
+    from picture_capture.models import AppSettings
+    from picture_capture.ui.quick_settings_apply import apply_quick_settings
+
+    def var(value):
+        return SimpleNamespace(get=lambda: value)
+
+    settings = AppSettings()
+    calls = []
+    errors = []
+    app = SimpleNamespace(
+        settings=settings, project=SimpleNamespace(settings=settings), image=None,
+        quick_vars={"columns": var("3"), "right_ratio": var("101")},
+        quick_field_casts={"columns": int, "right_ratio": float},
+        quick_bool_vars={}, quick_color_vars={}, _quick_geometry_edit_source={},
+        lens_mode_var=var("off"), hide_var=var(False), polygon_var=var(False),
+        autosave_var=var(False),
+        save_settings=lambda: calls.append("save"),
+        sync_quick_settings=lambda: calls.append("sync"),
+        redraw=lambda: calls.append("redraw"),
+        status_var=SimpleNamespace(set=lambda _message: None),
+        show_error=lambda _title, exc: errors.append(str(exc)),
+    )
+    deps = {
+        "LAYOUT_PERCENT_AXES": {}, "_layout_percent_to_pixels": None,
+        "normalize_content_font_setting": lambda value: value,
+        "language_effective_settings": lambda *_args: {},
+        "LENS_MODE_VALUES": {"off": "off"}, "re": re,
+    }
+    return app, settings, calls, errors, var, lambda: apply_quick_settings(app, persist=True, deps=deps)
+
+
+def test_quick_apply_validates_all_fields_before_publishing():
+    from dataclasses import asdict
+    app, settings, calls, errors, var, apply = _quick_apply_fixture()
+    before = asdict(settings)
+    assert not apply()
+    assert asdict(settings) == before
+    assert not calls and errors
+
+    app.quick_vars["right_ratio"] = var("80")
+    app.quick_bool_vars = {name: var(False) for name in (
+        "paddle_use_paddleocr", "paddle_compare_tesseract", "paddle_enable_lens",
+    )}
+    assert not apply()
+    assert asdict(settings) == before
+    assert not calls
+
+    app.quick_bool_vars["paddle_use_paddleocr"] = var(True)
+    app.quick_color_vars["guide_color"] = var("not-a-color")
+    assert not apply()
+    assert asdict(settings) == before
+    assert not calls
+
+    app.quick_color_vars["guide_color"] = var("#112233")
+    assert apply()
+    assert app.settings is settings is app.project.settings
+    assert settings.columns == 3
+    assert settings.right_ratio == 80.0
+    assert settings.guide_color == "#112233"
+    assert settings.paddle_use_paddleocr
+    assert calls == ["save", "sync", "redraw"]
