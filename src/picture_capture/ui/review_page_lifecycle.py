@@ -1003,6 +1003,7 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
                         display_image = prepare_page_display(
                             image, display_size, local_appearance, theme=themed_display_image,
                             resampling=Image.Resampling.LANCZOS, grayscale=grayscale,
+                            probe_gray_rgb=True,
                         )
                     except (OSError, RuntimeError, ValueError, MemoryError):
                         # An optional display failure does not invalidate the

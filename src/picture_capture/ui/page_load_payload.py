@@ -12,7 +12,7 @@ import json
 
 from PIL import Image
 
-from .rgb_resize import resize_rgb_channels, proven_gray_plane
+from .rgb_resize import resize_rgb_channels, proven_gray_plane, prove_gray_downsample
 
 
 def read_observed_pdic(path, expected, *, reader=None):
@@ -104,6 +104,10 @@ def prepare_page_display(image, size, appearance_mode, *, theme, resampling, gra
     light-mode theme may return the resized buffer itself. A replacement
     or failed theme must release that intermediate exactly once.
     """
+    # A single exact proof serves both native light reduction and dark LUT.
+    # A failed proof must not be repeated by the lower-level resizer.
+    if probe_gray_rgb and not grayscale:
+        grayscale = prove_gray_downsample(image, size, resampling, probe_min_pixels=8_000_000)
     if (grayscale and type(image) is Image.Image and image.mode == "RGB"
             and "transparency" not in image.info
             and resampling == Image.Resampling.LANCZOS
@@ -113,7 +117,7 @@ def prepare_page_display(image, size, appearance_mode, *, theme, resampling, gra
         )
 
         if theme is themed_display_image and normalize_appearance_mode(appearance_mode) == "dark":
-            # A canonical decoder already proved equal bands. Apply the
+            # The canonical decoder or full pixel proof established equal bands. Apply the
             # exact dark LUT after one-channel downsampling, avoiding an
             # intermediate RGB expansion and HSV split/composite/merge.
             with proven_gray_plane(image, gray_plane) as gray:
@@ -124,7 +128,6 @@ def prepare_page_display(image, size, appearance_mode, *, theme, resampling, gra
 
     resized = resize_rgb_channels(
         image, size, resampling, grayscale=grayscale,
-        probe_min_pixels=8_000_000 if probe_gray_rgb else None,
         gray_plane=gray_plane,
     )
     display = None

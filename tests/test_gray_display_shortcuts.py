@@ -253,3 +253,45 @@ def test_borrowed_plane_survives_display_failure_until_seed_owner_releases(monke
                     resampling=Image.Resampling.LANCZOS, grayscale=True, gray_plane=plane,
                 )
             assert plane.getpixel((0, 0)) == 255
+
+
+@pytest.mark.parametrize("appearance_mode", ["light", "dark"])
+@pytest.mark.parametrize("colored", [False, True])
+def test_large_worker_display_proves_gray_once_and_preserves_exact_output(monkeypatch, appearance_mode, colored):
+    from picture_capture.ui import rgb_resize
+    pixels = np.tile(np.arange(3000, dtype=np.uint16).astype(np.uint8), (2700, 1))
+    size = (1200, 1080)
+    with closing(Image.fromarray(pixels).convert("RGB")) as source:
+        source.info["dpi"] = (300, 300)
+        if colored:
+            source.putpixel((1, 1), (21, 22, 23))
+        with closing(source.resize(size, Image.Resampling.LANCZOS)) as scaled:
+            with closing(appearance.themed_display_image(scaled, appearance_mode)) as expected:
+                native = Image.Image.resize
+                seen = []
+                proofs = []
+                proof = rgb_resize._is_exact_gray_rgb
+                def observe(image, *args, **kwargs):
+                    seen.append(image.mode)
+                    return native(image, *args, **kwargs)
+                monkeypatch.setattr(Image.Image, "resize", observe)
+                monkeypatch.setattr(rgb_resize, "_is_exact_gray_rgb", lambda image: proofs.append(image) or proof(image))
+                with closing(payload.prepare_page_display(
+                    source, size, appearance_mode, theme=appearance.themed_display_image,
+                    resampling=Image.Resampling.LANCZOS, probe_gray_rgb=True,
+                )) as actual:
+                    assert (actual.mode, actual.size, actual.info, actual.tobytes()) == (
+                        expected.mode, expected.size, expected.info, expected.tobytes())
+                assert seen == (["RGB"] if colored else ["L"])
+                assert proofs == [source]
+        assert source.getpixel((1, 1)) == ((21, 22, 23) if colored else (1, 1, 1))
+
+
+def test_transparency_metadata_disables_optional_rgb_gray_proof(monkeypatch):
+    from picture_capture.ui import rgb_resize
+    with closing(Image.new("RGB", (3000, 2700), "white")) as source:
+        source.info["transparency"] = (255, 255, 255)
+        monkeypatch.setattr(rgb_resize, "_is_exact_gray_rgb", lambda *_: pytest.fail("transparent image is ineligible"))
+        assert not rgb_resize.prove_gray_downsample(
+            source, (1200, 1080), Image.Resampling.LANCZOS, probe_min_pixels=8_000_000,
+        )

@@ -98,7 +98,7 @@ class StartupScanCapture:
 
     def display_gray_proof(self, image, size, resampling, appearance_mode, grayscale):
         """Share the existing full display proof with the idle seed."""
-        if self.digest is None or grayscale or appearance_mode != "light":
+        if self.digest is None or grayscale:
             return grayscale, True
         return prove_gray_downsample(
             image, size, resampling, probe_min_pixels=8_000_000,

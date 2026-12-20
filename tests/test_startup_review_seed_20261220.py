@@ -132,9 +132,9 @@ def test_seed_shares_display_proof_and_stores_only_proven_gray_plane(tmp_path, m
     mode = "dark" if kind == "dark" else "light"
     gray, probe = capture.display_gray_proof(image, output, Image.Resampling.LANCZOS,
                                              mode, kind == "known_gray")
-    assert gray == (kind in {"gray", "known_gray"})
-    assert probe == (kind in {"dark", "known_gray"})
-    assert len(calls) == int(kind in {"gray", "rare_color", "color"})
+    assert gray == (kind in {"gray", "known_gray", "dark"})
+    assert probe == (kind == "known_gray")
+    assert len(calls) == int(kind in {"gray", "rare_color", "color", "dark"})
     seed = capture.snapshot(image, gray)
     assert seed._image.mode == ("L" if gray else "RGB")
     compact = seed._image

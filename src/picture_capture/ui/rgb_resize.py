@@ -30,7 +30,8 @@ def _is_exact_gray_rgb(image) -> bool:
 def prove_gray_downsample(image, size, resampling, *, probe_min_pixels):
     """Share the native large RGB downsample proof, never sampled-only."""
     return (probe_min_pixels is not None and type(image) is Image.Image
-            and image.mode == "RGB" and size != image.size
+            and image.mode == "RGB" and "transparency" not in image.info
+            and size != image.size
             and resampling == Image.Resampling.LANCZOS
             and image.width * image.height >= probe_min_pixels
             and size[0] <= image.width * 0.6 and size[1] <= image.height * 0.6
