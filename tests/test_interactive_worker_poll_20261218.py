@@ -17,7 +17,7 @@ from picture_capture.ui import background_job_runtime as runtime
     ("focused-filter-prefetch-123", 40, 60),
     ("focused-filter-scan-rest-123", 40, 60),
     ("focused-filter-save-123", 40, 60),
-    ("review-reference-index-123", 40, 60),
+    ("review-reference-index-123", 20, 20),
     ("batch-ocr", 40, 60),
 ])
 def test_foreground_delivery_cadence_and_idle_retirement(key, initial, ongoing):
@@ -65,3 +65,13 @@ def test_stale_foreground_worker_does_not_accelerate_unrelated_polling(retired):
         "tk": SimpleNamespace(TclError=RuntimeError), "queue": queue, "traceback": traceback,
     })
     assert calls == [60]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_reference_poll_never_slows_foreground_crop_delivery(reverse):
+    keys = [("review-reference-index-123", 1), ("review-render-123", 1)]
+    if reverse:
+        keys.reverse()
+    assert runtime._worker_poll_delay(keys, 60) == 8
+    assert runtime._worker_poll_delay([("review-reference-index-123", 1)], 60) == 20
+    assert runtime._worker_poll_delay([("batch-ocr", 1)], 60) == 60

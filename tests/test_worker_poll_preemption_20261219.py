@@ -102,3 +102,22 @@ def test_interactive_poll_does_not_replace_already_earlier_interactive_observer(
     callbacks[0][1]()
     assert delivered==["page-load","review-render-123"]
     assert app._ui_worker_poll_job is None
+
+
+def test_reference_advances_background_poll_but_yields_to_crop(monkeypatch):
+    app, now, callbacks, workers, cancels, delivered, start = harness(monkeypatch)
+    start("durable-save", True)
+    now[0] = .005
+    start("review-reference-index-123")
+    assert [delay for delay, _ in callbacks] == [40, 20]
+    now[0] = .010
+    start("review-render-123")
+    assert [delay for delay, _ in callbacks] == [40, 20, 8]
+    for work in workers:
+        work()
+    callbacks[0][1]()
+    callbacks[1][1]()
+    assert not delivered and app._ui_worker_close_wait
+    callbacks[2][1]()
+    assert delivered == ["durable-save", "review-reference-index-123", "review-render-123"]
+    assert not app._ui_worker_close_wait and not app._ui_worker_active

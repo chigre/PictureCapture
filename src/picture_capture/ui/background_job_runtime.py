@@ -12,13 +12,18 @@ _INTERACTIVE_POLL_MS = 8
 
 
 def _worker_poll_delay(handlers, fallback: int) -> int:
-    """Deliver interactive page/crop results quickly; leave bulk jobs alone."""
+    """Prioritize page/crop delivery, then a visible reference index."""
+    reference_pending = False
     for key, _generation in handlers:
         if key in {"project-load", "page-load"} or key.startswith(
             ("review-render-", "focused-filter-render-")
         ):
             return _INTERACTIVE_POLL_MS
-    return fallback
+        if key.startswith("review-reference-index-"):
+            reference_pending = True
+    # Reference indexing can take hundreds of milliseconds. Do not apply
+    # the 8 ms foreground crop cadence throughout that heavier operation.
+    return min(fallback, 20) if reference_pending else fallback
 
 
 def _register_owned_poll(self, milliseconds):
@@ -45,7 +50,7 @@ def _expedite_interactive_poll(self, delay):
     """Advance a known slower timer; retain the accepted observer on refusal."""
     old_job = self._ui_worker_poll_job
     deadline = self.__dict__.get("_ui_worker_poll_deadline")
-    if (delay != _INTERACTIVE_POLL_MS or deadline is None
+    if (delay not in (_INTERACTIVE_POLL_MS, 20) or deadline is None
             or deadline <= monotonic() + delay / 1000):
         return
     try:
