@@ -3758,8 +3758,13 @@ def test_v293_all_primary_page_loaders_use_alpha_safe_normalization():
     assert normalize_call in sync_block
     assert sync_decode < project_session.index("self.image = next_image")
     startup_decode = project_session.index("image, source_dpi, grayscale = decode_observed_page(")
-    startup_block = project_session[startup_decode:project_session.index("display_image = None", startup_decode)]
-    assert normalize_call in startup_block
+    startup_block = project_session[startup_decode:project_session.index("entries = read_observed_pdic(", startup_decode)]
+    assert "normalize=lambda opened: capture.normalize(" in startup_block
+    assert "opened, normalize_owned=normalize_owned_decoder_rgb, normalize_rgb=normalize_page_rgb" in startup_block
+    seed_owner = (package / "ui/startup_review_seed.py").read_text(encoding="utf-8")
+    assert "image = normalize_owned(opened, normalize_rgb)" in seed_owner
+    # Native decoder-plane reuse must never bypass canonical normalization.
+    # Runtime checks cover alpha, EXIF orientation, and exception cleanup.
     # The shared bound decoder must actually invoke the canonical normalizer
     # on the private decoded image before returning it to either loader.
     freshness = (package / "ui/page_load_freshness.py").read_text(encoding="utf-8")

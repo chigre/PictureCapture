@@ -308,3 +308,19 @@ def test_one_legacy_primary_inventory_per_observation_and_fresh_new_route(tmp_pa
     new_pdic.unlink()
     third = observe()
     assert third == first
+
+
+def test_legacy_backup_pattern_checks_skip_scan_inventory(tmp_path, monkeypatch):
+    for i in range(300):
+        (tmp_path / f"scan{i}.PNG").touch()
+    (tmp_path / "notes.txt").touch()
+    original = Path.match
+    calls = []
+    def observe(path, pattern, *args, **kwargs):
+        calls.append(path.name)
+        return original(path, pattern, *args, **kwargs)
+    monkeypatch.setattr(Path, "match", observe)
+    assert not storage.has_legacy_project_data(tmp_path)
+    assert calls == ["notes.txt", "notes.txt"]
+    (tmp_path / "all_pdic_backup_1.txt").mkdir()
+    assert storage.has_legacy_project_data(tmp_path)

@@ -413,7 +413,12 @@ def has_legacy_project_data(project_root: Path) -> bool:
             counts[folded] += 1
         if path.suffix.lower() in {".pdic", ".ppp"} and path.is_file():
             return True
-        if path.match("PicDic_index_*.txt") or path.match("all_pdic_backup_*.txt"):
+        # Both historical patterns require a .txt ending. Reject scans
+        # and unrelated names cheaply; keep Path.match authoritative for
+        # platform-specific casing, directories and wildcard semantics.
+        if path.name.lower().endswith(".txt") and (
+            path.match("PicDic_index_*.txt") or path.match("all_pdic_backup_*.txt")
+        ):
             return True
     return 1 in counts.values()
 

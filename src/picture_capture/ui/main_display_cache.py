@@ -11,6 +11,7 @@ from ..profile.semantics import geometry_analysis_image
 from ..processing import derive_geometry as _canonical_derive_geometry
 
 from .rgb_resize import resize_rgb_channels
+from .page_load_payload import prepare_page_display
 from .appearance import (
     themed_display_image as _canonical_themed_display_image,
     normalize_appearance_mode,
@@ -44,6 +45,20 @@ def _get_cached_display_photo(self, size: tuple[int, int], *, deps: dict[str, An
     key = (id(self.image), int(size[0]), int(size[1]), binary, self.appearance_mode)
     if self.photo is None or self._display_photo_cache_key != key:
         source = self.image
+        if (not binary and type(source) is Image.Image and source.mode == "RGB"
+                and "transparency" not in source.info and source.size != size
+                and themed_display_image is _canonical_themed_display_image
+                and normalize_appearance_mode(self.appearance_mode) == "dark"):
+            # The same exact worker policy serves manual zoom and navigation.
+            # On proven monochrome reductions it applies the dark LUT to L
+            # before expanding once; colored and unsupported scans fall back.
+            with closing(prepare_page_display(
+                source, size, self.appearance_mode, theme=themed_display_image,
+                resampling=Image.Resampling.LANCZOS, probe_gray_rgb=True,
+            )) as themed:
+                self.photo = ImageTk.PhotoImage(themed)
+            self._display_photo_cache_key = key
+            return self.photo
         native_binary = (binary and binary_preview_image is _canonical_binary_preview_image
                          and type(source) is Image.Image and source.mode == "RGB"
                          and "transparency" not in source.info)

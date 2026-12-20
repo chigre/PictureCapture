@@ -295,3 +295,43 @@ def test_transparency_metadata_disables_optional_rgb_gray_proof(monkeypatch):
         assert not rgb_resize.prove_gray_downsample(
             source, (1200, 1080), Image.Resampling.LANCZOS, probe_min_pixels=8_000_000,
         )
+
+
+@pytest.mark.parametrize("colored", [False, True])
+@pytest.mark.parametrize("failure", [False, True])
+def test_native_dark_zoom_reuses_worker_display_policy(monkeypatch, colored, failure):
+    from picture_capture.ui import rgb_resize
+    pixels = np.tile(np.arange(3000, dtype=np.uint16).astype(np.uint8), (2700, 1))
+    size = (1200, 1080)
+    with closing(Image.fromarray(pixels).convert("RGB")) as source:
+        if colored:
+            source.putpixel((1, 1), (21, 22, 23))
+        with closing(source.resize(size, Image.Resampling.LANCZOS)) as scaled:
+            with closing(appearance.themed_display_image(scaled, "dark")) as expected:
+                proofs, seen = [], []
+                native_proof = rgb_resize._is_exact_gray_rgb
+                monkeypatch.setattr(rgb_resize, "_is_exact_gray_rgb",
+                                    lambda image: proofs.append(image) or native_proof(image))
+                def photo(image):
+                    seen.append(image)
+                    assert (image.mode, image.size, image.info, image.tobytes()) == (
+                        expected.mode, expected.size, expected.info, expected.tobytes())
+                    if failure:
+                        raise RuntimeError("injected PhotoImage failure")
+                    return object()
+                app = SimpleNamespace(image=source, photo=None, _display_photo_cache_key=None,
+                    binary_preview_var=SimpleNamespace(get=lambda: False), appearance_mode="dark")
+                deps = dict(Image=Image, ImageTk=SimpleNamespace(PhotoImage=photo),
+                            binary_preview_image=overlay.binary_preview_image,
+                            themed_display_image=appearance.themed_display_image)
+                if failure:
+                    with pytest.raises(RuntimeError, match="injected PhotoImage"):
+                        display._get_cached_display_photo(app, size, deps=deps)
+                    assert app._display_photo_cache_key is None and app.photo is None
+                else:
+                    first = display._get_cached_display_photo(app, size, deps=deps)
+                    assert display._get_cached_display_photo(app, size, deps=deps) is first
+                assert proofs == [source] and len(seen) == 1
+                with pytest.raises(ValueError, match="closed"):
+                    seen[0].getpixel((0, 0))
+        assert source.getpixel((1, 1)) == ((21, 22, 23) if colored else (1, 1, 1))
