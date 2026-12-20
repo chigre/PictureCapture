@@ -171,7 +171,13 @@ def _measure_worker_turns(app_class, enabled):
         def done(result):
             if finished is not None:
                 add(label + ".delivery", perf_counter() - finished)
-            return on_done(result)
+            # Delivery is queue latency, not the cost of installing a page or
+            # painting its first editors. Report both separately.
+            begun = perf_counter()
+            try:
+                return on_done(result)
+            finally:
+                add(label + ".callback", perf_counter() - begun)
 
         return original(app, key, work, done, on_error, wait_on_close=wait_on_close)
 
@@ -180,8 +186,10 @@ def _measure_worker_turns(app_class, enabled):
 
 
 def _profile_targets(module):
+    from picture_capture import models
     from picture_capture.ui import overlay_opacity
     from picture_capture.project import state_opening
+    from picture_capture.profile import settings_model
     from picture_capture.crop import publish
     from picture_capture.ui import project_session_workflow, review_workspace_workflow, review_reference_workflow, review_crop_geometry
     from picture_capture.ui.startup_review_seed import StartupScanCapture, StartupReviewSeed
@@ -189,6 +197,18 @@ def _profile_targets(module):
     review = module.ReviewWindow
     return [
         ("project_state_open", state_opening, "open_project_state"),
+        ("project_inventory", models, "project_page_images"),
+        ("project_settings_snapshot", settings_model, "read_project_settings_snapshot"),
+        ("project_words_read", models, "read_noncomment_lines"),
+        ("project_source_observation", project_session_workflow, "page_load_source_stamp"),
+        ("project_pdic_read", project_session_workflow, "read_observed_pdic"),
+        ("project_ppp_read", project_session_workflow, "read_observed_ppp"),
+        ("project_section_prepare", project_session_workflow, "prepare_observed_sections"),
+        ("project_section_adopt", project_session_workflow, "adopt_observed_sections"),
+        ("project_optional_ocr", project_session_workflow, "read_optional_page_ocr"),
+        ("project_switch_guard", project_session_workflow, "prepare_project_switch"),
+        ("project_words_adopt", project_session_workflow, "adopt_project_words"),
+        ("startup_scan_normalization", StartupScanCapture, "normalize"),
         ("main_build_ui", app, "_build_ui"),
         ("main_global_style", app, "_configure_global_appearance"),
         ("main_workspace_style", app, "_configure_main_workspace_styles"),
