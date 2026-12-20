@@ -214,15 +214,15 @@ def _persistent_rule_mask(body_ink: np.ndarray, reference: float) -> np.ndarray:
 def _robust_first_text_x(region: np.ndarray, reference: float) -> int | None:
     if region.ndim != 2 or region.size == 0:
         return None
-    values: list[int] = []
     minimum_row_ink = max(2, round(reference * 0.16))
-    for row in region:
-        xs = np.flatnonzero(row)
-        if xs.size >= minimum_row_ink:
-            values.append(int(xs[0]))
-    if len(values) < 6:
+    # Exact nonzero count and first nonzero index for each qualifying row.
+    # Retain the original 12th-percentile and rounding semantics.
+    mask = np.asarray(region, dtype=bool)
+    valid = np.count_nonzero(mask, axis=1) >= minimum_row_ink
+    if np.count_nonzero(valid) < 6:
         return None
-    return int(round(float(np.quantile(np.asarray(values, dtype=float), 0.12))))
+    values = np.argmax(mask, axis=1)[valid]
+    return int(round(float(np.quantile(values.astype(float), 0.12))))
 
 
 def _refine_column_geometry(

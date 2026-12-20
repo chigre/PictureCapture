@@ -10,7 +10,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from ..preprocess.pixel_witness import rgb_pixel_key
@@ -22,6 +22,7 @@ class _Scope:
     ops: Any = None
     key: Any = None
     snapshot: Any = None
+    projections: dict[Any, Any] = field(default_factory=dict)
 
 
 _SCOPE: ContextVar[_Scope | None] = ContextVar("physical_page_snapshot", default=None)
@@ -86,3 +87,30 @@ def remember_physical_snapshot(key, result):
             scope.key = scope.snapshot = None
         else:
             scope.key, scope.snapshot = key, snapshot
+
+
+def reuse_projection_observation(project, row_ink, width, scale, *, debug=None):
+    """Share exact numeric row projection, even when higher-level inputs differ.
+
+    Gap bridging, tall-band splitting and slot recovery depend only on the
+    row sums, strip width and scale. Line-X/shape features are NOT shared by
+    this key. Keep at most 32 small observations per page, with no image
+    retained and no global cache. Replay receives an independent copy of the
+    original numeric evidence rather than a second projection.
+    """
+    scope = _SCOPE.get()
+    if scope is None or not 0 < row_ink.size <= 16384:
+        return project(row_ink, width, scale, debug=debug)
+    key = (project, int(width), float(scale), row_ink.dtype.str, row_ink.tobytes())
+    cached = scope.projections.get(key)
+    if cached is None:
+        evidence = {}
+        result = project(row_ink, width, scale, debug=evidence)
+        cached = (tuple(result), evidence)
+        if len(scope.projections) >= 32:
+            scope.projections.pop(next(iter(scope.projections)))
+        scope.projections[key] = cached
+    rows, evidence = cached
+    if debug is not None:
+        debug.update(deepcopy(evidence))
+    return list(rows)
