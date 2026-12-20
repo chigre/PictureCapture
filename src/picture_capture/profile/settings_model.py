@@ -587,6 +587,12 @@ class AppSettings(metaclass=_AppSettingsMeta):
     )
     paddle_special_symbol_regex: str = r"^\s*[•◆◇►▶*†‡§¶]"
 
+    # Explicit ordinary drawing strategy for one large CJK glyph followed by
+    # two right-hand attribute rows. Append fields to preserve existing order.
+    ordinary_compound_head_enabled: bool = False
+    ordinary_compound_head_min_height_ratio: float = 1.10
+    ordinary_compound_head_lane_width_ratio: float = 1.80
+
     # Native public aliases backed by historical storage slots. Keeping the
     # storage fields avoids changing dataclass order, pickle shape or old project
     # compatibility while removing bootstrap-time class mutation.

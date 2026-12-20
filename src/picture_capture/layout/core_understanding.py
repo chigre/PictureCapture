@@ -28,6 +28,7 @@ from .physical_indent import (
 )
 from ..models import AppSettings, Entry
 from ..ordinary.evidence_fusion import promote_evidence_to_layout_roles
+from ..ordinary.compound_heads import apply_compound_head_roles, compound_head_mode_enabled
 from ..ordinary.large_head_evidence import detect_ordinary_large_head_entries
 from ..ordinary.symbol_evidence import detect_ordinary_symbol_entries
 from .page_understanding import (
@@ -416,10 +417,11 @@ def _apply_universal_ordinary_evidence(
     large_head_diagnostics: list[dict[str, Any]] | None = None,
     large_head_debug_context: dict[str, Any] | None = None,
     trace: LayoutStepTrace | None = None,
+    compound_mode: bool = False,
 ) -> tuple[int, int]:
-    """OR-promote sampled-symbol and oversized-head evidence onto Layout rows."""
-    symbol_entries = detect_ordinary_symbol_entries(image, understanding, settings)
-    large_entries = detect_ordinary_large_head_entries(
+    """Apply ordinary evidence, or the explicitly selected compound-head structure."""
+    symbol_entries = [] if compound_mode else detect_ordinary_symbol_entries(image, understanding, settings)
+    large_entries = [] if compound_mode else detect_ordinary_large_head_entries(
         image, understanding, settings, diagnostics=large_head_diagnostics,
     )
     prior = (
@@ -443,13 +445,18 @@ def _apply_universal_ordinary_evidence(
         _debug_layout_role_snapshot(understanding.layout)
         if prior is not None else None
     )
-    large_promoted = promote_evidence_to_layout_roles(understanding, large_entries)
+    large_promoted = (
+        apply_compound_head_roles(image, understanding.layout, settings,
+                                  diagnostics=large_head_diagnostics)
+        if compound_mode else promote_evidence_to_layout_roles(understanding, large_entries)
+    )
     if trace is not None:
         trace.add_layout("large_head_evidence", "大字头证据融合",
                          "实际大字头检测结果参与行角色调整；未达到条件的候选不会自动提升。",
                          understanding.layout,
-                         details={"candidates": len(large_entries),
-                                  "promoted": int(large_promoted)},
+                         details={"candidates": int(large_promoted) if compound_mode else len(large_entries),
+                                  "promoted": int(large_promoted),
+                                  "compound_attributes": compound_mode},
                          candidates=[{
                              "status": str(item.get("status", "unknown")),
                              "source_box": list(item.get("source_box", ())),
@@ -464,8 +471,9 @@ def _apply_universal_ordinary_evidence(
     # current large-head evidence itself.  The latter closes the gap where the
     # newer detector sees a 2-3-row display glyph but layout.display_heads does
     # not cover its full vertical extent.
-    _suppress_display_head_duplicate_entries(understanding.layout)
-    _suppress_large_evidence_duplicate_entries(understanding.layout, large_entries)
+    if not compound_mode:
+        _suppress_display_head_duplicate_entries(understanding.layout)
+        _suppress_large_evidence_duplicate_entries(understanding.layout, large_entries)
     if trace is not None:
         trace.add_layout("duplicate_suppression", "大字碎片去重",
                          "防止大字内部的碎片行变成重复词条起点。", understanding.layout)
@@ -647,6 +655,7 @@ def understand_layout_core(
     )
 
     _mark("layout_core_role_metadata")
+    compound_mode = compound_head_mode_enabled(layout, page_settings, cjk=cjk)
     symbol_promoted, large_promoted = _apply_universal_ordinary_evidence(
         image,
         result,
@@ -654,6 +663,7 @@ def understand_layout_core(
         large_head_diagnostics=large_head_diagnostics,
         large_head_debug_context=large_head_debug_context,
         trace=trace,
+        compound_mode=compound_mode,
     )
     _mark("layout_core_symbol_large_head_evidence")
     from .verified_oversized_heads import recover_verified_oversized_heads
@@ -661,7 +671,7 @@ def understand_layout_core(
         recover_verified_oversized_heads(
             image, layout, visual_role_check["repaired_indices"],
         )
-        if bool(getattr(page_settings, "profile_cjk_allow_single_headword", True))
+        if not compound_mode and bool(getattr(page_settings, "profile_cjk_allow_single_headword", True))
         else {"verified_glyphs": 0, "promoted_heads": 0, "demoted_fragments": 0}
     )
     if trace is not None:
@@ -675,7 +685,7 @@ def understand_layout_core(
     from .oversized_ink_continuation import suppress_oversized_ink_continuation
     ink_continuation = (
         suppress_oversized_ink_continuation(image, layout)
-        if cjk else {"candidate_pairs": 0, "demoted_fragments": 0}
+        if cjk and not compound_mode else {"candidate_pairs": 0, "demoted_fragments": 0}
     )
     if trace is not None:
         trace.add_layout(
@@ -697,7 +707,8 @@ def understand_layout_core(
         f" indent_semantics={layout.indent_type}"
         f" ordinary_symbol_promoted={int(symbol_promoted)}"
         f" ordinary_large_head_promoted={int(large_promoted)}"
-        f" recovered_indent_columns={int(restored_indents['rescued_columns'])}"
+        + (" compound_attributes=1" if compound_mode else "")
+        + f" recovered_indent_columns={int(restored_indents['rescued_columns'])}"
         f" recovered_indent_rows={int(restored_indents['rescued_rows'])}"
         f" visual_body_lane_repaired={int(visual_role_check['repaired_columns'])}"
         f" visual_body_lane_demoted={int(visual_role_check['demoted_rows'])}"

@@ -625,6 +625,9 @@ def apply_project_profile_components(path: Path | None, settings: Any) -> None:
     starts = structure.get("starts") or {}
     tail = structure.get("tail") or {}
     symbols = structure.get("symbol_inventory") or {}
+    compound = structure.get("compound_display") or {}
+    if not isinstance(compound, dict):
+        compound = {}
     mapping = {
         "layout_writing_mode": layout.get("writing_mode"),
         "layout_text_direction": layout.get("text_direction"),
@@ -644,6 +647,9 @@ def apply_project_profile_components(path: Path | None, settings: Any) -> None:
         "profile_allow_marker_prefix": starts.get("marker_prefix"),
         "profile_cjk_allow_single_headword": starts.get("cjk_single_visual"),
         "profile_cjk_allow_bracketed_headword": starts.get("cjk_bracketed"),
+        "ordinary_compound_head_enabled": compound.get("enabled"),
+        "ordinary_compound_head_min_height_ratio": compound.get("minimum_height_ratio"),
+        "ordinary_compound_head_lane_width_ratio": compound.get("lane_width_ratio"),
         "profile_tail_structure_version": structure.get("version"),
         "profile_tail_allow_pos": tail.get("allow_pos"),
         "profile_tail_allow_inflection": tail.get("allow_inflection"),
@@ -746,6 +752,11 @@ def write_project_profile(
             "script_guard_enabled": bool(
                 getattr(settings, "profile_headword_script_guard_enabled", True)
             ),
+            "compound_display": {
+                "enabled": bool(getattr(settings, "ordinary_compound_head_enabled", False)),
+                "minimum_height_ratio": float(getattr(settings, "ordinary_compound_head_min_height_ratio", 1.10)),
+                "lane_width_ratio": float(getattr(settings, "ordinary_compound_head_lane_width_ratio", 1.80)),
+            },
             "starts": {
                 "ordinary_left_edge": bool(
                     getattr(settings, "profile_allow_ordinary_left_edge", True)

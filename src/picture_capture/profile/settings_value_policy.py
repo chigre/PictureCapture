@@ -76,4 +76,14 @@ def assign_setting_value(
                 value = int(numeric)
             else:
                 value = numeric
+    if name in {"ordinary_compound_head_min_height_ratio", "ordinary_compound_head_lane_width_ratio"}:
+        low, high = (0.90, 1.60) if name.endswith("min_height_ratio") else (1.30, 2.20)
+        try:
+            value = float(value)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"{name} 必须是数字。") from exc
+        if not low <= value <= high:
+            raise ValueError(f"{name} 必须在 {low}–{high} 之间。")
+    if name == "ordinary_compound_head_enabled" and not isinstance(value, bool):
+        raise ValueError("复合大字头开关必须为布尔值。")
     object.__setattr__(settings, name, value)
