@@ -500,3 +500,57 @@ def test_indexed_png_complex_cases_keep_general_normalizer(tmp_path, case):
         with expected, pixels.normalize_page_rgb(opened) as actual:
             assert (actual.mode, actual.size, actual.info, actual.tobytes()) == (
                 expected.mode, expected.size, expected.info, expected.tobytes())
+
+
+
+@pytest.mark.parametrize("count", [2, 17, 256])
+@pytest.mark.parametrize("colored", [False, True])
+def test_owned_indexed_gray_witness_is_exact_and_not_user_metadata(tmp_path, count, colored):
+    path = tmp_path / "indexed.png"
+    with Image.new("P", (37, 51)) as scan:
+        palette = [value for i in range(count) for value in (i, i, i)]
+        # Even a colored transparent index becomes white. A single colored
+        # opaque pixel must veto grayscale despite otherwise monochrome data.
+        palette[0:3] = [19, 71, 201]
+        if colored:
+            palette[3:6] = [1, 2, 3]
+        scan.putpalette(palette)
+        scan.putpixel((1, 1), 1)
+        scan.putpixel((36, 50), count - 1)
+        scan.save(path, transparency=0)
+    with Image.open(path) as source:
+        before = dict(source.info)
+        expected = pixels.normalize_page_rgb(source)
+        assert dict(source.info) == before
+        assert not pixels.decoder_has_normalized_gray_pixels(source, pixels.normalize_page_rgb)
+    with Image.open(path) as owned:
+        normalized = pixels.normalize_owned_decoder_rgb(owned)
+        known_gray = pixels.decoder_has_normalized_gray_pixels(owned, pixels.normalize_page_rgb)
+        assert known_gray is (not colored)
+        assert not pixels.decoder_has_normalized_gray_pixels(owned, lambda x: x.convert("RGB"))
+    with expected, normalized:
+        assert (normalized.size, normalized.info, normalized.tobytes()) == (
+            expected.size, expected.info, expected.tobytes())
+        from picture_capture.ui.rgb_resize import resize_rgb_channels
+        size = (13, 17)
+        with normalized.resize(size, Image.Resampling.LANCZOS) as reference:
+            with resize_rgb_channels(normalized, size, Image.Resampling.LANCZOS,
+                                     grayscale=known_gray) as actual:
+                assert actual.tobytes() == reference.tobytes()
+
+
+def test_indexed_gray_proof_is_optional_and_fails_closed(tmp_path, monkeypatch):
+    path = tmp_path / "indexed.png"
+    with Image.new("P", (11, 13)) as scan:
+        scan.putpalette([0, 0, 0, 255, 255, 255])
+        scan.save(path, transparency=0)
+    with Image.open(path) as source:
+        expected = pixels.normalize_page_rgb(source)
+    def unavailable(*args):
+        raise MemoryError("optional extrema proof unavailable")
+    with Image.open(path) as owned:
+        monkeypatch.setattr(owned, "getextrema", unavailable)
+        actual = pixels.normalize_owned_decoder_rgb(owned)
+        assert not pixels.decoder_has_normalized_gray_pixels(owned, pixels.normalize_page_rgb)
+    with expected, actual:
+        assert actual.info == expected.info and actual.tobytes() == expected.tobytes()

@@ -14,7 +14,7 @@ import numpy as np
 from PIL import ExifTags, Image, ImageFilter, ImageOps
 
 
-def _normalize_binary_transparent_indexed_png(image: Image.Image) -> Image.Image | None:
+def _normalize_binary_transparent_indexed_png(image: Image.Image, *, owned_gray_proof=False) -> Image.Image | None:
     """Expand a white-backed binary transparent PNG without a page-sized RGBA.
 
     An RGB palette plus exactly one fully transparent index has a simple
@@ -40,6 +40,18 @@ def _normalize_binary_transparent_indexed_png(image: Image.Image) -> Image.Image
             or transparency * 3 + 3 > len(palette)):
         return None
     palette[transparency * 3:transparency * 3 + 3] = [255, 255, 255]
+    gray = False
+    if owned_gray_proof and all(
+        palette[i] == palette[i + 1] == palette[i + 2]
+        for i in range(0, len(palette), 3)
+    ):
+        # A complete palette covers every possible byte. For short palettes
+        # prove the actual indices also lie in that palette; never assume a
+        # decoder's treatment of unspecified entries or infer gray by samples.
+        try:
+            gray = len(palette) == 768 or image.getextrema()[1] < len(palette) // 3
+        except (OSError, ValueError, MemoryError, TypeError):
+            pass
     # The P copy uses one byte per pixel, rather than the four-byte RGBA
     # expansion in the general alpha path. Pillow's palette conversion also
     # retains its native treatment of unspecified short-palette indices.
@@ -49,6 +61,11 @@ def _normalize_binary_transparent_indexed_png(image: Image.Image) -> Image.Image
         result = indexed.convert("RGB")
         # The historical opaque white canvas has no inherited source metadata.
         result.info.clear()
+        if owned_gray_proof:
+            # This is private decoder state, not source metadata and not a
+            # mutable property of a live image. Publish only after successful
+            # canonical normalization; the adapter immediately retires it.
+            image._pc_owned_indexed_gray = gray
         return result
 
 
@@ -121,6 +138,11 @@ def normalize_owned_decoder_rgb(opened: Image.Image, normalize_rgb_fn=normalize_
     try:
         if normalize_rgb_fn is normalize_page_rgb:
             normalized = _transfer_owned_opaque_rgb(opened)
+            if normalized is None and opened.mode == "P":
+                opened._pc_owned_indexed_gray = False
+                normalized = _normalize_binary_transparent_indexed_png(
+                    opened, owned_gray_proof=True,
+                )
         if normalized is None:
             normalized = normalize_rgb_fn(opened)
         return normalized
@@ -188,7 +210,8 @@ def decoder_has_normalized_gray_pixels(opened: Image.Image, normalize_rgb_fn) ->
     Never infer monochrome pixels from RGB extrema or an injected converter.
     """
     return (normalize_rgb_fn is normalize_page_rgb and isinstance(opened, Image.Image)
-            and opened.mode in {"1", "L", "LA"})
+            and (opened.mode in {"1", "L", "LA"}
+                 or (opened.mode == "P" and getattr(opened, "_pc_owned_indexed_gray", False) is True)))
 
 
 def _iter_box_sums(
