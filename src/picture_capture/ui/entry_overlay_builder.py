@@ -25,6 +25,7 @@ from ..proofreading.text_helpers import _entry_font_spec
 from .compat import resolve_content_font_family
 from .overlay_delete_button import create_overlay_delete_button, fixed_overlay_control_font
 from .widgets.headword_delete import bind_headword_keyboard
+from .widgets.event_aliases import bind_event_aliases
 from .widgets.vertical_word import VerticalWordText
 
 
@@ -181,11 +182,8 @@ def draw_entry_overlay(
         "<KeyRelease>",
         lambda _e, e=entry, w=editor: self._style_entry_editor(w, e, w.get().strip()),
     )
-    editor.bind("<Return>", lambda e: self.focus_next(e.widget))
-    editor.bind("<Tab>", lambda e: self.focus_next(e.widget))
-    editor.bind("<Shift-Tab>", lambda e: self.focus_previous(e.widget))
-    editor.bind("<Down>", lambda e: self.focus_next(e.widget))
-    editor.bind("<Up>", lambda e: self.focus_previous(e.widget))
+    bind_event_aliases(editor, ("<Return>", "<Tab>", "<Down>"), lambda e: self.focus_next(e.widget))
+    bind_event_aliases(editor, ("<Shift-Tab>", "<Up>"), lambda e: self.focus_previous(e.widget))
     # Delete edits a character/selection only; [X] owns marker removal.
     editor.bind("<KeyPress-grave>", lambda _e, e=entry: self.delete_entry(e))
     self.overlay_widgets.append(editor)

@@ -7,6 +7,7 @@ No imports from the heavyweight app module or native OCR engines.
 from __future__ import annotations
 
 from .widgets.headword_delete import bind_headword_keyboard
+from .widgets.event_aliases import bind_event_aliases
 
 from ..preprocess.page_pixels import decoder_has_normalized_gray_pixels, normalize_owned_decoder_rgb
 from .rgb_resize import (
@@ -1274,9 +1275,8 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
             clipboard_guard=lambda _e: None if self.parent._claim_page_for_manual_edit() else "break",
         )
         editor.bind("<KeyRelease>", lambda e, i=index: self.on_key(e, i))
-        editor.bind("<Return>", lambda _e, i=index: self.focus_index(i + 1))
+        bind_event_aliases(editor, ("<Return>", "<Down>"), lambda _e, i=index: self.focus_index(i + 1))
         editor.bind("<Up>", lambda _e, i=index: self.focus_index(i - 1))
-        editor.bind("<Down>", lambda _e, i=index: self.focus_index(i + 1))
         simplified_editor.bind("<FocusIn>", lambda _e, i=index: self._focus_simplified_editor(i))
         simplified_editor.bind("<KeyPress-grave>", lambda _e, i=index: self.delete_review_entry(i))
         bind_headword_keyboard(

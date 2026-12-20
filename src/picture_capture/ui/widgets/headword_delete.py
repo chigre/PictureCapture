@@ -3,6 +3,8 @@
 from bisect import bisect_left, bisect_right
 import tkinter as tk
 
+from .event_aliases import bind_event_aliases
+
 
 def _utf16_offsets(text: str) -> list[int]:
     offsets = [0]
@@ -407,8 +409,7 @@ def bind_headword_keyboard(widget, may_edit, *, clipboard_guard=None) -> None:
     # edit ownership as cut/paste, including simplified-row identity.
     widget._pc_native_edit_guard = clipboard_guard
     widget.bind("<KeyPress>", on_key)
-    widget.bind("<<Cut>>", on_clipboard)
-    widget.bind("<<Paste>>", on_clipboard)
+    bind_event_aliases(widget, ("<<Cut>>", "<<Paste>>"), on_clipboard)
     widget.bind("<<Clear>>", on_clear)
     widget.bind("<<PasteSelection>>", on_primary)
     widget.bind("<<Copy>>", lambda _event: "break" if _copy_utf16_selection(widget) else None)
