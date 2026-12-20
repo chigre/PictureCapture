@@ -144,253 +144,255 @@ def redraw(self, deps: MainCanvasRenderDeps) -> None:
     from ..proofreading.main_editor_sync import prepare_review_canvas_redraw
     if not prepare_review_canvas_redraw(self):
         return
-    clear_alpha_line_photos(self)
-    clear_alpha_polygon_records(self)
-    self._sync_polygon_label_texts()
-    from .controllers.canvas import clear_canvas_for_redraw, discard_percentage_rulers
-    clear_canvas_for_redraw(self)
-    for widget in self.overlay_widgets:
-        widget.destroy()
-    self.overlay_widgets.clear()
-    self.entry_editor_bindings.clear()
-    self.polygon_label_bindings.clear()
-    self._polygon_canvas_items.clear()
-    self.candidate_check_vars.clear()
-    self._entry_visuals.clear()
-    if self.image is None:
-        discard_percentage_rulers(self)
-        return
-    size = (max(1, round(self.image.width * self.view_scale)), max(1, round(self.image.height * self.view_scale)))
-    if self._preprocess_mode_active():
-        discard_percentage_rulers(self)
-        self._redraw_preprocess_preview(size)
-        draw_layout_visualization_if_enabled(self)
-        return
-    photo = self._get_cached_display_photo(size)
-    self.canvas.create_image(0, 0, image=photo, anchor="nw", tags="page")
-    from .illustrated_main_canvas import render_illustrated_main_overlay
-    if render_illustrated_main_overlay(self):
-        discard_percentage_rulers(self)
-        return
-    if self.crop_preview_var.get():
-        self._draw_crop_plan_preview()
-        crop_geometry = self._get_cached_display_geometry()
-        self._draw_page_sections(crop_geometry)
+    from .overlay_opacity import reuse_alpha_line_photos_for_redraw
+    with reuse_alpha_line_photos_for_redraw(self, clear=clear_alpha_line_photos):
+        clear_alpha_line_photos(self)
+        clear_alpha_polygon_records(self)
+        self._sync_polygon_label_texts()
+        from .controllers.canvas import clear_canvas_for_redraw, discard_percentage_rulers
+        clear_canvas_for_redraw(self)
+        for widget in self.overlay_widgets:
+            widget.destroy()
+        self.overlay_widgets.clear()
+        self.entry_editor_bindings.clear()
+        self.polygon_label_bindings.clear()
+        self._polygon_canvas_items.clear()
+        self.candidate_check_vars.clear()
+        self._entry_visuals.clear()
+        if self.image is None:
+            discard_percentage_rulers(self)
+            return
+        size = (max(1, round(self.image.width * self.view_scale)), max(1, round(self.image.height * self.view_scale)))
+        if self._preprocess_mode_active():
+            discard_percentage_rulers(self)
+            self._redraw_preprocess_preview(size)
+            draw_layout_visualization_if_enabled(self)
+            return
+        photo = self._get_cached_display_photo(size)
+        self.canvas.create_image(0, 0, image=photo, anchor="nw", tags="page")
+        from .illustrated_main_canvas import render_illustrated_main_overlay
+        if render_illustrated_main_overlay(self):
+            discard_percentage_rulers(self)
+            return
+        if self.crop_preview_var.get():
+            self._draw_crop_plan_preview()
+            crop_geometry = self._get_cached_display_geometry()
+            self._draw_page_sections(crop_geometry)
+            self._auxiliary_controller.redraw()
+            self._draw_percentage_rulers(crop_geometry)
+            ruler_margin = 28 if self._rulers_visible() else 0
+            self.canvas.configure(
+                scrollregion=(-ruler_margin, 0, size[0] + ruler_margin, size[1] + ruler_margin)
+            )
+            if self.cursor_canvas_xy is not None:
+                self.draw_cursor_guides(*self.cursor_canvas_xy)
+            self.ref_box_controller.render()
+            self.ref_box_controller.bind_overlay_widgets()
+            draw_ocr_crop_preview(self)
+            draw_layout_visualization_if_enabled(self)
+            return
+        hidden = bool(self.hide_var.get())
+        geometry = self._get_cached_display_geometry()
+        overlay_scale = self.view_scale / parameter_scale(self.image, self.settings)
+        self._draw_review_entry_highlight(geometry)
+        show_guides = (
+            self.quick_bool_vars.get("show_column_guides").get()
+            if hasattr(self, "quick_bool_vars") and "show_column_guides" in self.quick_bool_vars
+            else self.settings.show_column_guides
+        )
+        if show_guides:
+            for path in geometry.column_paths:
+                source_points = [geometry.canonical_to_source(x, y) for y, x in path.points]
+                coords = [coordinate * self.view_scale for point in source_points for coordinate in point]
+                if len(coords) >= 4:
+                    create_alpha_canvas_line(
+                        self,
+                        tuple(coords),
+                        fill=self.settings.guide_color,
+                        width=scaled_overlay_line_width(self.settings.guide_width, overlay_scale),
+                        opacity=self.settings.guide_opacity,
+                        smooth=True,
+                    )
+        self._draw_page_sections(geometry)
         self._auxiliary_controller.redraw()
-        self._draw_percentage_rulers(crop_geometry)
+        self._draw_percentage_rulers(geometry)
+        if not hidden:
+            from .compat import font_inventory_scope
+            from .main_entry_actions import candidate_render_scope, wordlist_render_scope
+            processing_readonly = self._foreground_batch_state(self.current_index) == "processing"
+            with font_inventory_scope(), wordlist_render_scope(), candidate_render_scope():
+                for index, entry in enumerate(self._ordered_entries_reading_order()):
+                    self._draw_entry_overlay(
+                        entry, index, geometry, size, overlay_scale,
+                        processing_readonly=processing_readonly,
+                    )
+            if not processing_readonly:
+                from ..proofreading.main_editor_sync import restore_review_word_previews
+                restore_review_word_previews(self)
+
+        # v2.0: expose every OCR left-edge candidate as a right-side checkbox.
+        # Rejected lemma rows can therefore be promoted manually without
+        # changing parser thresholds or adding a special filter rule.
+        show_candidates = (
+            self.quick_bool_vars.get("paddle_show_candidate_checkboxes").get()
+            if hasattr(self, "quick_bool_vars") and "paddle_show_candidate_checkboxes" in self.quick_bool_vars
+            else self.settings.paddle_show_candidate_checkboxes
+        )
+        if show_candidates:
+            from ..proofreading.text_helpers import candidate_source_xy
+            from .controllers.review import candidate_selection_scope
+            with candidate_selection_scope(self):
+                for cand in self.ocr_review_candidates:
+                    xy = candidate_source_xy(cand)
+                    if xy is None:
+                        continue
+                    cx_source, cy_source = xy
+                    try:
+                        col = max(0, min(len(geometry.column_starts) - 1, int(cand.get("column", 0))))
+                    except (TypeError, ValueError, OverflowError):
+                        continue
+                    if cy_source <= 0:
+                        continue
+                    _cand_u, cand_v = geometry.source_to_canonical(cx_source, cy_source)
+                    control_source = geometry.canonical_to_source(
+                        geometry.x_at(col, cand_v) + round(geometry.column_widths[col] * 0.955),
+                        cand_v,
+                    )
+                    cx = control_source[0] * self.view_scale
+                    cy = control_source[1] * self.view_scale
+                    cid = str(cand.get("candidate_id", ""))
+                    if not cid:
+                        continue
+                    var = tk.BooleanVar(value=self._candidate_is_selected(cand))
+                    self.candidate_check_vars[cid] = var
+                    conf = cand.get("confidence")
+                    try:
+                        conf_value = float(conf) if conf is not None else None
+                    except (TypeError, ValueError, OverflowError):
+                        conf_value = None
+                    is_original_y = str(cand.get("position_variant", "refined")) in {"original", "anchor"}
+                    bg = "#d9ecff" if is_original_y else self._confidence_bg(conf_value)
+                    outline = "#1976d2" if is_original_y else ("#d84315" if cand.get("issue_types") else "#9e9e9e")
+                    check = tk.Checkbutton(
+                        self.canvas, variable=var, bg=bg, activebackground=bg,
+                        selectcolor=bg, bd=0, highlightthickness=1,
+                        highlightbackground=outline,
+                        command=lambda c=cid, v=var: self.candidate_checkbox_changed(c, v),
+                    )
+                    self.overlay_widgets.append(check)
+                    self.canvas.create_window(cx, cy, window=check, anchor="nw")
+        show_shapes = bool(self.polygon_var.get() or self.polygon_draw_var.get())
+        show_labels = bool(self.settings.show_illustration_labels)
+        numbered_labels = (
+            self._illustration_controller_for_call().preview_labels() if show_labels else []
+        )
+        if show_shapes or show_labels:
+            for region_index, region in enumerate(self.polygons):
+                coords = [value * self.view_scale for point in region.points for value in point]
+                if len(coords) < 6:
+                    continue
+                polygon_item = None
+                if show_shapes:
+                    polygon_item = create_alpha_canvas_polygon(
+                        self,
+                        tuple(coords),
+                        outline=self.settings.illustration_outline_color,
+                        fill=self.settings.illustration_fill_color,
+                        width=scaled_overlay_line_width(self.settings.illustration_outline_width, overlay_scale),
+                        opacity=self.settings.illustration_fill_opacity,
+                        tags=("ppp-overlay", f"ppp-region-{region_index}"),
+                    )
+                handles: list[int] = []
+                edge_handles: dict[str, int] = {}
+                if self.polygon_draw_var.get():
+                    radius = 5
+                    for point_index, (px, py) in enumerate(region.points):
+                        cx, cy = px * self.view_scale, py * self.view_scale
+                        handles.append(self.canvas.create_oval(
+                            cx - radius, cy - radius, cx + radius, cy + radius,
+                            fill="#ffffff", outline=self.settings.illustration_outline_color, width=2,
+                            tags=("ppp-overlay", f"ppp-handle-{region_index}-{point_index}"),
+                        ))
+                    bounds = self._rectangle_bounds(region)
+                    if bounds is not None:
+                        x0, y0, x1, y1 = bounds
+                        mids = {
+                            "left": (x0, (y0 + y1) / 2),
+                            "right": (x1, (y0 + y1) / 2),
+                            "top": ((x0 + x1) / 2, y0),
+                            "bottom": ((x0 + x1) / 2, y1),
+                        }
+                        for side, (mx, my) in mids.items():
+                            cx, cy = mx * self.view_scale, my * self.view_scale
+                            edge_handles[side] = self.canvas.create_rectangle(
+                                cx - radius, cy - radius, cx + radius, cy + radius,
+                                fill=self.settings.illustration_outline_color, outline="#ffffff", width=1,
+                                tags=("ppp-overlay", f"ppp-edge-{region_index}-{side}"),
+                            )
+
+                label_item = None
+                label_frame = None
+                if show_labels:
+                    label_frame = tk.Frame(
+                        self.canvas, bg=self.settings.illustration_label_fill_color,
+                        bd=0, highlightthickness=max(0, int(self.settings.illustration_label_border_width)),
+                        highlightbackground=self.settings.illustration_label_border_color,
+                        highlightcolor=self.settings.illustration_label_border_color,
+                    )
+                    label_entry = tk.Entry(
+                        label_frame, width=18, relief="flat", bd=0, highlightthickness=0,
+                        bg=self.settings.illustration_label_fill_color,
+                        font=_entry_font_spec(
+                            resolve_content_font_family(
+                                self.canvas,
+                                self.settings.illustration_label_font_family,
+                                self.settings.ocr_language,
+                            ),
+                            max(7, round(self.settings.illustration_label_font_size * self.view_scale)),
+                            self.settings.illustration_label_font_bold,
+                            self.settings.illustration_label_font_italic,
+                        ),
+                    )
+                    label_entry.insert(0, label_text(numbered_labels[region_index]))
+                    label_entry.bind("<FocusOut>", lambda _e, r=region, w=label_entry: self._update_polygon_label(r, w))
+                    label_entry.bind("<Return>", lambda _e, r=region, w=label_entry: self._commit_polygon_label_return(r, w))
+                    label_entry.pack(side="left")
+                    self.overlay_widgets.append(label_frame)
+                    self.polygon_label_bindings.append((label_entry, region))
+                    label_frame.update_idletasks()
+                    label_x, label_y = self._polygon_label_canvas_position(region, label_frame)
+                    label_item = self.canvas.create_window(
+                        label_x, label_y, window=label_frame, anchor="nw", tags=("ppp-overlay",)
+                    )
+                delete_item = (create_illustration_delete_control(self, region, region_index)
+                               if show_shapes else None)
+                self._polygon_canvas_items[region_index] = {
+                    "polygon": polygon_item,
+                    "handles": handles,
+                    "edge_handles": edge_handles,
+                    "label_window": label_item,
+                    "label_frame": label_frame,
+                    "delete_window": delete_item,
+                }
+            if self.new_polygon:
+                coords = [value * self.view_scale for point in self.new_polygon for value in point]
+                if len(coords) >= 4:
+                    self.canvas.create_line(*coords, fill="#00aa55", width=2, tags=("ppp-overlay",))
+                for px, py in self.new_polygon:
+                    cx, cy = px * self.view_scale, py * self.view_scale
+                    self.canvas.create_oval(cx - 4, cy - 4, cx + 4, cy + 4, fill="#ffffff", outline="#00aa55", width=2, tags=("ppp-overlay",))
         ruler_margin = 28 if self._rulers_visible() else 0
         self.canvas.configure(
             scrollregion=(-ruler_margin, 0, size[0] + ruler_margin, size[1] + ruler_margin)
         )
         if self.cursor_canvas_xy is not None:
             self.draw_cursor_guides(*self.cursor_canvas_xy)
+
+        self._apply_current_appearance(self.canvas)
         self.ref_box_controller.render()
         self.ref_box_controller.bind_overlay_widgets()
         draw_ocr_crop_preview(self)
         draw_layout_visualization_if_enabled(self)
-        return
-    hidden = bool(self.hide_var.get())
-    geometry = self._get_cached_display_geometry()
-    overlay_scale = self.view_scale / parameter_scale(self.image, self.settings)
-    self._draw_review_entry_highlight(geometry)
-    show_guides = (
-        self.quick_bool_vars.get("show_column_guides").get()
-        if hasattr(self, "quick_bool_vars") and "show_column_guides" in self.quick_bool_vars
-        else self.settings.show_column_guides
-    )
-    if show_guides:
-        for path in geometry.column_paths:
-            source_points = [geometry.canonical_to_source(x, y) for y, x in path.points]
-            coords = [coordinate * self.view_scale for point in source_points for coordinate in point]
-            if len(coords) >= 4:
-                create_alpha_canvas_line(
-                    self,
-                    tuple(coords),
-                    fill=self.settings.guide_color,
-                    width=scaled_overlay_line_width(self.settings.guide_width, overlay_scale),
-                    opacity=self.settings.guide_opacity,
-                    smooth=True,
-                )
-    self._draw_page_sections(geometry)
-    self._auxiliary_controller.redraw()
-    self._draw_percentage_rulers(geometry)
-    if not hidden:
-        from .compat import font_inventory_scope
-        from .main_entry_actions import candidate_render_scope, wordlist_render_scope
-        processing_readonly = self._foreground_batch_state(self.current_index) == "processing"
-        with font_inventory_scope(), wordlist_render_scope(), candidate_render_scope():
-            for index, entry in enumerate(self._ordered_entries_reading_order()):
-                self._draw_entry_overlay(
-                    entry, index, geometry, size, overlay_scale,
-                    processing_readonly=processing_readonly,
-                )
-        if not processing_readonly:
-            from ..proofreading.main_editor_sync import restore_review_word_previews
-            restore_review_word_previews(self)
-
-    # v2.0: expose every OCR left-edge candidate as a right-side checkbox.
-    # Rejected lemma rows can therefore be promoted manually without
-    # changing parser thresholds or adding a special filter rule.
-    show_candidates = (
-        self.quick_bool_vars.get("paddle_show_candidate_checkboxes").get()
-        if hasattr(self, "quick_bool_vars") and "paddle_show_candidate_checkboxes" in self.quick_bool_vars
-        else self.settings.paddle_show_candidate_checkboxes
-    )
-    if show_candidates:
-        from ..proofreading.text_helpers import candidate_source_xy
-        from .controllers.review import candidate_selection_scope
-        with candidate_selection_scope(self):
-            for cand in self.ocr_review_candidates:
-                xy = candidate_source_xy(cand)
-                if xy is None:
-                    continue
-                cx_source, cy_source = xy
-                try:
-                    col = max(0, min(len(geometry.column_starts) - 1, int(cand.get("column", 0))))
-                except (TypeError, ValueError, OverflowError):
-                    continue
-                if cy_source <= 0:
-                    continue
-                _cand_u, cand_v = geometry.source_to_canonical(cx_source, cy_source)
-                control_source = geometry.canonical_to_source(
-                    geometry.x_at(col, cand_v) + round(geometry.column_widths[col] * 0.955),
-                    cand_v,
-                )
-                cx = control_source[0] * self.view_scale
-                cy = control_source[1] * self.view_scale
-                cid = str(cand.get("candidate_id", ""))
-                if not cid:
-                    continue
-                var = tk.BooleanVar(value=self._candidate_is_selected(cand))
-                self.candidate_check_vars[cid] = var
-                conf = cand.get("confidence")
-                try:
-                    conf_value = float(conf) if conf is not None else None
-                except (TypeError, ValueError, OverflowError):
-                    conf_value = None
-                is_original_y = str(cand.get("position_variant", "refined")) in {"original", "anchor"}
-                bg = "#d9ecff" if is_original_y else self._confidence_bg(conf_value)
-                outline = "#1976d2" if is_original_y else ("#d84315" if cand.get("issue_types") else "#9e9e9e")
-                check = tk.Checkbutton(
-                    self.canvas, variable=var, bg=bg, activebackground=bg,
-                    selectcolor=bg, bd=0, highlightthickness=1,
-                    highlightbackground=outline,
-                    command=lambda c=cid, v=var: self.candidate_checkbox_changed(c, v),
-                )
-                self.overlay_widgets.append(check)
-                self.canvas.create_window(cx, cy, window=check, anchor="nw")
-    show_shapes = bool(self.polygon_var.get() or self.polygon_draw_var.get())
-    show_labels = bool(self.settings.show_illustration_labels)
-    numbered_labels = (
-        self._illustration_controller_for_call().preview_labels() if show_labels else []
-    )
-    if show_shapes or show_labels:
-        for region_index, region in enumerate(self.polygons):
-            coords = [value * self.view_scale for point in region.points for value in point]
-            if len(coords) < 6:
-                continue
-            polygon_item = None
-            if show_shapes:
-                polygon_item = create_alpha_canvas_polygon(
-                    self,
-                    tuple(coords),
-                    outline=self.settings.illustration_outline_color,
-                    fill=self.settings.illustration_fill_color,
-                    width=scaled_overlay_line_width(self.settings.illustration_outline_width, overlay_scale),
-                    opacity=self.settings.illustration_fill_opacity,
-                    tags=("ppp-overlay", f"ppp-region-{region_index}"),
-                )
-            handles: list[int] = []
-            edge_handles: dict[str, int] = {}
-            if self.polygon_draw_var.get():
-                radius = 5
-                for point_index, (px, py) in enumerate(region.points):
-                    cx, cy = px * self.view_scale, py * self.view_scale
-                    handles.append(self.canvas.create_oval(
-                        cx - radius, cy - radius, cx + radius, cy + radius,
-                        fill="#ffffff", outline=self.settings.illustration_outline_color, width=2,
-                        tags=("ppp-overlay", f"ppp-handle-{region_index}-{point_index}"),
-                    ))
-                bounds = self._rectangle_bounds(region)
-                if bounds is not None:
-                    x0, y0, x1, y1 = bounds
-                    mids = {
-                        "left": (x0, (y0 + y1) / 2),
-                        "right": (x1, (y0 + y1) / 2),
-                        "top": ((x0 + x1) / 2, y0),
-                        "bottom": ((x0 + x1) / 2, y1),
-                    }
-                    for side, (mx, my) in mids.items():
-                        cx, cy = mx * self.view_scale, my * self.view_scale
-                        edge_handles[side] = self.canvas.create_rectangle(
-                            cx - radius, cy - radius, cx + radius, cy + radius,
-                            fill=self.settings.illustration_outline_color, outline="#ffffff", width=1,
-                            tags=("ppp-overlay", f"ppp-edge-{region_index}-{side}"),
-                        )
-
-            label_item = None
-            label_frame = None
-            if show_labels:
-                label_frame = tk.Frame(
-                    self.canvas, bg=self.settings.illustration_label_fill_color,
-                    bd=0, highlightthickness=max(0, int(self.settings.illustration_label_border_width)),
-                    highlightbackground=self.settings.illustration_label_border_color,
-                    highlightcolor=self.settings.illustration_label_border_color,
-                )
-                label_entry = tk.Entry(
-                    label_frame, width=18, relief="flat", bd=0, highlightthickness=0,
-                    bg=self.settings.illustration_label_fill_color,
-                    font=_entry_font_spec(
-                        resolve_content_font_family(
-                            self.canvas,
-                            self.settings.illustration_label_font_family,
-                            self.settings.ocr_language,
-                        ),
-                        max(7, round(self.settings.illustration_label_font_size * self.view_scale)),
-                        self.settings.illustration_label_font_bold,
-                        self.settings.illustration_label_font_italic,
-                    ),
-                )
-                label_entry.insert(0, label_text(numbered_labels[region_index]))
-                label_entry.bind("<FocusOut>", lambda _e, r=region, w=label_entry: self._update_polygon_label(r, w))
-                label_entry.bind("<Return>", lambda _e, r=region, w=label_entry: self._commit_polygon_label_return(r, w))
-                label_entry.pack(side="left")
-                self.overlay_widgets.append(label_frame)
-                self.polygon_label_bindings.append((label_entry, region))
-                label_frame.update_idletasks()
-                label_x, label_y = self._polygon_label_canvas_position(region, label_frame)
-                label_item = self.canvas.create_window(
-                    label_x, label_y, window=label_frame, anchor="nw", tags=("ppp-overlay",)
-                )
-            delete_item = (create_illustration_delete_control(self, region, region_index)
-                           if show_shapes else None)
-            self._polygon_canvas_items[region_index] = {
-                "polygon": polygon_item,
-                "handles": handles,
-                "edge_handles": edge_handles,
-                "label_window": label_item,
-                "label_frame": label_frame,
-                "delete_window": delete_item,
-            }
-        if self.new_polygon:
-            coords = [value * self.view_scale for point in self.new_polygon for value in point]
-            if len(coords) >= 4:
-                self.canvas.create_line(*coords, fill="#00aa55", width=2, tags=("ppp-overlay",))
-            for px, py in self.new_polygon:
-                cx, cy = px * self.view_scale, py * self.view_scale
-                self.canvas.create_oval(cx - 4, cy - 4, cx + 4, cy + 4, fill="#ffffff", outline="#00aa55", width=2, tags=("ppp-overlay",))
-    ruler_margin = 28 if self._rulers_visible() else 0
-    self.canvas.configure(
-        scrollregion=(-ruler_margin, 0, size[0] + ruler_margin, size[1] + ruler_margin)
-    )
-    if self.cursor_canvas_xy is not None:
-        self.draw_cursor_guides(*self.cursor_canvas_xy)
-
-    self._apply_current_appearance(self.canvas)
-    self.ref_box_controller.render()
-    self.ref_box_controller.bind_overlay_widgets()
-    draw_ocr_crop_preview(self)
-    draw_layout_visualization_if_enabled(self)
 
 def _draw_page_sections(self, deps: MainCanvasRenderDeps, geometry=None) -> None:
     """Draw page-local SECTION bounds in source space on the main canvas."""

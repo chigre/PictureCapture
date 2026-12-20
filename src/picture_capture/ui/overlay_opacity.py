@@ -8,6 +8,8 @@ module is patched at import/startup time.
 """
 
 import math
+from contextlib import contextmanager
+from contextvars import ContextVar
 import tkinter as tk
 from tkinter import ttk
 from typing import Any, Iterable
@@ -18,6 +20,8 @@ from .overlay_line_anchor import one_sided_line_coordinates
 
 
 DEFAULT_DISPLAY_OPACITY = 40.0
+_REDRAW_PHOTO_REUSE_BYTES = 2 * 1024 * 1024
+_previous_line_photos = ContextVar("previous_line_photos", default=None)
 
 
 def normalize_opacity(value: object, default: float = DEFAULT_DISPLAY_OPACITY) -> float:
@@ -148,6 +152,36 @@ def _straight_line_photo_key(coordinates, *, color, width, opacity):
     return key, left, top
 
 
+@contextmanager
+def reuse_alpha_line_photos_for_redraw(owner, *, clear):
+    """Borrow exact raster matches only within one synchronous full redraw.
+
+    The old live item map is still cleared by its original owner. Only a
+    bounded set of photos from that map survives while rebuilding. Never
+    retain previous-page pixels in a persistent second cache.
+    """
+    previous = {}
+    canvas = getattr(owner, "canvas", None)
+    if clear is clear_alpha_line_photos and canvas is not None:
+        index = vars(owner).get("_pc_alpha_line_photo_index", {})
+        photos = vars(owner).get("_pc_alpha_line_photos", {})
+        budget = _REDRAW_PHOTO_REUSE_BYTES
+        for key, item in index.items():
+            if key[0] != id(canvas):
+                continue
+            size = key[1][0]
+            cost = 4 * size[0] * size[1]
+            photo = photos.get(item)
+            if photo is not None and 0 < cost <= budget:
+                previous[key] = photo
+                budget -= cost
+    token = _previous_line_photos.set((owner, canvas, previous))
+    try:
+        yield
+    finally:
+        _previous_line_photos.reset(token)
+
+
 def create_alpha_canvas_line(
     owner: Any,
     coordinates: tuple[Any, ...] | list[Any],
@@ -200,6 +234,10 @@ def create_alpha_canvas_line(
         index = owner.__dict__.get("_pc_alpha_line_photo_index", {})
         photos = owner.__dict__.get("_pc_alpha_line_photos", {})
         photo = photos.get(index.get(key))
+        if photo is None:
+            previous = _previous_line_photos.get()
+            if previous is not None and previous[0] is owner and previous[1] is owner.canvas:
+                photo = previous[2].get(key)
     if photo is None:
         overlay, left, top = render_alpha_line_overlay(
             flattened, color=color, width=float(width or 1.0),

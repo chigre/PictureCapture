@@ -265,3 +265,71 @@ def test_alpha_line_closes_private_pillow_buffer_even_if_tk_copy_fails(monkeypat
             assert owner._pc_alpha_line_photos == {19: photo}
         with pytest.raises(ValueError):
             rendered.getpixel((0, 0))
+
+
+def test_redraw_reuses_only_exact_live_line_raster_and_releases_scope(monkeypatch):
+    import gc
+    import weakref
+    class Photo:
+        def __init__(self, image):
+            self.pixels = image.tobytes()
+    class Canvas:
+        def __init__(self):
+            self.index = 0
+        def create_image(self, *args, **kwargs):
+            self.index += 1
+            return self.index
+    made = []
+    def factory(image):
+        photo = Photo(image)
+        made.append(weakref.ref(photo))
+        return photo
+    monkeypatch.setattr(opacity.ImageTk, "PhotoImage", factory)
+    view = SimpleNamespace(canvas=Canvas())
+    def line(coords=(20, 50, 120, 50), color="#000", alpha=40):
+        item = create_alpha_canvas_line(view, coords, fill=color, width=5, opacity=alpha)
+        return view._pc_alpha_line_photos[item]
+    original = line()
+    discarded = weakref.ref(line(color="#fff"))
+    with opacity.reuse_alpha_line_photos_for_redraw(view, clear=clear_alpha_line_photos):
+        clear_alpha_line_photos(view)
+        assert line() is original
+        assert line((20, 70, 120, 70)) is original
+        assert line(alpha=41) is not original
+    gc.collect()
+    assert discarded() is None
+    assert len(made) == 3
+    clear_alpha_line_photos(view)
+    assert line() is not original
+
+
+def test_redraw_reuse_budget_and_canvas_identity(monkeypatch):
+    from contextlib import nullcontext
+    class Canvas:
+        def create_image(self, *args, **kwargs):
+            return 19
+    monkeypatch.setattr(opacity.ImageTk, "PhotoImage", lambda image: object())
+    view = SimpleNamespace(canvas=Canvas())
+    def paint():
+        item = create_alpha_canvas_line(view, (20, 50, 120, 50), fill="#000", width=5, opacity=40)
+        return view._pc_alpha_line_photos[item]
+    old = paint()
+    monkeypatch.setattr(opacity, "_REDRAW_PHOTO_REUSE_BYTES", 1)
+    with opacity.reuse_alpha_line_photos_for_redraw(view, clear=clear_alpha_line_photos):
+        clear_alpha_line_photos(view)
+        assert paint() is not old
+    monkeypatch.setattr(opacity, "_REDRAW_PHOTO_REUSE_BYTES", 2 * 1024 * 1024)
+    old = paint()
+    with opacity.reuse_alpha_line_photos_for_redraw(view, clear=clear_alpha_line_photos):
+        clear_alpha_line_photos(view)
+        view.canvas = Canvas()
+        assert paint() is not old
+
+
+def test_redraw_reuse_scope_is_reset_on_exception():
+    import pytest
+    view = SimpleNamespace(canvas=object())
+    with pytest.raises(RuntimeError):
+        with opacity.reuse_alpha_line_photos_for_redraw(view, clear=clear_alpha_line_photos):
+            raise RuntimeError("failed redraw")
+    assert opacity._previous_line_photos.get() is None
