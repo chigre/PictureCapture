@@ -20,6 +20,7 @@ from .rgb_resize import prove_gray_downsample
 _NATIVE_OPEN = Image.open
 _MAX_COMPRESSED = 8 * 1024 * 1024
 _MAX_PIXELS = 16_000_000  # Pillow RGB core uses at most 64 MB
+_MAX_NAVIGATION_GRAY_PIXELS = 24_000_000  # one-byte private plane only
 _LIFETIME_MS = 30_000
 
 
@@ -70,10 +71,11 @@ class StartupReviewSeed:
 
 class StartupScanCapture:
     """Wrap only the native saved-page decoder, retaining exact byte provenance."""
-    def __init__(self, page, expected, open_image, normalize, *, enabled):
+    def __init__(self, page, expected, open_image, normalize, *, enabled, navigation_gray_only=False):
         self.page = page
         self.open_image = open_image
         self.digest = None
+        self.navigation_gray_only = navigation_gray_only
         self._decoded_gray = None
         self._normalized_image = None
         self.enabled = bool(enabled and isinstance(expected, tuple) and expected
@@ -90,7 +92,12 @@ class StartupScanCapture:
             if len(data) <= _MAX_COMPRESSED:
                 # Decode precisely the immutable bytes that are hashed.
                 with BytesIO(data) as stream, self.open_image(stream) as opened:
-                    if (opened.width * opened.height <= _MAX_PIXELS
+                    pixels = opened.width * opened.height
+                    eligible_size = pixels <= _MAX_PIXELS or (
+                        self.navigation_gray_only and pixels <= _MAX_NAVIGATION_GRAY_PIXELS
+                        and opened.mode in {"1", "L", "LA", "P"}
+                    )
+                    if (eligible_size
                             and getattr(opened, "n_frames", 1) == 1
                             and opened.format in {"PNG", "JPEG"}):
                         self.digest = sha256(data).digest()
@@ -143,8 +150,10 @@ class StartupScanCapture:
         ), False
 
     def snapshot(self, image, grayscale):
+        limit = _MAX_NAVIGATION_GRAY_PIXELS if self.navigation_gray_only else _MAX_PIXELS
         if (self.digest is None or type(image) is not Image.Image
-                or image.mode != "RGB" or image.width * image.height > _MAX_PIXELS):
+                or image.mode != "RGB" or image.width * image.height > limit
+                or (self.navigation_gray_only and not grayscale)):
             self.close()
             return None
         if grayscale and self._decoded_gray is not None and self._normalized_image is image:

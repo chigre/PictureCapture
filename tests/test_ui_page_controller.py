@@ -179,7 +179,7 @@ def test_page_controller_wiring_keeps_picture_capture_app_compatibility_methods(
     assert "should_continue=can_prepare" in controller
     assert "if decoded is None:" in controller
     assert "image, source_dpi, grayscale = decoded" in controller
-    assert "page, before, open_image=Image.open, dpi=image_dpi" in controller
+    assert "page, before, open_image=capture.open if capture.enabled else Image.open, dpi=image_dpi" in controller
     assert 'app._start_ui_worker("page-load"' in controller
 
 def test_async_page_payload_keeps_worker_theme_after_live_appearance_change(tmp_path, monkeypatch):
@@ -1079,3 +1079,63 @@ def test_observed_pdic_retains_manual_classification_and_normal_missing_sidecar(
     pdic.unlink()
     with pytest.raises(PageSourceChanged):
         read_observed_pdic(pdic, seen)
+
+
+
+@pytest.mark.parametrize("case", ["ordinary", "filtered", "closed", "absent", "colored", "force"])
+def test_navigation_seed_only_for_live_ordinary_gray_review(tmp_path, case):
+    from hashlib import sha256
+    from PIL import Image
+    from picture_capture.ui.startup_review_seed import install_startup_review_seed, current_startup_review_seed
+    from picture_capture.preprocess.page_pixels import normalize_page_rgb
+
+    controller, app, jobs, loaded, errors, selections = _async_navigation_scene(tmp_path)
+    target = app.project.images[1]
+    with Image.new("RGB" if case == "colored" else "L", (64, 96),
+                   "red" if case == "colored" else 87) as scan:
+        scan.save(target)
+    if case != "absent":
+        app.review_window = SimpleNamespace(winfo_exists=lambda: case != "closed",
+            _filter_rows_active=case == "filtered")
+    app.after = lambda *args: None
+    assert controller.request_page_load(1, force=case == "force")
+    _, work, done, _ = jobs[0]
+    payload = work()
+    seed = payload.get("startup_review_seed")
+    assert bool(seed) == (case == "ordinary")
+    done(payload)
+    try:
+        assert loaded[0][1]["preloaded"] is payload
+        if seed is not None:
+            app.image = payload["image"]
+            install_startup_review_seed(app, payload, app.image, target)
+            assert current_startup_review_seed(app, target, app.image, Image.open, normalize_page_rgb) is seed
+            pixels, gray = seed.take(target, sha256(target.read_bytes()).digest(), compact=True)
+            with pixels:
+                assert gray and pixels.mode == "L"
+                with pixels.convert("RGB") as rgb:
+                    assert rgb.tobytes() == app.image.tobytes()
+            assert seed.take(target, seed.digest) is None
+    finally:
+        payload.release_unadopted()
+
+
+def test_superseded_navigation_releases_private_review_seed(tmp_path):
+    from PIL import Image
+    controller, app, jobs, loaded, errors, selections = _async_navigation_scene(tmp_path)
+    with Image.new("L", (64, 96), 87) as scan:
+        scan.save(app.project.images[1])
+    app.review_window = SimpleNamespace(winfo_exists=lambda: True)
+    assert controller.request_page_load(1)
+    _, work, done, _ = jobs[0]
+    payload = work()
+    seed = payload["startup_review_seed"]
+    plane = seed.private_display_plane()
+    assert plane is not None
+    assert controller.request_page_load(2)
+    done(payload)
+    assert not loaded
+    with pytest.raises(ValueError, match="closed"):
+        plane.getpixel((0, 0))
+    with pytest.raises(ValueError, match="closed"):
+        payload["image"].getpixel((0, 0))

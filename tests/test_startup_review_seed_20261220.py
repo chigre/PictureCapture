@@ -280,3 +280,36 @@ def test_native_gray_plane_released_when_normalization_fails(monkeypatch, tmp_pa
             saved[0].getpixel((0, 0))
         assert capture._decoded_gray is None and capture._normalized_image is None
         capture.close()
+
+
+
+@pytest.mark.parametrize("mode,expected", [("L", True), ("P", True), ("RGB", False)])
+def test_navigation_gray_budget_above_startup_rgb_limit(tmp_path, monkeypatch, mode, expected):
+    from picture_capture.preprocess.page_pixels import decoder_has_normalized_gray_pixels
+    monkeypatch.setattr(owner, "_MAX_PIXELS", 20)
+    monkeypatch.setattr(owner, "_MAX_NAVIGATION_GRAY_PIXELS", 1000)
+    page = tmp_path / "p.png"
+    with Image.new(mode, (10, 15), 0) as scan:
+        if mode == "P":
+            scan.putpalette([255, 255, 255, 0, 0, 0])
+            scan.putpixel((0, 0), 1)
+            scan.save(page, transparency=0)
+        else:
+            scan.save(page)
+    with page.open("rb") as source:
+        stamp = ((str(page), *source_file_stamp(source)),)
+        capture = owner.StartupScanCapture(page, stamp, Image.open, normalize_page_rgb,
+            enabled=True, navigation_gray_only=True)
+        with capture.open(source) as opened:
+            image = capture.normalize(opened, normalize_owned=normalize_owned_decoder_rgb,
+                                      normalize_rgb=normalize_page_rgb)
+            grayscale = decoder_has_normalized_gray_pixels(opened, normalize_page_rgb)
+        with image:
+            seed = capture.snapshot(image, grayscale)
+            assert bool(seed) == expected
+            if seed is not None:
+                assert seed.private_display_plane().mode == "L"
+                pixels, gray = seed.take(page, sha256(page.read_bytes()).digest(), compact=True)
+                with pixels, pixels.convert("RGB") as restored:
+                    assert gray and restored.tobytes() == image.tobytes()
+        capture.close()

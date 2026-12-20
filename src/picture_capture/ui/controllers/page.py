@@ -17,6 +17,7 @@ from typing import Any
 from PIL import Image
 
 from ..appearance import themed_display_image
+from ..startup_review_seed import StartupScanCapture
 from ..page_load_freshness import decode_observed_page, page_load_source_stamp
 from ..page_load_payload import (
     PageLoadPayload, prepare_observed_sections, prepare_page_display,
@@ -111,6 +112,15 @@ class PageController:
         # Snapshot Tk here; a later toggle still uses the live canvas fallback.
         binary_var = getattr(app, "binary_preview_var", None)
         prepare_display = not reset_zoom and not (binary_var is not None and binary_var.get())
+        # Observe the live ordinary Review on Tk, never from the worker.
+        # Filtered/cross-page review has a different source owner.
+        review = app.__dict__.get("review_window")
+        capture_review = False
+        if review is not None and not force and not getattr(review, "_filter_rows_active", False):
+            try:
+                capture_review = bool(review.winfo_exists())
+            except (AttributeError, TclError, RuntimeError):
+                pass
         token = object()
         self._page_request_token = token
         app._pending_page_index = index
@@ -151,38 +161,43 @@ class PageController:
             before = observe_sources()
             if not can_prepare():
                 return None
-            # Opening a compressed image may itself block on storage. Check
-            # again at the header/decoder boundary before allocating pixels.
-            decoded = decode_observed_page(
-                page, before, open_image=Image.open, dpi=image_dpi,
-                normalize=lambda opened: normalize_owned_decoder_rgb(opened, normalize_page_rgb),
-                grayscale=lambda opened: decoder_has_normalized_gray_pixels(opened, normalize_page_rgb),
-                should_continue=can_prepare,
+            capture = StartupScanCapture(
+                page, before, Image.open, normalize_page_rgb,
+                enabled=capture_review, navigation_gray_only=True,
             )
-            if decoded is None:
-                return None
-            image, source_dpi, grayscale = decoded
-            if not can_prepare():
-                image.close()
-                return None
+            image = payload = None
             try:
-                return prepare_payload(image, source_dpi, before, grayscale)
-            except BaseException:
-                image.close()
-                raise
+                # Opening a compressed image may itself block on storage.
+                # Recheck ownership at each header/decoder boundary.
+                decoded = decode_observed_page(
+                    page, before, open_image=capture.open if capture.enabled else Image.open, dpi=image_dpi,
+                    normalize=lambda opened: capture.normalize(
+                        opened, normalize_owned=normalize_owned_decoder_rgb, normalize_rgb=normalize_page_rgb,
+                    ) if capture.enabled else normalize_owned_decoder_rgb(opened, normalize_page_rgb),
+                    grayscale=lambda opened: decoder_has_normalized_gray_pixels(opened, normalize_page_rgb),
+                    should_continue=can_prepare,
+                )
+                if decoded is None:
+                    return None
+                image, source_dpi, grayscale = decoded
+                if not can_prepare():
+                    return None
+                payload = prepare_payload(image, source_dpi, before, grayscale, capture)
+                return payload
+            finally:
+                capture.close()
+                if payload is None and image is not None:
+                    image.close()
 
-        def prepare_payload(image, source_dpi, before, grayscale):
+        def prepare_payload(image, source_dpi, before, grayscale, capture):
             entries = read_observed_pdic(pdic_path(page), before)
             if not can_prepare():
-                image.close()
                 return None
             polygons = read_observed_ppp(ppp_read_path_for_image(page), before)
             if not can_prepare():
-                image.close()
                 return None
             sections = prepare_observed_sections(page, before, source_size=image.size)
             if not can_prepare():
-                image.close()
                 return None
             cache_path = ocr_cache_root(project_root) / f"{page.stem}.json"
             ocr_payload = read_optional_page_ocr(cache_path, json_module=json)
@@ -191,46 +206,55 @@ class PageController:
                 max(1, round(image.height * view_scale)),
             )
             if not can_prepare():
-                image.close()
                 return None
-            display_image = None
-            if prepare_display:
-                display_image = prepare_page_display(
-                    image, display_size, appearance_mode, theme=themed_display_image,
-                    resampling=Image.Resampling.LANCZOS, grayscale=grayscale,
-                    probe_gray_rgb=True,
-                )
+            display_image = review_seed = None
+            transferred = False
             try:
+                probe_gray_rgb = True
+                if prepare_display and capture.enabled:
+                    grayscale, probe_gray_rgb = capture.display_gray_proof(
+                        image, display_size, Image.Resampling.LANCZOS, appearance_mode, grayscale,
+                    )
+                if capture.enabled and grayscale:
+                    review_seed = capture.snapshot(image, grayscale)
                 if not can_prepare():
-                    image.close()
-                    if display_image is not None and display_image is not image:
-                        display_image.close()
+                    return None
+                if prepare_display:
+                    display_image = prepare_page_display(
+                        image, display_size, appearance_mode, theme=themed_display_image,
+                        resampling=Image.Resampling.LANCZOS, grayscale=grayscale,
+                        probe_gray_rgb=probe_gray_rgb,
+                        gray_plane=review_seed.private_display_plane() if review_seed is not None else None,
+                    )
+                if not can_prepare():
                     return None
                 after = observe_sources()
                 if not can_prepare():
-                    image.close()
-                    if display_image is not None:
-                        display_image.close()
                     return None
-            except BaseException:
-                if display_image is not None:
-                    display_image.close()
-                raise
-            return PageLoadPayload({
-                "page_load_source_stamp": before if before == after else None,
-                "project_root": str(project_root),
-                "index": index,
-                "image": image,
-                "source_dpi": source_dpi,
-                "entries": entries,
-                "polygons": polygons,
-                "sections": sections,
-                "ocr_payload": ocr_payload,
-                "display_size": display_size,
-                "display_image": display_image,
-                "view_scale": view_scale,
-                "appearance_mode": appearance_mode,
-            })
+                payload = PageLoadPayload({
+                    "page_load_source_stamp": before if before == after else None,
+                    "project_root": str(project_root),
+                    "index": index,
+                    "image": image,
+                    "source_dpi": source_dpi,
+                    "entries": entries,
+                    "polygons": polygons,
+                    "sections": sections,
+                    "ocr_payload": ocr_payload,
+                    "display_size": display_size,
+                    "display_image": display_image,
+                    "view_scale": view_scale,
+                    "appearance_mode": appearance_mode,
+                    "startup_review_seed": review_seed,
+                })
+                transferred = True
+                return payload
+            finally:
+                if not transferred:
+                    if review_seed is not None:
+                        review_seed.close()
+                    if display_image is not None and display_image is not image:
+                        display_image.close()
 
         def done(payload) -> None:
             if not can_prepare():
