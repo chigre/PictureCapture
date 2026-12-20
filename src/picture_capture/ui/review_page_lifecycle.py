@@ -1072,9 +1072,8 @@ def change_page(self, deps: ReviewPageDeps, delta: int) -> None:
         return
     target = self.parent.current_index + delta
     # Commit review edits without repainting the page we are about to leave.
-    # The parent is told that the current PDIC has already been saved, which
-    # also prevents stale main-canvas Entry widgets from overwriting the
-    # newer proofreading text during navigation.
+    # A synchronous cache hit may use the completed save; a background miss
+    # must revalidate any edits made while the target image is loading.
     saved = self.save(redraw_main=False)
     if saved is False:
         return
@@ -1089,7 +1088,17 @@ def change_page(self, deps: ReviewPageDeps, delta: int) -> None:
     except (OSError, RuntimeError, ValueError, TclError):
         self.parent.status_var.set("校对文字保存已完成，但插图保存未确认；已取消切页，请重试。")
         return
-    preloaded = self._take_prefetched_page(target)
+    # The main controller computes a relative destination from its pending
+    # request, if any. Do not consume a cache for a different relative target.
+    pending = getattr(self.parent, "_pending_page_index", None)
+    preloaded = self._take_prefetched_page(target) if pending is None else None
+    if preloaded is None:
+        # Large pages often exceed the optional adjacent-cache budget.
+        # Use the ordinary asynchronous controller, including its private
+        # verified Review seed. Never carry the earlier save permission
+        # across an asynchronous boundary: the old editor remains live.
+        self.parent.change_page(delta, current_already_saved=False, async_allowed=True)
+        return
     try:
         self.parent.change_page(
             delta, preloaded=preloaded, current_already_saved=True, async_allowed=False

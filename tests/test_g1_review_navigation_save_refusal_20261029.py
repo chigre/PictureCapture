@@ -386,3 +386,83 @@ def test_already_saved_review_cannot_discard_failed_ppp_when_draw_mode_off():
     assert review.attempts == 0 and selections == [0]
     assert app.current_page == app._pending_ppp_page == Path("001.png")
     assert "PPP" in statuses[-1]
+
+
+
+def test_review_prefetch_miss_requests_background_load_without_old_save_permission():
+    calls = []
+    parent = SimpleNamespace(current_index=0, _pending_page_index=None,
+                             change_page=lambda *a, **kw: calls.append(("change", a, kw)))
+    view = SimpleNamespace(parent=parent,
+        save=lambda **kw: calls.append(("save", kw)) or True,
+        _take_prefetched_page=lambda index: calls.append(("cache", index)) or None)
+    review_page_lifecycle.change_page(view, None, 1)
+    assert calls == [
+        ("save", {"redraw_main": False}),
+        ("cache", 1),
+        ("change", (1,), {"current_already_saved": False, "async_allowed": True}),
+    ]
+
+
+def test_pending_review_navigation_does_not_consume_cache_for_wrong_relative_target():
+    calls = []
+    parent = SimpleNamespace(current_index=0, _pending_page_index=2,
+                             change_page=lambda *a, **kw: calls.append((a, kw)))
+    view = SimpleNamespace(parent=parent, save=lambda **kw: True,
+        _take_prefetched_page=lambda index: pytest.fail("wrong relative cache target"))
+    review_page_lifecycle.change_page(view, None, 1)
+    assert calls == [((1,), {"current_already_saved": False, "async_allowed": True})]
+
+
+@pytest.mark.parametrize("late_save", [True, False])
+def test_review_cache_miss_rechecks_live_edit_at_background_commit(tmp_path, monkeypatch, late_save):
+    """Use the real controller/commit boundary, with a held worker delivery."""
+    from PIL import Image
+    from picture_capture.proofreading import transactions
+    from picture_capture.ui.controllers import page as owner
+
+    app, review, statuses, selections = _app_with_refusing_review()
+    first, target = tmp_path / "001.png", tmp_path / "002.png"
+    with Image.new("RGB", (32, 48), "white") as scan:
+        scan.save(target)
+    app.project = SimpleNamespace(root=tmp_path, images=[first, target])
+    app.current_page = first
+    app._pending_page_index = None
+    app.image = object()
+    app.view_scale = 1.0
+    app.appearance_mode = "light"
+    app._invalidate_ui_worker = lambda *_: None
+    app._flush_deferred_page_save = lambda: None
+    app._preprocess_mode_active = lambda: False
+    app.polygon_draw_var = SimpleNamespace(get=lambda: False)
+    jobs, saved, recovered = [], [], []
+    app._start_ui_worker = lambda *args: jobs.append(args) or 1
+    app._save_current_page_by_mode = lambda **kw: pytest.fail("review owns old page text")
+    review.text = "initial"
+    def save(**kw):
+        saved.append(review.text)
+        return len(saved) == 1 or late_save
+    review.save = save
+    review.parent = app
+    review._take_prefetched_page = lambda _: None
+    controller = PageController(app)
+    app.change_page = controller.change_page
+    deps = _deps()
+    deps.ocr_cache_root = lambda root: root
+    app.load_page = lambda index, **kw: project_session_workflow.load_page(app, deps, index, **kw)
+    monkeypatch.setattr(transactions, "recover_pending_for_page",
+                        lambda page, **kw: recovered.append(page) or False)
+    review_page_lifecycle.change_page(review, None, 1)
+    assert saved == ["initial"] and app.current_page == first
+    assert app._pending_page_index == 1 and len(jobs) == 1
+    _, work, done, _ = jobs[0]
+    payload = work()
+    review.text = "edited while loading"
+    try:
+        done(payload)
+        assert saved == ["initial", "edited while loading"]
+        assert recovered == ([target] if late_save else [])
+        assert app.current_page == first and app._pending_page_index is None
+        assert selections == [0]
+    finally:
+        payload.release_unadopted()
