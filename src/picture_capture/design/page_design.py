@@ -153,6 +153,12 @@ def _indent_type(settings: AppSettings) -> str:
     return "body" if indent_type_label(settings) == "正文缩进" else "headword"
 
 
+_NATIVE_ANALYSIS_NORMALIZER = normalize_page_rgb
+_NATIVE_ANALYSIS_TEMPLATE = page_template_analysis_image
+_NATIVE_ANALYSIS_TRANSFORM = LayoutTransform
+_NATIVE_CANONICAL_IMAGE = LayoutTransform.canonical_image_for_analysis
+
+
 def _analysis_page(
     image: Image.Image,
     settings: AppSettings,
@@ -164,6 +170,23 @@ def _analysis_page(
     transform = LayoutTransform(
         str(getattr(settings, "layout_transform", "identity") or "identity")
     )
+    # The native template helper has already allocated an independent,
+    # writable page. Identity canonicalization would just copy that owned
+    # buffer again. Transfer it rather than borrowing the source or input.
+    # Deliberate custom/injected providers keep their original contract.
+    if (normalize_page_rgb is _NATIVE_ANALYSIS_NORMALIZER
+            and page_template_analysis_image is _NATIVE_ANALYSIS_TEMPLATE
+            and LayoutTransform is _NATIVE_ANALYSIS_TRANSFORM
+            and LayoutTransform.canonical_image_for_analysis is _NATIVE_CANONICAL_IMAGE
+            and type(template) is Image.Image
+            and template is not source and template is not image):
+        if transform.kind == "identity":
+            return source, template, transform, effective
+        try:
+            canonical = transform.canonical_image_for_analysis(template)
+        finally:
+            template.close()
+        return source, canonical, transform, effective
     return source, transform.canonical_image_for_analysis(template), transform, effective
 
 
