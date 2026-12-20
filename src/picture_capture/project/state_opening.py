@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 
-def open_project_state(cls: type[Any], root: Path, *, deps: dict[str, Any]) -> Any:
+def open_project_state(cls: type[Any], root: Path, *, deps: dict[str, Any], defer_words: bool = False) -> Any:
     """Open a dictionary project without silently migrating legacy folders."""
     root = root.expanduser().resolve()
     if not root.is_dir():
@@ -87,11 +87,19 @@ def open_project_state(cls: type[Any], root: Path, *, deps: dict[str, Any]) -> A
         except Exception:
             pass
     words_path = deps["resolve_wordslist_path"](root, settings.wordslist_path)
-    words = deps["read_noncomment_lines"](words_path) if words_path.exists() else []
+    def read_words():
+        return deps["read_noncomment_lines"](words_path) if words_path.exists() else []
+
+    words = [] if defer_words else read_words()
     active_qt = qt_root(root)
     # Managed storage already created these five directories. Preserve the
     # legacy layout and a changed storage route after transaction recovery.
     if ensured_storage is None or active_qt != ensured_storage / "QT":
         for name in ("PaddleOCR", "PSW", "PWW", "PIC", "PicDic"):
             (active_qt / name).mkdir(parents=True, exist_ok=True)
-    return cls(root=root, images=images, settings=settings, words=words)
+    state = cls(root=root, images=images, settings=settings, words=words)
+    if defer_words:
+        # The state is private to the opener. All storage recovery and
+        # settings resolution have completed before concurrent readers start.
+        return state, read_words
+    return state

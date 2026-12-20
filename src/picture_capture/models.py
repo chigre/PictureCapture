@@ -219,3 +219,24 @@ def read_noncomment_lines(path: Path) -> list[str]:
     """
     from .text.encoding import read_noncomment_text_lines
     return read_noncomment_text_lines(path)
+
+
+
+_NATIVE_PROJECT_OPEN = ProjectState.open.__func__
+
+
+def prepare_project_restore(project_type, root):
+    """Prepare a private native project for overlapping read-only startup work.
+
+    Alternate/injected ProjectState.open implementations retain their original
+    invocation and result, with no new keyword or concurrency requirement.
+    """
+    if (project_type is not ProjectState
+            or getattr(project_type.open, "__func__", None) is not _NATIVE_PROJECT_OPEN):
+        return project_type.open(root), None
+    return _project_state_opening.open_project_state(ProjectState, root, deps={
+        "project_page_images": project_page_images,
+        "AppSettings": AppSettings,
+        "resolve_wordslist_path": resolve_wordslist_path,
+        "read_noncomment_lines": read_noncomment_lines,
+    }, defer_words=True)

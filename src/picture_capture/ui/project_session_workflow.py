@@ -22,6 +22,7 @@ from .page_index_seed import clear_page_rows, insert_page_rows
 from .page_metadata_timer import schedule_page_metadata_step
 from .startup_page_target import startup_page_index
 from .startup_review_seed import StartupScanCapture, clear_startup_review_seed, install_startup_review_seed
+from .startup_project_words import prepare_restore_words
 from .project_switch_guard import prepare_project_switch, verify_project_page_ready
 from typing import TYPE_CHECKING
 
@@ -707,12 +708,18 @@ def _load_project(
             migration_detail = f"已整理 {report.files_copied} 个文件到 {STORAGE_DIRNAME}"
             if report.warnings:
                 migration_detail += f"；{len(report.warnings)} 项旧文件未能清理，可稍后手工检查"
-        project = ProjectState.open(root)
+        # Only ordinary saved-session restoration overlaps independent reads.
+        # New projects, migration and injected project openers remain serial.
+        with prepare_restore_words(
+            ProjectState, root, overlap=capture_review and not migrate and not launch_profile_setup,
+        ) as (project, finish_words):
+            return prepare_first_page(project, finish_words, migration_detail)
+
+    def prepare_first_page(project, finish_words, migration_detail):
         if launch_profile_setup:
             _project_templates.apply_parameters_to_project(project, parameter_template_root)
         if not project.images:
             raise ValueError("目录中没有 tif/tiff/png/jpg/jpeg/bmp 图片")
-        project_words = set(project.words)
         suffix = self._normalize_suffix(requested_suffix) if requested_suffix else self._normalize_suffix(project.settings.image_suffix)
         matching = [page for page in project.images if page.suffix.lower() == suffix]
         if matching:
@@ -771,6 +778,9 @@ def _load_project(
                 resampling=Image.Resampling.LANCZOS, grayscale=grayscale, probe_gray_rgb=probe_gray_rgb,
                 gray_plane=gray_plane,
             )
+            # The same list and membership set must be complete before the
+            # page/project payload can become visible on the Tk thread.
+            project_words = finish_words()
             after = observe_sources(project, page)
             payload = PageLoadPayload({
                 "page_load_source_stamp": before if before == after else None,
