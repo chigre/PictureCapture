@@ -45,7 +45,7 @@ def _raw_projection_runs_from_counts(row_ink, width, scale, *, debug=None):
         ]
         debug["threshold"] = float(threshold)
         debug["strip_width"] = int(width)
-        debug["strip_height"] = int(ink.shape[0])
+        debug["strip_height"] = int(row_ink.size)
         debug["bridged_gaps"] = []
 
     max_gap = max(0, min(2, int(round(max(6.0, float(scale)) * 0.035))))
