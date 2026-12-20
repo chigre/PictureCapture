@@ -479,7 +479,8 @@ def _apply_universal_ordinary_evidence(
                          understanding.layout,
                          details={"candidates": int(large_promoted) if compound_mode else len(large_entries),
                                   "promoted": int(large_promoted),
-                                  "compound_attributes": compound_mode},
+                                  "compound_attributes": compound_mode,
+                                  "ordinary_strategy": getattr(understanding, "ordinary_strategy", {})},
                          candidates=[{
                              "status": str(item.get("status", "unknown")),
                              "source_box": list(item.get("source_box", ())),
@@ -689,10 +690,8 @@ def understand_layout_core(
     compound_probe = select_compound_head_strategy(image, layout, page_settings, cjk=cjk)
     result.ordinary_strategy = compound_probe.diagnostic()
     compound_mode = compound_probe.selected
-    if trace is not None:
-        trace.add_note("ordinary_strategy", "普通画线：自适应版式选择",
-                       "仅在重复复合字头与真实物理行一致时切换专用策略；其余保留原策略。",
-                       details=result.ordinary_strategy)
+    # The routing observation belongs to the actual large-head evidence stage.
+    # Do not insert a fictitious semantic step between physical rows and symbol evidence.
     if large_head_debug_context is not None:
         large_head_debug_context["ordinary_strategy"] = result.ordinary_strategy
     symbol_promoted, large_promoted = _apply_universal_ordinary_evidence(
@@ -734,6 +733,30 @@ def understand_layout_core(
             layout, details=dict(ink_continuation),
         )
     _mark("layout_core_oversized_ink_continuation")
+    if compound_probe.supplemental_columns:
+        before_supplement = (_debug_layout_role_snapshot(layout)
+                             if large_head_debug_context is not None else None)
+        recovered = apply_compound_head_roles(
+            image, layout, page_settings, diagnostics=large_head_diagnostics,
+            probe=compound_probe, supplemental=True,
+        )
+        result.ordinary_strategy["supplemental_promoted"] = int(recovered)
+        large_promoted += recovered
+        if trace is not None:
+            trace.add_layout("compound_supplemental", "复合字头局部补漏",
+                             "全页策略保持不变；仅补充局部重复结构支持且不与已有词头冲突的行。",
+                             layout, details=dict(result.ordinary_strategy))
+        if large_head_debug_context is not None:
+            after_supplement = _debug_layout_role_snapshot(layout)
+            large_head_debug_context["role_transitions"].extend(_debug_role_changes(
+                before_supplement or {}, after_supplement, "compound_supplemental",
+            ))
+            large_head_debug_context["promotion_counts"]["large_head_promoted"] = int(large_promoted)
+            large_head_debug_context["promotion_counts"]["compound_supplemental_promoted"] = int(recovered)
+            large_head_debug_context["role_counts"]["after_compound_supplemental"] = {
+                role: sum(row["role"] == role for row in after_supplement.values())
+                for role in ("entry", "body", "unknown")
+            }
     # Keep a separate immutable record of why each final Layout role became an
     # entry. Future confidence gates must be validated against real scans
     # before changing this canonical ordinary-mode output.

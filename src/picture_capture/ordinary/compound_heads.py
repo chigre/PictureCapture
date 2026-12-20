@@ -105,10 +105,12 @@ class CompoundPageProbe:
     top: int = 0
     columns: list[Any] = field(default_factory=list)
     statistics: dict[str, Any] = field(default_factory=dict)
+    supplemental_columns: tuple[int, ...] = ()
 
     def diagnostic(self) -> dict[str, Any]:
         return {"selected": "compound_attributes" if self.selected else "legacy",
-                "reason": self.reason, **self.statistics}
+                "reason": self.reason,
+                "supplemental_columns": list(self.supplemental_columns), **self.statistics}
 
 
 def _observe_page(image: Image.Image, layout: Any, settings: Any) -> CompoundPageProbe:
@@ -211,11 +213,30 @@ def select_compound_head_strategy(image: Image.Image, layout: Any, settings: Any
     probe.selected = all(checks.values())
     probe.reason = ("repeated_compound_structure" if probe.selected
                     else "insufficient_compound_structure")
+    if not probe.selected:
+        # On a short or heterogeneous page do not replace the global strategy.
+        # A single column may independently exhibit a repeated compound pattern.
+        # Use a stronger local gate than the exclusive page selector and keep
+        # all existing entries. This does not run for competing headword Profiles.
+        supported = []
+        for position, column, boxes, matches in probe.columns:
+            local_count = len(matches)
+            local_coverage = local_count / max(1, len(column.lines))
+            local_heights = [(box[3] - box[1]) / probe.reference for _, box in matches]
+            if (local_count >= 3 and local_count == len(boxes)
+                    and 0.20 <= local_coverage <= 0.50
+                    and min(local_heights) >= 1.35
+                    and float(np.median(local_heights)) >= 1.55):
+                supported.append(position)
+        probe.supplemental_columns = tuple(supported)
+        if supported:
+            probe.reason = "local_compound_support"
     return probe
 
 
 def apply_compound_head_roles(image: Image.Image, layout: Any, settings: Any, *,
-                              diagnostics=None, probe: CompoundPageProbe | None = None) -> int:
+                              diagnostics=None, probe: CompoundPageProbe | None = None,
+                              supplemental: bool = False) -> int:
     """Materialize independently proven heads onto the shared Layout rows.
 
     A caller-selected probe is consumed once, preserving physical row identity.
@@ -228,7 +249,21 @@ def apply_compound_head_roles(image: Image.Image, layout: Any, settings: Any, *,
     reference, top = probe.reference, probe.top
     promoted = 0
     for position, column, boxes, matches in probe.columns:
+        if supplemental and position not in probe.supplemental_columns:
+            continue
+        accepted = set()
+        blocked = set()
         for line, box in matches:
+            if supplemental and any(
+                other.role == "entry"
+                and box[1] - reference * 0.45 <= float(other.y0) < box[3] + reference * 0.15
+                for other in column.lines
+            ):
+                # Never add a second start inside an existing head and never
+                # replace an existing entry's classification in fallback mode.
+                blocked.add(box)
+                continue
+            accepted.add(box)
             height = float(box[3] - box[1])
             if line.role != "entry":
                 promoted += 1
@@ -243,7 +278,6 @@ def apply_compound_head_roles(image: Image.Image, layout: Any, settings: Any, *,
             )
             register_layout_line_classification(line, evidence)
         if diagnostics is not None:
-            matched = {box for _, box in matches}
             for box in boxes:
                 x0, y0, x1, y1 = box
                 canonical = (x0, top + y0, x1, top + y1)
@@ -251,8 +285,10 @@ def apply_compound_head_roles(image: Image.Image, layout: Any, settings: Any, *,
                     "column": position, "canonical_box": canonical,
                     "source_box": canonical, "reference_height": reference,
                     "height_ratio": round((y1 - y0) / reference, 3),
-                    "status": "accepted" if box in matched else "rejected_row_front",
-                    "detector_output": box in matched,
+                    "status": ("accepted" if box in accepted else
+                               "existing_entry_conflict" if box in blocked else "rejected_row_front"),
+                    "detector_output": box in accepted,
                     "evidence": "compound_attributes",
+                    **({"supplemental": True} if supplemental else {}),
                 })
     return promoted

@@ -110,3 +110,42 @@ def test_manual_override_and_auto_setting_round_trip(tmp_path):
     apply_project_profile_components(profile, restored)
     assert restored.ordinary_compound_head_auto_enabled is False
     assert restored.ordinary_compound_head_enabled is True
+
+def test_short_page_additive_recovery_never_overwrites_or_duplicates_legacy_entries():
+    image, layout = page((3,))
+    configured = settings()
+    column = layout.columns[0]
+    column.lines[0].role = "entry"  # existing start of the first head
+    column.lines[5].role = "entry"  # existing start inside the second head
+    with image:
+        probe = compound.select_compound_head_strategy(image, layout, configured, cjk=True)
+        assert not probe.selected
+        assert probe.reason == "local_compound_support"
+        assert probe.supplemental_columns == (0,)
+        diagnostics = []
+        assert compound.apply_compound_head_roles(
+            image, layout, configured, probe=probe, diagnostics=diagnostics,
+            supplemental=True,
+        ) == 1
+    assert [i for i, line in enumerate(column.lines) if line.role == "entry"] == [0, 5, 8]
+    assert [row["status"] for row in diagnostics] == [
+        "existing_entry_conflict", "existing_entry_conflict", "accepted",
+    ]
+
+
+def test_local_recovery_is_column_specific_and_mixed_profile_still_blocks():
+    image, layout = page((8, 8))
+    layout.columns[1].lines.extend(
+        NS(y0=10000+i*40, y1=10030+i*40, role="body") for i in range(100)
+    )
+    configured = settings()
+    with image:
+        probe = compound.select_compound_head_strategy(image, layout, configured, cjk=True)
+        assert not probe.selected and probe.supplemental_columns == (0,)
+        assert compound.apply_compound_head_roles(
+            image, layout, configured, probe=probe, supplemental=True,
+        ) == 8
+        configured.profile_cjk_allow_bracketed_headword = True
+        blocked = compound.select_compound_head_strategy(image, layout, configured, cjk=True)
+        assert not blocked.selected and not blocked.supplemental_columns
+    assert all(line.role == "body" for line in layout.columns[1].lines)
