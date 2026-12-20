@@ -1,0 +1,105 @@
+"""One-page training reuse preserves pixels, metadata and independent roles."""
+from types import SimpleNamespace as NS
+
+import numpy as np
+import pytest
+from PIL import Image, ImageDraw
+
+from picture_capture.models import AppSettings
+from picture_capture.preprocess.page_pixels import normalize_page_rgb
+from picture_capture.training.page_pixels import shared_training_page, staged_rgb
+from picture_capture.preprocess.analysis_snapshot import analysis_snapshot_scope, reuse_analysis_image
+from picture_capture.layout.physical_snapshot import (
+    physical_snapshot_scope, native_ops, physical_snapshot_key,
+    remember_physical_snapshot, read_physical_snapshot,
+)
+
+
+def test_staged_decode_reused_and_mutation_isolated(tmp_path):
+    path = tmp_path / "scan.png"
+    with Image.new("RGB", (120, 160), "white") as image:
+        image.save(path)
+    calls = []
+    def open_image(path):
+        calls.append(path)
+        return Image.open(path)
+
+    @shared_training_page
+    def export():
+        with staged_rgb(path, open_image, normalize_page_rgb) as first:
+            first.putpixel((0, 0), (0, 0, 0))
+            first.info["new"] = "changed"
+        with staged_rgb(path, open_image, normalize_page_rgb) as second:
+            assert second.getpixel((0, 0)) == (255, 255, 255)
+            assert "new" not in second.info
+        with Image.new("RGB", (120, 160), "red") as image:
+            image.save(path)
+        with staged_rgb(path, open_image, normalize_page_rgb) as changed:
+            assert changed.getpixel((0, 0)) == (255, 0, 0)
+    export()
+    assert len(calls) == 2
+    with staged_rgb(path, open_image, normalize_page_rgb):
+        pass
+    assert len(calls) == 3
+
+
+def test_analysis_scope_copies_and_invalidates_on_pixel_change():
+    calls = []
+    @reuse_analysis_image
+    def builder(image, settings=None, *, ink_mask=None):
+        calls.append(1)
+        result = image.copy()
+        result.info["nested"] = {"n": 1}
+        return result
+    with Image.new("RGB", (40, 50), "white") as image, analysis_snapshot_scope():
+        with builder(image) as first:
+            first.info["nested"]["n"] = 9
+            first.putpixel((0, 0), (0, 0, 0))
+        with builder(image) as second:
+            assert second.info["nested"] == {"n": 1}
+            assert second.getpixel((0, 0)) == (255, 255, 255)
+        image.putpixel((0, 0), (0, 0, 0))
+        with builder(image) as third:
+            assert third.getpixel((0, 0)) == (0, 0, 0)
+    assert len(calls) == 2
+
+
+def test_physical_snapshot_owns_independent_graph_and_exact_inputs():
+    settings = AppSettings()
+    with Image.new("RGB", (40, 50), "white") as image, physical_snapshot_scope():
+        factory = object
+        ops = native_ops(factory)
+        assert native_ops(factory) is ops
+        key = physical_snapshot_key(image, settings, 3, ops)
+        line = NS(role="body", patch=np.ones((3, 3)))
+        result = (NS(lines=[line], modes=[NS(lines=[line])]), settings, {})
+        remember_physical_snapshot(key, result)
+        line.role = "entry"
+        first, _, _ = read_physical_snapshot(key)
+        assert first.lines[0].role == "body"
+        assert first.lines[0] is first.modes[0].lines[0]
+        first.lines[0].patch[:] = 0
+        second, _, _ = read_physical_snapshot(key)
+        assert second.lines[0].patch.sum() == 9
+        assert read_physical_snapshot(physical_snapshot_key(image, settings, 4, ops)) is None
+        assert physical_snapshot_key(image, settings, 3, object()) is None
+        image.putpixel((0, 0), (0, 0, 0))
+        assert read_physical_snapshot(physical_snapshot_key(image, settings, 3, ops)) is None
+
+
+def test_composed_physical_snapshot_avoids_second_inference(monkeypatch):
+    from picture_capture.layout import composition
+    from picture_capture.design import layout_policy
+    settings = AppSettings(ordinary_auto_layout=False)
+    calls = []
+    def infer(*args, **kwargs):
+        calls.append(1)
+        return NS(columns=[], indent_type="none"), settings, {}
+    monkeypatch.setattr(layout_policy, "_RAW_INFER_DICTIONARY_PAGE_LAYOUT", infer)
+    with Image.new("RGB", (100, 140), "white") as image, physical_snapshot_scope():
+        a = composition.infer_composed_physical_page_layout(image, settings, page_index=2)
+        b = composition.infer_composed_physical_page_layout(image, settings, page_index=2)
+        assert a[0] is not b[0]
+        assert len(calls) == 1
+        composition.infer_composed_physical_page_layout(image, settings, page_index=3)
+        assert len(calls) == 2

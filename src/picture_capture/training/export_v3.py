@@ -40,6 +40,7 @@ from ..profile.semantics import effective_page_settings, page_template_analysis_
 from .baseline import load_automatic_baseline, baseline_path_for_pdic
 from .page_geometry import capture_page_geometry, get_page_geometry
 from .export_session import training_stage_completed
+from .page_pixels import staged_rgb, shared_training_page
 
 
 TRAINING_EXPORT_FORMAT_V3 = "picture-capture-training-v3"
@@ -213,8 +214,7 @@ def _ordinary_recompute(
 ) -> tuple[list[Entry], Any]:
     ordinary = replace(settings)
     ordinary.detection_method = "left_edge"
-    with Image.open(page if image_path is None else image_path) as opened:
-        image = normalize_page_rgb(opened)
+    image = staged_rgb(page if image_path is None else image_path, Image.open, normalize_page_rgb)
     try:
         return detect_entries(
             image,
@@ -248,6 +248,7 @@ def build_export_training_page(
     original_export_training_page: Callable[..., dict[str, Any]],
 ):
     """Wrap the v2 page exporter with exact/recomputed automatic supervision."""
+    @shared_training_page
     def export_training_page_v3(
         page: Path,
         project_root: Path,
@@ -273,8 +274,7 @@ def build_export_training_page(
         if prepared is not None:
             effective, geometry, image_width = prepared
         else:
-            with Image.open(image_path) as opened:
-                image = normalize_page_rgb(opened)
+            image = staged_rgb(image_path, Image.open, normalize_page_rgb)
             try:
                 effective = effective_page_settings(settings, image.size, page_index)
                 analysis = page_template_analysis_image(image, effective, page_index)
@@ -328,8 +328,7 @@ def build_export_training_page(
         training_stage_completed("automatic_baseline_and_corrections")
         page_design = None
         try:
-            with Image.open(image_path) as opened:
-                image = normalize_page_rgb(opened)
+            image = staged_rgb(image_path, Image.open, normalize_page_rgb)
             try:
                 result = detect_entries_from_page_design(
                     image, settings,

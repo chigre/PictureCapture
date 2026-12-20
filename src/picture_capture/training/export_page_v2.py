@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from .page_geometry import capture_geometry_key, remember_page_geometry
 from .export_session import training_stage_completed
+from .page_pixels import staged_rgb
 
 if TYPE_CHECKING:
     from ..models import AppSettings
@@ -67,23 +68,19 @@ def export_training_page(
     geometry_deps = (Image.open, normalize_page_rgb, effective_page_settings,
                      page_template_analysis_image, derive_geometry)
     geometry_key = capture_geometry_key(image_target, settings, page_index, geometry_deps)
-    with Image.open(image_target) as opened:
-        image = normalize_page_rgb(opened)
+    image = staged_rgb(image_target, Image.open, normalize_page_rgb)
+    try:
+        width, height = image.size
+        # The source coordinates and template are unchanged.
+        effective = effective_page_settings(settings, image.size, page_index)
+        analysis_image = page_template_analysis_image(image, effective, page_index)
         try:
-            width, height = image.size
-            # Export the exact same per-page layout geometry used by detection and
-            # the main canvas. Physical Profile percentages are resolved once at
-            # this boundary; only the disposable analysis image is masked.
-            effective = effective_page_settings(settings, image.size, page_index)
-            analysis_image = page_template_analysis_image(image, effective, page_index)
-            try:
-                geometry = derive_geometry(analysis_image, effective)
-            finally:
-                if analysis_image is not image and analysis_image is not opened:
-                    analysis_image.close()
+            geometry = derive_geometry(analysis_image, effective)
         finally:
-            if image is not opened:
-                image.close()
+            if analysis_image is not image:
+                analysis_image.close()
+    finally:
+        image.close()
 
     remember_page_geometry(geometry_key, image_target, settings, page_index,
                            geometry_deps, effective, geometry, width)

@@ -11,6 +11,10 @@ from .adaptive_denoise import adaptive_speck_remove_mask, resolve_denoise_streng
 from .page_pixels import normalize_page_rgb, _box_sum, _generic_analysis_ink
 
 
+from .analysis_snapshot import reuse_analysis_image
+
+
+@reuse_analysis_image
 def build_analysis_image(
     image: Image.Image,
     settings: Any | None = None,
