@@ -13,7 +13,22 @@ def encode_tesseract_png(image, *, normalize_rgb, buffer_factory) -> bytes:
     normalized = normalize_rgb(image)
     try:
         with buffer_factory() as payload:
-            normalized.save(payload, format="PNG")
+            # This PNG is transient lossless engine input, not a published
+            # crop or archive member. Large native RGB bands need not spend
+            # CPU on maximum transport density. Preserve the historical
+            # encoder for small inputs and injected adapters; do not change
+            # normalization, image metadata, or any OCR engine flags.
+            from io import BytesIO
+            from PIL import Image as PillowImage
+            from ..preprocess.page_pixels import normalize_page_rgb
+            if (normalize_rgb is normalize_page_rgb
+                    and buffer_factory is BytesIO
+                    and type(normalized) is PillowImage.Image
+                    and normalized.mode == "RGB"
+                    and normalized.width * normalized.height >= 262_144):
+                normalized.save(payload, format="PNG", compress_level=1)
+            else:
+                normalized.save(payload, format="PNG")
             return payload.getvalue()
     finally:
         if normalized is not image:
