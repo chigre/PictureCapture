@@ -141,3 +141,64 @@ def test_layout_core_routes_opt_in_exclusively_to_compound_evidence(monkeypatch)
         ) == (0, 1)
     assert [row.role for row in rows] == ["entry", "body", "body", "body", "body"]
     assert diagnostics[0]["evidence"] == "compound_attributes"
+
+
+def separated_stroke_sample(case="valid"):
+    # Geometric regression for a detached top stroke; synthetic, no private scan.
+    ink = np.zeros((330, 900), dtype=bool)
+    cap_x = (73, 176) if case != "disjoint" else (30, 77)
+    ink[40:53, cap_x[0]:cap_x[1]] = True
+    lower_y = 71 if case != "wide_gap" else 79
+    ink[lower_y:163, 62:187] = True
+    ink[43:84, 235:350] = True
+    ink[110:166, 235:480] = True
+    if case == "one_attribute":
+        ink[43:84, 235:350] = False
+    if case == "thick_cap":
+        ink[31:53, 73:176] = True
+    if case == "narrow_cap":
+        ink[40:53, 73:176] = False
+        ink[40:53, 110:135] = True
+    return ink
+
+
+@pytest.mark.parametrize("scale", [1, 2, 3])
+def test_detached_upper_stroke_restored_without_lowering_height_threshold(scale):
+    ink = separated_stroke_sample().repeat(scale, axis=0).repeat(scale, axis=1)
+    recovered = {}
+    boxes = find_compound_heads(ink, 58*scale, 870*scale, 70*scale,
+                               minimum_height_ratio=1.50, lane_width_ratio=1.90,
+                               recovered=recovered)
+    expected = (62*scale, 40*scale, 187*scale, 163*scale)
+    assert boxes == [expected]
+    assert recovered == {expected: 18*scale}
+    # The selected physical start must be the top stroke, not the lower body.
+    top, lower = NS(y0=40*scale), NS(y0=85*scale)
+    assert match_compound_rows(NS(lines=[top, lower]), boxes, 70*scale) == [(top, expected)]
+
+
+@pytest.mark.parametrize("case", ["disjoint", "wide_gap", "one_attribute", "thick_cap", "narrow_cap"])
+def test_detached_stroke_merge_requires_independent_geometry_and_attributes(case):
+    recovered = {}
+    assert find_compound_heads(
+        separated_stroke_sample(case), 58, 870, 70,
+        minimum_height_ratio=1.50, lane_width_ratio=1.90, recovered=recovered,
+    ) == []
+    assert not recovered
+
+
+def test_detached_stroke_role_preserves_full_height_and_diagnostic():
+    settings = AppSettings(ordinary_compound_head_enabled=True,
+                           ordinary_compound_head_min_height_ratio=1.50,
+                           ordinary_compound_head_lane_width_ratio=1.90)
+    rows = [NS(y0=y, y1=y+40, role="body") for y in (40, 85, 190)]
+    layout = NS(ordinary_line_height=70, body_top=0, body_bottom=330,
+                columns=[NS(left=58, right=870, lines=rows)])
+    with Image.fromarray(np.where(separated_stroke_sample(), 0, 255).astype(np.uint8)) as image:
+        diagnostics = []
+        assert apply_compound_head_roles(image, layout, settings, diagnostics=diagnostics) == 1
+    assert [row.role for row in rows] == ["entry", "body", "body"]
+    assert get_layout_line_classification(rows[0]).detected_head_height == 123
+    assert diagnostics[0]["source_box"] == (62, 40, 187, 163)
+    assert diagnostics[0]["stroke_merge_gap_px"] == 18
+    assert diagnostics[0]["detector_output"] is True

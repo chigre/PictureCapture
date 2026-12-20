@@ -44,6 +44,7 @@ def _ink_runs(active: np.ndarray, gap: int) -> list[tuple[int, int]]:
 def find_compound_heads(
     ink: np.ndarray, left: int, right: int, reference: float,
     *, minimum_height_ratio: float = 1.10, lane_width_ratio: float = 1.80,
+    recovered: dict[tuple[int, int, int, int], int] | None = None,
 ) -> list[tuple[int, int, int, int]]:
     """Return half-open ink boxes in a body-local, page-X coordinate system."""
     if ink.ndim != 2 or not 8 <= reference <= ink.shape[0]:
@@ -60,10 +61,11 @@ def find_compound_heads(
     strip = ink[:, x0:x1]
     # The vertical gap joins sparse strokes but not ordinary line spacing.
     active = np.count_nonzero(strip, axis=1) >= max(2, round(reference * 0.028))
-    boxes = []
-    for start, end in _ink_runs(active, max(1, round(reference * 0.22))):
+    runs = _ink_runs(active, max(1, round(reference * 0.22)))
+
+    def candidate(start: int, end: int):
         if not reference * minimum_height_ratio <= end - start <= reference * 2.70:
-            continue
+            return None
         y0 = max(0, start - round(reference * 0.35))
         y1 = min(ink.shape[0], end + round(reference * 0.15))
         context = ink[y0:y1, context_left:context_right]
@@ -71,12 +73,46 @@ def find_compound_heads(
         bands = [(a, b) for a, b in _ink_runs(active_context, max(1, round(reference * 0.05)))
                  if b - a >= reference * 0.12]
         if len(bands) != 2:
-            continue
-        # A single multi-line glyph or incidental body mark without two
-        # separate right-side text bands must not authorize a role change.
+            return None
         _, xs = np.nonzero(strip[start:end])
         if xs.size:
-            boxes.append((x0 + int(xs.min()), start, x0 + int(xs.max()) + 1, end))
+            return (x0 + int(xs.min()), start, x0 + int(xs.max()) + 1, end)
+        return None
+
+    boxes = []
+    index = 0
+    while index < len(runs):
+        start, end = runs[index]
+        if index + 1 < len(runs):
+            lower_start, lower_end = runs[index + 1]
+            gap = lower_start - end
+            # The ordinary bridge remains 0.22h. Only a thin, sufficiently
+            # wide upper stroke and its substantial aligned lower glyph may
+            # cross the additional gap, and the complete envelope must pass
+            # the same height and dual-attribute checks as ordinary heads.
+            if (0 < gap <= round(reference * 0.28)
+                    and end - start <= reference * 0.25
+                    and lower_end - lower_start >= reference * 0.85
+                    and lower_end - start <= reference * 2.70):
+                upper = np.flatnonzero(strip[start:end].any(axis=0))
+                lower = np.flatnonzero(strip[lower_start:lower_end].any(axis=0))
+                if upper.size and lower.size:
+                    upper_width = int(upper[-1] - upper[0] + 1)
+                    lower_width = int(lower[-1] - lower[0] + 1)
+                    overlap = max(0, int(min(upper[-1], lower[-1]) - max(upper[0], lower[0]) + 1))
+                    if (upper_width >= reference * 0.65 and lower_width >= reference * 0.65
+                            and overlap >= 0.65 * min(upper_width, lower_width)):
+                        merged = candidate(start, lower_end)
+                        if merged is not None:
+                            boxes.append(merged)
+                            if recovered is not None:
+                                recovered[merged] = gap
+                            index += 2
+                            continue
+        box = candidate(start, end)
+        if box is not None:
+            boxes.append(box)
+        index += 1
     return boxes
 
 
@@ -106,6 +142,7 @@ class CompoundPageProbe:
     columns: list[Any] = field(default_factory=list)
     statistics: dict[str, Any] = field(default_factory=dict)
     supplemental_columns: tuple[int, ...] = ()
+    recovered_strokes: dict[tuple[int, tuple[int, int, int, int]], int] = field(default_factory=dict)
 
     def diagnostic(self) -> dict[str, Any]:
         return {"selected": "compound_attributes" if self.selected else "legacy",
@@ -125,12 +162,15 @@ def _observe_page(image: Image.Image, layout: Any, settings: Any) -> CompoundPag
     with image.convert("L") as gray:
         ink = np.asarray(gray)[top:bottom] < 128
     for position, column in enumerate(layout.columns):
+        recovered: dict[tuple[int, int, int, int], int] = {}
         boxes = find_compound_heads(
             ink, int(column.left), int(column.right), reference,
+            recovered=recovered,
             minimum_height_ratio=settings.ordinary_compound_head_min_height_ratio,
             lane_width_ratio=settings.ordinary_compound_head_lane_width_ratio,
         )
         matches = match_compound_rows(column, boxes, reference)
+        probe.recovered_strokes.update({(position, box): gap for box, gap in recovered.items()})
         probe.columns.append((position, column, boxes, matches))
     return probe
 
@@ -191,6 +231,11 @@ def select_compound_head_strategy(image: Image.Image, layout: Any, settings: Any
         "physical_rows": total_rows, "candidates": candidates, "matched": matched,
         "row_coverage": round(coverage, 4), "alignment_fraction": round(alignment, 4),
         "median_height_ratio": round(median_height, 4), "columns": counts,
+        "recovered_stroke_candidates": len(probe.recovered_strokes),
+        "recovered_stroke_matched": sum(
+            (position, box) in probe.recovered_strokes
+            for position, _, _, matches in probe.columns for _, box in matches
+        ),
     }
     if probe.selected:
         return probe
@@ -289,6 +334,9 @@ def apply_compound_head_roles(image: Image.Image, layout: Any, settings: Any, *,
                                "existing_entry_conflict" if box in blocked else "rejected_row_front"),
                     "detector_output": box in accepted,
                     "evidence": "compound_attributes",
+                    **({"stroke_merge_gap_px": probe.recovered_strokes[(position, box)],
+                        "stroke_merge_reason": "aligned_upper_stroke_dual_attributes"}
+                       if (position, box) in probe.recovered_strokes else {}),
                     **({"supplemental": True} if supplemental else {}),
                 })
     return promoted
