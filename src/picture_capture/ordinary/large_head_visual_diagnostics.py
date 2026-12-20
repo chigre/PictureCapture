@@ -197,6 +197,8 @@ def build_large_head_diagnostics(
                     **({"source_image_path": saved_ppp_source}
                        if saved_ppp_source is not None else {}),
                 )
+                if getattr(_stats, "reuse_skipped_reason", ""):
+                    result["illustration_reuse_skipped_reason"] = _stats.reuse_skipped_reason
             try:
                 trace: list[dict[str, Any]] = []
                 fusion_context: dict[str, Any] = {}

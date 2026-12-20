@@ -43,9 +43,8 @@ def prepare_current_page_detection(
     page = app.current_page
     if deps["missing_saved_illustrations"]((page,), app.settings):
         app.status_var.set(
-            "当前页缺少 PPP 插图数据：请先识别插图，或在设置中心→插图关闭‘使用已有的插图数据’。"
+            "当前页缺少 PPP 插图数据：跳过插图白化，继续自动画线。"
         )
-        return None
 
     page_index = int(app.current_index)
     settings = deps["replace"](app.settings)

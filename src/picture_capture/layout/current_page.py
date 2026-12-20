@@ -75,7 +75,7 @@ def understand_page_current(
                 "masked": int(stats.masked) if stats else 0,
                 "rejected_small": int(stats.rejected_small) if stats else 0,
                 "rejected_headlike": int(stats.rejected_headlike) if stats else 0,
-                "failure_fallback_to_unmasked": mask_error,
+                "failure_fallback_to_unmasked": mask_error or (getattr(stats, "reuse_skipped_reason", "") if stats else "") or None,
             },
             candidates=mask_candidates,
         )
