@@ -75,6 +75,11 @@ def resolve_pipeline_dependency(name: str):
     if name == "perspective_from_quad":
         from ..preprocess.geometry import perspective_from_quad
         return perspective_from_quad
+    if name in {"preprocess_result_summary", "export_summary_csv"}:
+        # Reporting imports the orthogonal geometry constants; it is not a
+        # dependency of ordinary scanning or proofreading.
+        from ..preprocess import reporting
+        return getattr(reporting, "result_summary" if name == "preprocess_result_summary" else name)
     alias = {
         "preprocess_analysis_is_current": "analysis_is_current",
         "analyze_preprocess_path": "analyze_preprocess_path",

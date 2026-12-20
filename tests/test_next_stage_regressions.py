@@ -4017,7 +4017,20 @@ def test_round1_blocking_ui_paths_use_background_workers():
     worker_pos = project_block.index("    def worker():")
     done_pos = project_block.index("    def done(result)")
     assert worker_pos < project_block.index("migrate_legacy_project(", worker_pos) < done_pos
-    assert worker_pos < project_block.index("ProjectState.open(root)", worker_pos) < done_pos
+    # The worker now owns a scoped reference-read task. The ordinary
+    # serial path still opens through ProjectState.open, and the native
+    # restore path completes both reads before publishing its payload.
+    worker_ast = next(node for node in ast.walk(ast.parse(project_block))
+                      if isinstance(node, ast.FunctionDef) and node.name == "worker"
+                      and any(isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+                              and call.func.id == "prepare_restore_words" for call in ast.walk(node)))
+    assert any(isinstance(node, ast.With) for node in ast.walk(worker_ast))
+    assert "return prepare_first_page(project, finish_words, migration_detail)" in ast.unparse(worker_ast)
+    assert worker_pos < project_block.index("project_words = finish_words()", worker_pos) < done_pos
+    words_owner = (source.parent / "ui/startup_project_words.py").read_text(encoding="utf-8")
+    assert "project_type.open(root)" in words_owner
+    assert "future.result()" in words_owner
+    assert "ThreadPoolExecutor(max_workers=1" in words_owner
     assert worker_pos < project_block.index("image, source_dpi, grayscale = decode_observed_page(", worker_pos) < done_pos
     # The native startup capture wraps the observed decoder in the worker.
     assert worker_pos < project_block.index("capture = StartupScanCapture(page, before, Image.open, normalize_page_rgb", worker_pos) < done_pos

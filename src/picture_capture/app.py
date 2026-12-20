@@ -219,7 +219,6 @@ from .preprocess.storage import (
     preview_output_root as preprocess_preview_output_root,
     processed_output_root as preprocess_processed_output_root, promote_processed_pages,
 )
-from .preprocess.reporting import result_summary as preprocess_result_summary, export_summary_csv
 from .persistence.page_sections import (
     PageSection, read_page_sections, write_page_sections, v_is_inside_sections,
 )
@@ -1405,13 +1404,13 @@ def _preprocess_ui_deps() -> _preprocess_ui.PreprocessUiDeps:
         preprocess_preview_output_root=preprocess_preview_output_root,
         preprocess_processed_output_root=preprocess_processed_output_root,
         promote_processed_pages=promote_processed_pages,
-        preprocess_result_summary=preprocess_result_summary,
+        preprocess_result_summary=_preprocess_dependency("preprocess_result_summary"),
         save_preprocess_analysis=save_preprocess_analysis,
         save_manual_perspective_quad=save_manual_perspective_quad,
         save_processed_page=_preprocess_dependency("save_processed_page"),
         save_review_preview=_preprocess_dependency("save_review_preview"),
         export_diagnostic_json=_preprocess_dependency("export_diagnostic_json"),
-        export_summary_csv=export_summary_csv,
+        export_summary_csv=_preprocess_dependency("export_summary_csv"),
         perspective_from_quad=_preprocess_dependency("perspective_from_quad"),
         _screen_work_area=_screen_work_area,
         ocr_cache_root=ocr_cache_root,
