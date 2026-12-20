@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import tkinter as tk
 from tkinter import ttk
+
+from .widgets.event_aliases import bind_event_aliases
 from typing import Any
 
 from ..profile.dictionary import (
@@ -199,8 +201,8 @@ def build_headword_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
         num_vars[name] = variable
         entry = ttk.Entry(frame, textvariable=variable, width=7, justify="center")
         entry.pack(side="left")
-        entry.bind("<Return>", lambda _event, key=name: numeric_save(key))
-        entry.bind("<FocusOut>", lambda _event, key=name: numeric_save(key))
+        bind_event_aliases(entry, ("<Return>", "<FocusOut>"),
+                           lambda _event, key=name: numeric_save(key))
         if suffix:
             ttk.Label(frame, text=suffix).pack(side="left", padx=(4, 0))
 
@@ -233,8 +235,8 @@ def build_headword_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
         text_vars[name] = variable
         entry = ttk.Entry(frame, textvariable=variable)
         entry.pack(fill="x", expand=True, pady=(2, 0))
-        entry.bind("<Return>", lambda _e, n=name: save_symbols(n))
-        entry.bind("<FocusOut>", lambda _e, n=name: save_symbols(n))
+        bind_event_aliases(entry, ("<Return>", "<FocusOut>"),
+                           lambda _e, n=name: save_symbols(n))
 
     def choose_preset(_event: tk.Event | None = None) -> None:
         name = keys.get(preset_var.get())

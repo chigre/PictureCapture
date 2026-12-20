@@ -156,3 +156,39 @@ def test_display_integer_field_casts_and_loaded_value_formatting():
     assert _initial_field_text(AppSettings(batch_interval=12.5),
                                "batch_interval") == "12"
 
+
+
+def test_display_font_inventory_is_scoped_to_one_menu_build():
+    import ast
+    tree = ast.parse((ROOT / "ui/compact_display_menu.py").read_text(encoding="utf-8"))
+    build = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
+                 and node.name == "build_compact_display_menu")
+    inventory = [node for node in ast.walk(build)
+                 if isinstance(node, ast.Call) and ast.unparse(node.func) == "font.families"]
+    assert len(inventory) == 1
+    families = next(node for node in build.body if isinstance(node, ast.Assign)
+                    and any(isinstance(target, ast.Name) and target.id == "families"
+                            for target in node.targets))
+    assert inventory[0] in list(ast.walk(families))
+    family = next(node for node in build.body if isinstance(node, ast.FunctionDef)
+                  and node.name == "family")
+    assert any(isinstance(node, ast.keyword) and node.arg == "values"
+               and isinstance(node.value, ast.Name) and node.value.id == "families"
+               for node in ast.walk(family))
+
+
+def test_compact_form_aliases_preserve_distinct_field_capture():
+    import ast
+    for filename, count in (("compact_task_menus.py", 1),
+                            ("compact_headword_profile_menu.py", 2),
+                            ("compact_layout_profile_menu.py", 3)):
+        tree = ast.parse((ROOT / "ui" / filename).read_text(encoding="utf-8"))
+        aliases = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
+                   and isinstance(node.func, ast.Name) and node.func.id == "bind_event_aliases"]
+        assert len(aliases) == count
+        assert all(ast.literal_eval(node.args[1]) == ("<Return>", "<FocusOut>")
+                   for node in aliases)
+        for node in aliases:
+            callback = node.args[2]
+            if isinstance(callback, ast.Lambda):
+                assert len(callback.args.defaults) == 1

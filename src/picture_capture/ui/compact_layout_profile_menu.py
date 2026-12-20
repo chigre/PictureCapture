@@ -10,6 +10,7 @@ from tkinter import ttk
 from typing import Any
 
 from .compact_ordinary_evidence_menu import build_ordinary_visual_evidence
+from .widgets.event_aliases import bind_event_aliases
 
 from picture_capture.profile.indent_ui import (
     INDENT_TYPE_CHOICES, apply_indent_type_label, indent_type_label,
@@ -84,8 +85,8 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
         profile_vars[name] = variable
         entry = ttk.Entry(frame, textvariable=variable)
         entry.pack(side="left", fill="x", expand=True, padx=0, pady=0)
-        entry.bind("<Return>", lambda _e, key=name: save_field(key))
-        entry.bind("<FocusOut>", lambda _e, key=name: save_field(key))
+        bind_event_aliases(entry, ("<Return>", "<FocusOut>"),
+                           lambda _e, key=name: save_field(key))
 
     def save_field(name: str) -> None:
         if ui_syncing:
@@ -352,8 +353,8 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
             profile_vars[percent_name] = percent_var
             widget = ttk.Entry(percent_row, textvariable=percent_var, width=8)
             widget.pack(side="left", padx=0, pady=0)
-            widget.bind("<Return>", lambda _e, n=percent_name: save_field(n))
-            widget.bind("<FocusOut>", lambda _e, n=percent_name: save_field(n))
+            bind_event_aliases(widget, ("<Return>", "<FocusOut>"),
+                               lambda _e, n=percent_name: save_field(n))
             profile_buttons[percent_name] = widget
 
     for title, name, _maxval in PROFILE_PERCENT_FIELDS[2:]:
@@ -363,8 +364,8 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
         profile_vars[name] = variable
         widget = ttk.Entry(frame, textvariable=variable, width=8)
         widget.pack(side="left", padx=0, pady=0)
-        widget.bind("<Return>", lambda _e, n=name: save_field(n))
-        widget.bind("<FocusOut>", lambda _e, n=name: save_field(n))
+        bind_event_aliases(widget, ("<Return>", "<FocusOut>"),
+                           lambda _e, n=name: save_field(n))
         profile_buttons[name] = widget
     choice("profile_first_page_variant", "A/B起始页", ("A", "B"))
 

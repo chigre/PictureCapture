@@ -11,6 +11,7 @@ from typing import Any, Callable
 
 from .compact_layout_profile_menu import LAYOUT_ROWS, build_layout_profile_menu
 from .crop_width_equivalence import CropWidthEquivalence
+from .widgets.event_aliases import bind_event_aliases
 from ..refinement.line_diff_bookmarks import bookmark_modified_line_pages
 
 def _row(panel: ttk.Frame) -> ttk.Frame:
@@ -44,8 +45,7 @@ def _entry(row: ttk.Frame, variable: tk.Variable, width: int = 5,
     widget = ttk.Entry(row, textvariable=variable, width=width, justify="center")
     widget.pack(side="left", padx=(0, 4), pady=0)
     if change is not None:
-        widget.bind("<Return>", change)
-        widget.bind("<FocusOut>", change)
+        bind_event_aliases(widget, ("<Return>", "<FocusOut>"), change)
     return widget
 
 

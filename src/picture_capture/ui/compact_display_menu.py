@@ -91,8 +91,11 @@ def build_compact_display_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
     def divider() -> None:
         ttk.Separator(panel, orient="horizontal").pack(fill="x", pady=(7, 6))
 
+    # The three font controls are constructed synchronously in the same
+    # interpreter. Share this build's inventory, never a process-wide cache.
+    families = ("自动（系统推荐）", *tuple(sorted((f for f in font.families() if not f.startswith("@")), key=str.casefold)))
+
     def family(row: ttk.Frame, name: str) -> ttk.Combobox:
-        families = ("自动（系统推荐）", *tuple(sorted((f for f in font.families() if not f.startswith("@")), key=str.casefold)))
         combo = ttk.Combobox(
             row, textvariable=qv[name], values=families, state="normal",
             style="PC.Display.TCombobox",
