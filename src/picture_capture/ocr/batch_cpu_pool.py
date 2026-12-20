@@ -10,6 +10,8 @@ import os
 import stat
 from pathlib import Path
 
+from ..runtime.resource_budget import effective_cpu_count, configure_cpu_worker_threads
+
 
 def _canonical_providers():
     # Imports occur only for an opted-in CPU batch or inside its spawned worker.
@@ -39,9 +41,9 @@ def plan_cpu_batch(images, indices, root, settings, providers, *, flag=None, cpu
     """Return distinct, immutable output routes, or None for the serial path."""
     if flag is None:
         flag = os.environ.get("PICTURE_CAPTURE_BATCH_OCR_CPU_POOL", "")
-    if flag != "1" or str(getattr(settings, "ocr_engine", "")) != "tesseract":
+    if flag not in {"1", "auto"} or str(getattr(settings, "ocr_engine", "")) != "tesseract":
         return None
-    if len(indices) < 2 or (cpus if cpus is not None else os.process_cpu_count() or 1) < 2:
+    if len(indices) < 2 or (cpus if cpus is not None else effective_cpu_count()) < 2:
         return None
     if (any(type(index) is not int or not 0 <= index < len(images) for index in indices)
             or len(set(indices)) != len(indices)):
@@ -92,7 +94,7 @@ def cpu_batch_ocr_page_job(routes, index, root, settings, rules, pages_info):
     if str(settings.ocr_engine) != "tesseract":
         raise RuntimeError("CPU batch OCR requires Tesseract")
     # Child-local limit; do not modify the Tk process or any GPU settings.
-    os.environ["OMP_THREAD_LIMIT"] = "1"
+    configure_cpu_worker_threads(1)
     providers = _canonical_providers()
     page, expected_pdic, expected_ocred = routes
 

@@ -155,12 +155,17 @@ def run_existing_pdic_batch(
     parallel_start = getattr(app, "_start_parallel_batch_task", None)
     routes = plan_cpu_batch(images, indices, project_root, settings, current) if callable(parallel_start) else None
     if routes is not None:
+        from ..runtime.resource_budget import tesseract_batch_workers
+        workers = tesseract_batch_workers(len(indices))
+        # Keep the isolated one-worker route when the budget disallows
+        # concurrency: it still enforces native thread limits and never
+        # mutates the parent GUI environment.
         return parallel_start(
             "批量 OCR", indices, cpu_batch_ocr_page_job,
             lambda i, _position, _total: (
                 routes[i], i, project_root, settings, rules, pages_info[i],
             ),
-            on_done=done, item_label=lambda i: images[i].name, max_workers=2,
+            on_done=done, item_label=lambda i: images[i].name, max_workers=workers,
             foreground_page_edit=True, allow_pdic_edits=True,
             respect_cpu_workers=True, isolate_worker=True,
         )

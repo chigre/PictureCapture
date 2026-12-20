@@ -326,6 +326,8 @@ def test_opt_in_cpu_batch_uses_existing_foreground_parallel_coordinator(tmp_path
               for i, p in enumerate(app.project.images)}
     monkeypatch.setattr(batch_cpu_pool, "plan_cpu_batch",
                         lambda images, indices, root, settings, providers: routes)
+    from picture_capture.runtime import resource_budget
+    monkeypatch.setattr(resource_budget, "tesseract_batch_workers", lambda count: 2)
     captured = {}
     def parallel(title, indices, worker, builder, **kwargs):
         captured.update(title=title, indices=list(indices), worker=worker, builder=builder, kwargs=kwargs)
