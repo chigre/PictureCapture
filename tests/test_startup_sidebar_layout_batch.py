@@ -5,9 +5,8 @@ from tkinter import ttk
 
 import pytest
 
-from picture_capture.ui.main_sidebar_sections import (
-    _apply_initial_section_states, _set_section_expanded,
-)
+from picture_capture.app import PictureCaptureApp
+from picture_capture.ui.main_sidebar_sections import _set_section_expanded
 
 DEPS = {"tk": tk, "ttk": ttk}
 
@@ -77,7 +76,9 @@ def test_initial_sidebar_batch_preserves_native_geometry_and_reexpand(states):
             calls.append(1)
             root.update_idletasks()
         candidate.update_idletasks = settle
-        _apply_initial_section_states(candidate, deps=DEPS)
+        # Exercise the real facade and its dependency injection, not just
+        # the domain helper in isolation.
+        PictureCaptureApp._apply_initial_section_states(candidate)
         assert len(calls) == int(not all(states.values()))
         root.update_idletasks()
         # Tk names differ between independently built widget trees. Compare
