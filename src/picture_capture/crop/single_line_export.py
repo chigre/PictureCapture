@@ -8,6 +8,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any, TYPE_CHECKING
 from .output_ownership import stale_page_crops
+from ..preprocess.page_pixels import normalize_owned_decoder_rgb
 from .single_line_merge_settings import SingleLinePageMerge, _stage_merged_rows, _trim_white_border
 if TYPE_CHECKING:
     from PIL.Image import Image as ImageType
@@ -49,11 +50,7 @@ def split_single_lines_impl(
 
     try:
         with Image.open(image_path) as opened:
-            try:
-                image = normalize_page_rgb(opened)
-            finally:
-                if opened is not image and isinstance(opened, PillowImage.Image):
-                    opened.close()
+            image = normalize_owned_decoder_rgb(opened, normalize_page_rgb)
         source, effective, analysis_source, geometry = _page_geometry_context(
             image, settings, profile_page_index,
         )

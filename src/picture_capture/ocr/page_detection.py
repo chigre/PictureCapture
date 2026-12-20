@@ -20,6 +20,7 @@ import numpy as np
 from PIL import Image
 
 from ..models import AppSettings, Entry
+from ..preprocess.page_pixels import normalized_rgb_array_snapshot
 from ..persistence.page_sections import PageSection
 from .headword_models import OCRRecord
 
@@ -130,16 +131,8 @@ def _cached_paddle_records(columns, col, record_type):
 
 
 def _normalized_rgb_snapshot(image, normalize_page_rgb):
-    """Take the NumPy snapshot before releasing a private normalized page."""
-    oriented = normalize_page_rgb(image)
-    try:
-        return np.asarray(oriented)
-    finally:
-        # Ordinary Pillow images expose packed bytes to NumPy, not a view
-        # into their ImagingCore. Preserve borrowed images and injected
-        # subclasses whose array protocol may have different ownership.
-        if oriented is not image and type(oriented) is Image.Image:
-            oriented.close()
+    """One packed, independently owned array per OCR page."""
+    return normalized_rgb_array_snapshot(image, normalize_page_rgb)
 
 
 def detect_paddle_headwords(

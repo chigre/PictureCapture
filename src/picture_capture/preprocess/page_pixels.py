@@ -127,6 +127,37 @@ def normalize_page_rgb(image: Image.Image) -> Image.Image:
             oriented.close()
 
 
+def is_plain_normalized_rgb(image, normalize_rgb_fn) -> bool:
+    """Prove identity pixels for a decoded plain RGB page and native normalizer.
+
+    This is not permission to mutate or close the caller's image. Lazy
+    decoders, custom converters, EXIF transforms and transparency are
+    deliberately outside the proof.
+    """
+    return (normalize_rgb_fn is normalize_page_rgb
+            and type(image) is Image.Image and image.mode == "RGB"
+            and getattr(image, "_im", None) is not None
+            and image.width > 0 and image.height > 0
+            and "transparency" not in image.info
+            and image.getexif().get(ExifTags.Base.Orientation, 1) == 1)
+
+
+def normalized_rgb_array_snapshot(image, normalize_rgb_fn=normalize_page_rgb, *, np_module=np):
+    """A detached numeric snapshot without an intermediate RGB pixel copy.
+
+    Pillow's plain Image array protocol produces packed, independent bytes.
+    Injected NumPy/converter implementations retain the historical route.
+    """
+    if np_module is np and is_plain_normalized_rgb(image, normalize_rgb_fn):
+        return np.asarray(image)
+    normalized = normalize_rgb_fn(image)
+    try:
+        return np_module.asarray(normalized)
+    finally:
+        if normalized is not image and type(normalized) is Image.Image:
+            normalized.close()
+
+
 def normalize_owned_decoder_rgb(opened: Image.Image, normalize_rgb_fn=normalize_page_rgb) -> Image.Image:
     """Normalize an exclusively owned file decoder and release its pixels.
 

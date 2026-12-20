@@ -896,6 +896,26 @@ def split_single_lines(
     )
 
 
+def _single_line_geometry_provider(
+    *, _context=_page_geometry_context, _normalize=normalize_page_rgb,
+    _effective=effective_page_settings, _template=page_template_analysis_image,
+    _geometry=derive_geometry,
+):
+    """Keep patched/alternate geometry providers on the old ownership path."""
+    if (_page_geometry_context is not _context or normalize_page_rgb is not _normalize
+            or effective_page_settings is not _effective
+            or page_template_analysis_image is not _template or derive_geometry is not _geometry):
+        return _page_geometry_context
+
+    def prepare(image, settings, page_index):
+        return _page_runtime_context.page_geometry_context(
+            image, settings, page_index, private_normalized_source=True,
+            deps={"normalize_page_rgb": _normalize, "effective_page_settings": _effective,
+                  "page_template_analysis_image": _template, "derive_geometry": _geometry},
+        )
+    return prepare
+
+
 def _export_single_line_crops(
     image_path: Path, entries: list[Entry], settings: AppSettings, output_dir: Path,
     *, profile_page_index: int, page_sections: list[PageSection] | None,
@@ -908,7 +928,7 @@ def _export_single_line_crops(
         deps={
             "Image": Image,
             "normalize_page_rgb": normalize_page_rgb,
-            "_page_geometry_context": _page_geometry_context,
+            "_page_geometry_context": _single_line_geometry_provider(),
             "read_page_sections": read_page_sections,
             "sort_entries_reading_order": sort_entries_reading_order,
             "_stage_crop": _stage_crop,
