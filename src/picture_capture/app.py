@@ -1985,7 +1985,7 @@ class PictureCaptureApp(tk.Tk):
 
     def _apply_initial_section_states(self) -> None:
         """Stable main-window Tk callback, physically implemented under ui/."""
-        return _sidebar_sections._apply_initial_section_states(self, deps={"tk": tk})
+        return _sidebar_sections._apply_initial_section_states(self, deps={})
 
     def _apply_new_project_sidebar_defaults(self) -> None:
         """Stable main-window Tk callback, physically implemented under ui/."""

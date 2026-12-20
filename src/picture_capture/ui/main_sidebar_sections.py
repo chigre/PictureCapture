@@ -60,13 +60,7 @@ def _section_frame(
     self._collapsible_sections[key] = frame
     return frame
 
-def _pin_collapsed_section(section, label) -> None:
-    title_height = int(label.winfo_reqheight()) if label is not None else 20
-    section.grid_propagate(False)
-    section.configure(height=max(26, title_height + 8))
-
-
-def _set_section_expanded(self, section: ttk.LabelFrame, expanded: bool, *, persist: bool = True, deps: dict[str, Any], deferred_heights: list | None = None) -> None:
+def _set_section_expanded(self, section: ttk.LabelFrame, expanded: bool, *, persist: bool = True, deps: dict[str, Any]) -> None:
     tk = deps["tk"]
     key = str(getattr(section, "_collapse_key", ""))
     title = str(getattr(section, "_collapse_title", key))
@@ -97,16 +91,15 @@ def _set_section_expanded(self, section: ttk.LabelFrame, expanded: bool, *, pers
         for child in section.winfo_children():
             if child.winfo_manager() == "grid":
                 child.grid_remove()
-        if deferred_heights is not None:
-            # Only initial construction batches these measurements. The title
-            # and content geometry are settled together by one global Tk idle.
-            deferred_heights.append((section, label))
-        else:
-            try:
-                section.update_idletasks()
-                _pin_collapsed_section(section, label)
-            except tk.TclError:
-                pass
+        try:
+            section.update_idletasks()
+            title_height = int(label.winfo_reqheight()) if label is not None else 20
+            # A small allowance keeps the LabelFrame border/padding visible
+            # without retaining any of the former content height.
+            section.grid_propagate(False)
+            section.configure(height=max(26, title_height + 8))
+        except tk.TclError:
+            pass
 
     self.section_expanded[key] = bool(expanded)
     if key == "pages" and hasattr(self, "sidebar"):
@@ -122,24 +115,8 @@ def _toggle_section(self, section: ttk.LabelFrame, *, deps: dict[str, Any]) -> N
     self._set_section_expanded(section, not bool(self.section_expanded.get(key, True)))
 
 def _apply_initial_section_states(self, *, deps: dict[str, Any]) -> None:
-    """Settle all collapsed title requests with one Tk idle-layout pass."""
-    tk = deps["tk"]
-    pending = []
     for key, section in self._collapsible_sections.items():
-        _set_section_expanded(
-            self, section, bool(self.section_expanded.get(key, True)),
-            persist=False, deps=deps, deferred_heights=pending,
-        )
-    if pending:
-        try:
-            self.update_idletasks()
-        except tk.TclError:
-            return
-        for section, label in pending:
-            try:
-                _pin_collapsed_section(section, label)
-            except tk.TclError:
-                pass
+        self._set_section_expanded(section, bool(self.section_expanded.get(key, True)), persist=False)
 
 def _apply_new_project_sidebar_defaults(self, *, deps: dict[str, Any]) -> None:
     """Apply the release workspace layout only to a newly created project."""
