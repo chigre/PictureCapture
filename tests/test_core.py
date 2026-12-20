@@ -5639,7 +5639,7 @@ def test_all_configurable_content_font_paths_use_shared_auto_resolver():
     overlay = (Path(__file__).parents[1] / "src/picture_capture/ui/entry_overlay_builder.py").read_text(encoding="utf-8")
     assert "self.settings.main_entry_font_family,\n        self.settings.ocr_language" in overlay
     render_text = (Path(__file__).parents[1] / "src/picture_capture/ui/main_canvas_render_workflow.py").read_text(encoding="utf-8")
-    assert "self.settings.illustration_label_font_family,\n                            self.settings.ocr_language" in render_text
+    assert "self.settings.illustration_label_font_family, self.settings.ocr_language" in " ".join(render_text.split())
     # Assert the shared resolver receives the live setting independent of indentation.
     assert "self.parent.settings.review_entry_font_family, self.parent.settings.ocr_language" in " ".join(REVIEW_WORKSPACE_SOURCE.split())
     assert "_review_window_initialization.initialize_review_window(" in app_text

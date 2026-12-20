@@ -901,30 +901,27 @@ def test_observed_geometry_legacy_encoding_and_section_size_match_native_readers
         read_observed_sections(page, seen, source_size=(20, 30), reader=read_page_sections)
 
 
-def test_native_prefetch_sections_are_reused_at_commit(scene, monkeypatch):
+def test_native_prefetch_requires_final_section_handle_read(scene, monkeypatch):
     from picture_capture.persistence import page_sections
     from picture_capture.ui import page_load_payload
     page_sections.write_page_sections(scene.target, [page_sections.PageSection(0, 20)])
     scene.deps.read_page_sections = page_sections.read_page_sections
     warm(scene)
     payload = lifecycle._take_prefetched_page(scene.review, scene.deps, 1)
-    assert isinstance(payload, page_load_payload.PageLoadPayload)
-    assert payload["sections"]
-    monkeypatch.setattr(page_load_payload, "read_observed_sections",
-                        lambda *a, **kw: pytest.fail("already verified native SECTION parsed twice"))
+    assert payload is not None
+    assert not isinstance(payload, page_load_payload.PageLoadPayload)
+    assert "sections" not in payload
+    seen = []
+    native = page_load_payload.read_observed_sections
+    def observe(*args, **kwargs):
+        seen.append(args)
+        return native(*args, **kwargs)
+    monkeypatch.setattr(page_load_payload, "read_observed_sections", observe)
     try:
-        assert page_load_payload.adopt_observed_sections(
+        sections = page_load_payload.adopt_observed_sections(
             payload, scene.target, payload["page_load_source_stamp"],
             source_size=payload["image"].size, reader=page_sections.read_page_sections,
-        ) == payload["sections"]
-    finally:
-        lifecycle._release_prefetch_pixels(payload)
-
-
-def test_injected_section_reader_is_not_published_as_native_snapshot(scene):
-    warm(scene)
-    payload = lifecycle._take_prefetched_page(scene.review, scene.deps, 1)
-    try:
-        assert payload["sections"] is None
+        )
+        assert sections and len(seen) == 1
     finally:
         lifecycle._release_prefetch_pixels(payload)

@@ -17,8 +17,8 @@ from typing import TYPE_CHECKING
 
 from ..runtime.source_file_stamp import source_file_digest, source_file_stamp
 from .page_load_freshness import decode_observed_page, page_load_source_stamp
-from .page_load_payload import (PageLoadPayload, prepare_observed_sections, prepare_page_display,
-                                read_observed_pdic, read_observed_ppp, read_observed_sections, read_optional_page_ocr)
+from .page_load_payload import (prepare_page_display, read_observed_pdic,
+                                read_observed_ppp, read_observed_sections, read_optional_page_ocr)
 from .appearance import normalize_appearance_mode, themed_display_image
 from .overlay_layout_helpers import review_auto_fit_zoom
 from PIL import Image as _PillowImage
@@ -912,10 +912,7 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
                     analysis_image = None
                 if not still_needed():
                     return
-                prepared_sections = prepare_observed_sections(
-                    page_path, expected_stamp, source_size=image.size, reader=read_page_sections,
-                )
-                sections = prepared_sections if prepared_sections is not None else read_observed_sections(
+                sections = read_observed_sections(
                     page_path, expected_stamp, source_size=image.size, reader=read_page_sections,
                 )
                 entries = sort_entries_reading_order(entries, geometry, sections)
@@ -1016,9 +1013,10 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
                 if expected_signature == self._page_prefetch_signature_for(
                     Path(local_project_root), page_path,
                 ) and expected_stamp == observe_sources():
-                    payload = PageLoadPayload({
+                    # Ordinary neighbor payloads deliberately do not authorize
+                    # SECTION adoption. Main binds its own verified handle at commit.
+                    payload = {
                         "page_load_source_stamp": expected_stamp,
-                        "sections": prepared_sections,
                         "project_root": local_project_root,
                         "index": page_index,
                         "signature": expected_signature,
@@ -1033,7 +1031,7 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
                         "display_image": display_image,
                         "appearance_mode": local_appearance,
                         "view_scale": local_view_scale,
-                    })
+                    }
             except Exception:
                 payload = None
             finally:
