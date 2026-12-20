@@ -206,7 +206,7 @@ def _profile_targets(module):
         ("startup_seed_consume", StartupReviewSeed, "take"),
         ("project_page_commit", app, "load_page"),
         ("main_redraw", app, "redraw"),
-        ("main_alpha_line_raster", overlay_opacity, "render_alpha_line_overlay"),
+        ("main_alpha_line_raster", overlay_opacity, "render_supersampled_rgba"),
         ("main_geometry", app, "_get_cached_display_geometry"),
         ("main_display_photo", app, "_get_cached_display_photo"),
         ("main_quick_settings", app, "sync_quick_settings"),

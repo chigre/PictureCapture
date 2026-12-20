@@ -333,3 +333,41 @@ def test_redraw_reuse_scope_is_reset_on_exception():
         with opacity.reuse_alpha_line_photos_for_redraw(view, clear=clear_alpha_line_photos):
             raise RuntimeError("failed redraw")
     assert opacity._previous_line_photos.get() is None
+
+
+def test_native_axis_raster_key_matches_fractional_pixels():
+    from contextlib import closing
+    import random
+    rng = random.Random(20261220)
+    rasters = {}
+    for vertical in (False, True):
+        for width in (1, 2, 5, 8):
+            for alpha in (15, 60, 97):
+                for i in range(80):
+                    origin = rng.uniform(-50, 50)
+                    perpendicular = rng.uniform(-50, 50)
+                    length = rng.choice((30.0, 30.25, 31.5))
+                    coords = ((perpendicular, origin, perpendicular, origin + length)
+                              if vertical else
+                              (origin, perpendicular, origin + length, perpendicular))
+                    if i % 2:
+                        coords = (*coords[2:], *coords[:2])
+                    key, left, top = opacity._straight_line_photo_key(
+                        coords, color="#9d042f", width=width, opacity=alpha)
+                    with closing(render_alpha_line_overlay(
+                        coords, color="#9d042f", width=width, opacity=alpha)[0]) as image:
+                        witness = (image.mode, image.size, image.tobytes())
+                        assert rasters.setdefault(key, witness) == witness
+    assert len(rasters) < 1920 // 2
+
+
+def test_fractional_axis_reuse_does_not_alias_diagonal_or_alternate_renderer(monkeypatch):
+    def key(coords):
+        return opacity._straight_line_photo_key(coords, color="#000", width=5, opacity=60)[0]
+    first = (10.1, 20.1, 110.1, 20.1)
+    second = (10.2, 30.2, 110.2, 30.2)
+    assert key(first) == key(second)
+    assert key((10.1, 20.1, 110.1, 21.1)) != key((10.2, 30.2, 110.2, 31.2))
+    native = opacity.render_alpha_line_overlay
+    monkeypatch.setattr(opacity, "render_alpha_line_overlay", lambda *a, **k: native(*a, **k))
+    assert key(first) != key(second)

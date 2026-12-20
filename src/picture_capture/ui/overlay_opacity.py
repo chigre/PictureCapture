@@ -133,6 +133,11 @@ def render_alpha_line_overlay(
     return overlay, int(min_x), int(min_y)
 
 
+_NATIVE_RENDER_ALPHA_LINE_OVERLAY = render_alpha_line_overlay
+_NATIVE_DRAW_FACTORY = ImageDraw.Draw
+_NATIVE_DRAW_LINE = ImageDraw.ImageDraw.line
+
+
 def _straight_line_photo_key(coordinates, *, color, width, opacity):
     """Exact local raster geometry for a two-point, unsmoothed line."""
     if len(coordinates) != 4:
@@ -144,10 +149,20 @@ def _straight_line_photo_key(coordinates, *, color, width, opacity):
     top = math.floor(min(y0, y1)) - pad
     size = (math.ceil(max(x0, x1)) + pad - left + 1,
             math.ceil(max(y0, y1)) + pad - top + 1)
-    # Match the renderer's floating-point subtraction and supersampling
-    # exactly. Fractional translations need not have identical pixels.
+    # Preserve exact output dimensions and local supersampled geometry.
     shifted = ((x0 - left) * 2, (y0 - top) * 2,
                (x1 - left) * 2, (y1 - top) * 2)
+    if ((x0 == x1 or y0 == y1)
+            and render_alpha_line_overlay is _NATIVE_RENDER_ALPHA_LINE_OVERLAY
+            and ImageDraw.Draw is _NATIVE_DRAW_FACTORY
+            and ImageDraw.ImageDraw.line is _NATIVE_DRAW_LINE
+            and all(0 <= value < 2**31 for value in shifted)):
+        # Pillow's native two-point line truncates nonnegative coordinates
+        # to integer supersample pixels. Distinct subpixel translations
+        # sharing those endpoints and bounds have identical RGBA rasters.
+        # Other geometries and alternate rendering providers keep the
+        # original float witness. Separate key namespaces for both paths.
+        shifted = ("native-axis", *(int(value) for value in shifted))
     key = (size, shifted, line_width, color, opacity)
     return key, left, top
 
