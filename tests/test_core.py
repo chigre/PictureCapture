@@ -3773,7 +3773,11 @@ def test_v293_all_primary_page_loaders_use_alpha_safe_normalization():
     from picture_capture.preprocess import page_pixels
     assert page_pixels.normalize_owned_decoder_rgb.__defaults__[0] is page_pixels.normalize_page_rgb
     assert "_page_v2.export_training_page(" in training_text
-    assert "image = normalize_page_rgb(opened)" in training_owner_text
+    # The staged decoder now owns canonical normalization for all training layers.
+    assert "image = staged_rgb(image_target, Image.open, normalize_page_rgb)" in training_owner_text
+    from picture_capture.training import page_pixels as training_pixels
+    assert training_pixels.normalize_page_rgb is page_pixels.normalize_page_rgb
+    assert training_pixels.normalize_owned_decoder_rgb is page_pixels.normalize_owned_decoder_rgb
     assert "source = normalize_page_rgb(image)" in layout_text
     assert "oriented = normalize_page_rgb(image)" in paddle_text
 

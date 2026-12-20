@@ -103,3 +103,41 @@ def test_composed_physical_snapshot_avoids_second_inference(monkeypatch):
         assert len(calls) == 1
         composition.infer_composed_physical_page_layout(image, settings, page_index=3)
         assert len(calls) == 2
+
+
+@pytest.mark.parametrize("kind", ["alpha", "palette", "exif", "gray", "rgb"])
+def test_staged_rgb_matches_canonical_normalizer_on_cache_miss_and_hit(tmp_path, kind):
+    path = tmp_path / ("scan.jpg" if kind == "exif" else "scan.png")
+    if kind == "alpha":
+        with Image.new("RGBA", (17, 29), (20, 50, 80, 0)) as image:
+            image.putpixel((1, 2), (0, 0, 0, 128))
+            image.save(path)
+    elif kind == "palette":
+        with Image.new("P", (17, 29), 0) as image:
+            image.putpalette([0, 0, 0, 255, 0, 0] + [0] * 762)
+            image.putpixel((1, 2), 1)
+            image.save(path, transparency=0)
+    elif kind == "exif":
+        with Image.new("RGB", (17, 29), "white") as image:
+            ImageDraw.Draw(image).rectangle((0, 0, 7, 9), fill="black")
+            exif = Image.Exif()
+            exif[274] = 6
+            image.save(path, exif=exif)
+    else:
+        with Image.new("L" if kind == "gray" else "RGB", (17, 29), 127) as image:
+            image.save(path)
+    with Image.open(path) as opened, normalize_page_rgb(opened) as expected:
+        signature = (expected.mode, expected.size, expected.tobytes())
+    calls = []
+    def open_image(path):
+        calls.append(path)
+        return Image.open(path)
+
+    @shared_training_page
+    def run():
+        for _ in range(2):
+            with staged_rgb(path, open_image, normalize_page_rgb) as actual:
+                assert (actual.mode, actual.size, actual.tobytes()) == signature
+                actual.putpixel((0, 0), (1, 2, 3))
+    run()
+    assert len(calls) == 1

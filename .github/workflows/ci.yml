@@ -125,6 +125,10 @@ jobs:
       - name: Verify Tcl initialization before regression
         run: uv run --locked python -c "import tkinter as tk; t = tk.Tcl(); print('Tcl', t.eval('info patchlevel'))"
 
+      - name: Training export shared-page performance and byte parity (Linux synthetic)
+        if: runner.os == 'Linux'
+        run: uv run --locked python scripts/benchmark_training_shared_page.py
+
       - name: Run pytest
         if: runner.os != 'Windows'
         run: uv run --locked pytest
