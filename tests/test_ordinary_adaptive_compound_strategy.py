@@ -199,3 +199,90 @@ def test_final_compound_audit_detects_missing_and_crossing_without_changing_entr
     assert [r["status"] for r in report["issues"]] == [
         "separator_inside_glyph", "missing_or_filtered",
     ]
+
+
+
+@pytest.mark.parametrize("scale", [1, 2, 3])
+@pytest.mark.parametrize("case", ["three_strokes", "four_strokes", "short_broad", "disjoint",
+                                  "wide_gap", "narrow", "single_attribute", "misaligned",
+                                  "ordinary_rows"])
+def test_contextual_shape_recovery_requires_full_aligned_evidence(scale, case):
+    r = 70
+    ink = np.zeros((350, 900), dtype=bool)
+    groups = [(40, 52), (73, 110), (134, 147)]
+    if case == "four_strokes":
+        groups = [(40, 49), (67, 78), (96, 107), (126, 150)]
+    elif case == "short_broad":
+        groups = [(40, 140)]
+    elif case == "wide_gap":
+        groups = [(40, 52), (80, 110), (134, 147)]
+    elif case == "ordinary_rows":
+        groups = [(40, 84), (110, 154)]
+    for j, (a, b) in enumerate(groups):
+        x0, x1 = (62, 183)
+        if case == "disjoint" and j == 1:
+            x0, x1 = 140, 210
+        if case == "narrow":
+            x0, x1 = 90, 131
+        ink[a:b, x0:x1] = True
+    offset = 20 if case == "misaligned" else 0
+    ink[38+offset:78+offset, 230:350] = True
+    if case != "single_attribute":
+        ink[106+offset:161+offset, 230:500] = True
+    scaled = ink.repeat(scale, axis=0).repeat(scale, axis=1)
+    result = compound._recover_attribute_aligned_shapes(
+        scaled, 58*scale, 870*scale, r*scale,
+        minimum_height_ratio=1.5, lane_width_ratio=1.9, strict=[],
+    )
+    if case in {"three_strokes", "four_strokes", "short_broad"}:
+        assert len(result) == 1
+        box, reason, gap = result[0]
+        assert box == (62*scale, groups[0][0]*scale, 183*scale, groups[-1][1]*scale)
+        assert (gap > 0) is (case != "short_broad")
+        assert reason == ("broad_glyph_aligned_attribute_extent" if case == "short_broad"
+                          else "aligned_multiple_horizontal_strokes")
+    else:
+        assert result == []
+
+
+def test_sparse_column_with_long_definition_uses_two_independent_peers():
+    image, layout = page((8, 8, 8))
+    # Real long definitions are represented by additional in-body physical
+    # rows. The image itself is deliberately synthetic; no page identity.
+    layout.columns[0].lines.extend(
+        NS(y0=850+i*8, y1=858+i*8, role="body") for i in range(32))
+    with image:
+        configured = settings()
+        probe = compound.select_compound_head_strategy(image, layout, configured, cjk=True)
+        assert not probe.selected
+        assert probe.supplemental_columns == (0, 1, 2)
+        assert probe.statistics["sparse_compound_columns"] == [0]
+        assert compound.apply_compound_head_roles(
+            image, layout, configured, probe=probe, supplemental=True) == 24
+
+
+def test_shape_recovery_does_not_authorize_routing_or_replace_strict_rows(monkeypatch):
+    image, layout = page((8,))
+    configured = settings()
+    with image:
+        probe = compound.select_compound_head_strategy(image, layout, configured, cjk=True)
+        assert probe.selected and probe.statistics["matched"] == 8
+        col = layout.columns[0]
+        existing = probe.columns[0][3][0][0]
+        # One hypothesis conflicts with a strict row, another has no row,
+        # and one aligns with a still-unclaimed physical row.
+        monkeypatch.setattr(compound, "_recover_attribute_aligned_shapes",
+            lambda *a, **kw: [
+                ((28, existing.y0, 68, existing.y0+60), "aligned_multiple_horizontal_strokes", 10),
+                ((28, 99999, 68, 100059), "aligned_multiple_horizontal_strokes", 10),
+                ((28, 100, 68, 160), "aligned_multiple_horizontal_strokes", 10),
+            ])
+        compound._recover_observed_shapes(probe, np.zeros((image.height,image.width), bool), configured)
+        assert probe.statistics["matched"] == 8
+        assert probe.statistics["shape_recovery_matched"] == 1
+        assert len(probe.columns[0][3]) == 9
+        assert compound.apply_compound_head_roles(image, layout, configured, probe=probe) == 9
+        assert (1, 100, 99) in probe.protected_stroke_anchors
+        no_authority = compound.CompoundPageProbe()
+        assert compound._recover_observed_shapes(no_authority, None, configured) is no_authority
+        assert not no_authority.shape_recoveries

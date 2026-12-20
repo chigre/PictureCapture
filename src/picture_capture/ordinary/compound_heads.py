@@ -132,6 +132,139 @@ def match_compound_rows(column: Any, boxes: list[tuple[int, int, int, int]], ref
     return matches
 
 
+def _recover_attribute_aligned_shapes(
+    ink, left, right, reference, *, minimum_height_ratio, lane_width_ratio, strict,
+):
+    """Bounded additional glyph hypotheses; never replace strict candidates.
+
+    A broad glyph can have three or four separated horizontal strokes, or
+    occupy slightly less height than its two independent attribute rows.
+    Require the FULL consecutive attribute bands, aligned stroke widths,
+    and a small within-glyph gap. No dictionary text or absolute page
+    coordinates participate. The caller authorizes this only after strict
+    repeated compound evidence has established the local strategy.
+    """
+    r = reference
+    minimum, lane = minimum_height_ratio, lane_width_ratio
+    x0 = max(0, left - round(r * .45))
+    x1 = min(right, left + round(r * lane))
+    cl = left + round(r * max(2.30, lane + .30))
+    cr = min(right, left + round(r * 8))
+    if x1 <= x0 or cr - cl < r * 2:
+        return []
+    strip = ink[:, x0:x1]
+    bands = [(a, b) for a, b in _ink_runs(
+        np.count_nonzero(ink[:, cl:cr], axis=1) >= max(3, round(r * .042)),
+        max(1, round(r * .05)),
+    ) if b - a >= r * .12]
+    runs = _ink_runs(np.count_nonzero(strip, axis=1) >= max(2, round(r * .028)),
+                     max(1, round(r * .22)))
+
+    def attributes_align(a, b):
+        for (u, v), (w, t) in zip(bands, bands[1:]):
+            if u > a + .15 * r:
+                break
+            if abs(u - a) > .15 * r:
+                continue
+            if not (.65 * r <= w - u <= 1.20 * r
+                    and .28 * r <= v - u <= .85 * r
+                    and .35 * r <= t - w <= 1.05 * r):
+                continue
+            if (minimum * r <= t - u <= 2.20 * r
+                    and abs(t - b) <= .35 * r and w < b and v <= w):
+                return True
+        return False
+
+    def horizontal_bounds(a, b):
+        xs = np.flatnonzero(strip[a:b].any(axis=0))
+        return (x0 + int(xs[0]), x0 + int(xs[-1]) + 1) if xs.size else (0, 0)
+
+    result = []
+    for index, (a, _) in enumerate(runs):
+        for count in (4, 3, 1):
+            group = runs[index:index + count]
+            if len(group) != count:
+                continue
+            b = group[-1][1]
+            if any(a < box[3] and b > box[1]
+                   for box in (*strict, *(item[0] for item in result))):
+                continue
+            # The strict height control remains unchanged. The narrow
+            # contextual exception still requires a full attribute span at
+            # least the configured height, and a genuinely broad glyph.
+            if not max(1.35, minimum - .15) * r <= b - a <= 2.70 * r:
+                continue
+            left_x, right_x = horizontal_bounds(a, b)
+            if right_x - left_x < 1.40 * r or not attributes_align(a, b):
+                continue
+            if count == 1:
+                if b - a >= minimum * r:
+                    continue
+                reason, gap = "broad_glyph_aligned_attribute_extent", 0
+            else:
+                gaps = [group[j + 1][0] - group[j][1] for j in range(count - 1)]
+                if any(not 0 < gap <= round(.36 * r) for gap in gaps):
+                    continue
+                if any(v - u > .60 * r for u, v in group):
+                    continue
+                bounds = [horizontal_bounds(u, v) for u, v in group]
+                if any(y - x < .95 * r for x, y in bounds):
+                    continue
+                if any(min(y, t) - max(x, w) < .70 * min(y - x, t - w)
+                       for (x, y), (w, t) in zip(bounds, bounds[1:])):
+                    continue
+                reason, gap = "aligned_multiple_horizontal_strokes", max(gaps)
+            result.append(((left_x, a, right_x, b), reason, gap))
+            break
+    return result
+
+
+def _recover_observed_shapes(probe, ink, settings):
+    """Add only row-anchored hypotheses in independently authorized columns."""
+    if not probe.selected and not probe.supplemental_columns:
+        return probe
+    updated = []
+    candidates = matched = 0
+    for position, column, boxes, matches in probe.columns:
+        if (len(matches) < 3
+                or (not probe.selected and position not in probe.supplemental_columns)):
+            updated.append((position, column, boxes, matches))
+            continue
+        new = _recover_attribute_aligned_shapes(
+            ink, int(column.left), int(column.right), probe.reference,
+            minimum_height_ratio=settings.ordinary_compound_head_min_height_ratio,
+            lane_width_ratio=settings.ordinary_compound_head_lane_width_ratio,
+            strict=boxes,
+        )
+        candidates += len(new)
+        used = {id(row) for row, _ in matches}
+        added = []
+        for box, reason, gap in new:
+            # Do not synthesize a row or reuse a strict candidate's row.
+            if not column.lines:
+                continue
+            row = min(column.lines, key=lambda item: abs(float(item.y0) - box[1]))
+            if (id(row) in used or abs(float(row.y0) - box[1]) > .20 * probe.reference):
+                continue
+            if (reason == "broad_glyph_aligned_attribute_extent"
+                    and float(row.y1) < box[3] - .20 * probe.reference):
+                continue
+            used.add(id(row))
+            added.append((row, box))
+            probe.shape_recoveries[(position, box)] = reason
+            if gap:
+                probe.recovered_strokes[(position, box)] = gap
+            matched += 1
+        updated.append((position, column,
+                        sorted([*boxes, *(box for _, box in added)], key=lambda box: box[1]),
+                        sorted([*matches, *added], key=lambda item: item[1][1])))
+    probe.columns = updated
+    if candidates:
+        probe.statistics["shape_recovery_candidates"] = candidates
+        probe.statistics["shape_recovery_matched"] = matched
+    return probe
+
+
 @dataclass
 class CompoundPageProbe:
     """Page-local, nonpersistent physical observations and a routing decision."""
@@ -143,6 +276,7 @@ class CompoundPageProbe:
     statistics: dict[str, Any] = field(default_factory=dict)
     supplemental_columns: tuple[int, ...] = ()
     recovered_strokes: dict[tuple[int, tuple[int, int, int, int]], int] = field(default_factory=dict)
+    shape_recoveries: dict[tuple[int, tuple[int, int, int, int]], str] = field(default_factory=dict)
     protected_stroke_anchors: list[tuple[int, int, int]] = field(default_factory=list)
     # Accepted visual envelopes, independently of any later separator movement.
     accepted_envelopes: list[tuple[int, int, int, int]] = field(default_factory=list)
@@ -240,10 +374,12 @@ def select_compound_head_strategy(image: Image.Image, layout: Any, settings: Any
     if not _compatible_layout(layout, settings, cjk=cjk):
         return CompoundPageProbe(reason="incompatible_layout")
     if compound_head_mode_enabled(layout, settings, cjk=cjk):
-        probe = _observe_page(image, layout, settings)
+        with image.convert("L") as gray:
+            ink = np.asarray(gray)[max(0, int(layout.body_top)):min(image.height, int(layout.body_bottom))] < 128
+        probe = _observe_page(image, layout, settings, ink=ink)
         probe.selected = True
         probe.reason = "manual_override"
-        return _evaluate_probe(probe)
+        return _recover_observed_shapes(_evaluate_probe(probe), ink, settings)
     if not getattr(settings, "ordinary_compound_head_auto_enabled", False):
         return CompoundPageProbe(reason="automatic_selection_disabled")
     if _competing_headwords_enabled(settings):
@@ -260,7 +396,7 @@ def select_compound_head_strategy(image: Image.Image, layout: Any, settings: Any
         ink = np.asarray(gray)[top:bottom] < 128
     primary = _evaluate_probe(_observe_page(image, layout, settings, ink=ink))
     if primary.selected or primary.supplemental_columns:
-        return primary
+        return _recover_observed_shapes(primary, ink, settings)
     alternate_reference = _independent_reference(layout)
     if alternate_reference is None:
         return primary
@@ -280,7 +416,7 @@ def select_compound_head_strategy(image: Image.Image, layout: Any, settings: Any
     chosen.statistics["scale_retry"] = retry
     if selected:
         chosen.reason = "repeated_compound_structure_scale_recovery"
-    return chosen
+    return _recover_observed_shapes(chosen, ink, settings)
 
 
 def _evaluate_probe(probe: CompoundPageProbe) -> CompoundPageProbe:
@@ -342,8 +478,25 @@ def _evaluate_probe(probe: CompoundPageProbe) -> CompoundPageProbe:
                     and min(local_heights) >= 1.35
                     and float(np.median(local_heights)) >= 1.55):
                 supported.append(position)
-        probe.supplemental_columns = tuple(supported)
-        if supported:
+        # Long definitions dilute row coverage without contradicting the
+        # geometry of their genuine heads. Two independently supported peer
+        # columns plus five strictly aligned local compounds authorize only
+        # additive recovery in that sparse column, not exclusive routing.
+        sparse = []
+        if len(supported) >= 2:
+            for position, column, boxes, matches in probe.columns:
+                if position in supported:
+                    continue
+                count = len(matches)
+                local_coverage = count / max(1, len(column.lines))
+                heights = [(box[3] - box[1]) / probe.reference for _, box in matches]
+                if (count >= 5 and count == len(boxes) and local_coverage < .20
+                        and min(heights) >= 1.35 and float(np.median(heights)) >= 1.55):
+                    sparse.append(position)
+            if sparse:
+                probe.statistics["sparse_compound_columns"] = sparse
+        probe.supplemental_columns = tuple(sorted([*supported, *sparse]))
+        if probe.supplemental_columns:
             probe.reason = "local_compound_support"
     return probe
 
@@ -393,7 +546,7 @@ def apply_compound_head_roles(image: Image.Image, layout: Any, settings: Any, *,
             register_layout_line_classification(line, evidence)
             probe.accepted_envelopes.append((position + 1, top + int(line.y0),
                                              top + box[1], top + box[3]))
-            if (position, box) in probe.recovered_strokes:
+            if (position, box) in probe.recovered_strokes or (position, box) in probe.shape_recoveries:
                 # Stable physical-row coordinates, not Python object identity,
                 # survive the normal diagnostic/cache and worker boundaries.
                 # Protect only accepted recovered strokes, never a conflict.
@@ -413,8 +566,11 @@ def apply_compound_head_roles(image: Image.Image, layout: Any, settings: Any, *,
                     "detector_output": box in accepted,
                     "evidence": "compound_attributes",
                     **({"stroke_merge_gap_px": probe.recovered_strokes[(position, box)],
-                        "stroke_merge_reason": "aligned_upper_stroke_dual_attributes"}
+                        "stroke_merge_reason": probe.shape_recoveries.get(
+                            (position, box), "aligned_upper_stroke_dual_attributes")}
                        if (position, box) in probe.recovered_strokes else {}),
+                    **({"shape_recovery_reason": probe.shape_recoveries[(position, box)]}
+                       if (position, box) in probe.shape_recoveries else {}),
                     **({"supplemental": True} if supplemental else {}),
                 })
     return promoted
