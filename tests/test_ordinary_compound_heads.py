@@ -202,3 +202,37 @@ def test_detached_stroke_role_preserves_full_height_and_diagnostic():
     assert diagnostics[0]["source_box"] == (62, 40, 187, 163)
     assert diagnostics[0]["stroke_merge_gap_px"] == 18
     assert diagnostics[0]["detector_output"] is True
+
+
+def test_recovered_stroke_upper_bound_survives_refinement_and_fallback(monkeypatch):
+    from picture_capture.models import Entry
+    from picture_capture.design import page_design
+    from picture_capture.refinement import separator_y
+    from picture_capture.ordinary.layout_roles import materialize_layout_role_entries
+    from picture_capture.ordinary.compound_heads import select_compound_head_strategy
+
+    settings = AppSettings(ordinary_compound_head_enabled=True,
+                           ordinary_compound_head_min_height_ratio=1.50,
+                           ordinary_compound_head_lane_width_ratio=1.90)
+    rows = [NS(y0=y, y1=y+40, role="body") for y in (40, 85, 190)]
+    layout = NS(ordinary_line_height=70, body_top=0, body_bottom=330,
+                indent_type="none", source_size=(900, 330),
+                transform=NS(kind="identity", canonical_to_source_point=lambda x, y, _: (x, y)),
+                columns=[NS(left=58, right=870, lines=rows)])
+    with Image.fromarray(np.where(separated_stroke_sample(), 0, 255).astype(np.uint8)).convert("RGB") as image:
+        probe = select_compound_head_strategy(image, layout, settings, cjk=True)
+        assert probe.selected
+        assert apply_compound_head_roles(image, layout, settings, probe=probe) == 1
+        assert probe.protected_stroke_anchors == [(1, 40, 39)]
+        rows[2].role = "entry"  # unrelated ordinary row is unaffected
+        understanding = NS(layout=layout, page_settings=settings,
+                           ordinary_strategy={"protected_stroke_anchors": probe.protected_stroke_anchors})
+        monkeypatch.setattr(page_design, "_analysis_page", lambda *a: (image, image, None, settings))
+        monkeypatch.setattr(separator_y, "refine_separator_y", lambda band, coarse, *a, **kw: (coarse+12, {}))
+        refined = separator_y.refined_layout_entry_y_by_line(image, understanding)
+        assert refined[id(rows[0])] == 39
+        assert refined[id(rows[2])] == 202
+        # Even an unavailable refinement cannot move the start through the upper stroke.
+        entries = materialize_layout_role_entries(understanding, image, entry_type=Entry,
+                                                   refine_entry_y=lambda *a, **kw: {})
+    assert [(entry.x, entry.y) for entry in entries] == [(58, 39), (58, 190)]

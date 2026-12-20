@@ -128,6 +128,8 @@ def refined_layout_entry_y_by_line(
     height, width = gray.shape[:2]
     result: dict[int, int] = {}
 
+    from ..ordinary.compound_heads import protected_compound_row_y
+
     for col_index, column in enumerate(list(getattr(layout, "columns", []) or []), start=1):
         left = max(0, min(width - 1, int(getattr(column, "left", 0) or 0)))
         right = max(left + 1, min(width, int(getattr(column, "right", width) or width)))
@@ -161,6 +163,9 @@ def refined_layout_entry_y_by_line(
             # neighboring row because of an unusual scan artifact.
             max_move = max(3, int(round(line_height * max(0.0, min(1.5, float(getattr(effective, "separator_y_max_shift_ratio", 0.45)))))))
             refined = max(coarse - max_move, min(coarse + max_move, int(refined)))
+            stroke_limit = protected_compound_row_y(understanding, col_index, coarse)
+            if stroke_limit is not None:
+                refined = min(refined, stroke_limit)
             result[id(line)] = max(0, min(height - 1, int(refined)))
             if diagnostics is not None:
                 from ..paddle_headwords_core import _separator_analysis_x_bounds
@@ -176,6 +181,7 @@ def refined_layout_entry_y_by_line(
                     "clamped_y": result[id(line)], "source_x": int(source_x),
                     "source_y": int(source_y), "shift": result[id(line)] - coarse,
                     "max_move": max_move, "clamped": raw_refined != int(refined),
+                    **({"protected_stroke_max_y": stroke_limit} if stroke_limit is not None else {}),
                     "roi_x0": left + local_x0, "roi_x1": left + local_x1,
                     "roi_width": local_x1 - local_x0,
                     "column_left": left, "column_right": right,

@@ -143,6 +143,7 @@ class CompoundPageProbe:
     statistics: dict[str, Any] = field(default_factory=dict)
     supplemental_columns: tuple[int, ...] = ()
     recovered_strokes: dict[tuple[int, tuple[int, int, int, int]], int] = field(default_factory=dict)
+    protected_stroke_anchors: list[tuple[int, int, int]] = field(default_factory=list)
 
     def diagnostic(self) -> dict[str, Any]:
         return {"selected": "compound_attributes" if self.selected else "legacy",
@@ -322,6 +323,13 @@ def apply_compound_head_roles(image: Image.Image, layout: Any, settings: Any, *,
                 ocr_single_cjk=True, ocr_oversized_cjk=True,
             )
             register_layout_line_classification(line, evidence)
+            if (position, box) in probe.recovered_strokes:
+                # Stable physical-row coordinates, not Python object identity,
+                # survive the normal diagnostic/cache and worker boundaries.
+                # Protect only accepted recovered strokes, never a conflict.
+                probe.protected_stroke_anchors.append((
+                    position + 1, top + int(line.y0), max(top, top + box[1] - 1),
+                ))
         if diagnostics is not None:
             for box in boxes:
                 x0, y0, x1, y1 = box
@@ -340,3 +348,12 @@ def apply_compound_head_roles(image: Image.Image, layout: Any, settings: Any, *,
                     **({"supplemental": True} if supplemental else {}),
                 })
     return promoted
+
+
+def protected_compound_row_y(understanding: Any, column_index: int, coarse_y: int) -> int | None:
+    """Upper bound on separator Y for an accepted detached-stroke recovery."""
+    strategy = getattr(understanding, "ordinary_strategy", {}) or {}
+    for column, anchor, upper_bound in strategy.get("protected_stroke_anchors", ()):
+        if column == column_index and anchor == coarse_y:
+            return int(upper_bound)
+    return None
