@@ -10,6 +10,11 @@ dialog class without creating a dependency back into ``app.py``.
 """
 
 FIELDS = [
+        ("复合大字头最低墨迹高度比", "ordinary_compound_head_min_height_ratio", float),
+        ("复合大字头栏首检测宽度比", "ordinary_compound_head_lane_width_ratio", float),
+        ("主界面图片滚动键", "keyboard_scroll_main_mode", str),
+        ("校对界面滚动键", "keyboard_scroll_review_mode", str),
+        ("方向键滚动步长", "keyboard_scroll_units", int),
         ("共享分析图去噪强度", "analysis_denoise_strength", str),
         ("词典完整名称", "dictionary_full_name", str),
         ("词典缩写名称", "dictionary_abbreviation", str),
@@ -333,6 +338,9 @@ SETTING_UNITS = {
     }
 
 SETTING_SPIN = {
+        "ordinary_compound_head_min_height_ratio": (0.90, 1.60, 0.05),
+        "ordinary_compound_head_lane_width_ratio": (1.30, 2.20, 0.05),
+        "keyboard_scroll_units": (1, 10, 1),
         "separator_y_ink_safe_max_fraction": (0.01, 0.30, 0.01),
         "separator_y_ink_safe_ink_threshold": (0, 255, 1),
         "separator_y_ink_safe_existing_ink_ratio": (0.0, 0.20, 0.005),
@@ -381,7 +389,11 @@ SETTING_SPIN = {
 
 SETTING_HELP_IMAGES = _help_catalog.SETTING_HELP_IMAGES
 
+_SCROLL_KEY_CHOICES = {"方向键 + Page Up/Down（默认）": "both",
+                       "仅方向键": "arrows", "仅 Page Up/Down": "pages", "关闭": "off"}
 SETTING_CHOICES = {
+        "keyboard_scroll_main_mode": dict(_SCROLL_KEY_CHOICES),
+        "keyboard_scroll_review_mode": dict(_SCROLL_KEY_CHOICES),
         "ref_box_action_position": {
             "上方靠右（默认）": "above_right",
             "上方靠左": "above_left",

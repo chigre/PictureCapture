@@ -27,6 +27,23 @@ def validate_projection_width(values: dict[str, Any]) -> None:
         raise ValueError("物理行墨迹投影采样宽度必须在 10–100% 单栏宽之间。")
 
 
+def validate_compound_and_keyboard_controls(values: dict[str, Any]) -> None:
+    """Validate typed spinbox values before updating any settings."""
+    for name, lower, upper in (
+        ("ordinary_compound_head_min_height_ratio", .90, 1.60),
+        ("ordinary_compound_head_lane_width_ratio", 1.30, 2.20),
+        ("keyboard_scroll_units", 1, 10),
+    ):
+        if name not in values:
+            continue
+        try:
+            number = float(values[name].get())
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"{name} 必须是有效数字。") from exc
+        if not lower <= number <= upper or (name == "keyboard_scroll_units" and not number.is_integer()):
+            raise ValueError(f"{name} 必须在 {lower}–{upper} 之间；滚动步长须为整数。")
+
+
 def validate_separator_gap_controls(values: dict[str, Any]) -> None:
     """Validate all controls before any project setting is mutated."""
     limits = {

@@ -279,6 +279,8 @@ def build_ui(self, *, deps: dict[str, Any]) -> None:
     self.canvas.bind("<Control-MouseWheel>", self.canvas_ctrl_mousewheel)
     self.canvas.bind("<Button-4>", lambda e: self.canvas_linux_mousewheel(e, -1))
     self.canvas.bind("<Button-5>", lambda e: self.canvas_linux_mousewheel(e, 1))
+    from .keyboard_scroll import install_canvas_scroll_keys
+    install_canvas_scroll_keys(self.canvas, lambda: self.settings, workspace="main")
 
     # Apply persisted collapse states only after all section children exist.
     self._apply_initial_section_states()

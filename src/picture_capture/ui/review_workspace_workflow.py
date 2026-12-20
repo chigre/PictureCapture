@@ -274,6 +274,9 @@ def _build(self, deps: ReviewWorkspaceDeps) -> None:
     from .review_wheel_bindings import bind_review_wheel_widgets, initialize_review_wheel_host
     initialize_review_wheel_host(self, self.rows)
     bind_review_wheel_widgets(self, self.canvas)
+    from .keyboard_scroll import install_canvas_scroll_keys, install_review_page_keys
+    install_canvas_scroll_keys(self.canvas, lambda: self.parent.settings, workspace="review")
+    install_review_page_keys(self, self.rows, self.canvas, lambda: self.parent.settings)
 
     # Right: only the reference list starts open; all helpers start folded.
     review_info = self._review_collapsible_section(

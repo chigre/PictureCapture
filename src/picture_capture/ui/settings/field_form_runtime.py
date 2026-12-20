@@ -190,6 +190,7 @@ def save_settings(self, *, close: bool = True, show_errors: bool = True, deps: d
     messagebox = deps["messagebox"]
     try:
         _settings_lifecycle_ui.validate_projection_width(self.vars)
+        _settings_lifecycle_ui.validate_compound_and_keyboard_controls(self.vars)
         _settings_lifecycle_ui.validate_separator_gap_controls(self.vars)
         _settings_lifecycle_ui.validate_ref_box_controls(self.vars)
         _settings_color_ui.validate_color_controls(self.vars)

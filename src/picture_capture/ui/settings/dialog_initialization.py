@@ -84,6 +84,7 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
     separator_y_tab = ttk.Frame(notebook)
     ocr_tab = ttk.Frame(notebook)
     display_tab = ttk.Frame(notebook)
+    shortcuts_tab = ttk.Frame(notebook)
     project_tab = ttk.Frame(notebook)
     crop_tab = ttk.Frame(notebook)
     advanced_tab = ttk.Frame(notebook)
@@ -98,6 +99,7 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
         (ref_box_tab, "REF框"),
         (performance_tab, "性能测试与诊断"),
         (display_tab, "显示/校对"),
+        (shortcuts_tab, "快捷键"),
         (project_tab, "项目/批量"),
         (crop_tab, "切图"),
         (advanced_tab, "高级"),
@@ -115,6 +117,7 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
         "performance": performance_tab,
         "ocr": ocr_tab,
         "display": display_tab,
+        "shortcuts": shortcuts_tab,
         "project": project_tab,
         "crop": crop_tab,
         "advanced": advanced_tab,
@@ -300,6 +303,18 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
         self.NORMAL_ADVANCED_FIELDS,
     )
 
+    self._add_check_group(
+        normal, "自适应版式与复合大字头",
+        (("自动识别复合大字头版式（推荐）", "ordinary_compound_head_auto_enabled"),
+         ("手动强制复合大字头（覆盖自动选择）", "ordinary_compound_head_enabled")),
+        intro="与项目 Profile 使用同一组设置。仅在兼容的横排 CJK 无明显缩进版式生效。",
+    )
+    self._add_setting_group(
+        normal, "复合大字头视觉参数",
+        ("ordinary_compound_head_min_height_ratio", "ordinary_compound_head_lane_width_ratio"),
+        intro="两个参数均以普通行高为单位；推荐保留默认值，异常页面再调整。",
+    )
+
     # Cross-cutting feature, not an OCR-only or ordinary-only option.
     separator_y_page = self._scrollable_settings_page(separator_y_tab)
     self._settings_intro(
@@ -443,6 +458,17 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
         "显示行为",
         self.DISPLAY_STYLE_CHECKS + self.DISPLAY_CHECKS,
     )
+
+    shortcuts = self._scrollable_settings_page(shortcuts_tab)
+    self._settings_intro(
+        shortcuts, "键盘滚动与校对导航",
+        "图片或校对画布获得焦点后可使用方向键小步滚动、Page Up/Down 按屏滚动。"
+        "Tab 或鼠标中键聚焦画布，无需添加标记；校对输入框的方向键仍切换词条。"
+        "设置随当前项目保存，保存后立即生效。",
+    )
+    self._add_setting_group(shortcuts, "滚动快捷键", (
+        "keyboard_scroll_main_mode", "keyboard_scroll_review_mode", "keyboard_scroll_units",
+    ))
 
     project_page = self._scrollable_settings_page(project_tab)
     self._settings_intro(

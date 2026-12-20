@@ -595,6 +595,10 @@ class AppSettings(metaclass=_AppSettingsMeta):
     # Auto routing is gated by independent repeated page evidence; the older
     # enabled bit remains an explicit manual override.
     ordinary_compound_head_auto_enabled: bool = True
+    # Display-only project preferences. Never used as recognition thresholds.
+    keyboard_scroll_main_mode: str = "both"
+    keyboard_scroll_review_mode: str = "both"
+    keyboard_scroll_units: int = 3
 
     # Native public aliases backed by historical storage slots. Keeping the
     # storage fields avoids changing dataclass order, pickle shape or old project

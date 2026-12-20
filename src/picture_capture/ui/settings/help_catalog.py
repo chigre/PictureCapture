@@ -9,6 +9,13 @@ from .refinement_settings_help import REFINEMENT_SETTING_HELP, REFINEMENT_CHECK_
 
 
 SETTING_LABELS = {
+        "ordinary_compound_head_auto_enabled": "自动识别复合大字头版式",
+        "ordinary_compound_head_enabled": "手动强制复合大字头",
+        "ordinary_compound_head_min_height_ratio": "复合大字头最低墨迹高度比",
+        "ordinary_compound_head_lane_width_ratio": "复合大字头栏首检测宽度比",
+        "keyboard_scroll_main_mode": "主界面图片滚动键",
+        "keyboard_scroll_review_mode": "校对界面滚动键",
+        "keyboard_scroll_units": "方向键滚动步长",
         "analysis_denoise_enabled": "共享分析图自适应去噪",
         "layout_denoise_enabled": "Layout 专用去噪",
         "layout_scale_enabled": "按原图尺寸自动缩图",
@@ -83,6 +90,11 @@ SETTING_LABELS = {
 
 
 SETTING_HELP = {
+        "ordinary_compound_head_min_height_ratio": "复合字头完整墨迹高度与普通行高的比值，默认1.10，范围0.90–1.60。越高越保守，疏散字形可能漏画；建议保留自动选择。",
+        "ordinary_compound_head_lane_width_ratio": "从栏首检测大字形的横向宽度，以普通行高为单位，默认1.80，范围1.30–2.20。过宽可能纳入右侧属性；仅影响复合大字头策略。",
+        "keyboard_scroll_main_mode": "图片画布获得焦点后，↑/↓ 小步滚动，Page Up/Down 按屏滚动。Tab 或鼠标中键可使画布获得焦点，不添加词条。不会抢占词条文字框或页面列表的方向键。",
+        "keyboard_scroll_review_mode": "校对画布获得焦点时支持 ↑/↓ 与 Page Up/Down；词条输入框仍保留 ↑/↓ 切换词条，Page Up/Down 可滚动校对列表。不会切换扫描页。",
+        "keyboard_scroll_units": "每次方向键滚动的 Tk 画布单位数（默认3，范围1–10）。Page Up/Down 使用画布原生按屏滚动；鼠标滚轮行为不变。",
     "ref_box_fill_color": "REF 原图框未填写文字时为淡橙色，默认透明度 0%，不遮挡原始扫描文字，方便直接核对。",
     "ref_box_fill_opacity": "原图 REF 定位框未填写时的内部填色透明度，默认 0%，原图可直接看清；文字标签有独立底色。",
     "ref_box_filled_color": "REF 已填写文字时原图框可用淡绿填色，默认内部透明，不遮盖原图印刷文字，右侧文本标签独立。",
@@ -264,6 +276,8 @@ SETTING_HELP_IMAGES = {
 
 
 CHECK_HELP = {
+    "ordinary_compound_head_auto_enabled": "默认开启。仅当重复字头、右侧双行属性、物理行匹配及跨栏一致性证据充分时选择复合字头策略；证据不足保留旧策略或局部补漏。",
+    "ordinary_compound_head_enabled": "手动覆盖自动判断。仅适合横排左至右 CJK、无明显缩进、允许大字单字且结构统一的词典；混合词头不建议强制。",
     "ref_box_include_guide_width": "默认关闭：自动画框紧邻引导图样。开启后将匹配图样也纳入 REF 框，宽度为 REF 默认宽度与图样实际匹配宽度之和；样本“向后”则从图样左缘开始，“向前”则向左覆盖文本并包含右侧图样。",
     "ref_box_show": "主画布是否显示已有 REF 框。关闭只隐藏标注，不删除本地 .rbox。进入编辑模式仍会显示。",
     "ref_box_show_text": "控制 REF OCR 独立文本标签的显示与隐藏；不影响原图 REF 定位框、已保存文字及编辑。",
