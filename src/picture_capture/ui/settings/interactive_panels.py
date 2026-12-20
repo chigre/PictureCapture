@@ -83,6 +83,8 @@ def add_check_group(
                 row=row, column=0, columnspan=2,
                 sticky="w", padx=(22, 0), pady=(0, 4),
             )
+            master = self.vars[name]
+            children = []
             for index, (child_label, child_name) in enumerate(auto_children):
                 if child_name not in self.vars:
                     self.vars[child_name] = tk.BooleanVar(
@@ -104,6 +106,15 @@ def add_check_group(
                     self._show_check_help(l, n)
                 )
                 self._bind_help_widget(child, child_callback)
+                children.append(child)
+
+            def sync_auto_children(*_ignored, master=master, children=children):
+                state = "normal" if master.get() else "disabled"
+                for child in children:
+                    child.configure(state=state)
+
+            master.trace_add("write", sync_auto_children)
+            sync_auto_children()
             row += 1
     return group
 

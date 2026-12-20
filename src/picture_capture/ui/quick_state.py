@@ -33,11 +33,11 @@ QUICK_FIELD_TYPES: dict[str, type] = {
     "horizontal_tolerance": float,
     "page_section_width": int,
     "guide_width": int,
-    "guide_opacity": int,
+    "guide_opacity": float,
     "illustration_outline_width": int,
-    "illustration_fill_opacity": int,
+    "illustration_fill_opacity": float,
     "marker_height": int,
-    "headword_marker_opacity": int,
+    "headword_marker_opacity": float,
     "illustration_label_border_width": int,
     "main_entry_width_chars": int,
     "main_entry_x_ratio": int,
@@ -47,7 +47,7 @@ QUICK_FIELD_TYPES: dict[str, type] = {
     "illustration_label_font_size": int,
     "crop_preview_font_family": str,
     "crop_preview_font_size": int,
-    "batch_interval": int,
+    "batch_interval": float,
     "right_ratio": float,
     "crop_width_percent": float,
     "ocr_language": str,
@@ -87,12 +87,12 @@ def _initial_field_text(settings: Any, name: str) -> str:
     if name == "main_entry_x_ratio":
         return str(round(float(value) * 100))
     if name == "batch_interval":
-        return str(round(float(value)))
+        return str(float(value))
     if name in FONT_FIELDS:
         return str(normalize_content_font_setting(value))
     if name in OPACITY_FIELDS:
         normalize = fill_opacity if name == "illustration_fill_opacity" else line_opacity
-        return str(round(normalize(value)))
+        return str(normalize(value))
     return str(value)
 
 

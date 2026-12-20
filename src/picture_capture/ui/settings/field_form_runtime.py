@@ -327,10 +327,12 @@ def save_settings(self, *, close: bool = True, show_errors: bool = True, deps: d
             raise ValueError("向右比例必须在 1–100% 之间。")
         if self.parent.settings.headword_sort_mode == "custom":
             parse_custom_order(self.parent.settings.headword_custom_order)
-        self._save_integrated_crop_settings()
         self.parent.settings.dictionary_profile_id = self._current_profile_key()
         rules_text = self.rules_text.get("1.0", "end-1c")
         parse_headword_filter_rules(rules_text, "规则编辑框")
+        # Validate the filter rules before any integrated crop file is written.
+        # The lifecycle rollback restores memory, not earlier disk publications.
+        self._save_integrated_crop_settings()
         if self.parent.project:
             self.parent.settings.to_json(settings_path(self.parent.project.root))
             write_project_profile(

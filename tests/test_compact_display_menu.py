@@ -142,19 +142,23 @@ def test_postproduction_is_rebuilt_as_compact_menu_and_legacy_reflow_removed():
     assert "app._pc_unlined_export_button = button" in task
 
 
-def test_display_integer_field_casts_and_loaded_value_formatting():
+def test_display_field_casts_and_loaded_value_formatting():
     from picture_capture.ui.quick_state import QUICK_FIELD_TYPES, _initial_field_text
     from picture_capture.models import AppSettings
 
-    assert QUICK_FIELD_TYPES["batch_interval"] is int
+    assert QUICK_FIELD_TYPES["batch_interval"] is float
     assert QUICK_FIELD_TYPES["right_ratio"] is float
     assert QUICK_FIELD_TYPES["crop_width_percent"] is float
     assert QUICK_FIELD_TYPES["main_entry_x_ratio"] is int
-    assert QUICK_FIELD_TYPES["guide_opacity"] is int
+    assert QUICK_FIELD_TYPES["guide_opacity"] is float
+    assert QUICK_FIELD_TYPES["headword_marker_opacity"] is float
+    assert QUICK_FIELD_TYPES["illustration_fill_opacity"] is float
     assert _initial_field_text(AppSettings(main_entry_x_ratio=0.43),
                                "main_entry_x_ratio") == "43"
     assert _initial_field_text(AppSettings(batch_interval=12.5),
-                               "batch_interval") == "12"
+                               "batch_interval") == "12.5"
+    assert float(_initial_field_text(AppSettings(guide_opacity=61.5),
+                                     "guide_opacity")) == 61.5
 
 
 

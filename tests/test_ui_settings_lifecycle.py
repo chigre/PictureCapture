@@ -44,3 +44,33 @@ def test_settings_lifecycle_extraction_keeps_dialog_wrappers_and_save_boundary()
     assert "_save_without_partial_settings(dialog, close=False, show_errors=True)" in helper
     assert "_save_without_partial_settings(dialog, close=True, show_errors=False)" in helper
     assert "dialog.after(450, dialog._run_autosave)" in helper
+
+
+
+def test_invalid_filter_rules_do_not_publish_integrated_crop_settings(monkeypatch):
+    from dataclasses import asdict
+    from types import SimpleNamespace
+    from picture_capture import app as gui
+    from picture_capture.models import AppSettings
+
+    settings = AppSettings()
+    before = asdict(settings)
+    writes = []
+    def reject_rules(*_args):
+        raise ValueError("invalid test filter rule")
+    monkeypatch.setattr(gui, "parse_headword_filter_rules", reject_rules)
+    parent = SimpleNamespace(settings=settings, image=None, project=None)
+    dialog = SimpleNamespace(
+        parent=parent, vars={"columns": SimpleNamespace(get=lambda: "3")},
+        SETTING_CHOICES={}, _casts={"columns": int},
+        _current_profile_key=lambda: settings.dictionary_profile_id,
+        rules_text=SimpleNamespace(get=lambda *_args: "bad"),
+        _save_integrated_crop_settings=lambda: writes.append("crop"),
+    )
+    dialog.save = lambda **kwargs: gui.SettingsDialog.save(dialog, **kwargs)
+    assert not settings_lifecycle._save_without_partial_settings(
+        dialog, close=False, show_errors=False,
+    )
+    assert dialog._last_settings_error == "invalid test filter rule"
+    assert not writes
+    assert asdict(settings) == before

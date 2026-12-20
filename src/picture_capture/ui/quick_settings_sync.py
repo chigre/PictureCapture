@@ -40,11 +40,6 @@ def sync_quick_settings_impl(self, *, deps: dict[str, Any]) -> None:
                             pixel_var.set(str(int(round(source_value))))
                     if name == "main_entry_x_ratio":
                         value = round(float(value) * 100)
-                    elif name in {
-                        "batch_interval", "guide_opacity", "headword_marker_opacity",
-                        "illustration_fill_opacity",
-                    }:
-                        value = round(float(value))
                     if name in {
                         "main_entry_font_family",
                         "illustration_label_font_family",

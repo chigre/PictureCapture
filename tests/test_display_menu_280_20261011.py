@@ -109,10 +109,12 @@ def test_requested_numeric_defaults_apply_only_to_new_projects():
     assert settings.crop_preview_font_size == 16
 
 
-def test_display_integers_and_only_right_ratio_allows_decimals():
+def test_display_integer_and_decimal_fields_follow_shared_model_precision():
     from types import SimpleNamespace
     from picture_capture.app import PictureCaptureApp
     from picture_capture.models import AppSettings
+    from picture_capture.ui.quick_state import QUICK_FIELD_TYPES
+    from picture_capture.ui.quick_settings_sync import sync_quick_settings_impl
 
     class Value:
         def __init__(self, value):
@@ -145,33 +147,57 @@ def test_display_integers_and_only_right_ratio_allows_decimals():
         show_error=lambda *_args: errors.append(_args),
     )
     integer_fields = (
-        "batch_interval", "page_section_width", "guide_width", "guide_opacity",
-        "marker_height", "headword_marker_opacity", "illustration_outline_width",
-        "illustration_fill_opacity", "illustration_label_border_width",
+        "page_section_width", "guide_width",
+        "marker_height", "illustration_outline_width",
+        "illustration_label_border_width",
         "illustration_label_font_size", "main_entry_width_chars",
         "main_entry_font_size", "crop_preview_font_size", "main_entry_x_ratio",
     )
     for name in integer_fields:
         app.quick_vars = {name: Value("7.5")}
-        app.quick_field_casts = {name: int}
+        app.quick_field_casts = {name: QUICK_FIELD_TYPES[name]}
         before = getattr(settings, name)
         assert not PictureCaptureApp.apply_quick_settings(app, show_status=False)
         assert getattr(settings, name) == before
     for name, input_value in (
-        ("batch_interval", "5"),
-        ("guide_opacity", "45"),
-        ("illustration_fill_opacity", "25"),
+        ("batch_interval", "5.5"),
+        ("guide_opacity", "45.5"),
+        ("headword_marker_opacity", "63.25"),
+        ("illustration_fill_opacity", "25.5"),
         ("main_entry_x_ratio", "37"),
     ):
         app.quick_vars = {name: Value(input_value)}
-        app.quick_field_casts = {name: int}
+        app.quick_field_casts = {name: QUICK_FIELD_TYPES[name]}
         assert PictureCaptureApp.apply_quick_settings(app, show_status=False)
-        expected = int(input_value) / 100 if name == "main_entry_x_ratio" else int(input_value)
+        expected = int(input_value) / 100 if name == "main_entry_x_ratio" else float(input_value)
         assert getattr(settings, name) == expected
     app.quick_vars = {"right_ratio": Value("95.5")}
     app.quick_field_casts = {"right_ratio": float}
     assert PictureCaptureApp.apply_quick_settings(app, show_status=False)
     assert settings.right_ratio == 95.5
+
+    # Reopening/syncing the display menu must not round fractional values,
+    # including when a different quick setting is the next edit.
+    decimals = {
+        "batch_interval": 0.5, "guide_opacity": 45.5,
+        "headword_marker_opacity": 63.25, "illustration_fill_opacity": 25.5,
+    }
+    for name, value in decimals.items():
+        setattr(settings, name, value)
+    app.quick_vars = {name: Value("") for name in (*decimals, "right_ratio")}
+    app.quick_field_casts = {name: QUICK_FIELD_TYPES[name] for name in app.quick_vars}
+    app._refresh_quick_coordinate_labels = lambda: None
+    from picture_capture.ocr.action_guard import LENS_MODE_LABELS
+    sync_quick_settings_impl(app, deps={
+        "LAYOUT_PERCENT_AXES": {}, "_format_layout_percent": None,
+        "_layout_pixels_to_percent": None,
+        "normalize_content_font_setting": lambda value: value,
+        "LENS_MODE_LABELS": LENS_MODE_LABELS,
+    })
+    assert all(float(app.quick_vars[name].get()) == value for name, value in decimals.items())
+    app.quick_vars["right_ratio"].set("90")
+    assert PictureCaptureApp.apply_quick_settings(app, show_status=False)
+    assert all(getattr(settings, name) == value for name, value in decimals.items())
 
 
 def test_layout_numeric_field_widths_and_percent_gap():
