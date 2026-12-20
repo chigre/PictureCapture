@@ -836,7 +836,7 @@ def _native_ocr_comparison(serial: dict, parallel: dict) -> dict:
         "wall_time_reduction_percent": round(100 * (1 - second / first), 2),
         "source_and_sidecar_byte_parity": True,
         "memory_scope": "GUI process only; excludes child worker RSS",
-        "timing_scope": "one installed-wheel synthetic workload per mode",
+        "timing_scope": "one installed-wheel synthetic workload per mode; controlled two-worker admission",
     }
 
 
@@ -908,6 +908,7 @@ def _exercise_batch_native_ocr(app, pump, directory: Path, module, *, parallel=F
         _endurance_phase_sample(app, cycle_id, "batch-ocr-open")
     assert app.settings.ocr_engine == "tesseract"
     from picture_capture.ocr.batch_cpu_pool import cpu_batch_ocr_page_job
+    from picture_capture.runtime import resource_budget
     from contextlib import ExitStack
 
     worker_pids = set()
@@ -936,6 +937,16 @@ def _exercise_batch_native_ocr(app, pump, directory: Path, module, *, parallel=F
         }))
         stack.enter_context(patch.object(module.messagebox, "askyesno", return_value=True))
         if parallel:
+            # Admission and process execution are distinct contracts. Unknown
+            # available memory (including macOS) must conservatively select
+            # one worker; a known sufficient synthetic budget must still
+            # exercise two real spawned workers and exact output parity.
+            with patch.object(resource_budget, "available_memory_bytes", return_value=None):
+                assert resource_budget.tesseract_batch_workers(count, cpus=4) == 1
+            stack.enter_context(patch.object(resource_budget, "available_memory_bytes",
+                                             return_value=2 * 1024**3))
+            stack.enter_context(patch.object(resource_budget, "effective_cpu_count", return_value=4))
+            assert resource_budget.tesseract_batch_workers(count) == 2
             stack.enter_context(patch.object(app, "_start_parallel_batch_task", side_effect=observe_parallel))
         start = time.perf_counter()
         app.batch_ocr()
@@ -979,6 +990,7 @@ def _exercise_batch_native_ocr(app, pump, directory: Path, module, *, parallel=F
     return {
         "pages": count, "exact_texts": count * len(markers),
         "parallel": parallel, "worker_pids": sorted(worker_pids),
+        "admission_scope": "controlled two-worker budget" if parallel else "serial",
         "source_hashes": hashes, "sidecar_hashes": sidecar_hashes,
         "seconds": round(elapsed, 4),
         "entries_per_second": round(count * len(markers) / elapsed, 2),
