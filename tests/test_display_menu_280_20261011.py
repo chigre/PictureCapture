@@ -17,9 +17,13 @@ def test_pinned_by_default_and_wheel_over_form_controls():
     assert "pin_var = tk.BooleanVar(value=True)" in source
     assert 'header, text="固定", variable=pin_var' in source
     assert 'canvas.yview_scroll(steps, "units")' in source
-    assert "def bind_popup_wheel(widget: tk.Misc)" in source
-    assert 'widget.bind("<MouseWheel>", scroll_menu_wheel, add="+")' in source
-    assert "bind_popup_wheel(popup)" in source
+    # Shared native bindtag replaces per-widget callback registration.
+    # The actual event ordering and class-binding suppression are exercised
+    # by test_workspace_shared_wheel_20261220.py.
+    assert "def _bind_shared_popup_wheel(popup, handlers)" in source
+    assert '("<MouseWheel>", scroll_menu_wheel)' in source
+    assert "_bind_shared_popup_wheel(popup, (" in source
+    assert "widget.bindtags(tags[:position] + (tag,) + tags[position:])" in source
     assert "app.workspace_tools_header = header" in source
     assert "section.winfo_reqheight()" in source
     assert "height = min(available_height, max(115, requested + header_height + 28))" in source

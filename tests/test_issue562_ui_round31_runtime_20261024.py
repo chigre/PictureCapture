@@ -27,7 +27,18 @@ def test_round31_leaf_owners_and_old_app_api():
         file = root / "ui" / filename
         tree = ast.parse(file.read_text(encoding="utf-8"))
         assert {n.name for n in tree.body if isinstance(n, ast.FunctionDef)} == names
-        assert not any(isinstance(n, (ast.ClassDef, ast.Assign, ast.AnnAssign)) for n in tree.body)
+        assert not any(isinstance(n, ast.ClassDef) for n in tree.body)
+        assignments = [n for n in tree.body if isinstance(n, (ast.Assign, ast.AnnAssign))]
+        if filename == "background_job_runtime.py":
+            # One immutable timing policy; no module-level runtime owners.
+            assert len(assignments) == 1
+            node = assignments[0]
+            assert isinstance(node, ast.Assign) and len(node.targets) == 1
+            assert isinstance(node.targets[0], ast.Name)
+            assert node.targets[0].id == "_INTERACTIVE_POLL_MS"
+            assert isinstance(node.value, ast.Constant) and node.value.value == 8
+        else:
+            assert not assignments
         assert not (root / filename).exists()
     expected = {
         "_start_ui_worker": ["self", "key", "worker", "on_done", "on_error", "wait_on_close"],
