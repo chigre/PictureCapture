@@ -4,6 +4,8 @@ from pathlib import Path
 import re
 import os
 
+_NATURAL_DIGITS = re.compile(r"(\d+)")
+
 def is_project_cover_image(path: Path, *, cover_stems, cover_extensions) -> bool:
     """Return True for a reserved project-card cover asset."""
     return (
@@ -84,5 +86,5 @@ def project_page_images(root: Path, *, candidates: tuple[Path, ...] | None = Non
 
 def natural_text_key(value: object) -> tuple:
     """Return the application's single natural, case-insensitive sort key."""
-    parts = re.split(r"(\d+)", str(value or "").casefold())
-    return tuple((0, int(part)) if part.isdecimal() else (1, part) for part in parts if part)
+    parts = _NATURAL_DIGITS.split(str(value or "").casefold())
+    return tuple([(0, int(part)) if part.isdecimal() else (1, part) for part in parts if part])

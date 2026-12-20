@@ -179,3 +179,14 @@ def test_native_cover_filter_still_calls_authoritative_predicate_for_matches(tmp
     )
     assert [path.name for path in result] == ["page1.png", "page2.png"]
     assert calls == ["_COVER.PNG"]
+
+
+@pytest.mark.parametrize("value", [None, "", 0, 12, "頁02.PNG", "頁٢.PNG", "頁２.PNG",
+    "A2b10", "ß9", "²2", "𠯩12", "00", "1.2.3", "0" * 20 + "8"])
+def test_natural_sort_key_matches_original_unicode_contract(value):
+    import re
+    from picture_capture.project.page_discovery import natural_text_key
+    parts = re.split(r"(\d+)", str(value or "").casefold())
+    expected = tuple((0, int(part)) if part.isdecimal() else (1, part)
+                     for part in parts if part)
+    assert natural_text_key(value) == expected
