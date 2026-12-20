@@ -162,3 +162,33 @@ def test_failed_cold_constructor_releases_cache_lock_and_allows_retry(monkeypatc
         assert len(calls) == 2
     finally:
         ocr_channel.clear_ocr_channel_paddle_engine_cache()
+
+
+
+def test_cpu_only_channel_worker_never_retries_without_thread_budget(monkeypatch):
+    from picture_capture.layout import detection
+    from picture_capture.runtime import windows_gpu
+    from picture_capture.quality.inference_performance import InferencePolicy
+
+    calls = []
+    class FakeEngine:
+        def __init__(self, **kwargs):
+            calls.append(kwargs)
+            raise TypeError("cpu_threads unsupported")
+    fake = ModuleType("paddleocr")
+    fake.PaddleOCR = FakeEngine
+    monkeypatch.setitem(sys.modules, "paddleocr", fake)
+    monkeypatch.setenv("PICTURE_CAPTURE_ORDINARY_CPU_POOL_WORKER", "1")
+    monkeypatch.setattr(ocr_channel, "_paddle_language", lambda _: "en")
+    monkeypatch.setattr(ocr_channel, "resolve_inference_policy",
+                        lambda: InferencePolicy("cpu", "off", 1, 2))
+    monkeypatch.setattr(detection, "clear_text_detection_cache", lambda: None)
+    monkeypatch.setattr(windows_gpu, "configure_windows_nvidia_dlls", lambda: None)
+    ocr_channel.clear_ocr_channel_paddle_engine_cache()
+    try:
+        with pytest.raises(RuntimeError, match="初始化失败"):
+            ocr_channel._create_paddle_engine(object())
+        assert len(calls) == 1
+        assert calls[0]["device"] == "cpu" and calls[0]["cpu_threads"] == 2
+    finally:
+        ocr_channel.clear_ocr_channel_paddle_engine_cache()

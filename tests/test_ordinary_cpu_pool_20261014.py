@@ -58,6 +58,11 @@ def test_cpu_worker_forces_device_and_reuses_original_pdics_writer(monkeypatch):
     observed = []
     with monkeypatch.context() as isolated:
         isolated.setenv("PICTURE_CAPTURE_PADDLE_DEVICE", "gpu")
+        from picture_capture.runtime.resource_budget import NATIVE_THREAD_ENV_KEYS
+        for key in (*NATIVE_THREAD_ENV_KEYS, "PICTURE_CAPTURE_PADDLE_CPU_THREADS",
+                    "PICTURE_CAPTURE_PADDLE_CPU_WORKERS", "PICTURE_CAPTURE_ORDINARY_CPU_POOL_WORKER"):
+            isolated.setenv(key, os.environ.get(key, ""))
+        isolated.setitem(sys.modules, "cv2", ModuleType("cv2"))
         isolated.setattr(
             processing, "detect_entries_job",
             lambda *args: observed.append(args) or 17,

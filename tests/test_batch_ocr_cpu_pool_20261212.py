@@ -64,10 +64,15 @@ def test_spawn_job_delegates_to_original_publisher_and_fences_route_change(tmp_p
         deps["write_pdic"](pdic, [], 100, info)
         return 1
     providers["process_existing_pdic_page"] = process
+    from picture_capture.runtime.resource_budget import NATIVE_THREAD_ENV_KEYS
+    import os
+    import sys
+    for key in NATIVE_THREAD_ENV_KEYS:
+        monkeypatch.setenv(key, os.environ.get(key, ""))
+    monkeypatch.setitem(sys.modules, "cv2", SimpleNamespace())
     monkeypatch.setenv("OMP_THREAD_LIMIT", "7")
     assert pool.cpu_batch_ocr_page_job((page, pdic, ocred), 0, root, settings, [], ("0", "@", "1")) == 1
     assert writes == [ocred, pdic]
-    import os
     assert os.environ["OMP_THREAD_LIMIT"] == "1"
     providers["qt_root"] = lambda _: root / "changed"
     with pytest.raises(RuntimeError, match="输出路径已变化"):

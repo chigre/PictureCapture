@@ -82,6 +82,8 @@ def cpu_ordinary_page_job(
     # Advisory only: NumPy/Paddle imported during Windows spawn bootstrap may
     # have already initialized BLAS. cpu_threads is the authoritative control.
     configure_cpu_worker_threads(per)
+    os.environ["PICTURE_CAPTURE_PADDLE_CPU_THREADS"] = str(per)
+    os.environ["PICTURE_CAPTURE_PADDLE_CPU_WORKERS"] = "1"
     from ..runtime.environment import resolve_paddle_device
 
     resolve_paddle_device.cache_clear()

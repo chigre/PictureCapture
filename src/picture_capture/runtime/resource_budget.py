@@ -18,6 +18,11 @@ _MIB = 1024 * 1024
 # decoders and page geometry. This is deliberately NOT a claim of a hard cap.
 _OCR_WORKER_ALLOWANCE = 512 * _MIB
 _GUI_RESERVE = 512 * _MIB
+NATIVE_THREAD_ENV_KEYS = (
+    "OMP_NUM_THREADS", "OMP_THREAD_LIMIT", "OPENBLAS_NUM_THREADS",
+    "MKL_NUM_THREADS", "BLIS_NUM_THREADS", "VECLIB_MAXIMUM_THREADS",
+    "NUMEXPR_NUM_THREADS", "OPENCV_FOR_THREADS_NUM",
+)
 
 
 def _cgroup_v2_directories():
@@ -125,9 +130,7 @@ def configure_cpu_worker_threads(threads):
     OpenCV, if already imported, has an explicit thread setter.
     """
     value = str(max(1, int(threads)))
-    for key in ("OMP_NUM_THREADS", "OMP_THREAD_LIMIT", "OPENBLAS_NUM_THREADS",
-                "MKL_NUM_THREADS", "BLIS_NUM_THREADS", "VECLIB_MAXIMUM_THREADS",
-                "NUMEXPR_NUM_THREADS", "OPENCV_FOR_THREADS_NUM"):
+    for key in NATIVE_THREAD_ENV_KEYS:
         os.environ[key] = value
     cv2 = sys.modules.get("cv2")
     if cv2 is not None and callable(getattr(cv2, "setNumThreads", None)):

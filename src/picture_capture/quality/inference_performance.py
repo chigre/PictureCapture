@@ -40,13 +40,13 @@ class InferencePolicy:
         return self.device == "cpu" and self.mkldnn != "off"
 
 
-def resolve_inference_policy(*, page_count: int = 1) -> InferencePolicy:
+def resolve_inference_policy(*, page_count: int = 1, device: str | None = None) -> InferencePolicy:
     """Resolve local runtime settings, not project-persisted preferences.
 
     Auto MKL-DNN optimistically enables acceleration; constructors can retry
     with it disabled if a known backend incompatibility prevents startup.
     """
-    device = resolve_paddle_device()
+    device = resolve_paddle_device() if device is None else device
     mkldnn = _choice(
         "PICTURE_CAPTURE_PADDLE_MKLDNN", "paddle_mkldnn",
         "auto", {"auto", "on", "off"},

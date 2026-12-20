@@ -13,7 +13,7 @@ if TYPE_CHECKING:
     from .headword_models import OCRRecord
 
 
-def clear_paddle_engine_cache_impl(*, keep_key: tuple[str, str, str, bool] | None = None, cache: dict[Any, Any], lock: Any, gc_module: Any) -> None:
+def clear_paddle_engine_cache_impl(*, keep_key: tuple | None = None, cache: dict[Any, Any], lock: Any, gc_module: Any) -> None:
     """Drop cached Paddle engines that are no longer the active configuration.
 
     Local references held by an in-flight OCR call remain valid, so cache
@@ -44,7 +44,15 @@ def get_paddle_engine_impl(settings: AppSettings, *, deps: dict[str, Any]) -> An
     orientation = bool(settings.paddle_use_textline_orientation)
     device = resolve_paddle_device()
     version = settings.paddle_ocr_version
-    key = (language, device, version, orientation)
+    from ..quality.inference_performance import resolve_inference_policy
+    policy = resolve_inference_policy(device=device)
+    strict_child = os.environ.get("PICTURE_CAPTURE_ORDINARY_CPU_POOL_WORKER") == "1"
+    if strict_child and device != "cpu":
+        raise RuntimeError("CPU 普通画线进程拒绝启动 GPU OCR 模型")
+    # CPU thread configuration is part of predictor identity. A cached
+    # model constructed with a previous budget cannot satisfy a new one.
+    key = (language, device, version, orientation,
+           policy.cpu_threads if device == "cpu" else None)
     pending = deps["initializations"]
     with _ENGINE_CACHE_LOCK:
         cached = _ENGINE_CACHE.get(key)
@@ -89,6 +97,8 @@ def get_paddle_engine_impl(settings: AppSettings, *, deps: dict[str, Any]) -> An
                 use_textline_orientation=orientation,
                 enable_mkldnn=False,
             )
+            if device == "cpu":
+                kwargs["cpu_threads"] = policy.cpu_threads
             try:
                 engine = PaddleOCR(**kwargs)
             except TypeError:
@@ -181,6 +191,10 @@ def create_paddle_engine_impl(
     orientation = bool(getattr(settings, "paddle_use_textline_orientation", False))
     policy = resolve_inference_policy_fn()
     device = policy.device
+    import os
+    strict_child = os.environ.get("PICTURE_CAPTURE_ORDINARY_CPU_POOL_WORKER") == "1"
+    if strict_child and device != "cpu":
+        raise RuntimeError("CPU 普通画线进程拒绝启动 GPU OCR 模型")
     version = str(getattr(settings, "paddle_ocr_version", "PP-OCRv5") or "PP-OCRv5")
     key = (language, device, version, orientation, policy.mkldnn, policy.cpu_threads)
     with cache_lock:
@@ -201,7 +215,6 @@ def create_paddle_engine_impl(
         # Paddle 3.x may otherwise re-enable the PIR path after another pipeline has
         # run in the same process. Windows pip-wheel CUDA DLLs also need their
         # directories registered before importing PaddleOCR.
-        import os
         os.environ["FLAGS_enable_pir_api"] = "0"
         from ..runtime.windows_gpu import configure_windows_nvidia_dlls
         configure_windows_nvidia_dlls()
@@ -230,6 +243,10 @@ def create_paddle_engine_impl(
                 # Older builds may lack acceleration tuning arguments. Preserve
                 # the selected device instead of silently defaulting to GPU.
                 last_exc = exc
+                if strict_child:
+                    # No compatibility retry may silently drop the explicit
+                    # thread budget in a multi-process inference worker.
+                    continue
                 legacy = {k: v for k, v in candidate.items()
                           if k not in {"enable_mkldnn", "cpu_threads"}}
                 if legacy == candidate:

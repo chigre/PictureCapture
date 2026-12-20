@@ -100,9 +100,9 @@ if TYPE_CHECKING:
     from ..processing import Geometry
 
 
-_ENGINE_CACHE: dict[tuple[str, str, str, bool], Any] = {}
+_ENGINE_CACHE: dict[tuple, Any] = {}
 _ENGINE_CACHE_LOCK = threading.RLock()
-_ENGINE_INITIALIZATIONS: dict[tuple[str, str, str, bool], Any] = {}
+_ENGINE_INITIALIZATIONS: dict[tuple, Any] = {}
 _SYLLABLE_SEPARATORS = "·•∙‧.:+"
 _RAW_OCR_THRESHOLD = 0.20
 
@@ -336,7 +336,7 @@ def _paddle_language(settings: AppSettings) -> str:
     """Historical Paddle model-language mapping, preserving a public patch hook."""
     return _language_resolution.paddle_language(settings)
 
-def clear_paddle_engine_cache(*, keep_key: tuple[str, str, str, bool] | None = None) -> None:
+def clear_paddle_engine_cache(*, keep_key: tuple | None = None) -> None:
     """Historical cache eviction; preserve core cache identity and lock."""
     return _paddle_engine_lifecycle.clear_paddle_engine_cache_impl(
         keep_key=keep_key,
