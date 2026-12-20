@@ -113,7 +113,40 @@ def test_simplified_editor_has_focusout_fallback_binding():
         Path(__file__).resolve().parents[1]
         / "src/picture_capture/ui/review_workspace_workflow.py"
     ).read_text(encoding="utf-8")
-    assert 'simplified_editor.bind("<FocusOut>"' in source
+    import ast
+    from picture_capture.ui.widgets.event_aliases import bind_event_aliases
+
+    # Validate the actual shared binding, not a retired source spelling.
+    bindings = [
+        node for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "bind_event_aliases"
+        and len(node.args) == 3
+        and isinstance(node.args[0], ast.Name)
+        and node.args[0].id == "simplified_editor"
+    ]
+    assert len(bindings) == 1
+    binding = bindings[0]
+    sequences = ast.literal_eval(binding.args[1])
+    assert set(sequences) == {"<KeyRelease>", "<FocusOut>"}
+    assert ast.dump(binding.args[2], include_attributes=False) == ast.dump(
+        ast.parse("lambda e, i=index: self.on_simplified_key(e, i)", mode="eval").body,
+        include_attributes=False,
+    )
+
+    # Exercise the helper's adapter path: both events must reach the same
+    # row-specific callback, including a FocusOut without a KeyRelease.
+    callbacks = {}
+    widget = SimpleNamespace(bind=lambda event, callback: callbacks.__setitem__(event, callback))
+    calls = []
+    callback = lambda event: calls.append((event, 7))
+    bind_event_aliases(widget, sequences, callback)
+    assert set(callbacks) == {"<KeyRelease>", "<FocusOut>"}
+    assert callbacks["<FocusOut>"] is callbacks["<KeyRelease>"]
+    event = object()
+    callbacks["<FocusOut>"](event)
+    assert calls == [(event, 7)]
 
 
 def test_clean_review_autosave_noop_only_after_main_editor_check(tmp_path):
