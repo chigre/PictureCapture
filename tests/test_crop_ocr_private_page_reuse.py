@@ -105,7 +105,7 @@ def test_private_geometry_provider_preserves_injected_context(monkeypatch):
 
 
 @pytest.mark.parametrize("follow", [False, True])
-@pytest.mark.parametrize("transform", ["identity", "rotate_cw", "rotate_ccw"])
+@pytest.mark.parametrize("transform", ["identity", "mirror_x", "rotate_cw90", "rotate_ccw90"])
 def test_whole_entry_plan_reuses_page_geometry_with_auxiliary_lines(monkeypatch, follow, transform):
     from types import SimpleNamespace
     from picture_capture.geometry import page_runtime_context
