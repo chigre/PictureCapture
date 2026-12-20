@@ -144,6 +144,8 @@ class CompoundPageProbe:
     supplemental_columns: tuple[int, ...] = ()
     recovered_strokes: dict[tuple[int, tuple[int, int, int, int]], int] = field(default_factory=dict)
     protected_stroke_anchors: list[tuple[int, int, int]] = field(default_factory=list)
+    # Accepted visual envelopes, independently of any later separator movement.
+    accepted_envelopes: list[tuple[int, int, int, int]] = field(default_factory=list)
 
     def diagnostic(self) -> dict[str, Any]:
         return {"selected": "compound_attributes" if self.selected else "legacy",
@@ -151,8 +153,9 @@ class CompoundPageProbe:
                 "supplemental_columns": list(self.supplemental_columns), **self.statistics}
 
 
-def _observe_page(image: Image.Image, layout: Any, settings: Any) -> CompoundPageProbe:
-    reference = float(layout.ordinary_line_height)
+def _observe_page(image: Image.Image, layout: Any, settings: Any, *,
+                  reference: float | None = None, ink: np.ndarray | None = None) -> CompoundPageProbe:
+    reference = float(layout.ordinary_line_height if reference is None else reference)
     top = max(0, int(layout.body_top))
     bottom = min(image.height, int(layout.body_bottom))
     probe = CompoundPageProbe(reference=reference, top=top)
@@ -160,8 +163,9 @@ def _observe_page(image: Image.Image, layout: Any, settings: Any) -> CompoundPag
         return probe
     # Project only once. The selector and subsequent role fusion consume
     # exactly the same boxes and row identities, not independent detections.
-    with image.convert("L") as gray:
-        ink = np.asarray(gray)[top:bottom] < 128
+    if ink is None:
+        with image.convert("L") as gray:
+            ink = np.asarray(gray)[top:bottom] < 128
     for position, column in enumerate(layout.columns):
         recovered: dict[tuple[int, int, int, int], int] = {}
         boxes = find_compound_heads(
@@ -195,6 +199,36 @@ def _competing_headwords_enabled(settings: Any) -> bool:
         return True
 
 
+def _independent_reference(layout: Any) -> float | None:
+    """A repeated, tight physical-row height cluster can challenge the prior.
+
+    Do not use a joint median of large and small glyphs; a retry requires
+    at least eight rows, a majority cluster, and a material scale difference.
+    A minority near the existing prior vetoes a competing large-glyph cluster.
+    """
+    prior = float(layout.ordinary_line_height)
+    if not np.isfinite(prior) or prior < 8:
+        return None
+    heights = np.asarray([
+        float(row.y1) - float(row.y0)
+        for column in layout.columns for row in column.lines
+        if float(row.y1) > float(row.y0)
+    ], dtype=float)
+    heights = heights[np.isfinite(heights)]
+    if heights.size < 8:
+        return None
+    near_prior = np.count_nonzero((heights >= prior * .85) & (heights <= prior * 1.15))
+    if near_prior >= max(4, round(.25 * heights.size)):
+        return None
+    center = float(np.median(heights))
+    if not .65 <= center / prior <= 1.80 or .85 < center / prior < 1.15:
+        return None
+    consistent = heights[(heights >= center * .85) & (heights <= center * 1.15)]
+    if consistent.size < max(8, round(.65 * heights.size)):
+        return None
+    return float(np.median(consistent))
+
+
 def select_compound_head_strategy(image: Image.Image, layout: Any, settings: Any,
                                   *, cjk: bool) -> CompoundPageProbe:
     """Select the exclusive compound strategy only on repeated page evidence.
@@ -209,13 +243,47 @@ def select_compound_head_strategy(image: Image.Image, layout: Any, settings: Any
         probe = _observe_page(image, layout, settings)
         probe.selected = True
         probe.reason = "manual_override"
-    elif not getattr(settings, "ordinary_compound_head_auto_enabled", False):
+        return _evaluate_probe(probe)
+    if not getattr(settings, "ordinary_compound_head_auto_enabled", False):
         return CompoundPageProbe(reason="automatic_selection_disabled")
-    elif _competing_headwords_enabled(settings):
+    if _competing_headwords_enabled(settings):
         return CompoundPageProbe(reason="mixed_headword_profile")
-    else:
-        probe = _observe_page(image, layout, settings)
 
+    # A successful primary observation never incurs a retry. If the physical
+    # scale is independently contradicted, reuse the same binary image for
+    # one bounded alternate-scale projection. Manual settings are not changed.
+    top = max(0, int(layout.body_top))
+    bottom = min(image.height, int(layout.body_bottom))
+    if bottom <= top:
+        return CompoundPageProbe(reason="invalid_body_bounds")
+    with image.convert("L") as gray:
+        ink = np.asarray(gray)[top:bottom] < 128
+    primary = _evaluate_probe(_observe_page(image, layout, settings, ink=ink))
+    if primary.selected or primary.supplemental_columns:
+        return primary
+    alternate_reference = _independent_reference(layout)
+    if alternate_reference is None:
+        return primary
+    alternate = _evaluate_probe(_observe_page(
+        image, layout, settings, reference=alternate_reference, ink=ink,
+    ))
+    # A different scale is not a licence to relax routing gates. Only an
+    # independently validated page with more matched heads can replace primary.
+    selected = alternate.selected and (
+        alternate.statistics["matched"] > primary.statistics["matched"]
+    )
+    retry = {"prior_reference": primary.reference, "tested_reference": alternate.reference,
+             "prior_matched": primary.statistics["matched"],
+             "tested_matched": alternate.statistics["matched"],
+             "accepted": bool(selected), "checks": alternate.statistics.get("checks", {})}
+    chosen = alternate if selected else primary
+    chosen.statistics["scale_retry"] = retry
+    if selected:
+        chosen.reason = "repeated_compound_structure_scale_recovery"
+    return chosen
+
+
+def _evaluate_probe(probe: CompoundPageProbe) -> CompoundPageProbe:
     counts = [{"column": position, "physical_rows": len(column.lines),
                "candidates": len(boxes), "matched": len(matches)}
               for position, column, boxes, matches in probe.columns]
@@ -323,6 +391,8 @@ def apply_compound_head_roles(image: Image.Image, layout: Any, settings: Any, *,
                 ocr_single_cjk=True, ocr_oversized_cjk=True,
             )
             register_layout_line_classification(line, evidence)
+            probe.accepted_envelopes.append((position + 1, top + int(line.y0),
+                                             top + box[1], top + box[3]))
             if (position, box) in probe.recovered_strokes:
                 # Stable physical-row coordinates, not Python object identity,
                 # survive the normal diagnostic/cache and worker boundaries.
@@ -357,3 +427,52 @@ def protected_compound_row_y(understanding: Any, column_index: int, coarse_y: in
         if column == column_index and anchor == coarse_y:
             return int(upper_bound)
     return None
+
+
+def audit_compound_output(understanding: Any, entries: list[Any]) -> dict[str, Any]:
+    """Read-only comparison of proven compound envelopes and actual final lines.
+
+    Use stable column coordinates and one-to-one spatial association. This is
+    an audit, not an authority to bypass a page template or SECTION exclusion,
+    move an existing marker, or create a new one. It also catches a line that
+    survived but lies inside a glyph, which count-only scoring cannot detect.
+    """
+    strategy = getattr(understanding, "ordinary_strategy", {}) or {}
+    envelopes = strategy.get("accepted_envelopes", ())
+    if not envelopes:
+        return {}
+    layout = understanding.layout
+    if getattr(getattr(layout, "transform", None), "kind", None) != "identity":
+        return {}
+    ref = max(8.0, float(strategy.get("ordinary_reference_height",
+                                      layout.ordinary_line_height)))
+    columns = list(layout.columns)
+    candidates = []
+    for entry_index, entry in enumerate(entries):
+        if not columns:
+            break
+        index = min(range(len(columns)), key=lambda c: abs(int(columns[c].left) - int(entry.x)))
+        if abs(int(columns[index].left) - int(entry.x)) <= max(8, ref * .80):
+            candidates.append((entry_index, index + 1, int(entry.y)))
+    possible = sorted(
+        (abs(y - anchor), head_index, entry_index, y)
+        for head_index, (column, anchor, top, bottom) in enumerate(envelopes)
+        for entry_index, entry_column, y in candidates
+        if column == entry_column and top - ref * 1.25 <= y < bottom
+    )
+    matched, used = {}, set()
+    for _, head_index, entry_index, y in possible:
+        if head_index not in matched and entry_index not in used:
+            matched[head_index] = y
+            used.add(entry_index)
+    issues = []
+    for index, (column, anchor, top, bottom) in enumerate(envelopes):
+        y = matched.get(index)
+        if y is None or y > top:
+            issues.append({"column": column, "physical_row_y": anchor,
+                           "glyph_top": top, "glyph_bottom": bottom, "final_y": y,
+                           "status": "missing_or_filtered" if y is None else "separator_inside_glyph"})
+    return {"proven_heads": len(envelopes), "matched_final_lines": len(matched),
+            "missing_or_filtered": sum(item["status"] == "missing_or_filtered" for item in issues),
+            "separator_inside_glyph": sum(item["status"] == "separator_inside_glyph" for item in issues),
+            "issues": issues, "association": "one_to_one_spatial_not_causal"}

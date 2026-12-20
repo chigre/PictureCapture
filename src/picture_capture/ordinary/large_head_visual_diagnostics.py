@@ -243,6 +243,8 @@ def build_large_head_diagnostics(
                            if saved_ppp_source is not None else {}),
                     )
                 result["ordinary_pipeline_stages"] = pipeline_trace.get("stages", [])
+                if pipeline_trace.get("compound_output_review"):
+                    result["compound_output_review"] = pipeline_trace["compound_output_review"]
             result["final_lines"] = [{
                 "x": int(entry.x), "y": int(entry.y),
                 "source": str(getattr(entry, "ocr_source", "") or ""),

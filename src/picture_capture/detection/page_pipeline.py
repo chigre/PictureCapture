@@ -308,6 +308,18 @@ def detect_entries_impl(
                 debug_trace, "final_reading_order", sorted_entries,
             )
             _mark("inner_sort")
+            if debug_trace is not None or replay_trace is not None:
+                from ..ordinary.compound_heads import audit_compound_output
+                review = audit_compound_output(understanding, sorted_entries)
+                if review:
+                    if debug_trace is not None:
+                        debug_trace["compound_output_review"] = review
+                    if replay_trace is not None:
+                        replay_trace.add_note(
+                            "compound_output_review", "复合大字头最终画线复核",
+                            "核对已证实的字形范围与最终线；只提示漏画、排除或切入，不绕过页面排除规则。",
+                            details=review,
+                        )
             if _timing:
                 from ..quality.draw_performance_profile import record_page
                 record_page("<substage>", profile_page_index, _nested,

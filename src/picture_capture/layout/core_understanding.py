@@ -757,6 +757,10 @@ def understand_layout_core(
                 role: sum(row["role"] == role for row in after_supplement.values())
                 for role in ("entry", "body", "unknown")
             }
+    if compound_probe.accepted_envelopes:
+        result.ordinary_strategy["accepted_envelopes"] = [
+            list(envelope) for envelope in compound_probe.accepted_envelopes
+        ]
     if compound_probe.protected_stroke_anchors:
         result.ordinary_strategy["protected_stroke_anchors"] = [
             list(anchor) for anchor in compound_probe.protected_stroke_anchors

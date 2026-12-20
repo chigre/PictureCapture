@@ -149,3 +149,53 @@ def test_local_recovery_is_column_specific_and_mixed_profile_still_blocks():
         blocked = compound.select_compound_head_strategy(image, layout, configured, cjk=True)
         assert not blocked.selected and not blocked.supplemental_columns
     assert all(line.role == "body" for line in layout.columns[1].lines)
+
+
+def test_scale_retry_requires_independent_dominant_row_evidence(monkeypatch):
+    # The page fixture has true compound glyphs of 65 px and two attributes.
+    # A deliberately underestimated physical scale splits the glyphs. The
+    # independently repeated 35 px rows permit one alternate observation.
+    image, layout = page((8,))
+    configured = settings()
+    layout.ordinary_line_height = 25
+    for row in layout.columns[0].lines:
+        row.y1 = row.y0 + 35
+    with image:
+        probe = compound.select_compound_head_strategy(image, layout, configured, cjk=True)
+    assert probe.selected
+    assert probe.reason == "repeated_compound_structure_scale_recovery"
+    assert probe.reference == 35
+    assert probe.statistics["matched"] == 8
+    assert probe.statistics["scale_retry"]["accepted"] is True
+    assert layout.ordinary_line_height == 25
+
+
+def test_scale_retry_does_not_treat_large_glyph_majority_as_new_body_scale():
+    image, layout = page((8,))
+    with image:
+        layout.ordinary_line_height = 40
+        for index, row in enumerate(layout.columns[0].lines):
+            row.y1 = row.y0 + (40 if index % 3 == 0 else 65)
+        assert compound._independent_reference(layout) is None
+
+
+def test_final_compound_audit_detects_missing_and_crossing_without_changing_entries():
+    understanding = NS(
+        layout=NS(transform=NS(kind="identity"), ordinary_line_height=40,
+                  columns=[NS(left=25), NS(left=645)]),
+        ordinary_strategy={"ordinary_reference_height": 40, "accepted_envelopes": [
+            [1, 50, 50, 110], [1, 200, 200, 260],
+            [2, 50, 50, 110], [2, 200, 200, 260],
+        ]},
+    )
+    entries = [NS(x=25, y=45), NS(x=25, y=215), NS(x=645, y=50)]
+    before = [(e.x, e.y) for e in entries]
+    report = compound.audit_compound_output(understanding, entries)
+    assert report["proven_heads"] == 4
+    assert report["matched_final_lines"] == 3
+    assert report["missing_or_filtered"] == 1
+    assert report["separator_inside_glyph"] == 1
+    assert [(e.x, e.y) for e in entries] == before
+    assert [r["status"] for r in report["issues"]] == [
+        "separator_inside_glyph", "missing_or_filtered",
+    ]
