@@ -200,7 +200,8 @@ def test_native_gray_seed_transfers_decoded_plane_without_channel_extraction(tmp
         plane = capture._decoded_gray
         assert plane is not None and plane.mode == "L"
         assert plane.info == image.info
-        assert plane.convert("RGB").tobytes() == image.tobytes()
+        with plane.convert("RGB") as rgb:
+            assert rgb.tobytes() == image.tobytes()
         monkeypatch.setattr(Image.Image, "getchannel",
                             lambda *a: pytest.fail("redundant full-page channel extraction"))
         seed = capture.snapshot(image, True)
@@ -251,3 +252,31 @@ def test_native_gray_plane_fallback_and_cleanup(tmp_path, kind):
         seed.close()
         capture.close()
         image.close()
+
+
+def test_native_gray_plane_released_when_normalization_fails(monkeypatch, tmp_path):
+    page = tmp_path / "page.png"
+    with Image.new("L", (20, 20), 87) as scan:
+        scan.save(page)
+    saved = []
+    native_transfer = owner.transfer_owned_gray_decoder_plane
+    def transfer(opened):
+        plane = native_transfer(opened)
+        saved.append(plane)
+        return plane
+    def fail(opened, normalize):
+        opened.close()
+        raise OSError("injected normalize failure")
+    monkeypatch.setattr(owner, "transfer_owned_gray_decoder_plane", transfer)
+    monkeypatch.setattr(owner, "normalize_owned_decoder_rgb", fail)
+    with page.open("rb") as source:
+        expected = ((str(page), *source_file_stamp(source)),)
+        capture = owner.StartupScanCapture(page, expected, Image.open, normalize_page_rgb, enabled=True)
+        with capture.open(source) as opened:
+            with pytest.raises(OSError, match="injected normalize failure"):
+                capture.normalize(opened, normalize_owned=fail, normalize_rgb=normalize_page_rgb)
+        assert len(saved) == 1 and saved[0] is not None
+        with pytest.raises(ValueError, match="closed"):
+            saved[0].getpixel((0, 0))
+        assert capture._decoded_gray is None and capture._normalized_image is None
+        capture.close()
