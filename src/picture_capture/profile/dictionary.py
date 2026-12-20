@@ -684,6 +684,12 @@ def apply_project_profile_components(path: Path | None, settings: Any) -> None:
     for name, value in mapping.items():
         if value is not None and hasattr(settings, name):
             setattr(settings, name, value)
+    # A profile-only bootstrap must preserve the no-indent prerequisite of
+    # an explicitly configured compound-head strategy. Legacy sidecars never
+    # contain this flag and retain their historical behavior.
+    if compound.get("enabled") is True and compound.get("no_indent") is True:
+        settings.profile_parser_controls_version = max(3, settings.profile_parser_controls_version)
+        settings.profile_cjk_brackets_in_body = None
 
 
 def profile_settings_overrides(settings: Any, key: str | None) -> dict[str, Any]:
@@ -754,6 +760,10 @@ def write_project_profile(
             ),
             "compound_display": {
                 "enabled": bool(getattr(settings, "ordinary_compound_head_enabled", False)),
+                "no_indent": bool(
+                    getattr(settings, "profile_parser_controls_version", 0) >= 3
+                    and getattr(settings, "profile_cjk_brackets_in_body", False) is None
+                ),
                 "minimum_height_ratio": float(getattr(settings, "ordinary_compound_head_min_height_ratio", 1.10)),
                 "lane_width_ratio": float(getattr(settings, "ordinary_compound_head_lane_width_ratio", 1.80)),
             },

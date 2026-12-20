@@ -104,9 +104,40 @@ def test_profile_components_round_trip(tmp_path):
     settings = AppSettings(dictionary_profile_id="cjk_visual", ordinary_compound_head_enabled=True,
                            ordinary_compound_head_min_height_ratio=1.25,
                            ordinary_compound_head_lane_width_ratio=1.7)
+    from picture_capture.profile.indent_ui import apply_indent_type_label, indent_type_label
+
+    apply_indent_type_label(settings, "无明显缩进")
     write_project_profile(path, settings, force=True)
     restored = AppSettings()
     apply_project_profile_components(path, restored)
     assert restored.ordinary_compound_head_enabled is True
     assert restored.ordinary_compound_head_min_height_ratio == 1.25
     assert restored.ordinary_compound_head_lane_width_ratio == 1.7
+    assert indent_type_label(restored) == "无明显缩进"
+
+
+def test_layout_core_routes_opt_in_exclusively_to_compound_evidence(monkeypatch):
+    from picture_capture.layout import core_understanding as core
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("legacy detector or deduplicator ran in compound-head mode")
+
+    for name in ("detect_ordinary_large_head_entries", "detect_ordinary_symbol_entries",
+                 "_suppress_display_head_duplicate_entries", "_suppress_large_evidence_duplicate_entries"):
+        monkeypatch.setattr(core, name, unexpected)
+    settings = AppSettings(ordinary_compound_head_enabled=True)
+    rows = [NS(y0=y, y1=y+25, role="body") for y in (20, 50, 95, 155, 250)]
+    layout = NS(ordinary_line_height=40, body_top=10, body_bottom=360,
+                source_size=(620, 370),
+                transform=NS(kind="identity", canonical_to_source_point=lambda x, y, _: (x, y)),
+                indent_type="none", columns=[NS(left=25, right=600, lines=rows)])
+    with Image.new("L", layout.source_size, 255) as image:
+        with Image.fromarray(np.where(sample(), 0, 255).astype(np.uint8)) as pixels:
+            image.paste(pixels, (0, 10))
+        diagnostics = []
+        assert core._apply_universal_ordinary_evidence(
+            image, NS(layout=layout), settings, compound_mode=True,
+            large_head_diagnostics=diagnostics,
+        ) == (0, 1)
+    assert [row.role for row in rows] == ["entry", "body", "body", "body", "body"]
+    assert diagnostics[0]["evidence"] == "compound_attributes"

@@ -19,7 +19,7 @@ def compound_head_mode_enabled(layout: Any, settings: Any, *, cjk: bool) -> bool
         and cjk
         and getattr(settings, "profile_cjk_allow_single_headword", True)
         and getattr(layout, "indent_type", None) == "none"
-        and getattr(layout.transform, "kind", None) == "identity"
+        and getattr(getattr(layout, "transform", None), "kind", None) == "identity"
     )
 
 

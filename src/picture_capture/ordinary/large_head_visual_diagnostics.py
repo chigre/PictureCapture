@@ -54,6 +54,8 @@ def _diagnostic_settings(effective: AppSettings) -> dict[str, Any]:
     names = (
         "detection_method", "ocr_language", "paddle_language",
         "dictionary_profile_id", "character_height", "row_padding",
+        "ordinary_compound_head_enabled", "ordinary_compound_head_min_height_ratio",
+        "ordinary_compound_head_lane_width_ratio",
         "layout_columns_policy", "ordinary_auto_columns",
         "ordinary_auto_start_y", "ordinary_auto_manual_x",
         "ordinary_auto_column_width", "ordinary_auto_gutter",
