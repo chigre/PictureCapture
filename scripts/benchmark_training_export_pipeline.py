@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+from zipfile import ZipFile
 from pathlib import Path
 import tempfile
 from time import perf_counter
@@ -33,7 +35,15 @@ def main():
     parser.add_argument("project", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--pages", nargs="+", required=True, help="Exact image filenames in the project")
+    parser.add_argument("--disable-shared-page", action="store_true",
+                        help="A/B control: bypass new page-local snapshot reuse")
+    parser.add_argument("--compare-archive", type=Path,
+                        help="Require every extracted ZIP member to be byte-identical to this baseline")
     args = parser.parse_args()
+    if args.disable_shared_page:
+        os.environ["PICTURE_CAPTURE_TRAINING_SHARED_PAGE"] = "0"
+    if args.compare_archive and args.compare_archive.resolve() == (args.output / "benchmark_training.zip").resolve():
+        parser.error("comparison archive must not be the output archive")
     project = args.project.resolve(strict=True)
     output = args.output.resolve()
     if output.is_relative_to(project):
@@ -77,11 +87,31 @@ def main():
         tick = perf_counter()
         archive = make_training_zip(staging, output / "benchmark_training.zip")
         zip_seconds = perf_counter() - tick
+    parity = None
+    if args.compare_archive:
+        with ZipFile(args.compare_archive) as before, ZipFile(archive) as after:
+            left, right = set(before.namelist()), set(after.namelist())
+            changed = []
+            for name in sorted(left & right):
+                with before.open(name) as a, after.open(name) as b:
+                    while True:
+                        first, second = a.read(1024 * 1024), b.read(1024 * 1024)
+                        if first != second:
+                            changed.append(name)
+                            break
+                        if not first:
+                            break
+            parity = {"exact_member_parity": left == right and not changed,
+                      "missing": sorted(left-right), "added": sorted(right-left), "changed": changed}
     result = {"pages": metrics, "context_seconds": context_seconds,
               "manifest_seconds": manifest_seconds, "zip_seconds": zip_seconds,
-              "total_seconds": perf_counter()-started, "archive_bytes": archive.stat().st_size}
+              "total_seconds": perf_counter()-started, "archive_bytes": archive.stat().st_size,
+              "shared_page_enabled": os.environ.get("PICTURE_CAPTURE_TRAINING_SHARED_PAGE") != "0",
+              "comparison": parity}
     (output / "training_export_timing.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(result, ensure_ascii=False, indent=2))
+    if parity is not None and not parity["exact_member_parity"]:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

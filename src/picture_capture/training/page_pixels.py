@@ -5,6 +5,7 @@ from contextvars import ContextVar
 from copy import deepcopy
 from functools import wraps
 from pathlib import Path
+import os
 from typing import Any
 
 from PIL import Image
@@ -21,7 +22,8 @@ def shared_training_page(function):
     """Nested v3/Understanding wrappers share one bounded, exception-safe scope."""
     @wraps(function)
     def wrapped(*args, **kwargs):
-        if _SCOPE.get() is not None:
+        if (os.environ.get("PICTURE_CAPTURE_TRAINING_SHARED_PAGE") == "0"
+                or _SCOPE.get() is not None):
             return function(*args, **kwargs)
         slot: list[Any] = []
         token = _SCOPE.set(slot)

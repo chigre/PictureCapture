@@ -69,11 +69,20 @@ def read_physical_snapshot(key):
     scope = _SCOPE.get()
     if scope is None or key is None or key != scope.key:
         return None
-    return deepcopy(scope.snapshot)
+    try:
+        return deepcopy(scope.snapshot)
+    except Exception:
+        # Optional reuse must not make an otherwise valid export fail.
+        scope.key = scope.snapshot = None
+        return None
 
 
 def remember_physical_snapshot(key, result):
     scope = _SCOPE.get()
     if scope is not None and key is not None:
-        scope.key = key
-        scope.snapshot = deepcopy(result)
+        try:
+            snapshot = deepcopy(result)
+        except Exception:
+            scope.key = scope.snapshot = None
+        else:
+            scope.key, scope.snapshot = key, snapshot

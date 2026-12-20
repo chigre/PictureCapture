@@ -10,7 +10,7 @@ def rgb_pixel_key(image):
     if (image.mode != "RGB" or "transparency" in image.info
             or image.getexif().get(274, 1) != 1):
         return None
-    digest = hashlib.blake2b(digest_size=32)
+    digest = hashlib.sha256()  # hardware-accelerated on supported platforms
     rows = max(1, (4 * 1024 * 1024) // max(1, image.width * 3))
     for top in range(0, image.height, rows):
         with image.crop((0, top, image.width, min(image.height, top + rows))) as tile:
