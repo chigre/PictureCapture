@@ -121,3 +121,40 @@ def test_prefetch_publication_failure_closes_unadopted_pixels(monkeypatch):
         assert 1 not in view._prefetched_pages
         with pytest.raises(ValueError, match="closed"):
             image.getpixel((0, 0))
+
+
+def test_dense_gray_prefetch_uses_only_budgeted_plane_and_preserves_rgb_crops(monkeypatch):
+    from PIL import Image
+    from picture_capture.ui.rgb_resize import finish_compact_review_crop
+    from contextlib import closing
+    # Overlapping strips deliberately exercise the dense threshold.
+    with Image.new("L", (400, 300)) as mono:
+        mono.putdata([(i * 17) % 256 for i in range(400 * 300)])
+        with mono.convert("RGB") as image:
+            boxes = [(-10, 0, 310, 300)] * 4
+            reserve = owner._prefetch_pixel_bytes(image.size)
+            plane = owner._prefetch_gray_plane(image, boxes, grayscale=True, zoom=0.5,
+                                               reserved_bytes=reserve)
+            assert plane is not None and plane.mode == "L"
+            with closing(plane):
+                for box in boxes:
+                    with closing(plane.crop(box)) as strip, closing(image.crop(box)) as rgb:
+                        with closing(finish_compact_review_crop(strip, (160, 150), Image.Resampling.LANCZOS)) as actual:
+                            with closing(rgb.resize((160, 150), Image.Resampling.LANCZOS)) as expected:
+                                assert actual.mode == expected.mode and actual.tobytes() == expected.tobytes()
+            monkeypatch.setattr(owner, "_REVIEW_PREFETCH_PAGE_BYTES", reserve + image.width * image.height)
+            assert owner._prefetch_gray_plane(image, boxes, grayscale=True, zoom=0.5,
+                                              reserved_bytes=reserve) is None
+            assert owner._prefetch_gray_plane(image, boxes, grayscale=False, zoom=0.5,
+                                              reserved_bytes=reserve) is None
+
+
+def test_optional_gray_plane_allocation_failure_falls_back(monkeypatch):
+    from PIL import Image
+    def fail(*args, **kwargs):
+        raise MemoryError
+    monkeypatch.setattr(owner, "dense_review_gray_source", fail)
+    with Image.new("RGB", (100, 100)) as image:
+        assert owner._prefetch_gray_plane(image, [(0, 0, 100, 100)] * 3,
+                                         grayscale=True, zoom=0.5, reserved_bytes=40000) is None
+        assert image.getpixel((0, 0)) == (0, 0, 0)

@@ -8,7 +8,7 @@ from .section_draft import ready_for_transition
 from ..preprocess.page_pixels import decoder_has_normalized_gray_pixels, normalize_owned_decoder_rgb
 from ..profile.semantics import geometry_analysis_image
 from ..processing import derive_geometry as _canonical_derive_geometry
-from .rgb_resize import resize_review_crop
+from .rgb_resize import dense_review_gray_source, finish_compact_review_crop, resize_review_crop
 
 from dataclasses import dataclass
 from hashlib import sha256
@@ -17,7 +17,8 @@ from typing import TYPE_CHECKING
 
 from ..runtime.source_file_stamp import source_file_digest, source_file_stamp
 from .page_load_freshness import decode_observed_page, page_load_source_stamp
-from .page_load_payload import prepare_page_display, read_observed_pdic, read_observed_ppp, read_observed_sections, read_optional_page_ocr
+from .page_load_payload import (PageLoadPayload, prepare_observed_sections, prepare_page_display,
+                                read_observed_pdic, read_observed_ppp, read_observed_sections, read_optional_page_ocr)
 from .appearance import normalize_appearance_mode, themed_display_image
 from .overlay_layout_helpers import review_auto_fit_zoom
 from PIL import Image as _PillowImage
@@ -666,6 +667,35 @@ def _prefetch_pixel_bytes(size) -> int:
     return int(size[0]) * int(size[1]) * 4
 
 
+def _prefetch_gray_plane(image, boxes, *, grayscale, zoom, reserved_bytes):
+    """Use a private plane only if every crop fits with conservative scratch headroom."""
+    if not grayscale or not 0 < zoom < 1 or type(image) is not _PillowImage.Image:
+        return None
+    # The normal RGB budget remains authoritative. This extra witness ensures
+    # the optimization does not trade faster resampling for a larger peak.
+    if image.mode != "RGB" or "transparency" in image.info:
+        return None
+    retained = reserved_bytes + image.width * image.height
+    for box in boxes:
+        if (not isinstance(box, (tuple, list)) or len(box) != 4
+                or any(type(value) is not int for value in box)):
+            return None
+        w, h = box[2] - box[0], box[3] - box[1]
+        if w <= 0 or h <= 0:
+            return None
+        size = (max(1, round(w * zoom)), max(1, round(h * zoom)))
+        scaled_bytes = _prefetch_pixel_bytes(size)
+        # Source strip, resampling intermediate and final RGB coexist briefly.
+        if retained + w * h + size[0] * size[1] + scaled_bytes > _REVIEW_PREFETCH_PAGE_BYTES:
+            return None
+        retained += scaled_bytes
+    try:
+        return dense_review_gray_source(image, boxes, grayscale=True, zoom=zoom)
+    except (OSError, MemoryError):
+        # Optional acceleration must not discard an otherwise valid prefetch.
+        return None
+
+
 def _prefetch_payload_pixel_bytes(payload: dict) -> int:
     images = [payload.get("image"), payload.get("display_image")]
     images.extend(payload.get("review_crops") or ())
@@ -801,7 +831,7 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
             local_prepare_display=prepare_display,
         ) -> None:
             payload = None
-            image = analysis_image = display_image = None
+            image = analysis_image = display_image = gray_page = None
             review_crops = []
             def still_needed_locked():
                 latest_project, latest_anchor = self._prefetch_anchor
@@ -882,7 +912,12 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
                     analysis_image = None
                 if not still_needed():
                     return
-                sections = read_observed_sections(page_path, expected_stamp, source_size=image.size, reader=read_page_sections)
+                prepared_sections = prepare_observed_sections(
+                    page_path, expected_stamp, source_size=image.size, reader=read_page_sections,
+                )
+                sections = prepared_sections if prepared_sections is not None else read_observed_sections(
+                    page_path, expected_stamp, source_size=image.size, reader=read_page_sections,
+                )
                 entries = sort_entries_reading_order(entries, geometry, sections)
                 polygons = read_observed_ppp(local_ppp_path, expected_stamp, reader=read_ppp)
                 cache_path = ocr_cache_root(Path(local_project_root)) / f"{page_path.stem}.json"
@@ -906,6 +941,10 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
                         if local_review_zoom_auto else local_review_zoom
                     )
                     crop_bytes_before = pixel_bytes
+                    gray_page = _prefetch_gray_plane(
+                        image, boxes, grayscale=grayscale, zoom=crop_zoom,
+                        reserved_bytes=pixel_bytes,
+                    )
                     for box in boxes:
                         if not still_needed():
                             return
@@ -925,8 +964,14 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
                             review_crops.clear()
                             pixel_bytes = crop_bytes_before
                             break
-                        crop = image.crop(box)
+                        crop = (gray_page if gray_page is not None else image).crop(box)
                         review_crops.append(crop)
+                        if gray_page is not None:
+                            scaled = finish_compact_review_crop(crop, crop_size, Image.Resampling.LANCZOS)
+                            crop.close()
+                            review_crops[-1] = scaled
+                            pixel_bytes += crop_bytes
+                            continue
                         if crop.mode != "RGB":
                             converted = crop.convert("RGB")
                             crop.close()
@@ -943,6 +988,9 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
                                 tuple((row.x, row.y, row.word) for row in entries),
                             )
 
+                if gray_page is not None:
+                    gray_page.close()
+                    gray_page = None
                 if not still_needed():
                     return
                 # The commit only adopts a matching non-binary display.
@@ -967,8 +1015,9 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
                 if expected_signature == self._page_prefetch_signature_for(
                     Path(local_project_root), page_path,
                 ) and expected_stamp == observe_sources():
-                    payload = {
+                    payload = PageLoadPayload({
                         "page_load_source_stamp": expected_stamp,
+                        "sections": prepared_sections,
                         "project_root": local_project_root,
                         "index": page_index,
                         "signature": expected_signature,
@@ -983,10 +1032,12 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
                         "display_image": display_image,
                         "appearance_mode": local_appearance,
                         "view_scale": local_view_scale,
-                    }
+                    })
             except Exception:
                 payload = None
             finally:
+                if gray_page is not None:
+                    gray_page.close()
                 _complete_prefetch_worker(self, project, page_index, payload, {
                     "image": image, "display_image": display_image,
                     "review_crops": review_crops,
