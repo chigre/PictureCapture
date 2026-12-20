@@ -608,7 +608,9 @@ def profile_summary_tags(settings: AppSettings) -> list[str]:
         headword = f"{custom}（自定义）"
     tags = [reading, columns, separator, header, footer, side, settings.ocr_language, headword]
     if getattr(settings, "ordinary_compound_head_enabled", False):
-        tags.append("普通画线：复合大字头（需横排 CJK、无明显缩进）")
+        tags.append("普通画线：手动强制复合大字头")
+    elif getattr(settings, "ordinary_compound_head_auto_enabled", False):
+        tags.append("普通画线：自适应复合大字头（证据充分才切换）")
     if int(getattr(settings, "profile_tail_structure_version", 0) or 0) >= 1:
         tail_names: list[str] = []
         if bool(getattr(settings, "profile_tail_allow_pos", False)):

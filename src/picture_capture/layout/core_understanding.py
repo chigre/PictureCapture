@@ -30,7 +30,9 @@ from .physical_indent import (
 )
 from ..models import AppSettings, Entry
 from ..ordinary.evidence_fusion import promote_evidence_to_layout_roles
-from ..ordinary.compound_heads import apply_compound_head_roles, compound_head_mode_enabled
+from ..ordinary.compound_heads import (
+    CompoundPageProbe, apply_compound_head_roles, select_compound_head_strategy,
+)
 from ..ordinary.large_head_evidence import detect_ordinary_large_head_entries
 from ..ordinary.symbol_evidence import detect_ordinary_symbol_entries
 from .page_understanding import (
@@ -438,6 +440,7 @@ def _apply_universal_ordinary_evidence(
     large_head_debug_context: dict[str, Any] | None = None,
     trace: LayoutStepTrace | None = None,
     compound_mode: bool = False,
+    compound_probe: CompoundPageProbe | None = None,
 ) -> tuple[int, int]:
     """Apply ordinary evidence, or the explicitly selected compound-head structure."""
     symbol_entries = [] if compound_mode else detect_ordinary_symbol_entries(image, understanding, settings)
@@ -467,7 +470,7 @@ def _apply_universal_ordinary_evidence(
     )
     large_promoted = (
         apply_compound_head_roles(image, understanding.layout, settings,
-                                  diagnostics=large_head_diagnostics)
+                                  diagnostics=large_head_diagnostics, probe=compound_probe)
         if compound_mode else promote_evidence_to_layout_roles(understanding, large_entries)
     )
     if trace is not None:
@@ -683,7 +686,15 @@ def understand_layout_core(
     )
 
     _mark("layout_core_role_metadata")
-    compound_mode = compound_head_mode_enabled(layout, page_settings, cjk=cjk)
+    compound_probe = select_compound_head_strategy(image, layout, page_settings, cjk=cjk)
+    result.ordinary_strategy = compound_probe.diagnostic()
+    compound_mode = compound_probe.selected
+    if trace is not None:
+        trace.add_note("ordinary_strategy", "普通画线：自适应版式选择",
+                       "仅在重复复合字头与真实物理行一致时切换专用策略；其余保留原策略。",
+                       details=result.ordinary_strategy)
+    if large_head_debug_context is not None:
+        large_head_debug_context["ordinary_strategy"] = result.ordinary_strategy
     symbol_promoted, large_promoted = _apply_universal_ordinary_evidence(
         image,
         result,
@@ -692,6 +703,7 @@ def understand_layout_core(
         large_head_debug_context=large_head_debug_context,
         trace=trace,
         compound_mode=compound_mode,
+        compound_probe=compound_probe,
     )
     _mark("layout_core_symbol_large_head_evidence")
     from .verified_oversized_heads import recover_verified_oversized_heads
@@ -735,7 +747,7 @@ def understand_layout_core(
         f" indent_semantics={layout.indent_type}"
         f" ordinary_symbol_promoted={int(symbol_promoted)}"
         f" ordinary_large_head_promoted={int(large_promoted)}"
-        + (" compound_attributes=1" if compound_mode else "")
+        + (f" compound_attributes=1 compound_strategy={compound_probe.reason}" if compound_mode else "")
         + f" recovered_indent_columns={int(restored_indents['rescued_columns'])}"
         f" recovered_indent_rows={int(restored_indents['rescued_rows'])}"
         f" visual_body_lane_repaired={int(visual_role_check['repaired_columns'])}"

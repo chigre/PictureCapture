@@ -68,6 +68,7 @@ class PageUnderstanding:
     arbitration_stats: dict[str, int] = field(default_factory=dict)
     # Immutable source-space observations serialized for diagnostic consumers.
     boundary_proposals: list[dict[str, Any]] = field(default_factory=list)
+    ordinary_strategy: dict[str, Any] = field(default_factory=dict)
 
     @property
     def line_height(self) -> float:

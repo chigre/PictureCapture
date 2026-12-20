@@ -648,6 +648,7 @@ def apply_project_profile_components(path: Path | None, settings: Any) -> None:
         "profile_cjk_allow_single_headword": starts.get("cjk_single_visual"),
         "profile_cjk_allow_bracketed_headword": starts.get("cjk_bracketed"),
         "ordinary_compound_head_enabled": compound.get("enabled"),
+        "ordinary_compound_head_auto_enabled": compound.get("auto_enabled"),
         "ordinary_compound_head_min_height_ratio": compound.get("minimum_height_ratio"),
         "ordinary_compound_head_lane_width_ratio": compound.get("lane_width_ratio"),
         "profile_tail_structure_version": structure.get("version"),
@@ -687,7 +688,9 @@ def apply_project_profile_components(path: Path | None, settings: Any) -> None:
     # A profile-only bootstrap must preserve the no-indent prerequisite of
     # an explicitly configured compound-head strategy. Legacy sidecars never
     # contain this flag and retain their historical behavior.
-    if compound.get("enabled") is True and compound.get("no_indent") is True:
+    if (compound.get("no_indent") is True
+            and (compound.get("enabled") is True
+                 or getattr(settings, "ordinary_compound_head_auto_enabled", False))):
         settings.profile_parser_controls_version = max(3, settings.profile_parser_controls_version)
         settings.profile_cjk_brackets_in_body = None
 
@@ -760,6 +763,7 @@ def write_project_profile(
             ),
             "compound_display": {
                 "enabled": bool(getattr(settings, "ordinary_compound_head_enabled", False)),
+                "auto_enabled": bool(getattr(settings, "ordinary_compound_head_auto_enabled", True)),
                 "no_indent": bool(
                     getattr(settings, "profile_parser_controls_version", 0) >= 3
                     and getattr(settings, "profile_cjk_brackets_in_body", False) is None

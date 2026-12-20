@@ -55,7 +55,8 @@ def _diagnostic_settings(effective: AppSettings) -> dict[str, Any]:
     names = (
         "detection_method", "ocr_language", "paddle_language",
         "dictionary_profile_id", "character_height", "row_padding",
-        "ordinary_compound_head_enabled", "ordinary_compound_head_min_height_ratio",
+        "ordinary_compound_head_enabled", "ordinary_compound_head_auto_enabled",
+        "ordinary_compound_head_min_height_ratio",
         "ordinary_compound_head_lane_width_ratio",
         "layout_columns_policy", "ordinary_auto_columns",
         "ordinary_auto_start_y", "ordinary_auto_manual_x",
@@ -211,6 +212,7 @@ def build_large_head_diagnostics(
 
             result["effective_settings"] = _diagnostic_settings(effective)
             result["layout_snapshot"] = _diagnostic_layout(understanding.layout)
+            result["ordinary_strategy"] = fusion_context.get("ordinary_strategy", {})
             result["layout_role_transitions"] = fusion_context.get("role_transitions", [])
             result["layout_role_stage_counts"] = fusion_context.get("role_counts", {})
             result["fusion_promotion_counts"] = fusion_context.get("promotion_counts", {})

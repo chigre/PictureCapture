@@ -84,6 +84,6 @@ def assign_setting_value(
             raise ValueError(f"{name} 必须是数字。") from exc
         if not low <= value <= high:
             raise ValueError(f"{name} 必须在 {low}–{high} 之间。")
-    if name == "ordinary_compound_head_enabled" and not isinstance(value, bool):
+    if name in {"ordinary_compound_head_enabled", "ordinary_compound_head_auto_enabled"} and not isinstance(value, bool):
         raise ValueError("复合大字头开关必须为布尔值。")
     object.__setattr__(settings, name, value)

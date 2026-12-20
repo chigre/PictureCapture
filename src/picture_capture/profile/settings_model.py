@@ -592,6 +592,9 @@ class AppSettings(metaclass=_AppSettingsMeta):
     ordinary_compound_head_enabled: bool = False
     ordinary_compound_head_min_height_ratio: float = 1.10
     ordinary_compound_head_lane_width_ratio: float = 1.80
+    # Auto routing is gated by independent repeated page evidence; the older
+    # enabled bit remains an explicit manual override.
+    ordinary_compound_head_auto_enabled: bool = True
 
     # Native public aliases backed by historical storage slots. Keeping the
     # storage fields avoids changing dataclass order, pickle shape or old project

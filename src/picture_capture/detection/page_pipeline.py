@@ -99,9 +99,13 @@ def detect_entries_impl(
         ):
             geometry = _geometry_from_page_understanding(understanding)
             from ..ordinary.compound_heads import compound_head_mode_enabled
-            compound_mode = compound_head_mode_enabled(
-                understanding.layout, effective, cjk=uses_cjk_role_model(effective),
-            )
+            strategy = getattr(understanding, "ordinary_strategy", {})
+            compound_mode = (strategy.get("selected") == "compound_attributes"
+                             if strategy else compound_head_mode_enabled(
+                                 understanding.layout, effective, cjk=uses_cjk_role_model(effective),
+                             ))
+            if debug_trace is not None and strategy:
+                debug_trace["ordinary_strategy"] = dict(strategy)
             y_refine_diagnostics = [] if replay_trace is not None else None
             entries = _ordinary_entries_from_layout_roles(
                 understanding,
