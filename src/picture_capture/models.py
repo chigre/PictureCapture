@@ -41,12 +41,36 @@ def is_project_cover_image(path: Path) -> bool:
     return _page_discovery.is_project_cover_image(path, cover_stems=PROJECT_COVER_STEMS, cover_extensions=PROJECT_COVER_EXTENSIONS)
 
 
+_NATIVE_PROJECT_COVER = is_project_cover_image
+_NATIVE_COVER_LEAF = _page_discovery.is_project_cover_image
+_NATIVE_COVER_STEMS = PROJECT_COVER_STEMS
+_NATIVE_COVER_EXTENSIONS = PROJECT_COVER_EXTENSIONS
+_NATIVE_COVER_NAMES = frozenset(
+    stem.casefold() + suffix for stem in _NATIVE_COVER_STEMS
+    for suffix in _NATIVE_COVER_EXTENSIONS
+)
+
+
 def project_cover_path(root: Path, *, candidates: tuple[Path, ...] | None = None) -> Path | None:
     return _page_discovery.project_cover_path(root, candidates=candidates, cover_stems=PROJECT_COVER_STEMS, cover_extensions=PROJECT_COVER_EXTENSIONS)
 
 
 def project_page_images(root: Path, *, candidates: tuple[Path, ...] | None = None) -> list[Path]:
-    return _page_discovery.project_page_images(root, candidates=candidates, image_extensions=IMAGE_EXTENSIONS, is_cover_fn=is_project_cover_image, natural_key_fn=natural_text_key)
+    # Only the unchanged native reserved-name policy authorizes skipping
+    # impossible cover checks. Keep alternate callbacks and policies intact.
+    native_names = (
+        _NATIVE_COVER_NAMES
+        if (is_project_cover_image is _NATIVE_PROJECT_COVER
+            and _page_discovery.is_project_cover_image is _NATIVE_COVER_LEAF
+            and PROJECT_COVER_STEMS is _NATIVE_COVER_STEMS
+            and PROJECT_COVER_EXTENSIONS is _NATIVE_COVER_EXTENSIONS)
+        else None
+    )
+    return _page_discovery.project_page_images(
+        root, candidates=candidates, image_extensions=IMAGE_EXTENSIONS,
+        is_cover_fn=is_project_cover_image, natural_key_fn=natural_text_key,
+        native_cover_names=native_names,
+    )
 
 
 def natural_text_key(value: object) -> tuple:

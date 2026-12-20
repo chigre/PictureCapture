@@ -42,7 +42,7 @@ def project_cover_path(root: Path, *, candidates: tuple[Path, ...] | None = None
                     return item
     return None
 
-def project_page_images(root: Path, *, candidates: tuple[Path, ...] | None = None, image_extensions, is_cover_fn, natural_key_fn) -> list[Path]:
+def project_page_images(root: Path, *, candidates: tuple[Path, ...] | None = None, image_extensions, is_cover_fn, natural_key_fn, native_cover_names=None) -> list[Path]:
     """Return actual scanned pages, excluding the reserved project cover."""
     root = Path(root)
     try:
@@ -68,8 +68,16 @@ def project_page_images(root: Path, *, candidates: tuple[Path, ...] | None = Non
                             regular = path.is_file()
                     except OSError:
                         regular = path.is_file()
-                    if regular and not is_cover_fn(path):
-                        pages.append(path)
+                    if regular:
+                        # Native reserved names are a finite, case-folded set.
+                        # Possible covers still get their real type check;
+                        # explicit candidates and alternate predicates keep
+                        # the historical per-path callback contract.
+                        if (native_cover_names is not None
+                                and entry.name.casefold() not in native_cover_names):
+                            pages.append(path)
+                        elif not is_cover_fn(path):
+                            pages.append(path)
     except OSError:
         return []
     return sorted(pages, key=lambda p: natural_key_fn(p.name))

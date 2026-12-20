@@ -144,3 +144,38 @@ def test_legacy_reopen_still_creates_all_qt_leaves(tmp_path):
     assert not is_managed_project(tmp_path)
     assert all((qt_root(tmp_path) / name).is_dir()
                for name in ("PaddleOCR", "PSW", "PWW", "PIC", "PicDic"))
+
+
+def test_native_cover_name_filter_preserves_case_and_custom_policies(tmp_path, monkeypatch):
+    from picture_capture.project import page_discovery
+    names = ("_COVER.PNG", "_project_COVER.JpG", "_cover.backup.png",
+             "page2.PNG", "page10.png", ".png", "_cover.tif")
+    for name in names:
+        (tmp_path / name).touch()
+    native = models.project_page_images(tmp_path)
+    assert native == models.project_page_images(tmp_path, candidates=tuple(tmp_path.iterdir()))
+    assert {path.name for path in native} == {
+        "_cover.backup.png", "page2.PNG", "page10.png", "_cover.tif"
+    }
+    monkeypatch.setattr(models, "PROJECT_COVER_STEMS", ("page2",))
+    custom = models.project_page_images(tmp_path)
+    assert custom == models.project_page_images(tmp_path, candidates=tuple(tmp_path.iterdir()))
+    assert tmp_path / "page2.PNG" not in custom
+    monkeypatch.setattr(page_discovery, "is_project_cover_image", lambda *a, **kw: True)
+    assert models.project_page_images(tmp_path) == []
+
+
+def test_native_cover_filter_still_calls_authoritative_predicate_for_matches(tmp_path):
+    from picture_capture.project import page_discovery
+    for name in ("page1.png", "page2.png", "_COVER.PNG"):
+        (tmp_path / name).touch()
+    calls = []
+    def observe(path):
+        calls.append(path.name)
+        return models.is_project_cover_image(path)
+    result = page_discovery.project_page_images(
+        tmp_path, image_extensions=models.IMAGE_EXTENSIONS, is_cover_fn=observe,
+        natural_key_fn=models.natural_text_key, native_cover_names=models._NATIVE_COVER_NAMES,
+    )
+    assert [path.name for path in result] == ["page1.png", "page2.png"]
+    assert calls == ["_COVER.PNG"]
