@@ -101,7 +101,7 @@ def _fold_reference_key(unicodedata, key: str) -> str:
 _BULK_REFERENCE_INELIGIBLE = object()
 
 
-def _bulk_sorted_reference(reference_words, cancelled):
+def _bulk_sorted_reference(reference_words, cancelled, *, compact=False):
     """Build a proven strictly sorted canonical list without per-word dict probes.
 
     Reject duplicates, other scripts/normalization and out-of-order words
@@ -120,6 +120,13 @@ def _bulk_sorted_reference(reference_words, cancelled):
                 or not all(map(lt, block, islice(block, 1, None)))):
             return _BULK_REFERENCE_INELIGIBLE
         previous = block[-1]
+    if compact:
+        # The full proof guarantees identity folding, uniqueness and strict
+        # ordering. A private immutable snapshot is a complete index here;
+        # no duplicate dict/list/range allocations are necessary.
+        from ..lexicon.sorted_reference import compact_sorted_indices
+        result = compact_sorted_indices(reference_words)
+        return None if cancelled is not None and cancelled() else result
     exact, positions = {}, {}
     for start in range(0, len(reference_words), 8192):
         if cancelled is not None and cancelled():
@@ -181,7 +188,7 @@ def _reuse_reference_spellings(reference_words, unicodedata, cancelled=None):
     return keys, exact, positions
 
 
-def _build_reference_indices(reference_words, deps: ReviewReferenceDeps, *, cancelled=None):
+def _build_reference_indices(reference_words, deps: ReviewReferenceDeps, *, cancelled=None, compact=False):
     """Pure indexing work; terminate retired sources without touching Tk."""
     if cancelled is not None and cancelled():
         return None
@@ -193,7 +200,8 @@ def _build_reference_indices(reference_words, deps: ReviewReferenceDeps, *, canc
         # List subclasses may provide custom iteration/consumption semantics.
         # Slicing in bulk would bypass them, including their cancel boundaries.
         if type(reference_words) in (list, tuple):
-            bulk = _bulk_sorted_reference(reference_words, cancelled)
+            bulk = (_bulk_sorted_reference(reference_words, cancelled, compact=True)
+                    if compact else _bulk_sorted_reference(reference_words, cancelled))
             if bulk is not _BULK_REFERENCE_INELIGIBLE:
                 return bulk
         result = _reuse_reference_spellings(reference_words, unicodedata, cancelled)
@@ -329,7 +337,7 @@ def refresh_wordslist_display(self, deps: ReviewReferenceDeps) -> None:
 
         def build():
             wait_initial_crop_priority(gate, cancel.is_set)
-            return _build_reference_indices(words, deps, cancelled=cancel.is_set)
+            return _build_reference_indices(words, deps, cancelled=cancel.is_set, compact=True)
 
         try:
             generation = worker(f"review-reference-index-{id(self)}", build, done, failed)

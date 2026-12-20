@@ -232,3 +232,29 @@ def test_retired_view_ignores_late_reference_focus_and_reload_callbacks():
     )
     owner.locate_reference_word(view, SimpleNamespace(), "語")
     owner.refresh_wordslist_display(view, SimpleNamespace())
+
+
+
+def test_live_sorted_reference_worker_publishes_compact_index():
+    jobs, displays = [], []
+    words = [f"字典詞{i:06d}" for i in range(36000)]
+    project = SimpleNamespace(root=Path("."), words=words)
+    app = SimpleNamespace(
+        settings=SimpleNamespace(wordslist_path="wordslist.txt"),
+        project=project,
+        _start_ui_worker=lambda key, work, done, fail: jobs.append((work, done)) or 1,
+    )
+    view = SimpleNamespace(parent=app, word_window_var=Var(), vars=[Var(words[123])],
+        active_index=0, _clear_word_list_rows=lambda: None, winfo_exists=lambda: True,
+        locate_reference_word=displays.append)
+    deps = SimpleNamespace(tk=tk, unicodedata=unicodedata,
+        resolve_wordslist_path=lambda root, path: root / path)
+    owner.refresh_wordslist_display(view, deps)
+    work, done = jobs[0]
+    done(work())
+    assert not view._reference_index_pending
+    assert isinstance(view.sorted_word_indices, range)
+    assert owner._exact_reference_position(view, deps, words[123]) == 123
+    assert displays == [words[123]]
+    owner.retire_reference_index(view)
+    assert not view.word_exact_indices and project.words is words

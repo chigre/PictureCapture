@@ -227,3 +227,49 @@ def test_bulk_reference_order_shares_immutable_indices_without_changing_values()
     for index in (0, 256, 257, 8191, 8192, len(words) - 1):
         assert order[index] is exact[words[index]]
         assert order[index] is positions[words[index]][0]
+
+
+
+@pytest.mark.parametrize("kind", ["sorted", "duplicate", "unsorted", "mixed"])
+def test_compact_reference_indices_preserve_every_key_occurrence_and_order(kind):
+    words = [f"字典詞{i:06d}" for i in range(36000)]
+    if kind == "duplicate":
+        words[-1] = words[-2]
+    elif kind == "unsorted":
+        words[8191], words[8192] = words[8192], words[8191]
+    elif kind == "mixed":
+        words[-1] = " École!"
+    expected = reference(words)
+    result = owner._build_reference_indices(words, DEPS, compact=True)
+    keys, exact, positions, sorted_keys, order = result
+    assert (list(keys), dict(exact), dict(positions), list(sorted_keys), list(order)) == expected
+    if kind == "sorted":
+        assert isinstance(keys, tuple) and keys is sorted_keys
+        assert isinstance(order, range)
+        assert not isinstance(exact, dict) and not isinstance(positions, dict)
+        assert positions.get("missing", []) == []
+        assert exact.get("missing") is None
+        for i in (0, 8192, 17999, len(words)-1):
+            assert owner._exact_reference_position(
+                SimpleNamespace(word_exact_indices=positions), DEPS, words[i], near=99999,
+            ) == i
+        # The derived snapshot neither aliases mutable input nor exposes a
+        # mutable occurrence list shared across subsequent lookups.
+        key = words[0]
+        words[0] = "changed"
+        positions[key].append(999)
+        assert keys[0] == key and positions[key] == [0]
+        with pytest.raises(TypeError):
+            exact[key] = 99
+    else:
+        assert isinstance(exact, dict) and isinstance(positions, dict)
+
+
+def test_compact_reference_cancellation_cannot_publish_even_after_proof():
+    words = [f"字典詞{i:06d}" for i in range(36000)]
+    checks = []
+    def cancelled():
+        checks.append(1)
+        return len(checks) >= 6
+    assert owner._bulk_sorted_reference(words, cancelled, compact=True) is None
+    assert len(checks) == 6
