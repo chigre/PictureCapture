@@ -1713,6 +1713,132 @@ def _exercise_native_ruler_reuse(app) -> None:
     print("[installed-wheel] native ruler identity and repaint parity: PASS", flush=True)
 
 
+def _exercise_gray_navigation_reuse(app, pump, directory: Path) -> dict:
+    """Balanced installed-wheel diagnostic for main navigation with live Review.
+
+    The optional adjacent prefetch is disabled identically in both cases to
+    isolate the new content-proven single-page handoff. No production decoder,
+    crop algorithm, source verification, or durable writer is mocked.
+    """
+    import hashlib
+    from unittest.mock import patch
+    from PIL import Image, ImageDraw
+    from picture_capture import __version__
+    from picture_capture.io.formats import pdic_path, read_pdic, write_pdic
+    from picture_capture.models import AppSettings, Entry
+    from picture_capture.persistence.project_storage import ensure_project_storage, settings_path
+    from picture_capture.ui.controllers import page as page_owner
+    from picture_capture.ui import review_workspace_workflow as review_owner
+    from picture_capture.ui.startup_review_seed import StartupReviewSeed
+
+    root = directory.resolve()
+    root.mkdir()
+    ensure_project_storage(root, __version__)
+    size = (3840, 5500)
+    AppSettings(
+        review_network_lookup_enabled=False, review_zoom_percent=50.0,
+        columns=1, layout_columns_policy="fixed", column_width=3400,
+        start_y=100, bottom_y=5300, manual_x=80, character_height=100,
+        row_padding=12, ordinary_auto_layout=False, layout_scale_enabled=False,
+        follow_column_deformation=False, profile_header_mode="none",
+        profile_footer_mode="none", ocr_language="eng",
+    ).to_json(settings_path(root))
+    pages = [root / f"gray-{i:03d}.png" for i in range(4)]
+    def expected(index):
+        return [(f"gray-{index:03d}-{j:02d}", 80, 180 + 150*j) for j in range(32)]
+    for i, page in enumerate(pages):
+        with Image.new("P", size, 0) as scan:
+            scan.putpalette([255, 255, 255, 10+i*8, 10+i*8, 10+i*8])
+            draw = ImageDraw.Draw(scan)
+            for _, x, y in expected(i):
+                draw.rectangle((x, y+8, x+120+i*5, y+48), fill=1)
+                draw.rectangle((x+450, y+8, x+2300, y+20), fill=1)
+            scan.save(page, transparency=0, dpi=(300, 300))
+        assert write_pdic(pdic_path(page), [Entry(*row) for row in expected(i)],
+                          size[0], (page.stem, "@", "@"))
+    source_hashes = [hashlib.sha256(page.read_bytes()).hexdigest() for page in pages]
+
+    app._load_project(root)
+    pump(lambda: app.current_page == pages[0] and app.image is not None,
+         "indexed gray project open")
+    app.autosave_var.set(False)
+    app.toggle_autosave()
+    app.open_review()
+    review = app.review_window
+    assert review is not None
+    def await_rows(index):
+        pump(lambda: app.current_page == pages[index]
+             and review._rendered_page_stem == pages[index].stem
+             and len(review.vars) == len(expected(index))
+             and len(review._review_display_crops) == len(expected(index))
+             and getattr(review, "_review_render_cancel", None) is None,
+             f"gray navigation review page {index}")
+        assert [var.get() for var in review.vars] == [row[0] for row in expected(index)]
+        assert [(e.word, e.x, e.y) for e in app.entries] == expected(index)
+
+    reference = {}
+    records = []
+    native_capture = page_owner.StartupScanCapture
+    native_decode = review_owner.normalize_owned_decoder_rgb
+    native_take = StartupReviewSeed.take
+    counts = {"review_decodes": 0, "seed_hits": 0}
+    def counted_decode(*args, **kwargs):
+        counts["review_decodes"] += 1
+        return native_decode(*args, **kwargs)
+    def counted_take(seed, *args, **kwargs):
+        result = native_take(seed, *args, **kwargs)
+        if result is not None:
+            counts["seed_hits"] += 1
+        return result
+    with patch.object(review, "_schedule_adjacent_preload", lambda *a, **kw: None):
+        await_rows(0)
+        def prefetch_idle():
+            with review._prefetch_lock:
+                return not review._prefetch_inflight
+        pump(prefetch_idle, "gray fixture initial prefetch settled")
+        for enabled in (False, True, True, False):
+            def capture(*args, **kwargs):
+                if not enabled:
+                    kwargs["enabled"] = False
+                return native_capture(*args, **kwargs)
+            counts.update(review_decodes=0, seed_hits=0)
+            times = []
+            with (patch.object(page_owner, "StartupScanCapture", capture),
+                  patch.object(review_owner, "normalize_owned_decoder_rgb", counted_decode),
+                  patch.object(StartupReviewSeed, "take", counted_take)):
+                for index in (1, 2, 3, 0):
+                    start = time.perf_counter()
+                    assert app._request_page_load(index)
+                    await_rows(index)
+                    times.append(time.perf_counter() - start)
+                    # Verify output outside the timed interval. The complete
+                    # source digest is checked again by the actual renderer.
+                    digest = hashlib.sha256()
+                    for crop in review._review_display_crops:
+                        digest.update(repr((crop.mode, crop.size)).encode("ascii"))
+                        digest.update(crop.tobytes())
+                    signature = (digest.hexdigest(), tuple(expected(index)))
+                    assert reference.setdefault(index, signature) == signature
+            assert counts["seed_hits"] == (len(times) if enabled else 0), counts
+            assert counts["review_decodes"] >= (0 if enabled else len(times)), counts
+            records.append({"reuse": enabled, "seconds": times, **counts})
+    _close_smoke_review(app, pump, review, "close indexed gray proofreading")
+    assert [hashlib.sha256(page.read_bytes()).hexdigest() for page in pages] == source_hashes
+    for i, page in enumerate(pages):
+        assert [(e.word, e.x, e.y) for e in read_pdic(pdic_path(page))] == expected(i)
+    summary = {}
+    for enabled in (False, True):
+        selected = [row for row in records if row["reuse"] == enabled]
+        summary["reuse" if enabled else "baseline"] = {
+            "navigation_p50_seconds": statistics.median(t for row in selected for t in row["seconds"]),
+            "review_decodes": sum(row["review_decodes"] for row in selected),
+            "seed_hits": sum(row["seed_hits"] for row in selected),
+        }
+    return {"synthetic": True, "dimensions": list(size), "pages": len(pages),
+            "adjacent_prefetch": "disabled_in_both_cases", "exact_crop_parity": True,
+            "source_images_unchanged": True, "summary": summary, "trials": records}
+
+
 def _run_installed(target: Path, *, gui_only: bool = False, endurance_minutes: float = 0,
                    high_resolution_cycles: int = 0, mixed_diagnostic_cycles: int = 0) -> None:
     import hashlib
@@ -1878,6 +2004,13 @@ def _run_installed(target: Path, *, gui_only: bool = False, endurance_minutes: f
                      "return from high-resolution project")
                 assert [entry.word for entry in app.entries] == ["edited-installed-wheel"]
             if high_resolution_cycles:
+                gray_navigation = _exercise_gray_navigation_reuse(
+                    app, pump, Path.cwd() / "gray-navigation-project",
+                )
+                print("[gray-navigation-reuse] " + json.dumps(gray_navigation, sort_keys=True), flush=True)
+                app._load_project(root)
+                pump(lambda: app.current_page == pages[0] and app.image is not None,
+                     "return from indexed gray navigation project")
                 high_resolution_diagnostic = _exercise_high_resolution_diagnostic(
                     app, pump, root, pages, hashes, high_resolution_cycles,
                 )
