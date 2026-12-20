@@ -23,6 +23,7 @@ class _Scope:
     key: Any = None
     snapshot: Any = None
     projections: dict[Any, Any] = field(default_factory=dict)
+    projection_estimates: dict[Any, Any] = field(default_factory=dict)
 
 
 _SCOPE: ContextVar[_Scope | None] = ContextVar("physical_page_snapshot", default=None)
@@ -114,3 +115,35 @@ def reuse_projection_observation(project, row_ink, width, scale, *, debug=None):
     if debug is not None:
         debug.update(deepcopy(evidence))
     return list(rows)
+
+
+
+def reuse_projection_estimate(compute, gray, settings, source_size, resize_scale, *, parameters):
+    """Reuse a deterministic projection observation, not a full Layout.
+
+    The caller audits the complete parameter set of its native pure numeric
+    estimator. Hash the exact uint8 pixels it actually consumes AFTER resize
+    and grayscale conversion. No scan, array or mutable estimate is retained
+    by reference. Outside a private physical page scope, nothing is cached.
+    """
+    scope = _SCOPE.get()
+    if (scope is None or gray.ndim != 2 or gray.dtype.str != "|u1"
+            or not gray.flags.c_contiguous or not 0 < gray.size <= 3_240_000):
+        return compute(gray, settings, source_size, resize_scale)
+    from hashlib import sha256
+    try:
+        key = (compute, tuple(source_size), float(resize_scale), gray.shape,
+               sha256(memoryview(gray)).digest(), parameters)
+        cached = scope.projection_estimates.get(key)
+        if cached is not None:
+            return deepcopy(cached)
+    except Exception:
+        return compute(gray, settings, source_size, resize_scale)
+    result = compute(gray, settings, source_size, resize_scale)
+    try:
+        if len(scope.projection_estimates) >= 8:
+            scope.projection_estimates.pop(next(iter(scope.projection_estimates)))
+        scope.projection_estimates[key] = deepcopy(result)
+    except Exception:
+        pass
+    return result

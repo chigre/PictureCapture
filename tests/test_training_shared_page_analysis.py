@@ -141,3 +141,64 @@ def test_staged_rgb_matches_canonical_normalizer_on_cache_miss_and_hit(tmp_path,
                 actual.putpixel((0, 0), (1, 2, 3))
     run()
     assert len(calls) == 1
+
+
+
+@pytest.mark.parametrize("mode", ["auto", "fixed", "adaptive"])
+def test_projection_estimate_exact_numeric_input_and_owned_result(monkeypatch, mode):
+    from dataclasses import replace
+    from picture_capture.layout import detector_legacy as detector
+    settings = AppSettings(analysis_threshold_mode=mode,
+                           layout_columns_policy="fixed", columns=2)
+    calls = []
+    native = detector._projection_layout_from_gray
+    def count(*args, **kwargs):
+        calls.append(1)
+        return native(*args, **kwargs)
+    monkeypatch.setattr(detector, "_projection_layout_from_gray", count)
+    with Image.new("RGB", (480, 640), "white") as source:
+        draw = ImageDraw.Draw(source)
+        for y in range(40, 600, 30):
+            draw.rectangle((40, y, 200, y+12), fill="black")
+            draw.rectangle((270, y, 430, y+12), fill="black")
+        expected = detector._projection_layout_estimate(source, settings)
+        calls.clear()
+        with physical_snapshot_scope():
+            first = detector._projection_layout_estimate(source, settings)
+            assert first == expected
+            first.manual_x = -999
+            # A presentation-only setting cannot affect the pixel estimator.
+            equivalent = replace(settings, keyboard_scroll_units=7)
+            second = detector._projection_layout_estimate(source, equivalent)
+            assert second == expected and len(calls) == 1
+            assert second is not first
+            for changed in (
+                replace(settings, columns=1),
+                replace(settings, layout_column_separator_mode="absent"),
+                replace(settings, darkness_threshold=300),
+                replace(settings, analysis_threshold_mode="fixed" if mode != "fixed" else "auto"),
+            ):
+                detector._projection_layout_estimate(source, changed)
+            assert len(calls) == 5
+            source.putpixel((100, 100), (0, 0, 0) if source.getpixel((100, 100)) != (0, 0, 0)
+                            else (255, 255, 255))
+            detector._projection_layout_estimate(source, settings)
+            assert len(calls) == 6
+        detector._projection_layout_estimate(source, settings)
+        assert len(calls) == 7
+
+
+def test_projection_estimate_custom_mask_never_reused(monkeypatch):
+    from picture_capture.layout import detector_legacy as detector
+    calls = []
+    native = detector._analysis_ink_mask
+    def mask(*args):
+        calls.append(1)
+        return native(*args)
+    monkeypatch.setattr(detector, "_analysis_ink_mask", mask)
+    with Image.new("RGB", (400, 600), "white") as image, physical_snapshot_scope():
+        ImageDraw.Draw(image).rectangle((80, 100, 300, 500), fill="black")
+        settings = AppSettings()
+        detector._projection_layout_estimate(image, settings)
+        detector._projection_layout_estimate(image, settings)
+    assert len(calls) == 2

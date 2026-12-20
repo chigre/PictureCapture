@@ -28,7 +28,7 @@ from picture_capture.training.export_session import training_page_session
 from picture_capture.training import page_pixels
 from picture_capture.preprocess import analysis_image
 from picture_capture.design import layout_policy
-from picture_capture.layout import physical_indent
+from picture_capture.layout import physical_indent, detector_legacy
 from picture_capture.layout.core_understanding import clear_layout_understanding_cache
 
 
@@ -92,8 +92,12 @@ def run(root, project, pages, settings, label, shared):
         # Wrapping the owned decoder, not normalize_page_rgb, leaves the
         # production identity guard intact. Mock call histories are reset per
         # page to avoid retaining full-resolution images/arrays across pages.
+        estimate = stack.enter_context(patch.object(
+            detector_legacy, "_projection_layout_from_gray",
+            wraps=detector_legacy._projection_layout_from_gray,
+        ))
         counts = {"staged_decodes": 0, "denoise_runs": 0, "physical_inferences": 0,
-                  "projection_core_runs": 0}
+                  "projection_core_runs": 0, "projection_estimate_runs": 0}
         for index, page in enumerate(pages):
             tick = perf_counter()
             with training_page_session(page, index) as stages:
@@ -104,7 +108,8 @@ def run(root, project, pages, settings, label, shared):
                             "stages_seconds": dict(stages)})
             for name, probe in (("staged_decodes", decode), ("denoise_runs", denoise),
                                 ("physical_inferences", physical),
-                                ("projection_core_runs", projection)):
+                                ("projection_core_runs", projection),
+                                ("projection_estimate_runs", estimate)):
                 counts[name] += probe.call_count
                 probe.reset_mock()
         write_training_manifest(stage, project_name="synthetic", settings=settings,
