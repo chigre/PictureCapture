@@ -218,7 +218,7 @@ def test_prefetched_page_transfer_releases_only_unadopted_pixels(scene):
         cached["display_image"].getpixel((0, 0))
 
 
-@pytest.mark.parametrize("cancel_at", ["decode", "geometry", "never"])
+@pytest.mark.parametrize("cancel_at", ["decode", "pdic", "geometry", "sections", "never"])
 def test_prefetch_close_during_expensive_stage_skips_later_work(scene, cancel_at):
     from threading import Event, Thread
 
@@ -243,7 +243,7 @@ def test_prefetch_close_during_expensive_stage_skips_later_work(scene, cancel_at
         return result
 
     def pdic(path):
-        calls.append("pdic")
+        checkpoint("pdic")
         return original_pdic(path)
 
     def geometry(*args):
@@ -251,7 +251,7 @@ def test_prefetch_close_during_expensive_stage_skips_later_work(scene, cancel_at
         return original_geometry(*args)
 
     def sections(path):
-        calls.append("sections")
+        checkpoint("sections")
         return original_sections(path)
 
     scene.deps.normalize_page_rgb = decode
@@ -283,8 +283,8 @@ def test_prefetch_close_during_expensive_stage_skips_later_work(scene, cancel_at
         assert not scene.review._prefetched_pages
         with pytest.raises(ValueError):
             decoded[0].getpixel((0, 0))
-        assert calls == (["decode"] if cancel_at == "decode"
-                         else ["decode", "pdic", "geometry"])
+        stages = ["decode", "pdic", "geometry", "sections"]
+        assert calls == stages[:stages.index(cancel_at) + 1]
 
 
 def test_auto_zoom_prefetch_keeps_the_page_but_skips_unused_crops(scene):
@@ -925,3 +925,20 @@ def test_native_prefetch_requires_final_section_handle_read(scene, monkeypatch):
         assert sections and len(seen) == 1
     finally:
         lifecycle._release_prefetch_pixels(payload)
+
+
+def test_retired_neighbor_stops_at_decoder_header_before_pixel_allocation(scene, monkeypatch):
+    native = Image.open
+    opened = []
+    def open_and_retire(*args, **kwargs):
+        image = native(*args, **kwargs)
+        opened.append(image)
+        lifecycle.retire_review_prefetch(scene.review)
+        return image
+    monkeypatch.setattr(Image, "open", open_and_retire)
+    warm(scene)
+    assert len(opened) == 1
+    assert not scene.decodes
+    assert not scene.review._prefetched_pages
+    assert not scene.review._prefetch_inflight
+    assert scene.review._prefetch_anchor == (None, -1)

@@ -878,6 +878,7 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
                     normalize=lambda opened: normalize_owned_decoder_rgb(opened, normalize_page_rgb),
                     grayscale=lambda opened: decoder_has_normalized_gray_pixels(opened, normalize_page_rgb),
                     accept=lambda opened: _prefetch_pixel_bytes(opened.size) <= _REVIEW_PREFETCH_PAGE_BYTES,
+                    should_continue=still_needed,
                 )
                 if decoded is None:
                     return
@@ -897,6 +898,8 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
                 if pixel_bytes > _REVIEW_PREFETCH_PAGE_BYTES:
                     return
                 entries = read_observed_pdic(pdic_path(page_path), expected_stamp, reader=read_pdic)
+                if not still_needed():
+                    return
                 effective_settings = effective_page_settings(
                     local_settings, image.size, page_index,
                 )
@@ -915,8 +918,14 @@ def _schedule_adjacent_preload(self, deps: ReviewPageDeps) -> None:
                 sections = read_observed_sections(
                     page_path, expected_stamp, source_size=image.size, reader=read_page_sections,
                 )
+                if not still_needed():
+                    return
                 entries = sort_entries_reading_order(entries, geometry, sections)
+                if not still_needed():
+                    return
                 polygons = read_observed_ppp(local_ppp_path, expected_stamp, reader=read_ppp)
+                if not still_needed():
+                    return
                 cache_path = ocr_cache_root(Path(local_project_root)) / f"{page_path.stem}.json"
                 ocr_payload = read_optional_page_ocr(cache_path, json_module=json)
 
