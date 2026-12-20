@@ -65,3 +65,29 @@ def test_network_json_size_limit_remains_enforced(monkeypatch):
     monkeypatch.setattr(owner, "urlopen", lambda *a, **k: io.BytesIO(b"12345"))
     with pytest.raises(ValueError, match="exceeds"):
         owner._read_json("https://example.invalid", 2)
+
+
+
+def test_ordinary_app_bootstrap_does_not_import_preprocessing_geometry_pipeline():
+    code = """
+import sys
+from types import SimpleNamespace
+from picture_capture.bootstrap.application import build_application
+app = build_application()
+assert 'picture_capture.preprocess.pipeline' not in sys.modules
+assert 'picture_capture.preprocess.orthogonal_dewarp' not in sys.modules
+assert not app.PictureCaptureApp._preprocess_mode_active(SimpleNamespace())
+assert 'picture_capture.preprocess.pipeline' not in sys.modules
+# The exact original objects (including direct compatibility imports) are
+# resolved on demand. Unknown attributes must not trigger an optional import.
+assert not hasattr(app, 'unknown_application_dependency')
+assert 'picture_capture.preprocess.pipeline' not in sys.modules
+from picture_capture.app import analyze_preprocess_path
+from picture_capture.preprocess import pipeline
+assert analyze_preprocess_path is pipeline.analyze_preprocess_path
+deps = app._preprocess_ui_deps()
+assert deps.analyze_preprocess_path is pipeline.analyze_preprocess_path
+assert deps.geometry_corrected_image is pipeline.geometry_corrected_image
+assert deps.PreprocessAnalysis is pipeline.PreprocessAnalysis
+"""
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=30)

@@ -70,7 +70,28 @@ class PreprocessUiDeps:
     AUTO_FONT_FAMILY: object
 
 
-def _preprocess_mode_active(self, deps: PreprocessUiDeps) -> bool:
+def resolve_pipeline_dependency(name: str):
+    """Resolve the closed set of historical app preprocessing exports lazily."""
+    if name == "perspective_from_quad":
+        from ..preprocess.geometry import perspective_from_quad
+        return perspective_from_quad
+    alias = {
+        "preprocess_analysis_is_current": "analysis_is_current",
+        "analyze_preprocess_path": "analyze_preprocess_path",
+        "geometry_corrected_image": "geometry_corrected_image",
+        "overlay_excluded_regions": "overlay_excluded_regions",
+        "preprocess_metadata_output_root": "preprocess_metadata_output_root",
+        "save_processed_page": "save_processed_page",
+        "save_review_preview": "save_review_preview",
+        "export_diagnostic_json": "export_diagnostic_json",
+    }.get(name)
+    if alias is None:
+        raise AttributeError(f"unknown application preprocessing dependency: {name}")
+    from ..preprocess import pipeline
+    return getattr(pipeline, alias)
+
+
+def _preprocess_mode_active(self, deps: PreprocessUiDeps | None) -> bool:
     return bool(
         hasattr(self, "preprocess_mode_var") and self.preprocess_mode_var.get()
     )

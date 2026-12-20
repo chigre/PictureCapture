@@ -208,29 +208,18 @@ from .profile.semantics import (
 from .preprocess.analysis_image import normalize_page_rgb
 from .ui import preprocess_workflow as _preprocess_ui
 from .ui import batch_workflow as _batch_workflow
-from .preprocess.pipeline import (
-    PreprocessAnalysis,
-    analysis_is_current as preprocess_analysis_is_current,
-    analyze_preprocess_path,
-    clear_manual_perspective_quad,
-    geometry_corrected_image,
-    load_analysis as load_preprocess_analysis,
-    load_manual_perspective_quad,
-    overlay_excluded_regions,
-    output_canvas_info,
-    preprocess_metadata_output_root,
-    preview_output_root as preprocess_preview_output_root,
-    processed_output_root as preprocess_processed_output_root,
-    promote_processed_pages,
-    result_summary as preprocess_result_summary,
-    save_analysis as save_preprocess_analysis,
+from .preprocess.models import PreprocessAnalysis
+from .preprocess.persistence import (
+    clear_manual_perspective_quad, load_analysis as load_preprocess_analysis,
+    load_manual_perspective_quad, save_analysis as save_preprocess_analysis,
     save_manual_perspective_quad,
-    save_processed_page,
-    save_review_preview,
-    export_diagnostic_json,
-    export_summary_csv,
 )
-from .preprocess.geometry import perspective_from_quad
+from .preprocess.canvas import output_canvas_info
+from .preprocess.storage import (
+    preview_output_root as preprocess_preview_output_root,
+    processed_output_root as preprocess_processed_output_root, promote_processed_pages,
+)
+from .preprocess.reporting import result_summary as preprocess_result_summary, export_summary_csv
 from .persistence.page_sections import (
     PageSection, read_page_sections, write_page_sections, v_is_inside_sections,
 )
@@ -1373,6 +1362,16 @@ class ReviewWindow(tk.Toplevel):
 
 
 
+def __getattr__(name):
+    # Preserve only the existing optional preprocessing exports. No eager
+    # geometry pipeline, namespace copying or wrapper identity substitution.
+    return _preprocess_ui.resolve_pipeline_dependency(name)
+
+
+def _preprocess_dependency(name):
+    return globals()[name] if name in globals() else __getattr__(name)
+
+
 def _preprocess_ui_deps() -> _preprocess_ui.PreprocessUiDeps:
     """Snapshot original app module binding and monkeypatch state."""
     return _preprocess_ui.PreprocessUiDeps(
@@ -1394,26 +1393,26 @@ def _preprocess_ui_deps() -> _preprocess_ui.PreprocessUiDeps:
         normalize_page_rgb=normalize_page_rgb,
         themed_display_image=themed_display_image,
         PreprocessAnalysis=PreprocessAnalysis,
-        preprocess_analysis_is_current=preprocess_analysis_is_current,
-        analyze_preprocess_path=analyze_preprocess_path,
+        preprocess_analysis_is_current=_preprocess_dependency("preprocess_analysis_is_current"),
+        analyze_preprocess_path=_preprocess_dependency("analyze_preprocess_path"),
         clear_manual_perspective_quad=clear_manual_perspective_quad,
-        geometry_corrected_image=geometry_corrected_image,
+        geometry_corrected_image=_preprocess_dependency("geometry_corrected_image"),
         load_preprocess_analysis=load_preprocess_analysis,
         load_manual_perspective_quad=load_manual_perspective_quad,
-        overlay_excluded_regions=overlay_excluded_regions,
+        overlay_excluded_regions=_preprocess_dependency("overlay_excluded_regions"),
         output_canvas_info=output_canvas_info,
-        preprocess_metadata_output_root=preprocess_metadata_output_root,
+        preprocess_metadata_output_root=_preprocess_dependency("preprocess_metadata_output_root"),
         preprocess_preview_output_root=preprocess_preview_output_root,
         preprocess_processed_output_root=preprocess_processed_output_root,
         promote_processed_pages=promote_processed_pages,
         preprocess_result_summary=preprocess_result_summary,
         save_preprocess_analysis=save_preprocess_analysis,
         save_manual_perspective_quad=save_manual_perspective_quad,
-        save_processed_page=save_processed_page,
-        save_review_preview=save_review_preview,
-        export_diagnostic_json=export_diagnostic_json,
+        save_processed_page=_preprocess_dependency("save_processed_page"),
+        save_review_preview=_preprocess_dependency("save_review_preview"),
+        export_diagnostic_json=_preprocess_dependency("export_diagnostic_json"),
         export_summary_csv=export_summary_csv,
-        perspective_from_quad=perspective_from_quad,
+        perspective_from_quad=_preprocess_dependency("perspective_from_quad"),
         _screen_work_area=_screen_work_area,
         ocr_cache_root=ocr_cache_root,
         ppp_read_path_for_image=ppp_read_path_for_image,
@@ -2165,7 +2164,7 @@ class PictureCaptureApp(tk.Tk):
         return _word_fill_status._clear_word_fill_checks_for_indices(self, _word_fill_status_deps(), indices, persist=persist)
 
     def _preprocess_mode_active(self) -> bool:
-        return _preprocess_ui._preprocess_mode_active(self, _preprocess_ui_deps())
+        return _preprocess_ui._preprocess_mode_active(self, None)
 
     def _preprocess_config(self) -> tuple[int, bool, str]:
         return _preprocess_ui._preprocess_config(self, _preprocess_ui_deps())
