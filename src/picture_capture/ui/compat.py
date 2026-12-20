@@ -124,6 +124,7 @@ def resolve_content_font_family(
 # Reuse successful font inventories only within one explicit render scope.
 # Keep the widget itself in the short-lived entry to prevent id reuse.
 _font_inventories = ContextVar("font_inventories", default=None)
+_NATIVE_FONT_FAMILIES = tkfont.families
 
 
 @contextmanager
@@ -137,7 +138,13 @@ def font_inventory_scope():
 
 def _available_font_families(widget):
     inventories = _font_inventories.get()
-    key = id(widget)
+    # tkinter.font.families(root=widget) invokes "font families" on the
+    # interpreter without a displayof argument. Native widgets in that
+    # interpreter therefore share one inventory. Alternate providers may
+    # have widget-specific semantics and keep their original cache key.
+    owner = (widget.tk if isinstance(widget, tk.Misc)
+             and tkfont.families is _NATIVE_FONT_FAMILIES else widget)
+    key = id(owner)
     if inventories is not None and key in inventories:
         return inventories[key][1]
     try:
@@ -149,7 +156,7 @@ def _available_font_families(widget):
         # A transient Tcl error must not poison subsequent lookups.
         return {}
     if inventories is not None:
-        inventories[key] = (widget, available)
+        inventories[key] = (owner, available)
     return available
 
 

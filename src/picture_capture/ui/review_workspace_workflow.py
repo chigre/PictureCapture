@@ -1157,13 +1157,13 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
                 ),
                 self.parent.settings.ocr_language,
             )
+            delete_control_font = fixed_overlay_control_font(self.rows, self.parent.settings.ocr_language)
         simplified_font_size = max(6, int(getattr(self.parent.settings, "review_simplified_font_size", editor_font_size)))
         simplified_bold = bool(getattr(self.parent.settings, "review_simplified_font_bold", self.parent.settings.review_entry_font_bold))
         simplified_italic = bool(getattr(self.parent.settings, "review_simplified_font_italic", self.parent.settings.review_entry_font_italic))
         simplified_font_spec = _entry_font_spec(
             simplified_family, simplified_font_size, simplified_bold, simplified_italic,
         )
-        delete_control_font = fixed_overlay_control_font(self.rows, self.parent.settings.ocr_language)
     for index, entry in enumerate(ordered):
         # Crop and LANCZOS resize are completed by a worker before this
         # UI-only materialization step. ImageTk creation stays on Tk.
@@ -1283,9 +1283,9 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
             simplified_editor, self.parent._entry_keypress_batch_guard,
             clipboard_guard=lambda _e, i=index: self._claim_simplified_clipboard_edit(i),
         )
-        simplified_editor.bind("<KeyRelease>", lambda e, i=index: self.on_simplified_key(e, i))
         # IME/text-service and native menu edits may not emit KeyRelease.
-        simplified_editor.bind("<FocusOut>", lambda e, i=index: self.on_simplified_key(e, i))
+        bind_event_aliases(simplified_editor, ("<KeyRelease>", "<FocusOut>"),
+                           lambda e, i=index: self.on_simplified_key(e, i))
         simplified_editor.bind("<Return>", lambda _e, i=index: self.focus_index(i + 1))
         bind_review_wheel_widgets(
             self, delete_button, editor_frame, editor, simplified_editor,

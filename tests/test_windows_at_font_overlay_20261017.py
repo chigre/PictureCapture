@@ -123,3 +123,25 @@ def test_failed_font_inventory_does_not_poison_scope(monkeypatch):
         assert ui_compat.preferred_font_family(canvas, ["Arial"]) == "Arial"
         assert ui_compat.preferred_font_family(canvas, ["Arial"]) == "Arial"
     assert calls == [canvas, canvas]
+
+
+def test_native_font_inventory_shares_interpreter_only_within_render_scope():
+    import tkinter as tk
+    from tkinter import font
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("native display unavailable")
+    try:
+        first, second = tk.Frame(root), tk.Frame(root)
+        expected = {name.casefold(): name for name in font.families(first)
+                    if not name.startswith("@")}
+        with ui_compat.font_inventory_scope():
+            one = ui_compat._available_font_families(first)
+            two = ui_compat._available_font_families(second)
+            assert one == expected and one is two
+        with ui_compat.font_inventory_scope():
+            three = ui_compat._available_font_families(second)
+            assert three == expected and three is not one
+    finally:
+        root.destroy()
