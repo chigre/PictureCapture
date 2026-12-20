@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import codecs
+from contextlib import contextmanager
 from io import TextIOWrapper
 from pathlib import Path
 
@@ -134,13 +135,14 @@ def _detect_text_sample(data: bytes) -> str:
 _NATIVE_DETECT_TEXT_FILE_ENCODING = detect_text_file_encoding
 
 
-def iter_text_lines_detected(path: str | Path):
-    """Detect and stream from one file handle; preserve alternate detectors."""
+@contextmanager
+def _open_detected_text(path: str | Path):
+    """Share the encoding detection and universal-newline stream owner."""
     path = Path(path)
     if detect_text_file_encoding is not _NATIVE_DETECT_TEXT_FILE_ENCODING:
         encoding = detect_text_file_encoding(path)
         with path.open("r", encoding=encoding, newline=None) as handle:
-            yield from handle
+            yield handle
         return
     # Reopening a large wordlist repeats filesystem work and can select a
     # different file after an atomic replacement. Detect from the same handle
@@ -149,4 +151,50 @@ def iter_text_lines_detected(path: str | Path):
         encoding = _detect_text_sample(source.read(512 * 1024))
         source.seek(0)
         with TextIOWrapper(source, encoding=encoding, newline=None) as handle:
-            yield from handle
+            yield handle
+
+
+def iter_text_lines_detected(path: str | Path):
+    """Detect and stream from one file handle; preserve alternate detectors."""
+    with _open_detected_text(path) as handle:
+        yield from handle
+
+
+_NATIVE_ITER_TEXT_LINES_DETECTED = iter_text_lines_detected
+
+
+def _read_noncomment_blocks(handle, *, chunk_size=262144):
+    """Split bounded decoded chunks, matching iteration with newline=None.
+
+    Only LF separates records (TextIOWrapper has already normalized CR/LF).
+    Unlike str.splitlines, embedded Unicode separators remain inside words.
+    Fragment lists prevent quadratic copying for unusually long lines.
+    """
+    result, parts = [], []
+    for chunk in iter(lambda: handle.read(chunk_size), ""):
+        lines = chunk.split("\n")
+        if len(lines) == 1:
+            parts.append(chunk)
+            continue
+        if parts:
+            parts.append(lines[0])
+            lines[0] = "".join(parts)
+            parts.clear()
+        tail = lines.pop()
+        if tail:
+            parts.append(tail)
+        result.extend([line for raw in lines
+                       if (line := raw.strip()) and not line.startswith("'")])
+    if parts and (line := "".join(parts).strip()) and not line.startswith("'"):
+        result.append(line)
+    return result
+
+
+def read_noncomment_text_lines(path: str | Path) -> list[str]:
+    """Load reference words without a full-file decoded buffer."""
+    if iter_text_lines_detected is not _NATIVE_ITER_TEXT_LINES_DETECTED:
+        # Preserve explicit alternative readers and their iteration semantics.
+        return [line for raw in iter_text_lines_detected(path)
+                if (line := raw.strip()) and not line.startswith("'")]
+    with _open_detected_text(path) as handle:
+        return _read_noncomment_blocks(handle)

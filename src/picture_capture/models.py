@@ -193,8 +193,5 @@ def read_noncomment_lines(path: Path) -> list[str]:
     is detected from a bounded prefix and the file is then consumed line by line,
     avoiding a second full-file text buffer alongside the returned list.
     """
-    from .text.encoding import iter_text_lines_detected
-    # A nonempty stripped line has the same first character as the
-    # left-stripped raw line. Do not allocate/strip the whitespace twice.
-    return [line for raw in iter_text_lines_detected(path)
-            if (line := raw.strip()) and not line.startswith("'")]
+    from .text.encoding import read_noncomment_text_lines
+    return read_noncomment_text_lines(path)
