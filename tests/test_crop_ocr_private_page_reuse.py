@@ -101,3 +101,44 @@ def test_private_geometry_provider_preserves_injected_context(monkeypatch):
         return args
     monkeypatch.setattr(core, "_page_geometry_context", custom)
     assert core._single_line_geometry_provider() is custom
+
+
+
+@pytest.mark.parametrize("follow", [False, True])
+@pytest.mark.parametrize("transform", ["identity", "rotate_cw", "rotate_ccw"])
+def test_whole_entry_plan_reuses_page_geometry_with_auxiliary_lines(monkeypatch, follow, transform):
+    from types import SimpleNamespace
+    from picture_capture.geometry import page_runtime_context
+    settings = AppSettings(columns=1, manual_x=10, column_width=180,
+        start_y=10, character_height=20, row_padding=3,
+        follow_column_deformation=follow, profile_header_mode="present",
+        profile_footer_mode="none", layout_transform=transform)
+    calls = []
+    original = page_runtime_context.page_geometry_context
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+    monkeypatch.setattr(page_runtime_context, "page_geometry_context", counted)
+    with Image.new("RGB", (240, 400), "white") as image:
+        ImageDraw.Draw(image).rectangle((10, 50, 80, 90), fill="black")
+        before = image.tobytes()
+        rows = [Entry("one", 10, 70), Entry("two", 10, 170)]
+        auxiliary = [SimpleNamespace(x=10, y=130)]
+        assert core._native_crop_geometry_enabled()
+        with monkeypatch.context() as patch:
+            patch.setattr(core, "_native_crop_geometry_enabled", lambda: False)
+            expected = core.build_page_crop_plan(
+                image, rows, [], settings, auxiliary_lines=auxiliary,
+            )
+        assert len(calls) == 2
+        calls.clear()
+        actual = core.build_page_crop_plan(image, rows, [], settings, auxiliary_lines=auxiliary)
+        assert len(calls) == 1
+        assert core.page_crop_plan_dict(actual) == core.page_crop_plan_dict(expected)
+        assert image.tobytes() == before
+
+
+def test_native_crop_geometry_reuse_keeps_alternate_base_callback(monkeypatch):
+    original = core._base_entry_crop_pieces
+    monkeypatch.setattr(core, "_base_entry_crop_pieces", lambda *a, **kw: original(*a, **kw))
+    assert not core._native_crop_geometry_enabled()

@@ -1073,6 +1073,8 @@ def _crop_workflow_deps() -> _page_workflow.CropWorkflowDeps:
         _publish_temp_path=_publish_temp_path,
         _whitefill_polygons=_whitefill_polygons,
         _save_union_crop=_save_union_crop,
+        native_geometry_reuse=_native_crop_geometry_enabled(),
+        entry_bounds_from_geometry=_entry_crop_bounds_for_plan,
     )
 
 
@@ -1087,6 +1089,34 @@ def _base_entry_crop_pieces(
         _crop_workflow_deps(), image, entries, settings, top_y=top_y, bottom_y=bottom_y,
         entry_left_padding=entry_left_padding, entry_right_padding=entry_right_padding,
         profile_page_index=profile_page_index, page_sections=page_sections,
+    )
+
+
+def _native_crop_geometry_enabled(
+    *, _base=_base_entry_crop_pieces, _context=_page_geometry_context,
+    _bounds=entry_crop_bounds, _normalize=normalize_page_rgb,
+    _effective=effective_page_settings, _template=page_template_analysis_image,
+    _geometry=derive_geometry, _transform=LayoutTransform,
+    _sort=sort_entries_reading_order, _column_box=_entry_crop_box_for_column,
+    _column_index=column_index, _source_pixels=_source_px,
+    _legacy_bounds=_entry_vertical_bounds.entry_crop_bounds,
+):
+    """Only the unchanged native plan may carry geometry across its stages."""
+    return all(a is b for a, b in zip(
+        (_base_entry_crop_pieces, _page_geometry_context, entry_crop_bounds,
+         normalize_page_rgb, effective_page_settings, page_template_analysis_image,
+         derive_geometry, LayoutTransform, sort_entries_reading_order,
+         _entry_crop_box_for_column, column_index, _source_px,
+         _entry_vertical_bounds.entry_crop_bounds),
+        (_base, _context, _bounds, _normalize, _effective, _template, _geometry,
+         _transform, _sort, _column_box, _column_index, _source_pixels, _legacy_bounds),
+    ))
+
+
+def _entry_crop_bounds_for_plan(image, settings, geometry, *, top_y=None, bottom_y=None):
+    return _entry_vertical_bounds.entry_crop_bounds_from_geometry(
+        image, settings, geometry, top_y=top_y, bottom_y=bottom_y,
+        source_px_fn=_source_px, special_bounds_fn=_special_bounds,
     )
 
 

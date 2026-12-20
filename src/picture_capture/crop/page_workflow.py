@@ -70,6 +70,8 @@ class CropWorkflowDeps:
     _publish_temp_path: object
     _whitefill_polygons: object
     _save_union_crop: object
+    native_geometry_reuse: bool = False
+    entry_bounds_from_geometry: object = None
 
 
 def _base_entry_crop_pieces(
@@ -79,6 +81,7 @@ def _base_entry_crop_pieces(
     entry_left_padding: int = 0, entry_right_padding: int = 0,
     profile_page_index: int = 0,
     page_sections: list[PageSection] | None = None,
+    geometry_out: list | None = None,
 ) -> tuple[list[Entry], list[EntryCropPiecePlan]]:
     EntryCropPiecePlan = deps.EntryCropPiecePlan
     _page_geometry_context = deps._page_geometry_context
@@ -94,6 +97,9 @@ def _base_entry_crop_pieces(
         image, settings, profile_page_index,
     )
     try:
+        if geometry_out is not None:
+            # Geometry is detached coordinate data, not an image owner.
+            geometry_out.append(geometry)
         if (_analysis_source is not source and _analysis_source is not image
                 and isinstance(_analysis_source, Image.Image)):
             _analysis_source.close()
@@ -108,9 +114,18 @@ def _base_entry_crop_pieces(
             sections = normalize_page_sections(page_sections, geometry.top, geometry.bottom)
             top, bottom = sections[0].top_v, sections[-1].bottom_v
         else:
-            top, bottom = entry_crop_bounds(
-                source, effective, top_y=top_y, bottom_y=bottom_y,
-            )
+            # No SpecialPage lookup is requested here. Only the transform
+            # and canonical dimensions are used to resolve the literal crop
+            # bounds, not paths fitted to the unmasked source. The existing
+            # Profile-resolved geometry already has those same dimensions.
+            if deps.native_geometry_reuse and deps.entry_bounds_from_geometry is not None:
+                top, bottom = deps.entry_bounds_from_geometry(
+                    source, effective, geometry, top_y=top_y, bottom_y=bottom_y,
+                )
+            else:
+                top, bottom = entry_crop_bounds(
+                    source, effective, top_y=top_y, bottom_y=bottom_y,
+                )
             sections = normalize_page_sections(None, top, bottom)
         column_count = max(1, len(geometry.column_starts))
         lanes = build_reading_lanes(column_count, top, bottom, sections)
@@ -237,7 +252,7 @@ def build_page_crop_plan(
     polygon_intersects_box = deps.polygon_intersects_box
     _box_intersection_area = deps._box_intersection_area
     illustration_polygon_box = deps.illustration_polygon_box
-    _base_entry_crop_pieces = deps._base_entry_crop_pieces
+    base_entry_crop_pieces = deps._base_entry_crop_pieces
     """Plan entry and PPP crops before any pixels are written.
 
     Canonical PPP labels link by explicit page + zero-based PDIC ordinal;
@@ -246,25 +261,35 @@ def build_page_crop_plan(
     linked PPPs completely outside become standalone P images. Unlinked PPPs are
     standalone and are removed from ordinary entry crops.
     """
-    ordered, pieces = _base_entry_crop_pieces(
-        image, entries, settings, top_y=top_y, bottom_y=bottom_y,
+    options = dict(top_y=top_y, bottom_y=bottom_y,
         entry_left_padding=entry_left_padding, entry_right_padding=entry_right_padding,
-        profile_page_index=profile_page_index, page_sections=page_sections,
-    )
+        profile_page_index=profile_page_index, page_sections=page_sections)
+    geometry_out = []
+    if auxiliary_lines and deps.native_geometry_reuse:
+        ordered, pieces = _base_entry_crop_pieces(
+            deps, image, entries, settings, geometry_out=geometry_out, **options,
+        )
+    else:
+        ordered, pieces = base_entry_crop_pieces(image, entries, settings, **options)
     auxiliary_gaps: list[tuple[int, int, int, int]] = []
     if auxiliary_lines:
         from .auxiliary_partition import partition_entry_pieces
-        _source, _effective, _analysis, geometry = _page_geometry_context(
-            image, settings, profile_page_index,
-        )
-        try:
+        if geometry_out:
             pieces = partition_entry_pieces(
-                pieces, auxiliary_lines, geometry, auxiliary_gaps=auxiliary_gaps,
+                pieces, auxiliary_lines, geometry_out[0], auxiliary_gaps=auxiliary_gaps,
             )
-        finally:
-            for owned in {id(im): im for im in (_source, _analysis)
-                          if im is not image and isinstance(im, Image.Image)}.values():
-                owned.close()
+        else:
+            _source, _effective, _analysis, geometry = _page_geometry_context(
+                image, settings, profile_page_index,
+            )
+            try:
+                pieces = partition_entry_pieces(
+                    pieces, auxiliary_lines, geometry, auxiliary_gaps=auxiliary_gaps,
+                )
+            finally:
+                for owned in {id(im): im for im in (_source, _analysis)
+                              if im is not image and isinstance(im, Image.Image)}.values():
+                    owned.close()
     boxes_by_entry: dict[int,list[tuple[int,int,int,int]]] = {}
     piece_indices_by_entry: dict[int,list[int]] = {}
     for pos,piece in enumerate(pieces):
