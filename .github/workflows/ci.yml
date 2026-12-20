@@ -129,6 +129,10 @@ jobs:
         if: runner.os == 'Linux'
         run: uv run --locked python scripts/benchmark_training_shared_page.py
 
+      - name: Batch crop performance and output parity (Linux synthetic)
+        if: runner.os == 'Linux'
+        run: uv run --locked python scripts/benchmark_batch_crop_reuse.py
+
       - name: Run pytest
         if: runner.os != 'Windows'
         run: uv run --locked pytest
