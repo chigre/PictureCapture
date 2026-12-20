@@ -729,15 +729,17 @@ def _load_project(
         from ..preprocess.image_metadata_status import image_dpi
         before = observe_sources(project, page)
         capture = StartupScanCapture(page, before, Image.open, normalize_page_rgb, enabled=capture_review)
-        image, source_dpi, grayscale = decode_observed_page(
-            page, before, open_image=capture.open if capture.enabled else Image.open, dpi=image_dpi,
-            normalize=lambda opened: normalize_owned_decoder_rgb(opened, normalize_page_rgb),
-            grayscale=lambda opened: decoder_has_normalized_gray_pixels(opened, normalize_page_rgb),
-        )
-        display_image = None
+        image = display_image = None
         review_seed = None
         transferred = False
         try:
+            image, source_dpi, grayscale = decode_observed_page(
+                page, before, open_image=capture.open if capture.enabled else Image.open, dpi=image_dpi,
+                normalize=lambda opened: capture.normalize(
+                    opened, normalize_owned=normalize_owned_decoder_rgb, normalize_rgb=normalize_page_rgb,
+                ),
+                grayscale=lambda opened: decoder_has_normalized_gray_pixels(opened, normalize_page_rgb),
+            )
             entries = read_observed_pdic(pdic_path(page), before, reader=read_pdic)
             polygons = read_observed_ppp(ppp_read_path_for_image(page), before, reader=read_ppp)
             sections = prepare_observed_sections(
@@ -784,6 +786,7 @@ def _load_project(
             transferred = True
             return project, selected_index, payload, view_scale, migration_detail
         finally:
+            capture.close()
             if not transferred:
                 PageLoadPayload(image=image, display_image=display_image,
                                 startup_review_seed=review_seed).release_unadopted()

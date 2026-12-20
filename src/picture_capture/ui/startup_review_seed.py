@@ -12,7 +12,9 @@ from io import BytesIO
 from threading import Lock
 
 from PIL import Image
-from ..preprocess.page_pixels import normalize_page_rgb
+from ..preprocess.page_pixels import (
+    normalize_page_rgb, normalize_owned_decoder_rgb, transfer_owned_gray_decoder_plane,
+)
 from .rgb_resize import prove_gray_downsample
 
 _NATIVE_OPEN = Image.open
@@ -72,6 +74,8 @@ class StartupScanCapture:
         self.page = page
         self.open_image = open_image
         self.digest = None
+        self._decoded_gray = None
+        self._normalized_image = None
         self.enabled = bool(enabled and isinstance(expected, tuple) and expected
             and isinstance(expected[0], tuple) and len(expected[0]) == 6
             and isinstance(expected[0][3], int)
@@ -96,6 +100,40 @@ class StartupScanCapture:
         with self.open_image(source) as opened:
             yield opened
 
+    def normalize(self, opened, *, normalize_owned, normalize_rgb):
+        """Keep a native decoded L plane instead of extracting R again.
+
+        The normalizer still owns and closes the decoder. A fallback or
+        failed normalization never leaves a borrowed decoder core alive.
+        """
+        self.close()
+        plane = None
+        if (self.digest is not None and normalize_owned is normalize_owned_decoder_rgb
+                and normalize_rgb is normalize_page_rgb):
+            try:
+                plane = transfer_owned_gray_decoder_plane(opened)
+            except (MemoryError, OSError):
+                pass
+        try:
+            image = normalize_owned(opened, normalize_rgb)
+        except BaseException:
+            if plane is not None:
+                plane.close()
+            raise
+        if plane is not None:
+            if image.mode == "RGB" and image.size == plane.size and image.info == plane.info:
+                self._decoded_gray = plane
+                self._normalized_image = image
+            else:
+                plane.close()
+        return image
+
+    def close(self):
+        plane, self._decoded_gray = self._decoded_gray, None
+        self._normalized_image = None
+        if plane is not None:
+            plane.close()
+
     def display_gray_proof(self, image, size, resampling, appearance_mode, grayscale):
         """Share the existing full display proof with the idle seed."""
         if self.digest is None or grayscale:
@@ -107,7 +145,13 @@ class StartupScanCapture:
     def snapshot(self, image, grayscale):
         if (self.digest is None or type(image) is not Image.Image
                 or image.mode != "RGB" or image.width * image.height > _MAX_PIXELS):
+            self.close()
             return None
+        if grayscale and self._decoded_gray is not None and self._normalized_image is image:
+            pixels, self._decoded_gray = self._decoded_gray, None
+            self._normalized_image = None
+            return StartupReviewSeed(self.page, self.digest, pixels, True)
+        self.close()
         try:
             # Proven-gray pixels need only one independent channel.
             pixels = image.getchannel("R") if grayscale else image.copy()

@@ -98,7 +98,20 @@ def _transfer_owned_opaque_rgb(opened: Image.Image) -> Image.Image | None:
     Never use this for an arbitrary image, injected normalizer, alpha,
     orientation transform, memory map or another decoder plugin.
     """
-    if getattr(opened, "mode", None) != "RGB":
+    return _transfer_owned_opaque_decoder_core(opened, "RGB")
+
+
+def transfer_owned_gray_decoder_plane(opened: Image.Image) -> Image.Image | None:
+    """Retain the private L core of an exclusive, unrotated opaque decoder.
+
+    The caller must retire the decoder after normalizing it. The returned
+    plane is independent of the RGB conversion and owns the old pixel core.
+    """
+    return _transfer_owned_opaque_decoder_core(opened, "L")
+
+
+def _transfer_owned_opaque_decoder_core(opened: Image.Image, mode: str) -> Image.Image | None:
+    if getattr(opened, "mode", None) != mode:
         return None
     if getattr(opened, "format", None) == "PNG":
         from PIL.PngImagePlugin import PngImageFile
@@ -111,7 +124,7 @@ def _transfer_owned_opaque_rgb(opened: Image.Image) -> Image.Image | None:
     if type(opened) is not decoder_type:
         return None
     opened.load()
-    if (opened.mode != "RGB" or "transparency" in opened.info
+    if (opened.mode != mode or "transparency" in opened.info
             or opened.getexif().get(ExifTags.Base.Orientation, 1) != 1
             or getattr(opened, "map", None) is not None or opened.readonly
             or getattr(opened, "n_frames", 1) != 1):

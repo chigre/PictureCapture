@@ -4329,9 +4329,21 @@ def test_round3_wordslist_reader_does_not_materialize_full_text_source():
     ).read_text(encoding="utf-8")
     start = source.index("def read_noncomment_lines(")
     block = source[start:]
-    assert "iter_text_lines_detected" in block
+    assert "read_noncomment_text_lines" in block
     assert "read_text_detected" not in block
     assert ".splitlines()" not in block
+    # The new owner must retain a bounded decoded stream and LF-only split.
+    # Runtime boundary/encoding tests live in test_reference_word_stream_20261220.
+    import ast
+    encoding = Path(__file__).resolve().parents[1] / "src/picture_capture/text/encoding.py"
+    tree = ast.parse(encoding.read_text(encoding="utf-8"))
+    blocks = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
+                  and node.name == "_read_noncomment_blocks")
+    reads = [node for node in ast.walk(blocks) if isinstance(node, ast.Call)
+             and isinstance(node.func, ast.Attribute) and node.func.attr == "read"]
+    assert len(reads) == 1 and ast.unparse(reads[0]) == "handle.read(chunk_size)"
+    assert not any(isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                   and node.func.attr == "splitlines" for node in ast.walk(blocks))
 
 
 

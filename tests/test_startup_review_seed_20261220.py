@@ -183,3 +183,71 @@ def test_verified_compact_seed_can_transfer_plane_without_rgb_expansion(tmp_path
     seed.close()
     assert image.getpixel((0, 0)) == 17
     image.close()
+
+
+@pytest.mark.parametrize("suffix", [".png", ".jpg"])
+def test_native_gray_seed_transfers_decoded_plane_without_channel_extraction(tmp_path, monkeypatch, suffix):
+    page = tmp_path / ("page" + suffix)
+    with Image.new("L", (41, 53), 87) as scan:
+        scan.putpixel((9, 11), 42)
+        scan.save(page, dpi=(300, 300))
+    with page.open("rb") as source:
+        expected = ((str(page), *source_file_stamp(source)),)
+        capture = owner.StartupScanCapture(page, expected, Image.open, normalize_page_rgb, enabled=True)
+        with capture.open(source) as opened:
+            image = capture.normalize(opened, normalize_owned=normalize_owned_decoder_rgb,
+                                      normalize_rgb=normalize_page_rgb)
+        plane = capture._decoded_gray
+        assert plane is not None and plane.mode == "L"
+        assert plane.info == image.info
+        assert plane.convert("RGB").tobytes() == image.tobytes()
+        monkeypatch.setattr(Image.Image, "getchannel",
+                            lambda *a: pytest.fail("redundant full-page channel extraction"))
+        seed = capture.snapshot(image, True)
+        assert seed.private_display_plane() is plane
+        capture.close()
+        image.putpixel((0, 0), (255, 0, 0))
+        pixels, gray = seed.take(page, sha256(page.read_bytes()).digest(), compact=True)
+        assert gray and pixels is plane and pixels.getpixel((0, 0)) != 255
+        pixels.close()
+        image.close()
+
+
+@pytest.mark.parametrize("kind", ["rotated", "transparent", "alternate", "closed"])
+def test_native_gray_plane_fallback_and_cleanup(tmp_path, kind):
+    page = tmp_path / "page.png"
+    with Image.new("L", (13, 19), 17) as scan:
+        options = {}
+        if kind == "rotated":
+            exif = scan.getexif()
+            exif[274] = 6
+            options["exif"] = exif
+        if kind == "transparent":
+            options["transparency"] = 17
+        scan.save(page, **options)
+    with page.open("rb") as source:
+        expected = ((str(page), *source_file_stamp(source)),)
+        capture = owner.StartupScanCapture(page, expected, Image.open, normalize_page_rgb, enabled=True)
+        with capture.open(source) as opened:
+            normalize = normalize_owned_decoder_rgb
+            if kind == "alternate":
+                normalize = lambda *args: normalize_owned_decoder_rgb(*args)
+            image = capture.normalize(opened, normalize_owned=normalize, normalize_rgb=normalize_page_rgb)
+        plane = capture._decoded_gray
+        if kind == "closed":
+            assert plane is not None
+            capture.close()
+            with pytest.raises(ValueError, match="closed"):
+                plane.getpixel((0, 0))
+        else:
+            assert plane is None
+        with Image.open(page) as source_image:
+            expected_image = normalize_page_rgb(source_image)
+        assert (image.size, image.info, image.tobytes()) == (
+            expected_image.size, expected_image.info, expected_image.tobytes())
+        expected_image.close()
+        seed = capture.snapshot(image, True)
+        assert seed is not None
+        seed.close()
+        capture.close()
+        image.close()
