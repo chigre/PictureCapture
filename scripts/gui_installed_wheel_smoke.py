@@ -1822,6 +1822,45 @@ def _exercise_gray_navigation_reuse(app, pump, directory: Path) -> dict:
             assert counts["seed_hits"] == (len(times) if enabled else 0), counts
             assert counts["review_decodes"] >= (0 if enabled else len(times)), counts
             records.append({"reuse": enabled, "seconds": times, **counts})
+    # Exercise the ReviewWindow's own cache-miss navigation. The held
+    # delivery makes the asynchronous boundary deterministic; no performance
+    # claim is based on the artificial delay.
+    from threading import Event
+    entered, release = Event(), Event()
+    native_normalize = page_owner.normalize_owned_decoder_rgb
+    def held_normalize(*args, **kwargs):
+        entered.set()
+        if not release.wait(10):
+            raise RuntimeError("diagnostic did not release page decode")
+        return native_normalize(*args, **kwargs)
+    with (patch.object(review, "_schedule_adjacent_preload", lambda *a, **kw: None),
+          patch.object(review, "_take_prefetched_page", lambda *_: None),
+          patch.object(page_owner, "normalize_owned_decoder_rgb", held_normalize)):
+        try:
+            review.change_page(1)
+            assert app.current_page == pages[0] and app._pending_page_index == 1
+            pump(entered.is_set, "review cache-miss decoder entered")
+            # Tk remains responsive, and edits after dispatch still belong
+            # to the old page. The normal commit must save them again.
+            heartbeat = []
+            app.after(0, lambda: heartbeat.append(True))
+            pump(lambda: bool(heartbeat), "Tk heartbeat during held scan load")
+            changed = "edited-during-review-navigation"
+            review.vars[0].set(changed)
+            assert app.current_page == pages[0]
+        finally:
+            release.set()
+        await_rows(1)
+    assert read_pdic(pdic_path(pages[0]))[0].word == changed
+    # Return and restore the fixture through the real review writer.
+    review.change_page(-1)
+    pump(lambda: app.current_page == pages[0]
+         and review._rendered_page_stem == pages[0].stem
+         and len(review.vars) == len(expected(0))
+         and review.vars[0].get() == changed,
+         "reopen saved in-flight edit")
+    review.vars[0].set(expected(0)[0][0])
+    assert review.save(redraw_main=False) is not False
     _close_smoke_review(app, pump, review, "close indexed gray proofreading")
     assert [hashlib.sha256(page.read_bytes()).hexdigest() for page in pages] == source_hashes
     for i, page in enumerate(pages):
@@ -1836,7 +1875,8 @@ def _exercise_gray_navigation_reuse(app, pump, directory: Path) -> dict:
         }
     return {"synthetic": True, "dimensions": list(size), "pages": len(pages),
             "adjacent_prefetch": "disabled_in_both_cases", "exact_crop_parity": True,
-            "source_images_unchanged": True, "summary": summary, "trials": records}
+            "source_images_unchanged": True, "review_cache_miss_tk_heartbeat": True,
+            "inflight_review_edit_saved": True, "summary": summary, "trials": records}
 
 
 def _run_installed(target: Path, *, gui_only: bool = False, endurance_minutes: float = 0,

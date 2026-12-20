@@ -283,15 +283,17 @@ def test_native_gray_plane_released_when_normalization_fails(monkeypatch, tmp_pa
 
 
 
-@pytest.mark.parametrize("mode,expected", [("L", True), ("P", True), ("RGB", False)])
-def test_navigation_gray_budget_above_startup_rgb_limit(tmp_path, monkeypatch, mode, expected):
+@pytest.mark.parametrize("navigation", [False, True])
+@pytest.mark.parametrize("mode,expected", [("L", True), ("P", True), ("RGB", False), ("P-color", False)])
+def test_gray_budget_above_rgb_limit(tmp_path, monkeypatch, mode, expected, navigation):
     from picture_capture.preprocess.page_pixels import decoder_has_normalized_gray_pixels
     monkeypatch.setattr(owner, "_MAX_PIXELS", 20)
-    monkeypatch.setattr(owner, "_MAX_NAVIGATION_GRAY_PIXELS", 1000)
+    monkeypatch.setattr(owner, "_MAX_GRAY_PIXELS", 1000)
     page = tmp_path / "p.png"
-    with Image.new(mode, (10, 15), 0) as scan:
-        if mode == "P":
-            scan.putpalette([255, 255, 255, 0, 0, 0])
+    with Image.new("P" if mode == "P-color" else mode, (10, 15), 0) as scan:
+        if mode.startswith("P"):
+            scan.putpalette([255, 255, 255, 17, 29, 31] if mode == "P-color"
+                            else [255, 255, 255, 0, 0, 0])
             scan.putpixel((0, 0), 1)
             scan.save(page, transparency=0)
         else:
@@ -299,7 +301,7 @@ def test_navigation_gray_budget_above_startup_rgb_limit(tmp_path, monkeypatch, m
     with page.open("rb") as source:
         stamp = ((str(page), *source_file_stamp(source)),)
         capture = owner.StartupScanCapture(page, stamp, Image.open, normalize_page_rgb,
-            enabled=True, navigation_gray_only=True)
+            enabled=True, navigation_gray_only=navigation)
         with capture.open(source) as opened:
             image = capture.normalize(opened, normalize_owned=normalize_owned_decoder_rgb,
                                       normalize_rgb=normalize_page_rgb)
@@ -313,3 +315,17 @@ def test_navigation_gray_budget_above_startup_rgb_limit(tmp_path, monkeypatch, m
                 with pixels, pixels.convert("RGB") as restored:
                     assert gray and restored.tobytes() == image.tobytes()
         capture.close()
+
+
+
+def test_extended_gray_budget_still_rejects_over_limit(tmp_path, monkeypatch):
+    monkeypatch.setattr(owner, "_MAX_PIXELS", 20)
+    monkeypatch.setattr(owner, "_MAX_GRAY_PIXELS", 100)
+    path = tmp_path / "too-large.png"
+    with Image.new("L", (11, 13), 73) as scan:
+        scan.save(path)
+    capture, image = capture_page(path)
+    with image:
+        assert capture.digest is None
+        assert capture.snapshot(image, True) is None
+    capture.close()

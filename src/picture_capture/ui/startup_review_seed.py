@@ -20,7 +20,7 @@ from .rgb_resize import prove_gray_downsample
 _NATIVE_OPEN = Image.open
 _MAX_COMPRESSED = 8 * 1024 * 1024
 _MAX_PIXELS = 16_000_000  # Pillow RGB core uses at most 64 MB
-_MAX_NAVIGATION_GRAY_PIXELS = 24_000_000  # one-byte private plane only
+_MAX_GRAY_PIXELS = 24_000_000  # one-byte private plane only, startup and navigation
 _LIFETIME_MS = 30_000
 
 
@@ -94,7 +94,7 @@ class StartupScanCapture:
                 with BytesIO(data) as stream, self.open_image(stream) as opened:
                     pixels = opened.width * opened.height
                     eligible_size = pixels <= _MAX_PIXELS or (
-                        self.navigation_gray_only and pixels <= _MAX_NAVIGATION_GRAY_PIXELS
+                        pixels <= _MAX_GRAY_PIXELS
                         and opened.mode in {"1", "L", "LA", "P"}
                     )
                     if (eligible_size
@@ -150,7 +150,9 @@ class StartupScanCapture:
         ), False
 
     def snapshot(self, image, grayscale):
-        limit = _MAX_NAVIGATION_GRAY_PIXELS if self.navigation_gray_only else _MAX_PIXELS
+        # The extended budget applies only after proof of one-channel pixels.
+        # An indexed header is not sufficient: its palette may contain color.
+        limit = _MAX_GRAY_PIXELS if grayscale else _MAX_PIXELS
         if (self.digest is None or type(image) is not Image.Image
                 or image.mode != "RGB" or image.width * image.height > limit
                 or (self.navigation_gray_only and not grayscale)):
