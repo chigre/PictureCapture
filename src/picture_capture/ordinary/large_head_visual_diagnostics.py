@@ -9,6 +9,7 @@ not a claim that one detector alone caused the line.
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +17,7 @@ from PIL import Image
 
 from ..preprocess.analysis_image import build_analysis_image
 from ..models import AppSettings
-from ..layout.core_understanding import understand_layout_core
+from ..layout.core_understanding import understand_layout_core, reuse_traced_layout
 from ..profile.semantics import effective_page_settings
 
 
@@ -224,13 +225,21 @@ def build_large_head_diagnostics(
                 # Only an in-memory computation of automatic candidates. Unlike
                 # the user's saved PDIC lines this is the actual pipeline output.
                 pipeline_trace: dict[str, Any] = {}
-                final_entries, _geometry = processing.detect_entries(
-                    image, settings, profile_page_index=int(page_index),
-                    page_sections=page_sections,
-                    debug_trace=pipeline_trace,
-                    **({"source_image_path": saved_ppp_source}
-                       if saved_ppp_source is not None else {}),
-                )
+                # The unmasked ordinary pipeline receives the exact same
+                # analysis pixels and effective settings. Reuse only on a
+                # content-key match; masked paths retain independent evaluation
+                # and their historical saved-PPP/error handling.
+                reuse = (reuse_traced_layout(analysis, effective, page_index, understanding)
+                         if not getattr(effective, "layout_mask_illustrations", False)
+                         else nullcontext())
+                with reuse:
+                    final_entries, _geometry = processing.detect_entries(
+                        image, settings, profile_page_index=int(page_index),
+                        page_sections=page_sections,
+                        debug_trace=pipeline_trace,
+                        **({"source_image_path": saved_ppp_source}
+                           if saved_ppp_source is not None else {}),
+                    )
                 result["ordinary_pipeline_stages"] = pipeline_trace.get("stages", [])
             result["final_lines"] = [{
                 "x": int(entry.x), "y": int(entry.y),

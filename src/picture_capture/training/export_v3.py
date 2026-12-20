@@ -38,6 +38,7 @@ from ..persistence.page_sections import read_page_sections
 from ..processing import column_index, derive_geometry, detect_entries
 from ..profile.semantics import effective_page_settings, page_template_analysis_image
 from .baseline import load_automatic_baseline, baseline_path_for_pdic
+from .page_geometry import capture_page_geometry, get_page_geometry
 
 
 TRAINING_EXPORT_FORMAT_V3 = "picture-capture-training-v3"
@@ -253,9 +254,10 @@ def build_export_training_page(
         staging_root: Path,
         page_index: int,
     ) -> dict[str, Any]:
-        record = original_export_training_page(
-            page, project_root, settings, staging_root, page_index,
-        )
+        with capture_page_geometry() as captured_geometry:
+            record = original_export_training_page(
+                page, project_root, settings, staging_root, page_index,
+            )
         staging_root = Path(staging_root)
         page = Path(page)
         annotation_path = staging_root / str(record["annotation"])
@@ -263,19 +265,26 @@ def build_export_training_page(
         # Keep original page paths for sidecars, but analyze only the archived scan.
         image_path = staging_root / str(record["image"])
 
-        with Image.open(image_path) as opened:
-            image = normalize_page_rgb(opened)
-        try:
-            effective = effective_page_settings(settings, image.size, page_index)
-            analysis = page_template_analysis_image(image, effective, page_index)
+        geometry_deps = (Image.open, normalize_page_rgb, effective_page_settings,
+                         page_template_analysis_image, derive_geometry)
+        prepared = get_page_geometry(captured_geometry, image_path, settings,
+                                     page_index, geometry_deps)
+        if prepared is not None:
+            effective, geometry, image_width = prepared
+        else:
+            with Image.open(image_path) as opened:
+                image = normalize_page_rgb(opened)
             try:
-                geometry = derive_geometry(analysis, effective)
-                image_width = image.width
+                effective = effective_page_settings(settings, image.size, page_index)
+                analysis = page_template_analysis_image(image, effective, page_index)
+                try:
+                    geometry = derive_geometry(analysis, effective)
+                    image_width = image.width
+                finally:
+                    if analysis is not image:
+                        analysis.close()
             finally:
-                if analysis is not image:
-                    analysis.close()
-        finally:
-            image.close()
+                image.close()
 
         final_rows = list(annotation.get("ground_truth_lines") or [])
         captured = load_automatic_baseline(formats.pdic_path(page))

@@ -9,6 +9,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from .page_geometry import capture_geometry_key, remember_page_geometry
+
 if TYPE_CHECKING:
     from ..models import AppSettings
 
@@ -61,6 +63,9 @@ def export_training_page(
     shutil.copy2(page, image_target)
 
     # Derive annotation geometry from the same image bytes shipped in the package.
+    geometry_deps = (Image.open, normalize_page_rgb, effective_page_settings,
+                     page_template_analysis_image, derive_geometry)
+    geometry_key = capture_geometry_key(image_target, settings, page_index, geometry_deps)
     with Image.open(image_target) as opened:
         image = normalize_page_rgb(opened)
         try:
@@ -78,6 +83,9 @@ def export_training_page(
         finally:
             if image is not opened:
                 image.close()
+
+    remember_page_geometry(geometry_key, image_target, settings, page_index,
+                           geometry_deps, effective, geometry, width)
 
     pdic = pdic_path(page)
     pdic_rel = None

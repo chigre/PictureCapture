@@ -10,6 +10,8 @@ reuse exactly the same final role assignment.
 """
 
 from collections import OrderedDict
+from contextlib import contextmanager
+from contextvars import ContextVar
 import hashlib
 import weakref
 import math
@@ -104,6 +106,24 @@ def _settings_fingerprint(settings: AppSettings) -> str:
     # over-invalidates: changing an unrelated setting may miss the cache, but it
     # can never make stale Layout geometry look valid.
     return repr(settings)
+
+
+# One diagnostic invocation may consume its own freshly traced Layout once.
+# This is not a shared cache entry and is never published as a LayoutRows sidecar.
+_DIAGNOSTIC_REUSE: ContextVar[list[Any] | None] = ContextVar(
+    "picture_capture_diagnostic_layout_reuse", default=None,
+)
+
+
+@contextmanager
+def reuse_traced_layout(image: Image.Image, settings: AppSettings,
+                        page_index: int, result: PageUnderstanding):
+    key = (_image_fingerprint(image), _settings_fingerprint(settings), int(page_index))
+    token = _DIAGNOSTIC_REUSE.set([key, result])
+    try:
+        yield
+    finally:
+        _DIAGNOSTIC_REUSE.reset(token)
 
 
 def clear_layout_understanding_cache() -> None:
@@ -553,6 +573,14 @@ def understand_layout_core(
             _settings_fingerprint(settings),
             int(page_index),
         )
+        prepared = _DIAGNOSTIC_REUSE.get()
+        if prepared is not None and prepared[0] == key:
+            result = prepared[1]
+            # Consume once; do not publish or seed the normal shared cache.
+            prepared[0] = prepared[1] = None
+            _mark("layout_core_cache_lookup")
+            _finish("diagnostic_reuse")
+            return result
         cached = _LAYOUT_CACHE.get(key)
         if cached is not None:
             _LAYOUT_CACHE.move_to_end(key)
