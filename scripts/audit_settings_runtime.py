@@ -46,9 +46,40 @@ GROUP_TO_PATH = {
     "ILLUSTRATION_APPEARANCE_FIELDS": "设置中心/插图/外观",
     "PROFILE_FIELD_GROUPS": "设置中心/Project Profile/参数",
     "PROFILE_CHECKS": "设置中心/Project Profile/行为",
+    "REF_BOX_STYLE_FIELDS": "设置中心/REF/原图定位框",
+    "REF_BOX_CHECKS": "设置中心/REF/原图框操作",
+    "REF_TEXT_LABEL_FIELDS": "设置中心/REF/文本标签",
+    "REF_TEXT_LABEL_CHECKS": "设置中心/REF/文本标签显示",
+    "REF_OCR_EXTRACTION_FIELDS": "设置中心/REF/OCR提取",
+    "REF_BOX_GEOMETRY_FIELDS": "设置中心/REF/画框比例与图样匹配",
+    "REF_BOX_GEOMETRY_CHECKS": "设置中心/REF/画框比例与图样匹配",
     # Deprecated/indirect registries are retained as *reference* evidence,
     # but cannot alone be taken as proof of a visible user control.
 }
+# Source-reviewed exceptions, not guesses from the absence of AST reads.
+# Keep historical JSON fields; these decisions do not authorize deleting them.
+REVIEWED_OWNERS = {
+    "illustration_detect_min_area_percent": ("compatibility_storage", "旧插图面积阈值；现行候选使用宽、高和墨迹占比", "illustration/candidate_size.py"),
+    "focused_review_page_range": ("compatibility_storage", "旧独立校对页码；现用主界面指定范围", "profile/settings_model.py"),
+    "manual_columns": ("compatibility_storage", "旧手动分栏模式；当前逐页适配由 ordinary_auto_layout 及子项控制", "ordinary/auto_layout_policy.py"),
+    "paddle_band_width": ("compatibility_storage", "旧固定OCR带宽；当前按检测栏宽比例取样", "ocr/column_band_sampling.py"),
+    "paddle_device": ("machine_local_replacement", "项目JSON值仅兼容；实际设备由机器级运行环境解析", "ocr/paddle_engine_lifecycle.py"),
+    "ocr_engine": ("legacy_fallback", "旧调用回退；现代共享OCR通道不由此独立选择", "ocr/channel_policy.py"),
+}
+
+CUSTOM_CENTER_PATHS = {
+    "ocr_engine": "设置中心/高级/旧项目兼容：单引擎回退",
+    "paddle_lens_mode": "设置中心/OCR画线/Lens模式",
+    "keyboard_scroll_main_mode": "设置中心/快捷键/滚动快捷键",
+    "keyboard_scroll_review_mode": "设置中心/快捷键/滚动快捷键",
+    "keyboard_scroll_units": "设置中心/快捷键/滚动快捷键",
+    **{name: "设置中心/项目与批量/项目资料" for name in (
+        "dictionary_full_name", "dictionary_abbreviation", "dictionary_isbn",
+        "dictionary_index_language", "dictionary_content_language", "dictionary_body_page_range")},
+    "ocr_replace": "设置中心/项目与批量/普通OCR文本处理",
+    "lowercase_ocr": "设置中心/项目与批量/普通OCR文本处理",
+}
+
 REGISTRY_ONLY = {
     "FIELDS", "FIELD_GROUPS", "CHECK_GROUPS",
 }
@@ -92,16 +123,7 @@ def schema_locations(fields):
             if not isinstance(target, ast.Name):
                 continue
             name = target.id
-            if name not in {
-                "FIELDS", "COMMON_FIELDS", "NORMAL_COMMON_FIELDS", "NORMAL_ADVANCED_FIELDS",
-                "OCR_COMMON_FIELDS", "OCR_ADVANCED_FIELDS", "DISPLAY_FIELDS",
-                "PROJECT_RUNTIME_FIELDS", "EXPERT_FIELDS", "SEPARATOR_Y_FIELDS",
-                "SEPARATOR_Y_CHECKS", "NORMAL_CHECKS", "OCR_COMMON_CHECKS",
-                "OCR_ADVANCED_CHECKS", "PROFILE_FIELD_GROUPS", "PROFILE_CHECKS",
-                "ILLUSTRATION_CHECKS", "DISPLAY_STYLE_CHECKS", "DISPLAY_CHECKS",
-                "CHECK_GROUPS", "FIELD_GROUPS",
-                "ILLUSTRATION_APPEARANCE_FIELDS", "ILLUSTRATION_DETECTION_FIELDS",
-            }:
+            if name not in GROUP_TO_PATH and name not in REGISTRY_ONLY:
                 continue
             refs = {n.value for n in ast.walk(node.value) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
             for field in fields:
@@ -133,6 +155,8 @@ def user_ui_path(groups_for_field, field_name=None):
     if field_name and field_name.startswith("ordinary_auto_") and "NORMAL_CHECKS" in groups_for_field:
         paths = [path for path in paths if path != GROUP_TO_PATH["NORMAL_CHECKS"]]
         paths.append("设置中心/常用/逐页版面适配")
+    if field_name in CUSTOM_CENTER_PATHS:
+        paths.append(CUSTOM_CENTER_PATHS[field_name])
     if field_name == "crop_parallel_workers":
         paths.append("设置中心/切图/并行处理（自定义控件）")
     if paths:
@@ -152,7 +176,9 @@ def ui_reference_evidence(fields):
                     "profile/parameter_help_ui.py", "ui/compact_layout_profile_menu.py",
                     "ui/compact_headword_profile_menu.py", "ui/compact_ordinary_evidence_menu.py"),
         "center_custom": ("ui/settings/dialog_initialization.py", "ui/settings/crop.py",
-                          "ui/settings/interactive_panels.py", "ui/settings/search.py"),
+                          "ui/settings/interactive_panels.py", "ui/settings/search.py",
+                          "ui/settings/ref_box.py", "ui/settings/illustration.py",
+                          "ui/settings/inference_performance.py"),
     }
     result = {name: {surface: [] for surface in owners} for name in fields}
     for surface, paths in owners.items():
@@ -271,6 +297,9 @@ def scan_reads_writes(fields):
             elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "getattr":
                 if len(node.args) > 1 and isinstance(node.args[1], ast.Constant) and node.args[1].value in fields:
                     references[node.args[1].value]["reads"].append(f"{relative}:{node.lineno}")
+            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in {"setattr", "delattr"}:
+                if len(node.args) > 1 and isinstance(node.args[1], ast.Constant) and node.args[1].value in fields:
+                    references[node.args[1].value]["writes"].append(f"{relative}:{node.lineno}")
             elif isinstance(node, ast.Compare):
                 # Literal numerical thresholds in comparisons in detection/analysis code.
                 if not any(key in relative for key in (
@@ -313,8 +342,16 @@ def main():
         evidence = refs[name]
         ui_path, ui_evidence = user_ui_path(groups.get(name, ()), name)
         live_reads = source_runtime_refs(evidence["reads"])
+        reviewed = REVIEWED_OWNERS.get(name)
+        triage = (reviewed[0] if reviewed else
+                  "runtime_read_review" if live_reads else
+                  "ui_or_dynamic_access_review" if ui_path or any(ui_refs[name].values()) else
+                  "no_direct_consumer_review")
         rows.append({
             "name": name,
+            "necessity_triage": triage,
+            "reviewed_ownership_note": reviewed[1] if reviewed else "",
+            "reviewed_owner_source": reviewed[2] if reviewed else "",
             "default": default,
             "ui_label": metadata.get("SETTING_LABELS", {}).get(name, ""),
             "center_display_unit": metadata.get("SETTING_UNITS", {}).get(name, ""),
@@ -352,6 +389,15 @@ def main():
         writer = csv.DictWriter(f, fieldnames=rows[0].keys())
         writer.writeheader()
         writer.writerows(rows)
+    queue = [
+        {"name": row["name"], "triage": row["necessity_triage"],
+         "note": row["reviewed_ownership_note"], "source": row["reviewed_owner_source"],
+         "ui_path": row["settings_center_path"], "runtime_sites": row["runtime_static_read_sites"]}
+        for row in rows
+    ]
+    (args.out / "parameter_necessity_review.json").write_text(
+        json.dumps(queue, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
     (args.out / "hardcoded_threshold_candidates.json").write_text(
         json.dumps(threshold_review, indent=2, ensure_ascii=False), encoding="utf-8"
     )
@@ -379,6 +425,11 @@ def main():
     )
     summary = {
         "all_appsettings_fields": len(rows),
+        "necessity_review_counts": {
+            category: sum(row["necessity_triage"] == category for row in rows)
+            for category in sorted({row["necessity_triage"] for row in rows})
+        },
+        "source_reviewed_ownership_fields": sorted(REVIEWED_OWNERS),
         "with_schema_group": sum(bool(row["settings_center_groups"]) for row in rows),
         "with_main_quick_reference": sum(bool(row["main_quick_reference_sites"]) for row in rows),
         "with_profile_reference": sum(bool(row["profile_reference_sites"]) for row in rows),

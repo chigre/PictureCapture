@@ -70,6 +70,7 @@ def _divider(panel: ttk.Frame) -> None:
 def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
     panel = ttk.Frame(parent, padding=(4, 3, 4, 6))
     profile_vars: dict[str, tk.StringVar] = {}
+    displayed_inputs: dict[str, str] = {}
     profile_buttons: dict[str, ttk.Widget] = {}
     auto_buttons: list[ttk.Checkbutton] = []
     ui_syncing = False
@@ -102,6 +103,10 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
             refresh()
             return
         raw = profile_vars[name].get().strip()
+        # Compare against the value actually displayed, not just live storage.
+        # A stale unchanged entry must never overwrite a newer external edit.
+        if raw == displayed_inputs.get(name):
+            return
         if name in {field for _title, field, _limit in PROFILE_PERCENT_FIELDS}:
             try:
                 val = float(raw)
@@ -158,6 +163,7 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
             )
         if app.project is not None:
             app.save_settings()
+        displayed_inputs[name] = raw
         if name in {
             "layout_reading_label", "profile_indent_label",
             "profile_header_mode", "profile_header_percent",
@@ -469,6 +475,8 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
                 if auto_name is not None:
                     app.quick_bool_vars[auto_name].set(bool(getattr(app.settings, auto_name)))
             master.set(bool(app.settings.ordinary_auto_layout))
+            displayed_inputs.update({name: str(var.get()).strip()
+                                     for name, var in profile_vars.items()})
         finally:
             app._quick_syncing = previous_quick_sync
             ui_syncing = False

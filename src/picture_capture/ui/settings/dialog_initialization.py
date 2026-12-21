@@ -738,6 +738,9 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
     self.rules_status_var = tk.StringVar(value="")
     ttk.Label(rules_buttons, textvariable=self.rules_status_var).pack(side="right")
     self.load_rules_editor()
+    self._settings_search_extra = [
+        ("headword_filter_rules", "词头过滤规则", rules_help, rules_tab, self.rules_text),
+    ]
 
     ttk.Separator(outer, orient="horizontal").pack(fill="x")
     footer = ttk.Frame(outer, padding=(0, 10, 0, 0))

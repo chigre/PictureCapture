@@ -71,6 +71,13 @@ def collect_parameters(dialog):
 
     for page in dialog.notebook.tabs():
         visit(dialog.nametowidget(page), page)
+    # Non-StringVar editors are registered by their actual physical owner.
+    # Do not duplicate them or treat action buttons as stored parameters.
+    for name, title, body, page, widget in getattr(dialog, "_settings_search_extra", ()):
+        page = str(page)
+        if (page, name) not in seen:
+            entries.append((name, title, body, page, widget))
+            seen.add((page, name))
     return entries
 
 

@@ -289,3 +289,21 @@ def test_ref_spinboxes_match_existing_validation_contract():
         for value in (low - 0.001, high + 0.001, float("nan")):
             with pytest.raises(ValueError):
                 settings_lifecycle.validate_ref_box_controls({key: SimpleNamespace(get=lambda: value)})
+
+
+def test_unchanged_legacy_values_do_not_block_an_unrelated_edit():
+    from types import SimpleNamespace
+    import pytest
+    saved = {"ref_match_threshold": "0.5", "keyboard_scroll_units": "11",
+             "physical_row_projection_width_percent": "5", "right_ratio": "80"}
+    values = dict(saved, right_ratio="90")
+    variables = {name: SimpleNamespace(get=lambda n=name: values[n]) for name in values}
+    edited = settings_lifecycle.edited_control_variables(variables, saved)
+    assert set(edited) == {"right_ratio"}
+    settings_lifecycle.validate_ref_box_controls(edited)
+    settings_lifecycle.validate_compound_and_keyboard_controls(edited)
+    settings_lifecycle.validate_projection_width(edited)
+    values["ref_match_threshold"] = "0.55"
+    with pytest.raises(ValueError):
+        settings_lifecycle.validate_ref_box_controls(
+            settings_lifecycle.edited_control_variables(variables, saved))

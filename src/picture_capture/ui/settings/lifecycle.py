@@ -8,6 +8,12 @@ import tkinter as tk
 from tkinter import messagebox
 
 
+def edited_control_variables(values: dict[str, Any], saved_inputs: dict[str, str]) -> dict[str, Any]:
+    """Only edited fields may block a save; legacy values remain intact."""
+    return {name: var for name, var in values.items()
+            if name not in saved_inputs or str(var.get()) != saved_inputs[name]}
+
+
 def validate_projection_width(values: dict[str, Any]) -> None:
     """Reject invalid values before the Settings Center mutates the project.
 

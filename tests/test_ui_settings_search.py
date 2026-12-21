@@ -28,3 +28,17 @@ def test_search_uses_actual_controls_and_reveals_collapsed_groups():
     assert 'self._settings_search_expanders[str(body)] = reveal' in panels
     assert 'build_parameter_search(self, task_nav)' in init
     assert 'self.rules_text.bind("<<Modified>>", rules_modified, add="+")' in init
+
+
+def test_search_includes_existing_nonvariable_rule_editor():
+    from types import SimpleNamespace
+    from picture_capture.ui.settings.search import collect_parameters
+    root = SimpleNamespace(cget=lambda _key: "", winfo_children=lambda: [])
+    editor = object()
+    dialog = SimpleNamespace(vars={}, crop_vars={}, notebook=SimpleNamespace(tabs=lambda: ["rules"]),
+                             nametowidget=lambda _: root,
+                             _settings_search_extra=[("headword_filter_rules", "词头过滤规则",
+                                                       "拒绝规则 accept regex", "rules", editor)])
+    entries = collect_parameters(dialog)
+    assert len(entries) == 1
+    assert match_parameters("过滤规则", entries)[0][-1] is editor

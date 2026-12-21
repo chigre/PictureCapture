@@ -98,6 +98,19 @@ def test_audit_maps_all_fields_and_new_separator_controls(tmp_path):
     assert "0–1.25" in by_name["main_entry_x_ratio"]["center_display_unit"]
     assert "逐页版面适配" in by_name["ordinary_auto_columns"]["settings_center_path"]
     assert all(row["ui_contract_review"] == "manual_scope_precedence_and_runtime_review_required" for row in rows)
+    assert "设置中心/REF/画框比例与图样匹配" in by_name["ref_match_threshold"]["settings_center_path"]
+    assert "设置中心/高级/旧项目兼容" in by_name["ocr_engine"]["settings_center_path"]
+    assert by_name["paddle_device"]["necessity_triage"] == "machine_local_replacement"
+    for key in ("illustration_detect_min_area_percent", "focused_review_page_range", "manual_columns", "paddle_band_width"):
+        assert by_name[key]["necessity_triage"] == "compatibility_storage"
+        assert not by_name[key]["settings_center_path"]
+        assert by_name[key]["reviewed_ownership_note"]
+    queue = json.loads((tmp_path / "parameter_necessity_review.json").read_text(encoding="utf-8"))
+    assert {entry["name"] for entry in queue} == field_names
+    assert sum(summary["necessity_review_counts"].values()) == len(field_names)
+    for row in rows:
+        if row["reviewed_owner_source"]:
+            assert (ROOT / "src/picture_capture" / row["reviewed_owner_source"]).is_file()
     assert all(row["load_mechanism"] and row["gui_save_mechanism"] for row in rows)
     for row in rows:
         if row["name"] in names:

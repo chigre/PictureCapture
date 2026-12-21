@@ -200,11 +200,13 @@ def save_settings(self, *, close: bool = True, show_errors: bool = True, deps: d
                 and self._settings_owner_project is not self.parent.project):
             raise ValueError("此设置中心属于原项目，请关闭后重新打开；未保存的参数不会写入其他项目。")
         original_settings = copy(self.parent.settings)
-        _settings_lifecycle_ui.validate_projection_width(self.vars)
-        _settings_lifecycle_ui.validate_compound_and_keyboard_controls(self.vars)
-        _settings_lifecycle_ui.validate_separator_gap_controls(self.vars)
-        _settings_lifecycle_ui.validate_ref_box_controls(self.vars)
-        _settings_color_ui.validate_color_controls(self.vars)
+        saved_inputs = getattr(self, "_settings_saved_inputs", getattr(self, "_geometry_saved_inputs", {}))
+        edited_controls = _settings_lifecycle_ui.edited_control_variables(self.vars, saved_inputs)
+        _settings_lifecycle_ui.validate_projection_width(edited_controls)
+        _settings_lifecycle_ui.validate_compound_and_keyboard_controls(edited_controls)
+        _settings_lifecycle_ui.validate_separator_gap_controls(edited_controls)
+        _settings_lifecycle_ui.validate_ref_box_controls(edited_controls)
+        _settings_color_ui.validate_color_controls(edited_controls)
         previous_language = str(getattr(self.parent.settings, "ocr_language", "") or "")
         previous_writing = self.parent.settings.layout_writing_mode
         explicit_backend = set()
