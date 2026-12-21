@@ -56,6 +56,11 @@ PROFILE_PERCENT_FIELDS = (
 )
 
 
+def _profile_percent_text(value: float) -> str:
+    """Round-trip the stored Profile percentage without display quantization."""
+    return str(float(value)).removesuffix(".0")
+
+
 def _divider(panel: ttk.Frame) -> None:
     ttk.Separator(panel, orient="horizontal").pack(fill="x", pady=(6, 5))
 
@@ -101,6 +106,10 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
             limit = dict((n, bound) for _, n, bound in PROFILE_PERCENT_FIELDS)[name]
             if not 0 <= val <= limit:
                 app.status_var.set(f"{name}：需要在 0–{limit:g}% 范围")
+                return
+            # Focus-out without an edit must not publish a new template or
+            # promote its setup version. Preserve the exact stored percentage.
+            if val == float(getattr(app.settings, name)):
                 return
             setattr(app.settings, name, val)
         elif name == "layout_reading_label":
@@ -300,7 +309,9 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
         "按页面列表所选范围检测并填充：正文栏数、正文起始Y、首栏X、单栏宽、"
         "栏间空、典型单行字高、典型行间空白。多页取稳健中位数；"
         "正文缩进/微调判据仅在原先随字高自动计算时联动更新，"
-        "不写入页底Y或修改Profile的页眉/页尾模板。",
+        "不写入页底Y或修改Profile的页眉/页尾模板。此按钮更新项目基准值；"
+        "左侧自动复选项只允许逐页检测临时替换指定字段，不保存到下一页。"
+        "横排固定页眉的实际正文起始Y仍由页眉比例决定。",
     )
 
     for title, name, auto_name in LAYOUT_ROWS:
@@ -395,7 +406,7 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
                     next(iter(labels)),
                 ))
             for _title, name, _bound in PROFILE_PERCENT_FIELDS:
-                profile_vars[name].set(f"{float(getattr(app.settings, name)):.2f}".rstrip("0").rstrip("."))
+                profile_vars[name].set(_profile_percent_text(getattr(app.settings, name)))
             profile_vars["profile_first_page_variant"].set(
                 str(getattr(app.settings, "profile_first_page_variant", "A")),
             )
