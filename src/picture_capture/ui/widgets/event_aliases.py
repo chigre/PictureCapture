@@ -24,12 +24,6 @@ def bind_event_aliases(widget, sequences, callback):
         return
     first, *rest = sequences
     widget.bind(first, callback)
-    if rest:
-        # Read the exact native script and install all aliases in one Tcl
-        # call. Retain Tkinter's generated substitutions and break handling.
-        widget.tk.call(
-            "apply",
-            (("widget", "first", "aliases"),
-             "set script [bind $widget $first]; foreach sequence $aliases { bind $widget $sequence $script }"),
-            widget._w, first, tuple(rest),
-        )
+    script = widget.bind(first)
+    for sequence in rest:
+        widget.bind(sequence, script)

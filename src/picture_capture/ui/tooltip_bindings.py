@@ -47,12 +47,5 @@ def bind_tooltip_events(widget, show, hide, *, tk_module=tk):
     # Only a Tk-generated command name, fixed action and integral slot enter
     # the binding script. Tk substitutes/quotes %W at dispatch, never the
     # user-supplied tooltip text. '+' appends at the same position as bind(add='+').
-    # Batch three native binding operations inside Tcl rather than crossing
-    # the Python/Tcl boundary for every event of every startup control.
-    # Arguments are Tcl list objects; no widget path or user text is eval'ed.
-    widget.tk.call(
-        "apply",
-        (("widget", "events", "command", "slot"),
-         'foreach pair $events { lassign $pair sequence action; bind $widget $sequence "+$command %W $action $slot" }'),
-        widget._w, _EVENTS, command, slot,
-    )
+    for sequence, action in _EVENTS:
+        widget.tk.call("bind", widget._w, sequence, f"+{command} %W {action} {slot}")
