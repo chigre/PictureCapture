@@ -211,6 +211,9 @@ def test_color_validation_is_before_settings_mutation():
     target = (Path(__file__).resolve().parents[1] /
               "src/picture_capture/ui/settings/field_form_runtime.py").read_text(encoding="utf-8")
     target = target[target.index("def save_settings("):]
-    assert target.index("_settings_color_ui.validate_color_controls(self.vars)") < (
+    assert target.index("_settings_lifecycle_ui.edited_control_variables(self.vars, saved_inputs)") < (
+        target.index("_settings_color_ui.validate_color_controls(edited_controls)")
+    )
+    assert target.index("_settings_color_ui.validate_color_controls(edited_controls)") < (
         target.index("for name, var in self.vars.items():")
     )

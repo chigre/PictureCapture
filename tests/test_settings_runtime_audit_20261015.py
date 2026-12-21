@@ -101,6 +101,10 @@ def test_audit_maps_all_fields_and_new_separator_controls(tmp_path):
     assert "设置中心/REF/画框比例与图样匹配" in by_name["ref_match_threshold"]["settings_center_path"]
     assert "设置中心/高级/旧项目兼容" in by_name["ocr_engine"]["settings_center_path"]
     assert by_name["paddle_device"]["necessity_triage"] == "machine_local_replacement"
+    assert by_name["separator_y_ink_safe_gap"]["necessity_triage"] == "compatibility_storage"
+    assert "专家（折叠）" in by_name["separator_y_ink_safe_max_fraction"]["settings_center_path"]
+    assert "OCR后端（折叠）" in by_name["tesseract_language"]["settings_center_path"]
+    assert "解析正则（折叠）" in by_name["paddle_headword_regex"]["settings_center_path"]
     for key in ("illustration_detect_min_area_percent", "focused_review_page_range", "manual_columns", "paddle_band_width"):
         assert by_name[key]["necessity_triage"] == "compatibility_storage"
         assert not by_name[key]["settings_center_path"]

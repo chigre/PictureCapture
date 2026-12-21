@@ -307,3 +307,22 @@ def test_unchanged_legacy_values_do_not_block_an_unrelated_edit():
     with pytest.raises(ValueError):
         settings_lifecycle.validate_ref_box_controls(
             settings_lifecycle.edited_control_variables(variables, saved))
+
+
+def test_new_invalid_color_cannot_publish_any_other_setting(monkeypatch):
+    from dataclasses import asdict
+    from types import SimpleNamespace
+    from picture_capture import app as gui
+    from picture_capture.models import AppSettings
+    settings = AppSettings()
+    old = asdict(settings)
+    values = {"columns": "3", "ref_box_text_color": "invalid"}
+    dialog = SimpleNamespace(
+        parent=SimpleNamespace(settings=settings, image=None, project=None),
+        vars={key: SimpleNamespace(get=lambda k=key: values[k]) for key in values},
+        _settings_saved_inputs={"columns": str(settings.columns), "ref_box_text_color": settings.ref_box_text_color},
+        SETTING_CHOICES={}, _casts={"columns": int, "ref_box_text_color": str},
+    )
+    dialog.save = lambda **kwargs: gui.SettingsDialog.save(dialog, **kwargs)
+    assert not settings_lifecycle._save_without_partial_settings(dialog, close=False, show_errors=False)
+    assert asdict(settings) == old

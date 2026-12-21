@@ -378,11 +378,31 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
         separator_y_page, "启用与安全检查", self.SEPARATOR_Y_CHECKS,
         intro="自动 Y 精修默认开启，包含白缝墨迹安全核验；手动精修已有横线不受此开关限制。",
     )
+    daily_y_fields = ("paddle_separator_search_ratio", "paddle_separator_safety_px",
+                      "paddle_separator_roi_width_ratio", "separator_y_max_shift_ratio")
     self._add_setting_group(
-        separator_y_page, "精修参数", self.SEPARATOR_Y_FIELDS,
+        separator_y_page, "常用精修参数", daily_y_fields,
         intro="默认搜索半径0.30倍行高、最大位移0.45倍行高。"
         "自动画线的横向范围100%表示扣除栏边余量后的整栏；手动精修仍核查整栏墨迹。",
     )
+    self._add_collapsible_settings(
+        separator_y_page, "专家：墨迹平滑、栏边排除和自动白缝核验",
+        tuple(name for name in self.SEPARATOR_Y_FIELDS if name not in daily_y_fields),
+    )
+    safety_status = tk.StringVar()
+    safety_label = ttk.Label(separator_y_page, textvariable=safety_status, justify="left")
+    safety_label.pack(anchor="w", fill="x", pady=(0, 8))
+    self._bind_responsive_labels(separator_y_page, safety_label, horizontal_padding=12, min_wrap=120)
+
+    def refresh_y_status(*_args):
+        safety_status.set(
+            "自动精修及白缝核验已开启；主动精修独立运行。"
+            if self.vars["paddle_refine_separator_y"].get() else
+            "自动精修及白缝核验已关闭；主动精修仍使用共用参数，专家白缝核验值保留。"
+        )
+
+    self.vars["paddle_refine_separator_y"].trace_add("write", refresh_y_status)
+    refresh_y_status()
 
     _settings_illustration_ui.build_illustration_settings_tab(self, illustration_tab)
     _settings_ref_box_ui.build_ref_box_settings_tab(self, ref_box_tab)
@@ -560,8 +580,8 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
     self._add_setting_group(
         project_page,
         "运行与性能",
-        self.PROJECT_RUNTIME_FIELDS,
-        intro="OCR 模型与 Tesseract 语言包代码稳定后无需频繁修改；模型或语言发生变化时应重新 OCR。",
+        tuple(name for name in self.PROJECT_RUNTIME_FIELDS if name == "batch_interval"),
+        intro="批量任务的运行设置；OCR 后端模型和语言包统一在【高级】的折叠区。",
     )
     shared_ocr_note = ttk.Label(
         project_page, text="仅OCR与OCR画线使用共享OCR通道。引擎开关与Lens模式统一在【OCR画线】中设置。",
@@ -592,7 +612,21 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
     ttk.Button(
         advanced, text="打开项目Profile（推荐）…", command=parent.open_project_profile
     ).pack(anchor="w", pady=(0, 10))
-    self._add_setting_group(advanced, "版面与后端", self.EXPERT_FIELDS)
+    self._add_setting_group(
+        advanced, "版面语义",
+        tuple(name for name in self.EXPERT_FIELDS if name.startswith("layout_")),
+        intro="优先由项目Profile设置。内部版面变换只读，最终坐标仍为原图坐标。",
+    )
+    self._add_collapsible_settings(
+        advanced, "专家：OCR 后端、模型与网络",
+        tuple(name for name in self.PROJECT_RUNTIME_FIELDS if name != "batch_interval")
+        + tuple(name for name in self.EXPERT_FIELDS
+                if not name.startswith("layout_") and not name.endswith("_regex")),
+    )
+    self._add_collapsible_settings(
+        advanced, "专家：底层解析正则（优先使用过滤规则）",
+        tuple(name for name in self.EXPERT_FIELDS if name.endswith("_regex")),
+    )
     text_ocr_group = ttk.LabelFrame(
         advanced, text="旧项目兼容：单引擎回退", padding=(12, 9)
     )

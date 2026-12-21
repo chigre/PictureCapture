@@ -301,6 +301,8 @@ def save_settings(self, *, close: bool = True, show_errors: bool = True, deps: d
                 self.parent.settings.profile_footer_percent = round(percent, 6)
 
         validate_illustration_edits(self.parent.settings, edited_fields)
+        if "paddle_lens_timeout" in edited_fields and self.parent.settings.paddle_lens_timeout <= 0:
+            raise ValueError("Lens 超时必须为正整数秒；0 会被后端解释为默认60秒。")
         if edited_fields.intersection({"white_threshold_high", "white_threshold_low"}):
             validate_white_threshold_order(self.parent.settings)
         current_language = str(getattr(self.parent.settings, "ocr_language", "") or "")

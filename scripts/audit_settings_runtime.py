@@ -65,6 +65,8 @@ REVIEWED_OWNERS = {
     "paddle_band_width": ("compatibility_storage", "旧固定OCR带宽；当前按检测栏宽比例取样", "ocr/column_band_sampling.py"),
     "paddle_device": ("machine_local_replacement", "项目JSON值仅兼容；实际设备由机器级运行环境解析", "ocr/paddle_engine_lifecycle.py"),
     "ocr_engine": ("legacy_fallback", "旧调用回退；现代共享OCR通道不由此独立选择", "ocr/channel_policy.py"),
+    "separator_y_ink_safe_gap": ("compatibility_storage", "旧独立白缝开关；自动Y精修与核验由同一开关控制", "refinement/separator_y.py"),
+    "layout_transform": ("derived_readonly", "内部坐标变换，只读诊断；由版面语义决定，非独立用户参数", "ui/settings/field_form_runtime.py"),
 }
 
 CUSTOM_CENTER_PATHS = {
@@ -155,6 +157,21 @@ def user_ui_path(groups_for_field, field_name=None):
     if field_name and field_name.startswith("ordinary_auto_") and "NORMAL_CHECKS" in groups_for_field:
         paths = [path for path in paths if path != GROUP_TO_PATH["NORMAL_CHECKS"]]
         paths.append("设置中心/常用/逐页版面适配")
+    if "SEPARATOR_Y_FIELDS" in groups_for_field and field_name in {
+        "paddle_separator_band_radius", "paddle_separator_column_margin",
+        "separator_y_ink_safe_max_fraction", "separator_y_ink_safe_ink_threshold",
+        "separator_y_ink_safe_existing_ink_ratio", "separator_y_ink_safe_gap_ink_ratio",
+    }:
+        paths = [path for path in paths if path != GROUP_TO_PATH["SEPARATOR_Y_FIELDS"]]
+        paths.append("设置中心/横线Y精修/专家（折叠）")
+    if "PROJECT_RUNTIME_FIELDS" in groups_for_field and field_name != "batch_interval":
+        paths = [path for path in paths if path != GROUP_TO_PATH["PROJECT_RUNTIME_FIELDS"]]
+        paths.append("设置中心/高级/OCR后端（折叠）")
+    if "EXPERT_FIELDS" in groups_for_field:
+        paths = [path for path in paths if path != GROUP_TO_PATH["EXPERT_FIELDS"]]
+        paths.append("设置中心/高级/版面语义" if field_name and field_name.startswith("layout_") else
+                     "设置中心/高级/解析正则（折叠）" if field_name and field_name.endswith("_regex") else
+                     "设置中心/高级/OCR后端（折叠）")
     if field_name in CUSTOM_CENTER_PATHS:
         paths.append(CUSTOM_CENTER_PATHS[field_name])
     if field_name == "crop_parallel_workers":

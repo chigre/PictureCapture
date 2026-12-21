@@ -130,6 +130,11 @@ REVIEWED_INPUT_BOUNDS = {
     "paddle_alignment_min_similarity": (0.0, 1.0, False),
     "paddle_header_rule_ink_ratio": (0.05, 0.98, False),
     "paddle_max_input_side": (256, 20000, True),
+    "paddle_lens_default_confidence": (0.0, 1.0, False),
+    # These retain the old absolute spinner limits; geometry-dependent
+    # effective windows are described separately, not hard-clamped here.
+    "paddle_separator_band_radius": (0, 200, True),
+    "paddle_separator_column_margin": (0, 2000, True),
     "darkness_threshold": (0, 765, True),
     "dark_area_percent": (1.0, 100.0, False),
     "row_step_multiplier": (0.5, 3.0, False),
