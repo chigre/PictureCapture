@@ -27,7 +27,7 @@ FIELDS = [
         ("单栏宽距", "column_width", float), ("起始点 Y", "start_y", float),
         ("正文结束 Y", "bottom_y", int), ("首栏 X", "manual_x", float),
         ("正文缩进", "body_indent", float), ("单行字高", "character_height", float),
-        ("行间空白", "row_padding", float), ("向右比例 %", "right_ratio", float),
+        ("行间空白", "row_padding", float), ("横线显示长度（%栏宽）", "right_ratio", float),
         ("切图宽度(%栏)", "crop_width_percent", float),
         ("VB 向右比例 1/x", "ordinary_right_divisor", float),
         ("物理行墨迹投影采样宽度（%栏宽）", "physical_row_projection_width_percent", float),

@@ -120,8 +120,8 @@ def test_app_source_uses_direct_static_polygon_opacity_path():
     assert "refresh_alpha_polygon_fill(self, region_index)" in pointer_source
     state = (root / "src/picture_capture/ui/quick_state.py").read_text(encoding="utf-8")
     display = (root / "src/picture_capture/ui/compact_display_menu.py").read_text(encoding="utf-8")
-    assert '"illustration_fill_opacity": int' in state
-    assert 'value(row, "透%:", "illustration_fill_opacity", 3)' in display
+    assert '"illustration_fill_opacity": float' in state
+    assert 'value(row, "不透明%", "illustration_fill_opacity", 3)' in display
 
 
 def test_shared_polygon_antialias_matches_legacy_pixels_and_bounds():

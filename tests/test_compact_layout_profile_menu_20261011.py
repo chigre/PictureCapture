@@ -117,7 +117,7 @@ def test_crop_width_lives_in_postproduction_and_reuses_live_float_setting():
     display = Path(compact_display_menu.__file__).read_text(encoding="utf-8")
     assert 'caption(ratio_row, "向右比例%", 15)' not in source
     assert 'textvariable=app.quick_vars["right_ratio"]' not in source
-    assert 'value(row, "向右比例%", "right_ratio", 4)' in display
+    assert 'value(row, "横线显示长度%", "right_ratio", 4)' in display
     assert post.index('_label(width_row, "切图宽度(%)")') < post.index(
         'for group in POSTPRODUCTION_ACTIONS:'
     )

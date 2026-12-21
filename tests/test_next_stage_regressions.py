@@ -3720,7 +3720,7 @@ def test_restored_vb_controls_are_exposed_separately_from_modern_right_ratio():
         Path(__file__).resolve().parents[1]
         / "src" / "picture_capture" / "ui" / "settings" / "schema.py"
     ).read_text(encoding="utf-8")
-    assert '("向右比例 %", "right_ratio", float)' in schema_source
+    assert '("横线显示长度（%栏宽）", "right_ratio", float)' in schema_source
     assert '("切图宽度(%栏)", "crop_width_percent", float)' in schema_source
     assert '("VB 向右比例 1/x", "ordinary_right_divisor", float)' in schema_source
     for name in (

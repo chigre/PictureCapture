@@ -324,7 +324,7 @@ def save_settings(self, *, close: bool = True, show_errors: bool = True, deps: d
         if not 10.0 <= float(self.parent.settings.paddle_separator_roi_width_ratio) <= 100.0:
             raise ValueError("Y精修横向分析范围必须在 10–100% 之间。")
         if not 1 <= float(self.parent.settings.right_ratio) <= 100:
-            raise ValueError("向右比例必须在 1–100% 之间。")
+            raise ValueError("横线显示长度必须在 1–100% 之间。")
         if self.parent.settings.headword_sort_mode == "custom":
             parse_custom_order(self.parent.settings.headword_custom_order)
         self.parent.settings.dictionary_profile_id = self._current_profile_key()

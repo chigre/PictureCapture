@@ -449,7 +449,7 @@ def build_postproduction_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
     )
     app._attach_tooltip(
         width_entry,
-        "按当前栏宽百分比控制画线/未画线单行切图；与向右比例%独立。",
+        "按当前栏宽百分比控制画线/未画线单行切图；与横线显示长度%独立。",
     )
     app._crop_width_equivalence = CropWidthEquivalence(app)
     # The shared popup is 280px wide: keep the full label and editable value

@@ -99,7 +99,7 @@ def apply_quick_settings(self, show_status: bool = True, persist: bool = False, 
             if name == "paddle_separator_roi_width_ratio" and not 10.0 <= float(value) <= 100.0:
                 raise ValueError("Y精修横向分析范围必须在 10–100% 之间。")
             if name == "right_ratio" and not 1 <= float(value) <= 100:
-                raise ValueError("向右比例必须在 1–100% 之间。")
+                raise ValueError("横线显示长度必须在 1–100% 之间。")
             if name == "main_entry_x_ratio":
                 if not 0 <= float(value) <= 125:
                     raise ValueError("词条文本框偏移必须在 0–125% 之间。")
