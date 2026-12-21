@@ -2,12 +2,11 @@ from __future__ import annotations
 
 """Static main-panel helpers for Layout diagnostics and analysis display controls."""
 
-import os
 from typing import Any
 import tkinter as tk
 from tkinter import ttk
 
-from ..preprocess.adaptive_denoise import DENOISE_ENV, normalize_denoise_strength
+from ..preprocess.adaptive_denoise import normalize_denoise_strength
 from ..layout.visualization_summary import draw_layout_visualization_detailed
 
 
@@ -165,14 +164,34 @@ def _add_layout_toggle(app: Any, section: Any) -> None:
         pass
 
 
+def denoise_strength_label_var(app: Any):
+    """One localized view of the canonical persisted quick parameter."""
+    label = app._analysis_denoise_strength_var
+    code = app.quick_vars["analysis_denoise_strength"]
+    if not getattr(app, "_denoise_strength_linked", False):
+        def from_code(*_args):
+            text = _DENOISE_VALUE_TO_LABEL[normalize_denoise_strength(code.get())]
+            if label.get() != text:
+                label.set(text)
+
+        def from_label(*_args):
+            value = _DENOISE_LABEL_TO_VALUE.get(label.get())
+            if value is not None and code.get() != value:
+                code.set(value)
+
+        code.trace_add("write", from_code)
+        label.trace_add("write", from_label)
+        app._denoise_strength_linked = True
+        from_code()
+    return label
+
+
 def _add_denoise_control(app: Any, section: Any) -> None:
-    """Add session-level shared-analysis denoise strength control."""
+    """Compatibility UI: edit the same project strength, not an environment override."""
     if getattr(app, "_analysis_denoise_strength_widget", None) is not None:
         return
 
-    current = normalize_denoise_strength(os.environ.get(DENOISE_ENV, "auto"))
-    var = tk.StringVar(value=_DENOISE_VALUE_TO_LABEL.get(current, "自动"))
-    app._analysis_denoise_strength_var = var
+    var = denoise_strength_label_var(app)
     row = _next_grid_row(section)
 
     label = ttk.Label(section, text="去噪强度：")
@@ -187,16 +206,9 @@ def _add_denoise_control(app: Any, section: Any) -> None:
     combo.grid(row=row, column=1, sticky="w", padx=(4, 8), pady=(3, 0))
 
     def apply_strength(_event: Any | None = None) -> None:
-        value = _DENOISE_LABEL_TO_VALUE.get(str(var.get()), "auto")
-        os.environ[DENOISE_ENV] = value
         _invalidate_layout_snapshot(app)
-        # Redraw immediately so 【显示Layout】 recomputes its Page Understanding
-        # from the newly cleaned shared analysis image. Ordinary drawing jobs
-        # started afterwards inherit the same environment setting.
-        try:
-            app.redraw()
-        except Exception:
-            pass
+        # Canonical quick variable schedules normal project save and redraw.
+        app._quick_parameter_changed()
 
     combo.bind("<<ComboboxSelected>>", apply_strength)
     app._analysis_denoise_strength_widget = combo

@@ -337,6 +337,23 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
         "高级设置（普通画线异常时再展开）",
         self.NORMAL_ADVANCED_FIELDS,
     )
+    denoise_status = tk.StringVar()
+    status_label = ttk.Label(normal, textvariable=denoise_status, justify="left")
+    status_label.pack(anchor="w", fill="x", pady=(0, 8))
+    self._bind_responsive_labels(normal, status_label, horizontal_padding=12, min_wrap=120)
+
+    def refresh_denoise_status(*_args):
+        enabled = bool(self.vars["analysis_denoise_enabled"].get())
+        raw = self.vars["analysis_denoise_strength"].get()
+        strength = self.SETTING_CHOICES["analysis_denoise_strength"].get(raw, raw)
+        shared = ("关闭（总开关）" if not enabled else
+                  "关闭（强度选择）" if strength == "off" else str(raw))
+        layout = "开启" if self.vars["layout_denoise_enabled"].get() else "关闭"
+        denoise_status.set(f"实际配置：共享分析图去噪 {shared}；Layout专用去噪 {layout}。")
+
+    for name in ("analysis_denoise_enabled", "analysis_denoise_strength", "layout_denoise_enabled"):
+        self.vars[name].trace_add("write", refresh_denoise_status)
+    refresh_denoise_status()
 
     self._add_check_group(
         normal, "自适应版式与复合大字头",

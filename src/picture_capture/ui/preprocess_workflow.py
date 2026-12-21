@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from ..preprocess.persistence import open_analysis_image
+from ..preprocess.canvas import validate_unified_canvas_size
 from ..preprocess.storage import (
     preprocess_companion_paths,
     publish_processed_page,
@@ -1305,12 +1306,10 @@ def export_preprocess_images(self, deps: PreprocessUiDeps) -> None:
         align_y,
     ) = self._preprocess_export_config()
     if canvas_enabled and canvas_mode == "custom":
-        if canvas_width <= 0 or canvas_height <= 0:
-            messagebox.showerror(
-                "统一最终页面",
-                "指定页面尺寸时，宽度和高度都必须大于 0 px。",
-                parent=self,
-            )
+        try:
+            validate_unified_canvas_size(canvas_width, canvas_height)
+        except ValueError as exc:
+            messagebox.showerror("统一最终页面", str(exc), parent=self)
             return
 
     output = preprocess_processed_output_root(project.root)
@@ -1366,6 +1365,14 @@ def export_preprocess_images(self, deps: PreprocessUiDeps) -> None:
                 requested_height = canvas_height
             effective_width = max(requested_width, minimum_page_width)
             effective_height = max(requested_height, minimum_page_height)
+            try:
+                validate_unified_canvas_size(effective_width, effective_height)
+            except ValueError as exc:
+                # Validate the resolved batch maximum before scheduling even
+                # the first publication. No existing image/diagnostic changes.
+                self.status_var.set(str(exc))
+                messagebox.showerror("统一最终页面", str(exc), parent=self)
+                return
         else:
             requested_width = 0
             requested_height = 0

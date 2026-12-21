@@ -12,6 +12,7 @@ from typing import Any
 from .compact_ordinary_evidence_menu import build_ordinary_visual_evidence
 from .compact_profile_persistence import profile_changes_allowed
 from .widgets.event_aliases import bind_event_aliases
+from .layout_visualization_ui_v3 import denoise_strength_label_var, _DENOISE_LABEL_TO_VALUE
 
 from picture_capture.profile.indent_ui import (
     INDENT_TYPE_CHOICES, apply_indent_type_label, indent_type_label,
@@ -287,6 +288,19 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
             denoise_row, text=label, variable=variable,
             command=app._quick_parameter_changed,
         ).pack(side="left", padx=(0, 9))
+    strength_row = row()
+    caption(strength_row, "共享去噪强度：")
+    strength = ttk.Combobox(
+        strength_row, textvariable=denoise_strength_label_var(app),
+        values=tuple(_DENOISE_LABEL_TO_VALUE), state="readonly", width=7,
+    )
+    strength.pack(side="left")
+    denoise_master = app.quick_bool_vars["analysis_denoise_enabled"]
+    def refresh_strength(*_args):
+        strength.configure(state="readonly" if denoise_master.get() else "disabled")
+    denoise_master.trace_add("write", refresh_strength)
+    refresh_strength()
+    app._attach_tooltip(strength, "项目级共享分析图强度；关闭总开关时保留选择但不生效。Layout专用去噪独立。")
     scale_row = row()
     for label, name in (
         ("按图片大小缩图(实验)", "layout_scale_enabled"),

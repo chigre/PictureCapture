@@ -545,3 +545,15 @@ def test_unchanged_preprocess_settings_do_not_reanalyze_or_write():
     workflow._preprocess_settings_changed(app, deps)
     assert not calls
     assert app._preprocess_photo == "retained"
+
+
+def test_canvas_preflight_stops_before_any_batch_for_pathological_custom_size(monkeypatch):
+    from picture_capture.models import AppSettings
+    view, *rest = _export_view(SimpleNamespace(settings=AppSettings(), images=[]))
+    view._preprocess_export_config = lambda: (
+        True, "custom", 100000, 100000, 0, 0, 0, 0, "center", "top")
+    errors = []
+    monkeypatch.setattr(app_module.messagebox, "showerror", lambda *a, **k: errors.append(a))
+    view._start_batch_task = lambda *a, **k: pytest.fail("analysis started for invalid custom canvas")
+    app_module.PictureCaptureApp.export_preprocess_images(view)
+    assert errors and "安全预算" in errors[0][1]

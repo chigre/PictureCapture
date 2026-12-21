@@ -59,9 +59,9 @@ def normalize_denoise_strength(value: object) -> str:
 def resolve_denoise_strength(settings: Any | None = None) -> str:
     """Resolve the shared denoise mode.
 
-    A future/project setting takes precedence when present. The environment
-    fallback lets the main GUI change the mode without changing the large legacy
-    settings model, and is inherited by spawned ordinary-drawing workers.
+    The project master switch takes precedence, then the stored strength.
+    The environment is only a compatibility fallback for callers without
+    an explicit project setting; it is not a second GUI setting.
     """
     if settings is not None:
         if not bool(getattr(settings, "analysis_denoise_enabled", True)):

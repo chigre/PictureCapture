@@ -104,17 +104,18 @@ def build_preprocess_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
     row = _row(panel)
     _check(row, "统一页面大小", app.preprocess_export_canvas_var,
            app._preprocess_export_settings_changed)
-    _select(row, app.preprocess_export_canvas_mode_var,
+    canvas_mode_control = _select(row, app.preprocess_export_canvas_mode_var,
             ("本批最大裁剪尺寸", "自定义尺寸"),
             command=app._preprocess_export_settings_changed, width=14)
 
     row = _row(panel)
     _label(row, "页面宽×高px:")
-    _entry(row, app.preprocess_export_canvas_width_var, 6,
-           app._preprocess_export_settings_changed)
+    dimension_controls = [_entry(row, app.preprocess_export_canvas_width_var, 6,
+                                 app._preprocess_export_settings_changed)]
     _label(row, "×")
-    _entry(row, app.preprocess_export_canvas_height_var, 6,
-           app._preprocess_export_settings_changed)
+    dimension_controls.append(_entry(row, app.preprocess_export_canvas_height_var, 6,
+                                     app._preprocess_export_settings_changed))
+    margin_controls = []
     _label(_row(panel), "页边空px:")
     margins = (
         (("上", app.preprocess_export_margin_top_var),
@@ -126,22 +127,43 @@ def build_preprocess_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
         row = _row(panel)
         for caption, variable in pair:
             _label(row, caption, width=4)
-            _entry(row, variable, 4, app._preprocess_export_settings_changed)
+            margin_controls.append(_entry(row, variable, 4, app._preprocess_export_settings_changed))
     _separator(panel)
 
     _label(_row(panel), "内容框排版:")
     row = _row(panel)
     _label(row, "水平X:", width=12)
-    _select(row, app.preprocess_export_align_x_var,
+    align_x_control = _select(row, app.preprocess_export_align_x_var,
             ("左对齐", "居中", "右对齐"),
             width=10, command=app._preprocess_export_settings_changed)
     row = _row(panel)
     _label(row, "垂直Y:", width=12)
-    _select(row, app.preprocess_export_align_y_var,
+    align_y_control = _select(row, app.preprocess_export_align_y_var,
             ("顶端对齐", "居中", "底部对齐"),
             width=10, command=app._preprocess_export_settings_changed)
-    ttk.Label(panel, text="内容框在版心内排版；不足部分填白",
-              wraplength=250).pack(anchor="w", pady=(1, 2))
+    canvas_status = tk.StringVar()
+    ttk.Label(panel, textvariable=canvas_status, wraplength=250,
+              justify="left").pack(anchor="w", pady=(1, 2))
+
+    def refresh_canvas_controls(*_args):
+        enabled = bool(app.preprocess_export_canvas_var.get())
+        custom = enabled and app.preprocess_export_canvas_mode_var.get() == "自定义尺寸"
+        canvas_mode_control.configure(state="readonly" if enabled else "disabled")
+        for widget in dimension_controls:
+            widget.configure(state="normal" if custom else "disabled")
+        for widget in margin_controls:
+            widget.configure(state="normal" if enabled else "disabled")
+        for widget in (align_x_control, align_y_control):
+            widget.configure(state="readonly" if enabled else "disabled")
+        canvas_status.set(
+            "关闭：仅导出原分辨率裁剪内容；保留已设置的统一页面参数。" if not enabled else
+            "自定义尺寸不足时自动扩展，原文不缩放；超出画布安全预算时停止导出。" if custom else
+            "本批最大裁剪尺寸加页边留白；原文不缩放，超出画布安全预算时停止导出。"
+        )
+
+    for variable in (app.preprocess_export_canvas_var, app.preprocess_export_canvas_mode_var):
+        variable.trace_add("write", refresh_canvas_controls)
+    refresh_canvas_controls()
 
     _button(_row(panel), "导出检查小图", app.export_preprocess_previews)
     _button(_row(panel), "导出预处理图片", app.export_preprocess_images)

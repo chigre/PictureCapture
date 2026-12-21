@@ -66,3 +66,19 @@ def test_build_analysis_image_keeps_coordinates_and_removes_sparse_dirt(monkeypa
     profile = cleaned.info.get("analysis_denoise_profile")
     assert isinstance(profile, dict)
     assert profile.get("requested") == "strong"
+
+
+def test_denoise_project_switch_and_strength_override_environment(monkeypatch):
+    from picture_capture.models import AppSettings
+    from picture_capture.preprocess.adaptive_denoise import DENOISE_ENV, resolve_denoise_strength
+    monkeypatch.setenv(DENOISE_ENV, "strong")
+    assert resolve_denoise_strength() == "strong"
+    settings = AppSettings(analysis_denoise_enabled=True, analysis_denoise_strength="weak")
+    assert resolve_denoise_strength(settings) == "weak"
+    settings.analysis_denoise_enabled = False
+    assert resolve_denoise_strength(settings) == "off"
+    assert settings.analysis_denoise_strength == "weak"
+    settings.analysis_denoise_enabled = True
+    assert resolve_denoise_strength(settings) == "weak"
+    settings.analysis_denoise_strength = "off"
+    assert resolve_denoise_strength(settings) == "off"

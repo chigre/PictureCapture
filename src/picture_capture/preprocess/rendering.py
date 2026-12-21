@@ -9,6 +9,7 @@ from typing import Callable
 from PIL import Image, ImageDraw
 
 from .models import OutputCanvasInfo, PreprocessAnalysis
+from .canvas import validate_unified_canvas_size
 from .persistence import check_analysis_source_current, open_analysis_image
 from .raster_bounds import validated_crop_box
 
@@ -118,9 +119,20 @@ def processed_image_with_canvas(
             align_x=canvas.align_x,
             align_y=canvas.align_y,
         )
-    output = Image.new("RGB", (width, height), "white")
-    output.paste(content, (canvas.content_box[0], canvas.content_box[1]))
-    return output
+    # The GUI preflights the whole batch; direct callers must have the
+    # same allocation guard, including a forged or stale canvas descriptor.
+    try:
+        validate_unified_canvas_size(width, height)
+        output = Image.new("RGB", (width, height), "white")
+        try:
+            output.paste(content, (canvas.content_box[0], canvas.content_box[1]))
+        except BaseException:
+            output.close()
+            raise
+        return output
+    finally:
+        if content is not image:
+            content.close()
 
 
 def _publish_export_image(

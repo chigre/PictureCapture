@@ -6,7 +6,6 @@ are shared by the compact menus and Settings Center.
 """
 from __future__ import annotations
 
-import os
 import tkinter as tk
 from typing import Any
 
@@ -16,7 +15,7 @@ from .compat import normalize_content_font_setting
 from .settings.ratio_text import ratio_to_percent_text
 from .overlay_opacity import normalize_opacity as line_opacity
 from ..illustration.fill_opacity import normalize_opacity as fill_opacity
-from ..preprocess.adaptive_denoise import DENOISE_ENV, normalize_denoise_strength
+from ..preprocess.adaptive_denoise import normalize_denoise_strength
 from .layout_visualization_ui_v3 import _DENOISE_VALUE_TO_LABEL
 
 
@@ -54,6 +53,7 @@ QUICK_FIELD_TYPES: dict[str, type] = {
     "paddle_band_width_ratio": float,
     "paddle_left_tolerance": int,
     "paddle_separator_safety_px": int,
+    "analysis_denoise_strength": str,
 }
 
 QUICK_BOOLEAN_FIELDS = (
@@ -142,7 +142,7 @@ def initialize_quick_state(app: Any) -> None:
     app._large_head_visualization_var = tk.BooleanVar(master=app, value=False)
     app._large_head_debug_snapshot_key = None
     app._large_head_debug_snapshot = None
-    denoise = normalize_denoise_strength(os.environ.get(DENOISE_ENV, "auto"))
+    denoise = normalize_denoise_strength(settings.analysis_denoise_strength)
     app._analysis_denoise_strength_var = tk.StringVar(
         master=app, value=_DENOISE_VALUE_TO_LABEL.get(denoise, "自动"),
     )
