@@ -524,3 +524,24 @@ def test_export_then_reopen_and_promote_checks_source_content(tmp_path, monkeypa
         assert promoted == (page,)
         assert (backup / page.name).read_bytes() == before
         assert ProjectState.open(tmp_path).images[0].read_bytes() == image.read_bytes()
+
+
+def test_unchanged_preprocess_settings_do_not_reanalyze_or_write():
+    from types import SimpleNamespace
+    from picture_capture.models import AppSettings
+    from picture_capture.ui import preprocess_workflow as workflow
+    settings = AppSettings()
+    calls = []
+    app = SimpleNamespace(
+        settings=settings, project=SimpleNamespace(settings=settings, root=None),
+        preprocess_safety_var=SimpleNamespace(set=lambda value: None),
+        _preprocess_config=lambda: (settings.preprocess_safety_margin_px,
+                                    settings.preprocess_auto_deskew, settings.preprocess_geometry_mode),
+        _preprocess_mode_active=lambda: True,
+        analyze_preprocess_current=lambda **kwargs: calls.append("analyze"),
+        _preprocess_photo="retained",
+    )
+    deps = SimpleNamespace(settings_path=lambda root: calls.append("write"))
+    workflow._preprocess_settings_changed(app, deps)
+    assert not calls
+    assert app._preprocess_photo == "retained"

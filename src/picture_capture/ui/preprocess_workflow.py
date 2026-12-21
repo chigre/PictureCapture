@@ -105,7 +105,7 @@ def _preprocess_mode_active(self, deps: PreprocessUiDeps | None) -> bool:
 def _preprocess_config(self, deps: PreprocessUiDeps) -> tuple[int, bool, str]:
     try:
         safety = int(round(float(str(self.preprocess_safety_var.get()).strip())))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         safety = int(getattr(self.settings, "preprocess_safety_margin_px", 20))
     safety = max(0, min(500, safety))
     geometry_label = str(self.preprocess_geometry_var.get() or "").strip()
@@ -131,7 +131,7 @@ def _preprocess_export_config(
     def bounded_int(variable, setting_name: str) -> int:
         try:
             value = int(round(float(str(variable.get()).strip())))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             value = int(getattr(self.settings, setting_name, 0) or 0)
         return max(0, min(100000, value))
 
@@ -189,6 +189,17 @@ def _preprocess_export_settings_changed(self, deps: PreprocessUiDeps, _event=Non
     self.preprocess_export_margin_bottom_var.set(str(margin_bottom))
     self.preprocess_export_margin_left_var.set(str(margin_left))
     self.preprocess_export_margin_right_var.set(str(margin_right))
+    values = {
+        "preprocess_export_canvas_enabled": enabled, "preprocess_export_canvas_mode": mode,
+        "preprocess_export_canvas_width": width, "preprocess_export_canvas_height": height,
+        "preprocess_export_margin_top": margin_top, "preprocess_export_margin_bottom": margin_bottom,
+        "preprocess_export_margin_left": margin_left, "preprocess_export_margin_right": margin_right,
+        "preprocess_export_align_x": align_x, "preprocess_export_align_y": align_y,
+    }
+    if (all(getattr(self.settings, name, None) == value for name, value in values.items())
+            and (self.project is None or all(
+                getattr(self.project.settings, name, None) == value for name, value in values.items()))):
+        return
     self.settings.preprocess_export_canvas_enabled = enabled
     self.settings.preprocess_export_canvas_mode = mode
     self.settings.preprocess_export_canvas_width = width
@@ -224,6 +235,12 @@ def _preprocess_settings_changed(self, deps: PreprocessUiDeps, _event=None) -> N
     settings_path = deps.settings_path
     safety, auto_deskew, geometry_mode = self._preprocess_config()
     self.preprocess_safety_var.set(str(safety))
+    values = {"preprocess_safety_margin_px": safety, "preprocess_auto_deskew": auto_deskew,
+              "preprocess_geometry_mode": geometry_mode}
+    if (all(getattr(self.settings, name, None) == value for name, value in values.items())
+            and (self.project is None or all(
+                getattr(self.project.settings, name, None) == value for name, value in values.items()))):
+        return
     self.settings.preprocess_safety_margin_px = safety
     self.settings.preprocess_auto_deskew = auto_deskew
     self.settings.preprocess_geometry_mode = geometry_mode

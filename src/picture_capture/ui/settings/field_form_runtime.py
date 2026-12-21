@@ -195,6 +195,9 @@ def save_settings(self, *, close: bool = True, show_errors: bool = True, deps: d
     HEADWORD_FILTER_RULES_FILENAME = deps["HEADWORD_FILTER_RULES_FILENAME"]
     messagebox = deps["messagebox"]
     try:
+        if (hasattr(self, "_settings_owner_project")
+                and self._settings_owner_project is not self.parent.project):
+            raise ValueError("此设置中心属于原项目，请关闭后重新打开；未保存的参数不会写入其他项目。")
         original_settings = copy(self.parent.settings)
         _settings_lifecycle_ui.validate_projection_width(self.vars)
         _settings_lifecycle_ui.validate_compound_and_keyboard_controls(self.vars)
@@ -398,6 +401,7 @@ def save_settings(self, *, close: bool = True, show_errors: bool = True, deps: d
         if crop_inputs is not None:
             self._crop_saved_inputs = current_crop_inputs
         self._rules_saved_text = rules_text
+        self._profile_selection_changed = False
         if close:
             self.destroy()
         return True

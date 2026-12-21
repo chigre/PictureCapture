@@ -23,7 +23,7 @@ from .page_metadata_timer import schedule_page_metadata_step
 from .startup_page_target import startup_page_index
 from .startup_review_seed import StartupScanCapture, clear_startup_review_seed, install_startup_review_seed
 from .startup_project_words import prepare_restore_words
-from .project_switch_guard import prepare_project_switch, verify_project_page_ready
+from .project_switch_guard import parameter_editor_blocker, prepare_project_switch, verify_project_page_ready
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -647,6 +647,10 @@ def _load_project(
                 "请先关闭词条校对窗口并完成保存，再切换项目。"
             )
             return
+    editor_reason = parameter_editor_blocker(self)
+    if editor_reason:
+        self.status_var.set(editor_reason)
+        return
     previous_project = self.project
 
     def save_previous(*, flush=True):

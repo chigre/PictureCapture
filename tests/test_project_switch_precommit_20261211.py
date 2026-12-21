@@ -53,3 +53,24 @@ def test_prepared_project_switch_gate_preserves_session(fault):
         ["save"] if isinstance(fault, type) else ["save", "observe"]
     )
     assert events == expected
+
+
+@pytest.mark.parametrize("attribute", ["_settings_dialog", "_project_profile_wizard"])
+@pytest.mark.parametrize("opened_during_save", [False, True])
+def test_project_switch_refuses_live_parameter_editor(attribute, opened_during_save):
+    old = object()
+    messages, events = [], []
+    app = SimpleNamespace(project=old, _batch_active=False,
+                          _ui_worker_key_active=lambda _: False, review_window=None,
+                          status_var=SimpleNamespace(set=messages.append))
+    live = SimpleNamespace(winfo_exists=lambda: True)
+    if not opened_during_save:
+        setattr(app, attribute, live)
+    def save():
+        events.append("save")
+        setattr(app, attribute, live)
+    assert not prepare_project_switch(app, old, save_previous=save,
+                                      sources_current=lambda: events.append("observe") or True)
+    assert app.project is old
+    assert events == (["save"] if opened_during_save else [])
+    assert messages

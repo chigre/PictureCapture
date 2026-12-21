@@ -239,3 +239,16 @@ def test_reviewed_thresholds_reject_invalid_edits_and_preserve_unrelated_legacy_
     assert save()
     assert settings.white_threshold_high == 900
     assert settings.paddle_rec_score_threshold == 0.3
+
+
+def test_stale_settings_dialog_cannot_publish_to_another_project():
+    from types import SimpleNamespace
+    from picture_capture import app as gui
+    from picture_capture.models import AppSettings
+    settings = AppSettings()
+    dialog = SimpleNamespace(
+        parent=SimpleNamespace(settings=settings, project=object()),
+        _settings_owner_project=object(),
+    )
+    assert not gui.SettingsDialog.save(dialog, close=False, show_errors=False)
+    assert "原项目" in dialog._last_settings_error

@@ -4,6 +4,21 @@ from __future__ import annotations
 from tkinter import TclError
 
 
+def parameter_editor_blocker(app):
+    """Modeless editors own project-specific drafts and delayed callbacks."""
+    for attribute, label in (("_settings_dialog", "设置中心"),
+                             ("_project_profile_wizard", "项目 Profile")):
+        window = getattr(app, attribute, None)
+        if window is None:
+            continue
+        try:
+            if window.winfo_exists():
+                return f"请先保存并关闭{label}，再切换项目。"
+        except (TclError, AttributeError, RuntimeError):
+            return f"{label}窗口状态暂不可确认；已保留当前项目。"
+    return None
+
+
 def prepare_project_switch(app, previous_project, *, save_previous, sources_current) -> bool:
     """Refuse before replacing the old session; do not mutate its ownership."""
     def refuse(message):
@@ -15,6 +30,9 @@ def prepare_project_switch(app, previous_project, *, save_previous, sources_curr
             return "原项目已变化，已取消本次打开项目；请重新选择。"
         if app._batch_active or app._ui_worker_key_active("profile-validation"):
             return "后台任务尚未完成，已保留当前项目；请稍后重试。"
+        editor_reason = parameter_editor_blocker(app)
+        if editor_reason:
+            return editor_reason
         review = getattr(app, "review_window", None)
         if review is not None:
             try:

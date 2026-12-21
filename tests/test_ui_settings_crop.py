@@ -151,3 +151,41 @@ def test_crop_save_merges_only_edited_fields_and_preserves_section(tmp_path, mon
     assert writes[0][SINGLE_LINE_MERGE_KEY] is False
     assert writes[0]["entry_left_padding_x"] == 17
     assert writes[0]["special_pages"] == latest["special_pages"]
+
+
+def test_crop_cross_field_validation_uses_latest_effective_bounds(tmp_path, monkeypatch):
+    import json
+    import pytest
+    from picture_capture.models import AppSettings
+    dialog = _crop_dialog()
+    dialog._crop_saved_inputs = {k: str(v.get()) for k, v in dialog.crop_vars.items()}
+    latest = settings_crop.crop_settings_payload(dialog)
+    latest["general_bottom_y"] = 200
+    dialog.parent = SimpleNamespace(settings=AppSettings(), project=SimpleNamespace(root=tmp_path),
+                                    _load_crop_settings=lambda: latest)
+    dialog.crop_vars["general_top_y"].value = "150"
+    writes = []
+    monkeypatch.setattr(settings_crop, "qt_root", lambda root: root)
+    monkeypatch.setattr(settings_crop, "write_text_atomic", lambda path, data, **kw: writes.append(json.loads(data)))
+    settings_crop.save_integrated_crop_settings(dialog)
+    assert writes[-1]["general_top_y"] == 150
+    assert writes[-1]["general_bottom_y"] == 200
+    latest["general_bottom_y"] = 140
+    with pytest.raises(ValueError, match="下边界"):
+        settings_crop.save_integrated_crop_settings(dialog)
+    assert len(writes) == 1
+
+
+def test_failed_crop_publication_does_not_change_worker_count(tmp_path, monkeypatch):
+    import pytest
+    from picture_capture.models import AppSettings
+    dialog = _crop_dialog()
+    dialog.parent = SimpleNamespace(settings=AppSettings(crop_parallel_workers=1),
+                                    project=SimpleNamespace(root=tmp_path))
+    monkeypatch.setattr(settings_crop, "qt_root", lambda root: root)
+    def fail(*args, **kwargs):
+        raise OSError("publication failed")
+    monkeypatch.setattr(settings_crop, "write_text_atomic", fail)
+    with pytest.raises(OSError):
+        settings_crop.save_integrated_crop_settings(dialog)
+    assert dialog.parent.settings.crop_parallel_workers == 1

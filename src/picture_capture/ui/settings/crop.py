@@ -413,7 +413,7 @@ def build_crop_settings_tab(dialog, tab: ttk.Frame) -> None:
     bind_crop_control_help(dialog, page)
 
 
-def crop_settings_payload(dialog) -> dict:
+def crop_settings_payload(dialog, *, validate_cross_fields: bool = True) -> dict:
     if not dialog.crop_vars:
         return dialog.parent._load_crop_settings()
     top = crop_nonnegative_int(
@@ -436,7 +436,7 @@ def crop_settings_payload(dialog) -> dict:
     )
     if workers > 8:
         raise ValueError("切图并行进程数必须为 0–8")
-    if bottom and bottom <= top:
+    if validate_cross_fields and bottom and bottom <= top:
         raise ValueError("一般页切图下边界必须大于上边界，或填0表示页面底部")
     try:
         left_white_percent = float(
@@ -456,7 +456,7 @@ def crop_settings_payload(dialog) -> dict:
         dialog.crop_vars["entry_fixed_width"].get()
         if "entry_fixed_width" in dialog.crop_vars else "1350", "手动词条宽度"
     )
-    if width_mode == "fixed" and fixed_width < 1:
+    if validate_cross_fields and width_mode == "fixed" and fixed_width < 1:
         raise ValueError("手动词条宽度必须大于0")
     return {
         "version": CROP_SETTINGS_VERSION,
@@ -490,8 +490,11 @@ def crop_settings_payload(dialog) -> dict:
 
 
 def save_integrated_crop_settings(dialog) -> None:
-    payload = crop_settings_payload(dialog)
     saved_inputs = getattr(dialog, "_crop_saved_inputs", None)
+    # Cross-field constraints concern the effective merged pair, not a stale
+    # combination of the old form values and a newly edited field.
+    merging = saved_inputs is not None and dialog.parent.project
+    payload = crop_settings_payload(dialog, validate_cross_fields=not merging)
     if saved_inputs is not None and dialog.parent.project:
         # The integrated form does not own SECTION edits made after it opened.
         # Merge unchanged inputs from the latest normalized crop configuration.
@@ -506,11 +509,12 @@ def save_integrated_crop_settings(dialog) -> None:
             raise ValueError("一般页切图下边界必须大于上边界，或填0表示页面底部")
         if payload["entry_width_mode"] == "fixed" and payload["entry_fixed_width"] < 1:
             raise ValueError("手动词条宽度必须大于0")
-    dialog.parent.settings.crop_parallel_workers = int(payload["parallel_workers"])
     if not dialog.parent.project:
+        dialog.parent.settings.crop_parallel_workers = int(payload["parallel_workers"])
         return
     path = qt_root(dialog.parent.project.root) / CropSettingsDialog.CONFIG_NAME
     path.parent.mkdir(parents=True, exist_ok=True)
     write_text_atomic(
         path, json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8",
     )
+    dialog.parent.settings.crop_parallel_workers = int(payload["parallel_workers"])

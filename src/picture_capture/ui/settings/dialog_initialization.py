@@ -31,6 +31,7 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
     OCR_ENGINE_VALUES = deps["OCR_ENGINE_VALUES"]
     _project_templates = deps["_project_templates"]
     self.parent = parent
+    self._settings_owner_project = parent.project
     self.title("设置中心")
     self.update_idletasks()
     screen_w = max(900, self.winfo_screenwidth())
@@ -712,6 +713,10 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
     build_parameter_search(self, task_nav)
     self._autosave_job: str | None = None
     self._settings_saved_inputs = {name: str(var.get()) for name, var in self.vars.items()}
+    self._last_profile_language_context = (
+        str(self.vars["ocr_language"].get()) if "ocr_language" in self.vars else str(parent.settings.ocr_language),
+        str(self.vars["layout_writing_mode"].get()) if "layout_writing_mode" in self.vars else str(parent.settings.layout_writing_mode),
+    )
     self._crop_saved_inputs = {name: str(var.get()) for name, var in self.crop_vars.items()}
     self._rules_saved_text = self.rules_text.get("1.0", "end-1c")
     self._autosave_ready = True
