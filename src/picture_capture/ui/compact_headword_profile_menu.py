@@ -20,6 +20,7 @@ from ..profile.semantics import (
     recommended_headword_structures,
 )
 from ..profile.setup import _normalize_cjk_visual_symbol_roles
+from ..profile.ocr_parameter_contract import headword_dependency_notes
 from ..visual.marker_templates import (
     parse_visual_marker_samples, serialize_visual_marker_samples,
     split_configured_symbols,
@@ -123,9 +124,12 @@ def build_headword_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
     )
     keys = {caption: key for caption, key in profile_choices}
     preset_var = tk.StringVar()
+    dependency_status = tk.StringVar()
+    numeric_widgets = {}
+    container = panel
 
     def row() -> ttk.Frame:
-        frame = ttk.Frame(panel)
+        frame = ttk.Frame(container)
         frame.pack(fill="x", pady=(2, 2))
         return frame
 
@@ -136,6 +140,42 @@ def build_headword_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
 
     def divider() -> None:
         ttk.Separator(panel, orient="horizontal").pack(fill="x", pady=(7, 6))
+
+    def folded(title):
+        host = ttk.Frame(panel)
+        host.pack(fill="x", pady=(2, 2))
+        body = ttk.Frame(host)
+        opened = tk.BooleanVar(value=False)
+        def toggle():
+            if opened.get():
+                body.pack(fill="x")
+            else:
+                body.pack_forget()
+        ttk.Checkbutton(host, text=title, variable=opened, command=toggle).pack(anchor="w")
+        return body
+
+    def refresh_dependencies():
+        s = app.settings
+        notes = headword_dependency_notes(
+            ordinary=s.profile_allow_ordinary_left_edge, numbered=s.profile_allow_numbered_prefix,
+            marker=s.profile_allow_marker_prefix, bracket=s.profile_cjk_allow_bracketed_headword,
+            single=s.profile_cjk_allow_single_headword, marker_inventory=s.profile_symbol_inventory_enabled,
+            tail_required=s.profile_tail_require_selected,
+            tail_selected=any(getattr(s, name) for _, name, _ in TAIL_CHECKS[:5]),
+            tail_rescue=s.profile_tail_allow_visual_rescue, lane_required=s.profile_symbol_lane_required,
+            right_context=s.profile_cjk_right_context_enabled,
+        )
+        legacy = not (s.profile_parser_controls_version and s.profile_symbol_inventory_version
+                      and s.profile_tail_structure_version)
+        dependency_status.set(("旧版Profile可能仍使用预设策略；以下为当前配置。\n" if legacy else "")
+                              + ("\n".join(notes) if notes else "当前结构未发现上述依赖冲突。"))
+        for name, active in (
+            ("profile_symbol_lane_tolerance_percent", s.profile_symbol_lane_required),
+            ("profile_cjk_right_context_width_percent",
+             s.profile_cjk_allow_single_headword and s.profile_cjk_right_context_enabled),
+        ):
+            if name in numeric_widgets:
+                numeric_widgets[name].configure(state="normal" if legacy or active else "disabled")
 
     def refresh() -> None:
         settings = app.settings
@@ -151,6 +191,7 @@ def build_headword_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
             value = read_profile_numeric(settings, key)
             var.set(str(value).removesuffix(".0") if isinstance(value, float) else str(value))
             displayed_inputs[key] = var.get()
+        refresh_dependencies()
 
     def persist() -> None:
         persist_profile_changes(app)
@@ -172,6 +213,7 @@ def build_headword_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
         elif group == "symbol":
             settings.profile_symbol_inventory_version = 1
         persist()
+        refresh_dependencies()
 
     def add_check(title: str, name: str, group: str) -> None:
         variable = tk.BooleanVar()
@@ -207,6 +249,7 @@ def build_headword_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
         variable = tk.StringVar()
         num_vars[name] = variable
         entry = ttk.Entry(frame, textvariable=variable, width=7, justify="center")
+        numeric_widgets[name] = entry
         entry.pack(side="left")
         bind_event_aliases(entry, ("<Return>", "<FocusOut>"),
                            lambda _event, key=name: numeric_save(key))
@@ -221,6 +264,9 @@ def build_headword_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
             return
         settings = app.settings
         tokens = " ".join(split_configured_symbols(text_vars[name].get()))
+        if settings.profile_symbol_inventory_version >= 1 and tokens == getattr(settings, name):
+            refresh()
+            return
         setattr(settings, name, tokens)
         settings.profile_symbol_inventory_version = 1
         if settings.dictionary_profile_id == "cjk_visual":
@@ -247,12 +293,15 @@ def build_headword_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
         bind_event_aliases(entry, ("<Return>", "<FocusOut>"),
                            lambda _e, n=name: save_symbols(n))
 
-    def choose_preset(_event: tk.Event | None = None) -> None:
+    def choose_preset(_event: tk.Event | None = None, *, reset=False) -> None:
         name = keys.get(preset_var.get())
         if not name or not profile_changes_allowed(app):
             refresh()
             return
         settings = app.settings
+        if not reset and preset_var.get() == profile_label_for_current(settings.dictionary_profile_id, profile_choices):
+            refresh()
+            return
         apply_headword_profile(settings, name)
         settings.profile_headword_tuning_level = 0
         defaults = recommended_headword_structures(name)
@@ -310,15 +359,18 @@ def build_headword_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
     )
     combo.pack(fill="x", expand=True)
     combo.bind("<<ComboboxSelected>>", choose_preset)
+    ttk.Button(row(), text="恢复当前词头预设默认值", command=lambda: choose_preset(reset=True)).pack(anchor="w")
     for title, name, group in HEADWORD_CHECKS:
         add_check(title, name, group)
 
+    ttk.Label(panel, textvariable=dependency_status, wraplength=245, justify="left").pack(fill="x", pady=(3, 4))
     divider()
-    heading("词后结构")
+    container = folded("词后结构（展开调整）")
     for title, name, group in TAIL_CHECKS:
         add_check(title, name, group)
 
     divider()
+    container = folded("固定符号与栏内位置（展开调整）")
     add_check(*SYMBOL_CHECKS[0])
     add_symbols("profile_entry_marker_symbols", "独立入口标记")
     add_symbols("profile_bracket_open_symbols", "括号词头起始")
@@ -327,10 +379,10 @@ def build_headword_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
     add_number(*NUMBER_FIELDS[0][0:2], NUMBER_FIELDS[0][5])
 
     divider()
-    heading("词头专属性（当前结构的视觉证据）")
+    container = folded("词头专属性与视觉阈值（高级）")
     for name, label, _min, _max, _int, unit in NUMBER_FIELDS[1:5]:
         add_number(name, label, unit)
-    heading("CJK单字/括号词附加条件")
+    container = folded("CJK单字/括号词附加条件（高级）")
     for title, name, group in CJK_CHECKS:
         add_check(title, name, group)
     add_number(NUMBER_FIELDS[5][0], NUMBER_FIELDS[5][1], NUMBER_FIELDS[5][5])

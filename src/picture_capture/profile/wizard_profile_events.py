@@ -158,6 +158,8 @@ def headword_specificity_changed(self) -> None:
     self._mark_validation_stale()
     self._refresh_headword_tuning_status()
     self._refresh_symbol_template_summary()
+    self._refresh_headword_structure_summary()
+    self._refresh_headword_specificity_visibility()
     self._refresh_summary()
 
 

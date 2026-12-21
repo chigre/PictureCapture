@@ -66,6 +66,9 @@ REVIEWED_OWNERS = {
     "paddle_device": ("machine_local_replacement", "项目JSON值仅兼容；实际设备由机器级运行环境解析", "ocr/paddle_engine_lifecycle.py"),
     "ocr_engine": ("legacy_fallback", "旧调用回退；现代共享OCR通道不由此独立选择", "ocr/channel_policy.py"),
     "separator_y_ink_safe_gap": ("compatibility_storage", "旧独立白缝开关；自动Y精修与核验由同一开关控制", "refinement/separator_y.py"),
+    "profile_symbol_inventory_enabled": ("role_specific_control", "独立入口符号库存开关，括号词头单独控制", "ocr/symbol_inventory.py"),
+    "profile_cjk_right_context_width_percent": ("dependent_control", "仅大字单字右侧辅助检测使用", "ocr/candidate_filter.py"),
+    "profile_tail_require_selected": ("dependent_control", "普通左缘词后证据要求；强前缀和允许的视觉补救是例外", "ocr/candidate_filter.py"),
     "layout_transform": ("derived_readonly", "内部坐标变换，只读诊断；由版面语义决定，非独立用户参数", "ui/settings/field_form_runtime.py"),
 }
 

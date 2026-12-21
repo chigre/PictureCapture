@@ -1,6 +1,7 @@
 """Profile Wizard live headword structure summaries and visible help."""
 from __future__ import annotations
 from typing import TYPE_CHECKING
+from .ocr_parameter_contract import headword_dependency_notes
 if TYPE_CHECKING:
     from pathlib import Path
     from PIL import Image
@@ -138,10 +139,19 @@ def refresh_headword_structure_summary(self) -> None:
         if self.tail_allow_visual_rescue_var.get()
         else ""
     )
+    notes = headword_dependency_notes(
+        ordinary=self.ordinary_left_edge_var.get(), numbered=self.numbered_prefix_var.get(),
+        marker=self.marker_prefix_var.get(), bracket=self.cjk_allow_bracketed_var.get(),
+        single=self.cjk_allow_single_var.get(), marker_inventory=self.symbol_inventory_enabled_var.get(),
+        tail_required=self.tail_require_selected_var.get(), tail_selected=bool(tail_active),
+        tail_rescue=self.tail_allow_visual_rescue_var.get(), lane_required=self.symbol_lane_required_var.get(),
+        right_context=self.cjk_right_context_enabled_var.get(),
+    )
     self.tail_structure_summary_var.set(
         "当前词后证据："
         + ("、".join(tail_active) if tail_active else "无")
         + f"｜{require_text}{rescue_text}"
+        + ("\n" + "\n".join(notes) if notes else "")
     )
 
 
@@ -150,6 +160,13 @@ def refresh_headword_specificity_visibility(self) -> None:
     if not hasattr(self, "headword_specificity_frame"):
         return
     self.headword_specificity_frame.grid()
+    if hasattr(self, "symbol_lane_tolerance_control"):
+        self.symbol_lane_tolerance_control.configure(
+            state="normal" if self.symbol_lane_required_var.get() else "disabled")
+    if hasattr(self, "cjk_right_context_width_control"):
+        self.cjk_right_context_width_control.configure(
+            state="normal" if self.cjk_allow_single_var.get() and self.cjk_right_context_enabled_var.get()
+            else "disabled")
     show_cjk = bool(
         self.cjk_allow_bracketed_var.get() or self.cjk_allow_single_var.get()
     )

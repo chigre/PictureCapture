@@ -138,3 +138,33 @@ def test_newly_reviewed_recognition_fields_invalidate_old_sample_evidence(field,
         old = replace(old, **{field: not value if isinstance(value, bool) else
                               value + 1 if isinstance(value, (int, float)) else "auto"})
     assert profile_validation_changed(old, replace(old, **{field: value}))
+
+
+def test_headword_dependency_notes_preserve_distinct_roles_and_explain_empty_tail():
+    from picture_capture.profile.ocr_parameter_contract import headword_dependency_notes
+    valid = dict(ordinary=True, numbered=False, marker=False, bracket=True, single=True,
+                 marker_inventory=False, tail_required=True, tail_selected=True,
+                 tail_rescue=False, lane_required=True, right_context=True)
+    assert headword_dependency_notes(**valid) == []
+    notes = headword_dependency_notes(**dict(valid, marker=True, tail_selected=False,
+                                            lane_required=False, single=False))
+    assert any("括号词头不受" in note for note in notes)
+    assert any("未选任何词后结构" in note for note in notes)
+    assert any("lane容差" in note for note in notes)
+    assert any("右侧检测宽度" in note for note in notes)
+    assert any("视觉补救" in note for note in
+               headword_dependency_notes(**dict(valid, tail_selected=False, tail_rescue=True)))
+    assert not any("未选任何词后结构" in note for note in
+                   headword_dependency_notes(**dict(valid, tail_selected=False, tail_required=False)))
+
+
+@pytest.mark.parametrize("name,value", [
+    ("profile_tail_allow_pos", False), ("profile_allow_marker_prefix", True),
+    ("profile_symbol_inventory_enabled", False), ("profile_symbol_template_mode", "off"),
+    ("profile_cjk_right_context_width_percent", 95), ("paddle_lens_timeout", 90),
+    ("paddle_ocr_version", "PP-OCRv5"),
+])
+def test_profile_recognition_configuration_changes_invalidate_sample_evidence(name, value):
+    old = AppSettings(profile_last_validated_pages=["sample.png"])
+    assert getattr(old, name) != value
+    assert profile_validation_changed(old, replace(old, **{name: value}))

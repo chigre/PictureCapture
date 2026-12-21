@@ -394,11 +394,12 @@ def build_headword_tab(self, tab, *, deps) -> None:
     ttk.Label(
         self.symbol_inventory_frame, text="lane 容差：",
     ).grid(row=9, column=0, sticky="e", padx=(0, 6), pady=3)
-    tk.Spinbox(
+    self.symbol_lane_tolerance_control = tk.Spinbox(
         self.symbol_inventory_frame,
         from_=20, to=120, increment=5, width=7,
         textvariable=self.symbol_lane_tolerance_var,
-    ).grid(row=9, column=1, sticky="w", pady=3)
+    )
+    self.symbol_lane_tolerance_control.grid(row=9, column=1, sticky="w", pady=3)
     ttk.Label(
         self.symbol_inventory_frame,
         text="% 行高（越小越严格；默认 50%）",
@@ -571,10 +572,11 @@ def build_headword_tab(self, tab, *, deps) -> None:
     ttk.Label(
         self.cjk_specificity_frame, text="大字右侧检测宽度：",
     ).grid(row=4, column=0, sticky="e", pady=(3, 0))
-    tk.Spinbox(
+    self.cjk_right_context_width_control = tk.Spinbox(
         self.cjk_specificity_frame, from_=30, to=200, increment=5, width=7,
         textvariable=self.cjk_right_context_width_var,
-    ).grid(row=4, column=1, sticky="w", pady=(3, 0))
+    )
+    self.cjk_right_context_width_control.grid(row=4, column=1, sticky="w", pady=(3, 0))
     ttk.Label(
         self.cjk_specificity_frame,
         text="% 大字高度（默认 80%；同时分析整体、下部留白和相对正文密度）",

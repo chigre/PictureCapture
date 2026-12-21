@@ -89,6 +89,21 @@ VALIDATION_SENSITIVE_FIELDS = (
     "profile_parser_controls_version", "profile_cjk_allow_single_headword",
     "profile_symbol_template_version", "profile_symbol_template_threshold",
     "profile_symbol_templates_json",
+    "profile_allow_ordinary_left_edge", "profile_allow_numbered_prefix",
+    "profile_allow_marker_prefix", "profile_cjk_allow_bracketed_headword",
+    "profile_headword_script_guard_version", "profile_headword_script_guard_enabled",
+    "profile_tail_structure_version", "profile_tail_allow_pos", "profile_tail_allow_inflection",
+    "profile_tail_allow_variant", "profile_tail_allow_pronunciation", "profile_tail_allow_descriptor",
+    "profile_tail_require_selected", "profile_tail_allow_visual_rescue",
+    "profile_symbol_inventory_version", "profile_symbol_inventory_enabled",
+    "profile_entry_marker_symbols", "profile_bracket_open_symbols",
+    "profile_symbol_visual_rescue_enabled", "profile_symbol_lane_required",
+    "profile_symbol_lane_tolerance_percent", "profile_symbol_template_mode",
+    "profile_symbol_template_group_mode", "profile_cjk_require_left_edge",
+    "profile_cjk_brackets_in_body", "profile_cjk_require_visual_evidence",
+    "profile_cjk_right_context_enabled", "profile_cjk_right_context_width_percent",
+    "paddle_allow_strong_edge_visual_rescue", "paddle_ocr_version",
+    "paddle_lens_default_confidence", "paddle_lens_timeout",
 )
 
 
@@ -182,3 +197,26 @@ def should_reseed_headword_preset(previous, current, profile_key, *, explicit=Fa
         or previous.dictionary_profile_id != profile_key
         or previous.ocr_language != current.ocr_language
     )
+
+
+def headword_dependency_notes(*, ordinary, numbered, marker, bracket, single,
+                              marker_inventory, tail_required, tail_selected,
+                              tail_rescue, lane_required, right_context):
+    """Describe configured choices, without changing or inferring parser results.
+
+    Intended for explicit Profile controls; legacy version-zero settings may
+    still use preset-derived structures until the user commits those controls.
+    """
+    notes = []
+    if not any((ordinary, numbered, marker, bracket, single)):
+        notes.append("未选择词头结构；请核对预期识别对象。")
+    if marker and not marker_inventory:
+        notes.append("独立入口符号集关闭；固定符号词头不能使用该符号集，括号词头不受此开关限制。")
+    if ordinary and tail_required and not tail_selected:
+        notes.append("普通左缘词要求词后证据，但未选任何词后结构；仅剩强前缀等例外"
+                     + ("或已启用的视觉补救。" if tail_rescue else "，请核对是否有意设置。"))
+    if not lane_required:
+        notes.append("同栏符号位置限制关闭；保存的lane容差不参与该项限制。")
+    if not single or not right_context:
+        notes.append("大字右侧检测宽度保留；未开启大字单字及右侧辅助检测时不生效。")
+    return notes
