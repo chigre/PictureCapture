@@ -5,6 +5,7 @@ implementations and obtains runtime-patchable globals from its caller.
 """
 from __future__ import annotations
 from typing import Any, TYPE_CHECKING
+from copy import copy
 from ...io.formats import write_text_atomic
 if TYPE_CHECKING:
     import tkinter as tk
@@ -190,6 +191,7 @@ def save_settings(self, *, close: bool = True, show_errors: bool = True, deps: d
     HEADWORD_FILTER_RULES_FILENAME = deps["HEADWORD_FILTER_RULES_FILENAME"]
     messagebox = deps["messagebox"]
     try:
+        original_settings = copy(self.parent.settings)
         _settings_lifecycle_ui.validate_projection_width(self.vars)
         _settings_lifecycle_ui.validate_compound_and_keyboard_controls(self.vars)
         _settings_lifecycle_ui.validate_separator_gap_controls(self.vars)
@@ -347,7 +349,23 @@ def save_settings(self, *, close: bool = True, show_errors: bool = True, deps: d
         # The lifecycle rollback restores memory, not earlier disk publications.
         crop_inputs = getattr(self, "_crop_saved_inputs", None)
         current_crop_inputs = {name: str(var.get()) for name, var in getattr(self, "crop_vars", {}).items()}
-        if crop_inputs is None or current_crop_inputs != crop_inputs:
+        crop_changed = crop_inputs is None or current_crop_inputs != crop_inputs
+        rules_changed = rules_text != getattr(self, "_rules_saved_text", None)
+        # A clean, fully initialized form can close or validate without
+        # publishing settings or invalidating the live workspace.
+        if (
+            hasattr(self, "_settings_saved_inputs")
+            and not edited_inputs and not crop_changed and not rules_changed
+            and not getattr(self, "_profile_selection_changed", False)
+            and self.parent.settings == original_settings
+            and (not self.parent.project or headword_filter_rules_path(
+                self.parent.project.root, HEADWORD_FILTER_RULES_FILENAME
+            ).exists())
+        ):
+            if close:
+                self.destroy()
+            return True
+        if crop_changed:
             self._save_integrated_crop_settings()
         if self.parent.project:
             self.parent.settings.to_json(settings_path(self.parent.project.root))

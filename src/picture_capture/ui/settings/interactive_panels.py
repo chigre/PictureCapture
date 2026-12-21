@@ -291,6 +291,11 @@ def _add_collapsible_settings(
             body.pack(fill="x", pady=(6, 0))
 
     ttk.Button(shell, textvariable=title_var, command=toggle).pack(fill="x")
+    if hasattr(self, "_settings_search_expanders"):
+        def reveal():
+            if not expanded.get():
+                toggle()
+        self._settings_search_expanders[str(body)] = reveal
     if names:
         self._add_setting_group(body, "参数", names)
     if checks:

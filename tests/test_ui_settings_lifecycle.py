@@ -149,3 +149,28 @@ def test_unchanged_non_geometry_inputs_preserve_external_edits():
     settings.right_ratio = 85
     assert gui.SettingsDialog.save(dialog, close=False, show_errors=False)
     assert settings.right_ratio == 85
+
+
+def test_clean_settings_form_skips_repeated_publication_and_redraw():
+    from types import SimpleNamespace
+    from picture_capture import app as gui
+    from picture_capture.models import AppSettings
+
+    calls = []
+    settings = AppSettings()
+    dialog = SimpleNamespace(
+        parent=SimpleNamespace(settings=settings, image=None, project=None,
+                               sync_quick_settings=lambda: calls.append("sync"),
+                               redraw=lambda: calls.append("redraw")),
+        vars={}, SETTING_CHOICES={}, SETTING_LABELS={}, _casts={},
+        _settings_saved_inputs={}, _crop_saved_inputs={}, crop_vars={},
+        rules_text=SimpleNamespace(get=lambda *_: ""),
+        _save_integrated_crop_settings=lambda: calls.append("crop"),
+        destroy=lambda: calls.append("close"),
+    )
+    # First save can normalize existing legacy defaults; after that the
+    # unchanged dialog must not trigger a second synchronization/redraw.
+    assert gui.SettingsDialog.save(dialog, close=False, show_errors=False)
+    calls.clear()
+    assert gui.SettingsDialog.save(dialog, close=True, show_errors=False)
+    assert calls == ["close"]

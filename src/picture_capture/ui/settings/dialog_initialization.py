@@ -6,6 +6,7 @@ Live app module globals are injected on every call; no Tk root is created.
 """
 from __future__ import annotations
 from typing import Any, TYPE_CHECKING
+from .search import build_parameter_search
 if TYPE_CHECKING:
     from PIL import Image
 
@@ -79,6 +80,7 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
     self.notebook = notebook
     notebook.pack(fill="both", expand=True)
     self._settings_canvases: dict[str, tk.Canvas] = {}
+    self._settings_search_expanders = {}
 
     common_tab = ttk.Frame(notebook)
     normal_tab = ttk.Frame(notebook)
@@ -707,6 +709,7 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
     self.bind("<Control-s>", lambda _event: self._validate_settings_now())
     self.bind("<Escape>", lambda _event: self._close_validated())
     self.protocol("WM_DELETE_WINDOW", self._close_validated)
+    build_parameter_search(self, task_nav)
     self._autosave_job: str | None = None
     self._settings_saved_inputs = {name: str(var.get()) for name, var in self.vars.items()}
     self._crop_saved_inputs = {name: str(var.get()) for name, var in self.crop_vars.items()}
@@ -722,6 +725,13 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
             _var.trace_add("write", lambda *_args: self._schedule_autosave())
         except Exception:
             pass
+    # Text widgets do not have StringVar traces; use Tk's modification bit.
+    self.rules_text.edit_modified(False)
+    def rules_modified(_event=None):
+        if self.rules_text.edit_modified():
+            self.rules_text.edit_modified(False)
+            self._schedule_autosave()
+    self.rules_text.bind("<<Modified>>", rules_modified, add="+")
     # Keep the dialog modeless.
     # Do not use transient()/grab_set(), which would keep this window in
     # front and block interaction with the main workspace.

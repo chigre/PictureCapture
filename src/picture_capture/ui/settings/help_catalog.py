@@ -28,8 +28,6 @@ SETTING_LABELS = {
         "manual_x": "第一栏左缘 X",
         "column_width": "单栏正文宽度",
         "gutter": "栏间空白",
-        "character_height": "典型行高",
-        "row_padding": "典型行间空白",
         "ocr_language": "词头 OCR 语言",
         "analysis_threshold_mode": "版面墨迹判断方式",
         "body_indent": "正文缩进",
