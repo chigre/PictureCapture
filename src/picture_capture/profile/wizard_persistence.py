@@ -17,6 +17,8 @@ def persist_current_profile(
     write_project_profile = deps["write_project_profile"]
     project_profile_path = deps["project_profile_path"]
     """Write current Wizard fields so navigation/closing cannot lose work."""
+    if self.parent.project is not self.project:
+        raise ValueError("项目已经切换，拒绝保存旧 Profile。")
     settings = self._settings_from_ui()
     if not finalize:
         # A partial Wizard save is a recoverable draft, not proof that a

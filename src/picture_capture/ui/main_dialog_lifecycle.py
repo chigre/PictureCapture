@@ -5,6 +5,7 @@ Call-time collaborators preserve picture_capture.app monkeypatch contracts.
 """
 from __future__ import annotations
 from typing import Any
+from .settings.lifecycle import close_for_profile
 
 def show_help_dialog(self, *, deps: dict[str, Any]) -> None:
     tk = deps["tk"]
@@ -55,6 +56,15 @@ def show_environment_center(self, *, deps: dict[str, Any]) -> None:
 def open_settings(self, initial_tab: str | None = None, *, deps: dict[str, Any]) -> None:
     tk = deps["tk"]
     SettingsDialog = deps["SettingsDialog"]
+    wizard = self.__dict__.get("_project_profile_wizard")
+    if wizard is not None:
+        try:
+            if wizard.winfo_exists():
+                wizard.lift()
+                wizard.focus_force()
+                return
+        except tk.TclError:
+            pass
     # Pull unsaved quick-panel values (notably OCR language) into the settings
     # object first so language-dependent options are immediately correct.
     if not self.apply_quick_settings(show_status=False, persist=False):
@@ -102,6 +112,23 @@ def open_project_profile(self, new_project: bool = False, *, deps: dict[str, Any
                 return
         except tk.TclError:
             pass
+    # Do not leave a modeless editor's queued save alive behind the wizard.
+    center = self.__dict__.get("_settings_dialog")
+    if center is not None:
+        try:
+            if center.winfo_exists() and not close_for_profile(center):
+                center.lift()
+                return
+        except tk.TclError:
+            self.status_var.set("设置中心状态无法确认，请关闭后重新打开 Profile。")
+            return
+    job = getattr(self, "_quick_autosave_job", None)
+    if job is not None:
+        try:
+            self.after_cancel(job)
+        except tk.TclError:
+            pass
+        self._quick_autosave_job = None
     wizard = ProjectProfileWizard(self, new_project=new_project)
     self._project_profile_wizard = wizard
     wizard.bind(

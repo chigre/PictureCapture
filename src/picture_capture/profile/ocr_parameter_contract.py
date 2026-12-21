@@ -123,6 +123,8 @@ REVIEWED_INPUT_BOUNDS = {
     "paddle_min_candidate_score": (0.0, 12.0, False),
     "paddle_rec_score_threshold": (0.0, 1.0, False),
     "paddle_alignment_min_similarity": (0.0, 1.0, False),
+    "paddle_header_rule_ink_ratio": (0.05, 0.98, False),
+    "paddle_max_input_side": (256, 20000, True),
     "darkness_threshold": (0, 765, True),
     "dark_area_percent": (1.0, 100.0, False),
     "row_step_multiplier": (0.5, 3.0, False),

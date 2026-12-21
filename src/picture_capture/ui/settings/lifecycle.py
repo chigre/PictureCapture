@@ -189,3 +189,15 @@ def close_validated(dialog: Any) -> None:
         default="no",
     ):
         dialog.destroy()
+
+
+def close_for_profile(dialog: Any) -> bool:
+    """Transfer editor ownership without discarding an invalid draft."""
+    job = getattr(dialog, "_autosave_job", None)
+    if job is not None:
+        try:
+            dialog.after_cancel(job)
+        except tk.TclError:
+            pass
+        dialog._autosave_job = None
+    return _save_without_partial_settings(dialog, close=True, show_errors=True)

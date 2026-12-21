@@ -77,6 +77,7 @@ def test_y_help_has_single_owner_and_explains_effective_zero():
 @pytest.mark.parametrize("field", [
     "paddle_height_ratio", "paddle_boldness_ratio", "paddle_min_candidate_score",
     "paddle_rec_score_threshold", "paddle_alignment_min_similarity",
+    "paddle_header_rule_ink_ratio", "paddle_max_input_side",
     "darkness_threshold", "dark_area_percent", "row_step_multiplier",
     "white_threshold_high", "white_threshold_low",
 ])

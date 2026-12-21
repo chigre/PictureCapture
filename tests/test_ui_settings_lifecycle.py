@@ -252,3 +252,24 @@ def test_stale_settings_dialog_cannot_publish_to_another_project():
     )
     assert not gui.SettingsDialog.save(dialog, close=False, show_errors=False)
     assert "原项目" in dialog._last_settings_error
+
+
+def test_settings_to_profile_handoff_never_discards_invalid_draft():
+    from types import SimpleNamespace
+    from picture_capture.models import AppSettings
+    events = []
+    settings = AppSettings()
+    def rejected_save(**kwargs):
+        events.append(kwargs)
+        settings.columns = 9
+        return False
+    original_columns = settings.columns
+    dialog = SimpleNamespace(parent=SimpleNamespace(settings=settings),
+                             _autosave_job="pending", after_cancel=events.append,
+                             save=rejected_save)
+    assert not settings_lifecycle.close_for_profile(dialog)
+    assert events == ["pending", {"close": True, "show_errors": True}]
+    assert dialog._autosave_job is None
+    assert settings.columns == original_columns
+    dialog.save = lambda **kwargs: events.append(kwargs) or True
+    assert settings_lifecycle.close_for_profile(dialog)

@@ -7,6 +7,7 @@ Live app module globals are injected on every call; no Tk root is created.
 from __future__ import annotations
 from typing import Any, TYPE_CHECKING
 from .search import build_parameter_search
+from ...ocr.action_guard import describe_shared_ocr_selection
 if TYPE_CHECKING:
     from PIL import Image
 
@@ -452,6 +453,26 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
         self.OCR_ADVANCED_FIELDS,
         self.OCR_ADVANCED_CHECKS,
     )
+
+    # A disabled Lens retains its saved mode for later activation.
+    channel_status = tk.StringVar()
+    channel_label = ttk.Label(lens_group, textvariable=channel_status, justify="left")
+    channel_label.pack(anchor="w", fill="x", pady=(6, 0))
+    self._bind_responsive_labels(lens_group, channel_label, horizontal_padding=12, min_wrap=120)
+
+    def refresh_channel_status(*_args):
+        channel_status.set(describe_shared_ocr_selection(
+            paddle=bool(self.vars["paddle_use_paddleocr"].get()),
+            compare=bool(self.vars["paddle_compare_tesseract"].get()),
+            rescue=bool(self.vars["paddle_tesseract_rescue"].get()),
+            lens=bool(self.vars["paddle_enable_lens"].get()),
+            mode=LENS_MODE_VALUES.get(lens_mode_var.get(), "off"),
+        ))
+
+    for name in ("paddle_use_paddleocr", "paddle_compare_tesseract",
+                 "paddle_tesseract_rescue", "paddle_enable_lens", "paddle_lens_mode"):
+        self.vars[name].trace_add("write", refresh_channel_status)
+    refresh_channel_status()
 
     display = self._scrollable_settings_page(display_tab)
     self._settings_intro(

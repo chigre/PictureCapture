@@ -329,3 +329,16 @@ def test_quick_safety_limit_preserves_legacy_until_explicit_correction():
     assert apply()
     assert settings.paddle_separator_safety_px == 4
     assert settings.profile_last_validated_pages == []
+
+
+def test_quick_apply_accepts_tesseract_rescue_as_shared_engine():
+    app, settings, calls, errors, var, apply = _quick_apply_fixture()
+    settings.paddle_tesseract_rescue = True
+    app.quick_vars["right_ratio"] = var("80")
+    app.quick_bool_vars = {name: var(False) for name in (
+        "paddle_use_paddleocr", "paddle_compare_tesseract", "paddle_enable_lens",
+    )}
+    assert apply()
+    assert settings.paddle_tesseract_rescue
+    assert not settings.paddle_use_paddleocr
+    assert not errors

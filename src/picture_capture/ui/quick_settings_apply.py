@@ -161,7 +161,8 @@ def apply_quick_settings(self, show_status: bool = True, persist: bool = False, 
             if not re.fullmatch(r"#[0-9a-fA-F]{6}", value):
                 raise ValueError(f"{name} 不是有效的 #RRGGBB 颜色")
             stage(name, value.lower())
-        if not (candidate.paddle_use_paddleocr or candidate.paddle_compare_tesseract or candidate.paddle_enable_lens):
+        if not (candidate.paddle_use_paddleocr or candidate.paddle_compare_tesseract
+                or candidate.paddle_tesseract_rescue or candidate.paddle_enable_lens):
             raise ValueError("OCR引擎至少需要勾选一个。")
         stage("paddle_lens_mode", LENS_MODE_VALUES.get(self.lens_mode_var.get(), candidate.paddle_lens_mode))
         stage("hide_overlays", bool(self.hide_var.get()))
