@@ -202,8 +202,16 @@ def save_settings(self, *, close: bool = True, show_errors: bool = True, deps: d
                 "paddle_tesseract_psm", "paddle_use_textline_orientation",
             )
         }
+        geometry_inputs = getattr(self, "_geometry_saved_inputs", {})
+        edited_geometry = {}
         for name, var in self.vars.items():
             value = var.get()
+            # The settings dialog is modeless. Unedited geometry must neither
+            # round-trip through the display nor overwrite a newer main edit.
+            if name in geometry_inputs:
+                if str(value) == geometry_inputs[name]:
+                    continue
+                edited_geometry[name] = str(value)
             if name in self.SETTING_CHOICES:
                 raw_value = self.SETTING_CHOICES[name].get(str(value), str(value))
                 cast = self._casts.get(name, str)
@@ -247,6 +255,7 @@ def save_settings(self, *, close: bool = True, show_errors: bool = True, deps: d
         ).startswith("vertical"):
             if (
                 "start_y" in self.vars
+                and ("start_y" not in geometry_inputs or "start_y" in edited_geometry)
                 and str(getattr(self.parent.settings, "profile_header_mode", "auto") or "auto")
                 == "present"
             ):
@@ -258,6 +267,7 @@ def save_settings(self, *, close: bool = True, show_errors: bool = True, deps: d
                 self.parent.settings.profile_header_percent = round(percent, 6)
             if (
                 "bottom_y" in self.vars
+                and ("bottom_y" not in geometry_inputs or "bottom_y" in edited_geometry)
                 and str(getattr(self.parent.settings, "profile_footer_mode", "auto") or "auto")
                 == "present"
             ):
@@ -346,6 +356,7 @@ def save_settings(self, *, close: bool = True, show_errors: bool = True, deps: d
             rules_path.write_text(rules_text.rstrip() + "\n", encoding="utf-8")
             self.parent._request_wordslist_reload(persist=False, redraw=False)
         self.parent.sync_quick_settings(); self.parent.redraw()
+        geometry_inputs.update(edited_geometry)
         if close:
             self.destroy()
         return True
@@ -388,4 +399,8 @@ def _setting_var(self, name: str, *, deps: dict[str, Any]) -> tk.Variable:
         value = str(raw)
     var = tk.StringVar(value=value)
     self.vars[name] = var
+    if name in LAYOUT_PERCENT_AXES or name in {"bottom_y", "paddle_left_tolerance"}:
+        if not hasattr(self, "_geometry_saved_inputs"):
+            self._geometry_saved_inputs = {}
+        self._geometry_saved_inputs[name] = str(var.get())
     return var

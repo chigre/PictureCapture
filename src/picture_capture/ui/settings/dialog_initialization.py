@@ -71,6 +71,10 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
         "普通画线是备用方案，底层阈值、正则和后端参数集中在高级区，不确定时无需修改。",
     )
     self._configure_settings_appearance_styles()
+    # Keep existing tab keys and direct-entry compatibility. Grouped jump
+    # menus also reach pages when native notebook tabs overflow a narrow window.
+    task_nav = ttk.Frame(outer)
+    task_nav.pack(fill="x", pady=(0, 6))
     notebook = ttk.Notebook(outer, style="PC.Settings.TNotebook")
     self.notebook = notebook
     notebook.pack(fill="both", expand=True)
@@ -92,19 +96,19 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
     rules_tab = ttk.Frame(notebook)
     for tab, label in (
         (common_tab, "常用"),
+        (project_tab, "项目/批量"),
         (ocr_tab, "OCR画线"),
         (normal_tab, "普通画线"),
         (separator_y_tab, "横线 Y 精修"),
         (illustration_tab, "插图"),
         (ref_box_tab, "REF框"),
-        (performance_tab, "性能测试与诊断"),
         (display_tab, "显示/校对"),
         (shortcuts_tab, "快捷键"),
-        (project_tab, "项目/批量"),
         (crop_tab, "切图"),
-        (advanced_tab, "高级"),
         (sort_tab, "排序"),
         (rules_tab, "过滤规则"),
+        (performance_tab, "性能测试与诊断"),
+        (advanced_tab, "高级"),
     ):
         notebook.add(tab, text=label)
 
@@ -126,6 +130,21 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
         "sort": sort_tab,
         "rules": rules_tab,
     }
+    for group_label, pages in (
+        ("项目与版面", (("常用", "common"), ("项目/批量", "project"))),
+        ("识别与标注", (("OCR画线", "ocr"), ("普通画线", "normal"),
+                        ("横线 Y 精修", "separator_y"), ("插图", "illustration"),
+                        ("REF框", "ref_box"), ("过滤规则", "rules"))),
+        ("校对与输出", (("显示/校对", "display"), ("快捷键", "shortcuts"),
+                        ("切图", "crop"), ("排序", "sort"))),
+        ("诊断与高级", (("性能测试与诊断", "performance"), ("高级", "advanced"))),
+    ):
+        button = ttk.Menubutton(task_nav, text=group_label)
+        menu = tk.Menu(button, tearoff=False)
+        for label, key in pages:
+            menu.add_command(label=label, command=lambda page=key: self.select_tab(page))
+        button.configure(menu=menu)
+        button.pack(side="left", padx=(0, 6))
     self.select_tab(initial_tab)
     notebook.bind(
         "<<NotebookTabChanged>>",
@@ -278,6 +297,17 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
         help_images=True,
     )
 
+    # These switches belong to the shared page layout policy, not to a
+    # particular recognition route. Keep the existing field identifiers.
+    shared_layout_checks = tuple(
+        (label, key) for label, key in self.NORMAL_CHECKS
+        if key.startswith("ordinary_auto_") or key == "ordinary_auto_layout"
+    )
+    self._add_check_group(
+        common, "逐页版面适配", shared_layout_checks,
+        intro="勾选字段只允许当前页临时采用检测值；关闭总开关保留各项选择。"
+              "不修改项目基准或固定页眉/页尾比例。",
+    )
     normal = self._scrollable_settings_page(normal_tab)
     self._settings_intro(
         normal,
@@ -294,8 +324,9 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
     self._add_check_group(
         normal,
         "版面行为",
-        self.NORMAL_CHECKS,
-        intro="【使用自动版面参数】下面的七项决定每页检测后临时更新哪些版面字段；【跟随栏左缘倾斜/弯曲】及其三个百分比参数用于页面局部几何跟踪。",
+        tuple(item for item in self.NORMAL_CHECKS if item not in shared_layout_checks),
+        intro="【跟随栏左缘倾斜/弯曲】及其三个百分比参数用于页面局部几何跟踪。"
+              "逐页适配总开关和七个子项统一在【常用 → 逐页版面适配】。",
     )
     self._add_collapsible_settings(
         normal,

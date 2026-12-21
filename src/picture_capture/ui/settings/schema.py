@@ -288,7 +288,7 @@ DISPLAY_FIELDS = (
 
 PROJECT_RUNTIME_FIELDS = (
         "batch_interval", "tesseract_language",
-        "paddle_ocr_version", "paddle_max_input_side",
+        "paddle_ocr_version",
     )
 
 EXPERT_FIELDS = (

@@ -40,6 +40,15 @@ def apply_quick_settings(self, show_status: bool = True, persist: bool = False, 
             if name in self.quick_vars
         }
         for name, var in self.quick_vars.items():
+            # Traced geometry controls record which representation was edited.
+            # Do not re-apply a rounded display percentage on unrelated edits.
+            if (
+                name in original_geometry
+                and getattr(self, "_quick_trace_ready", False)
+                and name in getattr(self, "quick_pixel_vars", {})
+                and name not in self._quick_geometry_edit_source
+            ):
+                continue
             geometry_source = self._quick_geometry_edit_source.get(name, "percent")
             if (
                 name in original_geometry
@@ -91,6 +100,10 @@ def apply_quick_settings(self, show_status: bool = True, persist: bool = False, 
                         if not 0.0 <= percent <= 35.0:
                             raise ValueError("页尾必须位于原图底部 35% 范围内。")
                         stage("profile_footer_percent", round(percent, 6))
+                if not changed:
+                    # The effective template coordinate may differ from the
+                    # underlying project baseline; an unchanged edit is a no-op.
+                    continue
                 value = int(value)
             if name == "paddle_band_width_ratio" and not 1.0 <= float(value) <= 100.0:
                 raise ValueError("候选带宽比例必须在 1–100 之间；100 即原候选带宽。")

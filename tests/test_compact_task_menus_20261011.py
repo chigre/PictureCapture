@@ -255,3 +255,41 @@ def test_quick_apply_validates_all_fields_before_publishing():
     assert settings.guide_color == "#112233"
     assert settings.paddle_use_paddleocr
     assert calls == ["save", "sync", "redraw"]
+
+
+def test_unedited_quick_geometry_does_not_round_or_overwrite_project_baseline():
+    from types import SimpleNamespace
+    from picture_capture.geometry.layout_percent_helpers import _layout_percent_to_pixels
+
+    app, settings, calls, errors, var, _ = _quick_apply_fixture()
+    from picture_capture.ui.quick_settings_apply import apply_quick_settings
+    import re
+    settings.column_width = 2347
+    settings.start_y = 123
+    settings.profile_header_mode = "present"
+    settings.profile_header_percent = 6.123456
+    app.image = SimpleNamespace(width=30000, height=20000)
+    app._quick_trace_ready = True
+    app.quick_vars = {"column_width": var("7.82"), "start_y": var("6.12")}
+    app.quick_pixel_vars = {"column_width": var("2345"), "start_y": var("1225")}
+    app.quick_field_casts = {"column_width": float, "start_y": float}
+    app._quick_geometry_value = lambda name: (
+        round(app.image.height * settings.profile_header_percent / 100)
+        if name == "start_y" else settings.column_width
+    )
+    deps = {
+        "LAYOUT_PERCENT_AXES": {"column_width": "width", "start_y": "height"},
+        "_layout_percent_to_pixels": _layout_percent_to_pixels,
+        "normalize_content_font_setting": lambda value: value,
+        "language_effective_settings": lambda *_: {},
+        "LENS_MODE_VALUES": {"off": "off"}, "re": re,
+    }
+    assert apply_quick_settings(app, persist=True, deps=deps)
+    assert settings.column_width == 2347
+    assert settings.start_y == 123
+    assert settings.profile_header_percent == 6.123456
+    app.quick_pixel_vars["column_width"] = var("2351")
+    app._quick_geometry_edit_source["column_width"] = "pixel"
+    assert apply_quick_settings(app, persist=True, deps=deps)
+    assert settings.column_width == 2351
+    assert settings.profile_header_percent == 6.123456

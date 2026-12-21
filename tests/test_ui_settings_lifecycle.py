@@ -74,3 +74,45 @@ def test_invalid_filter_rules_do_not_publish_integrated_crop_settings(monkeypatc
     assert dialog._last_settings_error == "invalid test filter rule"
     assert not writes
     assert asdict(settings) == before
+
+
+def test_unchanged_modeless_geometry_preserves_newer_project_values():
+    from types import SimpleNamespace
+    from picture_capture import app as gui
+    from picture_capture.models import AppSettings
+
+    settings = AppSettings(
+        start_y=123, column_width=2345, profile_header_mode="present",
+        profile_header_percent=6.123456,
+    )
+    parent = SimpleNamespace(
+        settings=settings, image=SimpleNamespace(width=30000, height=20000),
+        project=None, sync_quick_settings=lambda: None, redraw=lambda: None,
+    )
+    inputs = {"start_y": "6.12", "column_width": "7.82"}
+    values = dict(inputs)
+    dialog = SimpleNamespace(
+        parent=parent, vars={key: SimpleNamespace(get=lambda k=key: values[k])
+                             for key in values},
+        SETTING_CHOICES={}, SETTING_LABELS={}, _casts={key: float for key in values},
+        _geometry_saved_inputs=dict(inputs),
+        _current_profile_key=lambda: settings.dictionary_profile_id,
+        rules_text=SimpleNamespace(get=lambda *_: ""),
+        _save_integrated_crop_settings=lambda: None,
+    )
+    # External edit after the modeless dialog was opened.
+    settings.column_width = 2347
+    assert gui.SettingsDialog.save(dialog, close=False, show_errors=False)
+    assert settings.column_width == 2347
+    assert settings.start_y == 123
+    assert settings.profile_header_percent == 6.123456
+
+    values["start_y"] = "7.5"
+    assert gui.SettingsDialog.save(dialog, close=False, show_errors=False)
+    assert settings.start_y == 1500
+    assert settings.profile_header_percent == 7.5
+    assert dialog._geometry_saved_inputs["start_y"] == "7.5"
+    # After a successful save the new input is the unchanged baseline.
+    settings.profile_header_percent = 7.54321
+    assert gui.SettingsDialog.save(dialog, close=False, show_errors=False)
+    assert settings.profile_header_percent == 7.54321

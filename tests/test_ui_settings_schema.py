@@ -69,3 +69,14 @@ def test_settings_dialog_keeps_metadata_compatibility_aliases_in_app() -> None:
     assert "from .ui.settings import schema as _settings_schema" in app_source
     for name in SCHEMA_NAMES:
         assert f"    {name} = _settings_schema.{name}" in app_source
+
+
+def test_task_navigation_keeps_all_tab_keys_and_single_ocr_size_owner():
+    from picture_capture.ui.settings import schema
+    source = (Path(schema.__file__).parent / "dialog_initialization.py").read_text(encoding="utf-8")
+    for group in ("项目与版面", "识别与标注", "校对与输出", "诊断与高级"):
+        assert group in source
+    assert 'common, "逐页版面适配", shared_layout_checks' in source
+    assert 'if item not in shared_layout_checks' in source
+    assert "paddle_max_input_side" in schema.OCR_ADVANCED_FIELDS
+    assert "paddle_max_input_side" not in schema.PROJECT_RUNTIME_FIELDS
