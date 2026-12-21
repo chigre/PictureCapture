@@ -117,6 +117,7 @@ def build_headword_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
     bool_vars: dict[str, tk.BooleanVar] = {}
     text_vars: dict[str, tk.StringVar] = {}
     num_vars: dict[str, tk.StringVar] = {}
+    displayed_inputs: dict[str, str] = {}
     profile_choices = ordered_headword_profiles(
         str(getattr(app.settings, "dictionary_custom_profile_name", "")),
     )
@@ -145,9 +146,11 @@ def build_headword_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
             var.set(bool(getattr(settings, key)))
         for key, var in text_vars.items():
             var.set(str(getattr(settings, key) or ""))
+            displayed_inputs[key] = var.get()
         for key, var in num_vars.items():
             value = read_profile_numeric(settings, key)
             var.set(str(value).removesuffix(".0") if isinstance(value, float) else str(value))
+            displayed_inputs[key] = var.get()
 
     def persist() -> None:
         persist_profile_changes(app)
@@ -180,6 +183,8 @@ def build_headword_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
         ).pack(anchor="w")
 
     def numeric_save(name: str) -> None:
+        if num_vars[name].get() == displayed_inputs.get(name):
+            return
         try:
             value = parse_profile_numeric(app.settings, name, num_vars[name].get())
         except (ValueError, OverflowError) as exc:
@@ -208,6 +213,8 @@ def build_headword_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
             ttk.Label(frame, text=suffix).pack(side="left", padx=(4, 0))
 
     def save_symbols(name: str) -> None:
+        if text_vars[name].get() == displayed_inputs.get(name):
+            return
         if not profile_changes_allowed(app):
             refresh()
             return

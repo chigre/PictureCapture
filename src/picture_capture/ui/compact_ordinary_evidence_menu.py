@@ -35,6 +35,7 @@ def build_ordinary_visual_evidence(app: Any, parent: tk.Misc) -> ttk.Frame:
     enabled = tk.BooleanVar()
     threshold = tk.StringVar()
     count = tk.StringVar()
+    displayed_threshold = None
 
     def samples() -> list[dict]:
         return parse_visual_marker_samples(
@@ -42,8 +43,10 @@ def build_ordinary_visual_evidence(app: Any, parent: tk.Misc) -> ttk.Frame:
         )
 
     def refresh() -> None:
+        nonlocal displayed_threshold
         enabled.set(bool(app.settings.profile_cjk_allow_single_headword))
-        threshold.set(f"{float(app.settings.profile_symbol_template_threshold):.2f}")
+        threshold.set(str(float(app.settings.profile_symbol_template_threshold)))
+        displayed_threshold = threshold.get()
         current = samples()
         count.set(f"已保存视觉符号样本：{len(current)}")
 
@@ -112,6 +115,8 @@ def build_ordinary_visual_evidence(app: Any, parent: tk.Misc) -> ttk.Frame:
 
     def save_threshold(_event: tk.Event | None = None) -> None:
         raw = threshold.get().strip()
+        if raw == displayed_threshold:
+            return
         try:
             value = float(raw)
             if not 0.35 <= value <= 0.95:
@@ -121,6 +126,9 @@ def build_ordinary_visual_evidence(app: Any, parent: tk.Misc) -> ttk.Frame:
             refresh()
             return
         if not profile_changes_allowed(app):
+            refresh()
+            return
+        if value == float(app.settings.profile_symbol_template_threshold):
             refresh()
             return
         app.settings.profile_symbol_template_version = 1

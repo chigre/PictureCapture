@@ -147,9 +147,10 @@ def ui_reference_evidence(fields):
     owners = {
         "main_quick": ("ui/quick_state.py", "ui/compact_display_menu.py",
                        "ui/compact_task_menus.py", "ui/compact_layout_profile_menu.py",
-                       "ui/compact_ordinary_evidence_menu.py"),
+                       "ui/compact_ordinary_evidence_menu.py", "ui/compact_headword_profile_menu.py"),
         "profile": ("profile/wizard_settings_assembly.py", "profile/wizard_state_initialization.py",
-                    "profile/parameter_help_ui.py", "ui/compact_layout_profile_menu.py"),
+                    "profile/parameter_help_ui.py", "ui/compact_layout_profile_menu.py",
+                    "ui/compact_headword_profile_menu.py", "ui/compact_ordinary_evidence_menu.py"),
         "center_custom": ("ui/settings/dialog_initialization.py", "ui/settings/crop.py",
                           "ui/settings/interactive_panels.py", "ui/settings/search.py"),
     }

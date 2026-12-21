@@ -41,6 +41,12 @@ VALIDATION_SENSITIVE_FIELDS = (
     "paddle_lens_mode", "paddle_preprocessing", "paddle_max_input_side",
     "paddle_band_width_ratio", "paddle_band_left_margin", "paddle_left_tolerance",
     "paddle_height_ratio", "paddle_boldness_ratio", "paddle_min_candidate_score",
+    "paddle_rec_score_threshold", "paddle_line_merge_y_ratio", "paddle_gap_ratio",
+    "paddle_alignment_y_tolerance_ratio", "paddle_alignment_min_similarity",
+    "paddle_conflict_review_margin", "darkness_threshold", "dark_area_percent",
+    "white_threshold_high", "white_threshold_low", "row_step_multiplier",
+    "ordinary_right_divisor", "upward_ratio", "whitespace_adjustment",
+    "physical_row_projection_width_percent",
     "paddle_separator_safety_px", "paddle_separator_band_radius",
     "paddle_separator_search_ratio", "paddle_separator_roi_width_ratio",
     "paddle_separator_column_margin", "separator_y_max_shift_ratio",
@@ -91,3 +97,41 @@ def validate_refinement_input(name, value):
     if not lower <= number <= upper:
         raise ValueError(f"{name} 必须在{lower:g}–{upper:g}之间。")
     return number
+
+
+# Bounds already enforced by Profile, by the legacy ordinary engine, or by
+# the definition of a normalized confidence/similarity. Do not infer an
+# algorithm's recommended operating range merely from a numeric type.
+REVIEWED_INPUT_BOUNDS = {
+    "paddle_height_ratio": (0.5, 3.0, False),
+    "paddle_boldness_ratio": (0.5, 3.0, False),
+    "paddle_min_candidate_score": (0.0, 12.0, False),
+    "paddle_rec_score_threshold": (0.0, 1.0, False),
+    "paddle_alignment_min_similarity": (0.0, 1.0, False),
+    "darkness_threshold": (0, 765, True),
+    "dark_area_percent": (1.0, 100.0, False),
+    "row_step_multiplier": (0.5, 3.0, False),
+    "white_threshold_high": (0, 1000, True),
+    "white_threshold_low": (0, 1000, True),
+}
+
+
+def validate_reviewed_input(name, value):
+    """Validate a newly edited value, never silently clamp existing storage."""
+    if name not in REVIEWED_INPUT_BOUNDS:
+        return value
+    lower, upper, integer = REVIEWED_INPUT_BOUNDS[name]
+    try:
+        numeric = float(value)
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise ValueError(f"{name} 必须为有效数字。") from exc
+    if not lower <= numeric <= upper or (integer and not numeric.is_integer()):
+        suffix = "的整数" if integer else "的数字"
+        raise ValueError(f"{name} 必须为{lower:g}–{upper:g}{suffix}。")
+    return int(numeric) if integer else numeric
+
+
+def validate_white_threshold_order(settings):
+    """The old detector swaps inverted endpoints; prevent new ambiguity."""
+    if settings.white_threshold_low > settings.white_threshold_high:
+        raise ValueError("普通画线白度下限不能高于白度上限。")

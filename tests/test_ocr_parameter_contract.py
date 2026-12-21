@@ -72,3 +72,30 @@ def test_y_help_has_single_owner_and_explains_effective_zero():
     help_text = schema.SETTING_HELP["paddle_separator_safety_px"]
     assert help_text == refinement_settings_help.REFINEMENT_SETTING_HELP["paddle_separator_safety_px"]
     assert all(term in help_text for term in ("0–50", "默认2", "至少保留1px", "字顶", "允许0px"))
+
+
+@pytest.mark.parametrize("field", [
+    "paddle_height_ratio", "paddle_boldness_ratio", "paddle_min_candidate_score",
+    "paddle_rec_score_threshold", "paddle_alignment_min_similarity",
+    "darkness_threshold", "dark_area_percent", "row_step_multiplier",
+    "white_threshold_high", "white_threshold_low",
+])
+def test_reviewed_numeric_contracts_match_settings_center_controls(field):
+    from picture_capture.profile.ocr_parameter_contract import REVIEWED_INPUT_BOUNDS, validate_reviewed_input
+    lower, upper, integer = REVIEWED_INPUT_BOUNDS[field]
+    assert SETTING_SPIN[field][:2] == (lower, upper)
+    for value in (lower, upper):
+        assert validate_reviewed_input(field, value) == value
+    for value in (lower - 0.01, upper + 0.01, "nan", "inf", ""):
+        with pytest.raises(ValueError):
+            validate_reviewed_input(field, value)
+    if integer:
+        with pytest.raises(ValueError):
+            validate_reviewed_input(field, lower + 0.5)
+
+
+def test_white_threshold_order_is_explicit():
+    from picture_capture.profile.ocr_parameter_contract import validate_white_threshold_order
+    validate_white_threshold_order(AppSettings(white_threshold_high=900, white_threshold_low=700))
+    with pytest.raises(ValueError, match="白度下限"):
+        validate_white_threshold_order(AppSettings(white_threshold_high=600, white_threshold_low=700))

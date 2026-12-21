@@ -295,7 +295,7 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
         common,
         "常用版面参数",
         self.COMMON_FIELDS,
-        intro="这些值同时影响普通画线、OCR画线和后续切图。能自动检测时，优先使用检测结果。",
+        intro="版面参数是项目基准，供普通画线、OCR画线及切图使用；逐页适配开启时，可临时采用检测结果。OCR语言控制识别语言，不属于几何尺寸。",
         help_images=True,
     )
 
@@ -321,7 +321,7 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
         normal,
         "常用设置",
         self.NORMAL_COMMON_FIELDS,
-        intro="第一次使用通常只需要确认这四项。墨迹判断方式建议保持“自动（推荐）”。",
+        intro="正文缩进和微调判据用于普通画线；典型行高与行间空白与【常用】共享同一值。墨迹判断方式建议保持自动。",
     )
     self._add_check_group(
         normal,

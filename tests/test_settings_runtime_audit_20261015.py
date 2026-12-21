@@ -94,6 +94,7 @@ def test_audit_maps_all_fields_and_new_separator_controls(tmp_path):
     by_name = {row["name"]: row for row in rows}
     assert "quick_state.py:" in by_name["main_entry_x_ratio"]["main_quick_reference_sites"]
     assert "wizard_settings_assembly.py:" in by_name["profile_header_percent"]["profile_reference_sites"]
+    assert "compact_headword_profile_menu.py:" in by_name["paddle_height_ratio"]["profile_reference_sites"]
     assert "0–1.25" in by_name["main_entry_x_ratio"]["center_display_unit"]
     assert "逐页版面适配" in by_name["ordinary_auto_columns"]["settings_center_path"]
     assert all(row["ui_contract_review"] == "manual_scope_precedence_and_runtime_review_required" for row in rows)

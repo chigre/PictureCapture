@@ -7,7 +7,10 @@ from __future__ import annotations
 from typing import Any, TYPE_CHECKING
 from copy import copy
 from ...io.formats import write_text_atomic
-from ...profile.ocr_parameter_contract import validate_refinement_input, OCR_BACKEND_FIELDS, profile_validation_changed
+from ...profile.ocr_parameter_contract import (
+    validate_refinement_input, OCR_BACKEND_FIELDS, profile_validation_changed,
+    REVIEWED_INPUT_BOUNDS, validate_reviewed_input, validate_white_threshold_order,
+)
 if TYPE_CHECKING:
     import tkinter as tk
     import tkinter.ttk as ttk
@@ -204,6 +207,7 @@ def save_settings(self, *, close: bool = True, show_errors: bool = True, deps: d
         geometry_inputs = getattr(self, "_geometry_saved_inputs", {})
         saved_inputs = getattr(self, "_settings_saved_inputs", geometry_inputs)
         edited_inputs = {}
+        edited_fields = set()
         for name, var in self.vars.items():
             value = var.get()
             # The modeless form may outlive edits made in the main window or
@@ -212,6 +216,9 @@ def save_settings(self, *, close: bool = True, show_errors: bool = True, deps: d
                 if str(value) == saved_inputs[name]:
                     continue
                 edited_inputs[name] = str(value)
+            edited_fields.add(name)
+            if name in REVIEWED_INPUT_BOUNDS:
+                validate_reviewed_input(name, value)
             if name in OCR_BACKEND_FIELDS:
                 explicit_backend.add(name)
             if name in {"paddle_separator_safety_px", "paddle_separator_search_ratio",
@@ -287,6 +294,8 @@ def save_settings(self, *, close: bool = True, show_errors: bool = True, deps: d
                     raise ValueError("页尾必须位于原图底部 35% 范围内。")
                 self.parent.settings.profile_footer_percent = round(percent, 6)
 
+        if edited_fields.intersection({"white_threshold_high", "white_threshold_low"}):
+            validate_white_threshold_order(self.parent.settings)
         current_language = str(getattr(self.parent.settings, "ocr_language", "") or "")
         if (current_language != previous_language
                 or self.parent.settings.layout_writing_mode != previous_writing):

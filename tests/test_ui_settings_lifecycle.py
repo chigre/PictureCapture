@@ -202,3 +202,40 @@ def test_center_language_change_respects_explicit_backend_edits():
     derived = language_effective_settings("jpn", "vertical-rl")
     assert settings.tesseract_language == derived["tesseract_language"]
     assert settings.paddle_language == derived["paddle_language"]
+
+
+def test_reviewed_thresholds_reject_invalid_edits_and_preserve_unrelated_legacy_values():
+    from types import SimpleNamespace
+    from picture_capture import app as gui
+    from picture_capture.models import AppSettings
+    from picture_capture.ui.settings import lifecycle
+
+    settings = AppSettings(white_threshold_high=600, white_threshold_low=700)
+    values = {"white_threshold_high": "600", "white_threshold_low": "700",
+              "paddle_rec_score_threshold": "0.2", "right_ratio": "100"}
+    dialog = SimpleNamespace(
+        parent=SimpleNamespace(settings=settings, image=None, project=None,
+                               sync_quick_settings=lambda: None, redraw=lambda: None),
+        vars={name: SimpleNamespace(get=lambda n=name: values[n]) for name in values},
+        SETTING_CHOICES={}, SETTING_LABELS={}, _casts={
+            "white_threshold_high": int, "white_threshold_low": int,
+            "paddle_rec_score_threshold": float, "right_ratio": float},
+        _settings_saved_inputs=dict(values), _crop_saved_inputs={}, crop_vars={},
+        rules_text=SimpleNamespace(get=lambda *_: ""),
+    )
+    dialog.save = lambda **kwargs: gui.SettingsDialog.save(dialog, **kwargs)
+    save = lambda: lifecycle._save_without_partial_settings(dialog, close=False, show_errors=False)
+    values["right_ratio"] = "90"
+    assert save()
+    assert settings.white_threshold_high == 600
+    values["white_threshold_high"] = "650"
+    assert not save()
+    assert settings.white_threshold_high == 600
+    values["white_threshold_high"] = "900"
+    values["paddle_rec_score_threshold"] = "1.1"
+    assert not save()
+    assert settings.white_threshold_high == 600
+    values["paddle_rec_score_threshold"] = "0.3"
+    assert save()
+    assert settings.white_threshold_high == 900
+    assert settings.paddle_rec_score_threshold == 0.3
