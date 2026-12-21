@@ -7,6 +7,7 @@ from __future__ import annotations
 from typing import Any, TYPE_CHECKING
 from copy import copy
 from ...io.formats import write_text_atomic
+from ...profile.ocr_parameter_contract import validate_separator_safety_px, OCR_BACKEND_FIELDS
 if TYPE_CHECKING:
     import tkinter as tk
     import tkinter.ttk as ttk
@@ -198,13 +199,8 @@ def save_settings(self, *, close: bool = True, show_errors: bool = True, deps: d
         _settings_lifecycle_ui.validate_ref_box_controls(self.vars)
         _settings_color_ui.validate_color_controls(self.vars)
         previous_language = str(getattr(self.parent.settings, "ocr_language", "") or "")
-        previous_backend = {
-            name: getattr(self.parent.settings, name, None)
-            for name in (
-                "paddle_language", "tesseract_language",
-                "paddle_tesseract_psm", "paddle_use_textline_orientation",
-            )
-        }
+        previous_writing = self.parent.settings.layout_writing_mode
+        explicit_backend = set()
         geometry_inputs = getattr(self, "_geometry_saved_inputs", {})
         saved_inputs = getattr(self, "_settings_saved_inputs", geometry_inputs)
         edited_inputs = {}
@@ -216,6 +212,10 @@ def save_settings(self, *, close: bool = True, show_errors: bool = True, deps: d
                 if str(value) == saved_inputs[name]:
                     continue
                 edited_inputs[name] = str(value)
+            if name in OCR_BACKEND_FIELDS:
+                explicit_backend.add(name)
+            if name == "paddle_separator_safety_px":
+                validate_separator_safety_px(value)
             if name in self.SETTING_CHOICES:
                 raw_value = self.SETTING_CHOICES[name].get(str(value), str(value))
                 cast = self._casts.get(name, str)
@@ -287,15 +287,15 @@ def save_settings(self, *, close: bool = True, show_errors: bool = True, deps: d
                 self.parent.settings.profile_footer_percent = round(percent, 6)
 
         current_language = str(getattr(self.parent.settings, "ocr_language", "") or "")
-        if current_language != previous_language:
+        if (current_language != previous_language
+                or self.parent.settings.layout_writing_mode != previous_writing):
             derived = language_effective_settings(
                 current_language, self.parent.settings.layout_writing_mode,
             )
             for name, value in derived.items():
-                if not hasattr(self.parent.settings, name):
-                    continue
-                # Keep overrides, replacing only old language defaults.
-                if name not in previous_backend or getattr(self.parent.settings, name) == previous_backend[name]:
+                # A deliberate language/orientation change remaps backend
+                # defaults, except fields explicitly edited in this save.
+                if hasattr(self.parent.settings, name) and name not in explicit_backend:
                     setattr(self.parent.settings, name, value)
         self.parent.settings.paddle_lens_language = str(
             getattr(self.parent.settings, "ocr_language", "") or ""

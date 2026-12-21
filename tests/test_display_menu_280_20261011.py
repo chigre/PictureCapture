@@ -151,7 +151,7 @@ def test_display_integer_and_decimal_fields_follow_shared_model_precision():
         "marker_height", "illustration_outline_width",
         "illustration_label_border_width",
         "illustration_label_font_size", "main_entry_width_chars",
-        "main_entry_font_size", "crop_preview_font_size", "main_entry_x_ratio",
+        "main_entry_font_size", "crop_preview_font_size",
     )
     for name in integer_fields:
         app.quick_vars = {name: Value("7.5")}
@@ -164,12 +164,12 @@ def test_display_integer_and_decimal_fields_follow_shared_model_precision():
         ("guide_opacity", "45.5"),
         ("headword_marker_opacity", "63.25"),
         ("illustration_fill_opacity", "25.5"),
-        ("main_entry_x_ratio", "37"),
+        ("main_entry_x_ratio", "37.125"),
     ):
         app.quick_vars = {name: Value(input_value)}
         app.quick_field_casts = {name: QUICK_FIELD_TYPES[name]}
         assert PictureCaptureApp.apply_quick_settings(app, show_status=False)
-        expected = int(input_value) / 100 if name == "main_entry_x_ratio" else float(input_value)
+        expected = 0.37125 if name == "main_entry_x_ratio" else float(input_value)
         assert getattr(settings, name) == expected
     app.quick_vars = {"right_ratio": Value("95.5")}
     app.quick_field_casts = {"right_ratio": float}

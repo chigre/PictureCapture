@@ -6,6 +6,7 @@ seams and settings fields remain controlled by the owning GUI instance.
 from __future__ import annotations
 from copy import copy
 from .settings.ratio_text import percent_text_to_ratio
+from ..profile.ocr_parameter_contract import validate_separator_safety_px
 from typing import Any
 import tkinter as tk
 from ..proofreading.main_editor_sync import stage_main_only_editor_draft_for_view
@@ -108,8 +109,8 @@ def apply_quick_settings(self, show_status: bool = True, persist: bool = False, 
                 value = int(value)
             if name == "paddle_band_width_ratio" and not 1.0 <= float(value) <= 100.0:
                 raise ValueError("候选带宽比例必须在 1–100 之间；100 即原候选带宽。")
-            if name == "paddle_separator_safety_px" and not 0 <= int(value) <= 50:
-                raise ValueError("Y精修安全空间必须在 0–50 px 之间。")
+            if name == "paddle_separator_safety_px":
+                value = validate_separator_safety_px(value)
             if name == "paddle_separator_roi_width_ratio" and not 10.0 <= float(value) <= 100.0:
                 raise ValueError("Y精修横向分析范围必须在 10–100% 之间。")
             if name == "right_ratio" and not 1 <= float(value) <= 100:

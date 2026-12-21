@@ -183,6 +183,7 @@ SETTING_HELP = {
         "paddle_header_rule_margin": "作用：识别到页眉横线后，再向正文方向额外留出的安全距离，单位为原图像素。该值不再按页面宽度缩放。\n\n调整：增大可避免页眉残留，但可能吃掉第一条正文词头；减小则更贴近横线。",
         "paddle_pos_search_chars": "作用：lemma 提取后，语法解析在其后的多长文本范围内寻找 POS/变形等结构提示。这样可利用近邻语法标签，同时避免把很后面的释义正文缩写误当词头证据。\n\n调整：长词头、长性别变体或 POS 距离较远时可适当增大；过大可能在定义正文里误命中缩写。存在活动 Dictionary Profile 时，POS 标签集合通常由 Profile 的 pos_labels 决定。",
         **REFINEMENT_SETTING_HELP,
+        "paddle_separator_safety_px": "作用：Y 精修时横线与首行文字上缘的安全留白，单位为原图像素。默认2 px，两个设置入口均允许0–1000的整数；过大可能使精修难以找到符合条件的位置，建议按实际字高调整。修改后用于后续精修，不自动重写既有画线。",
         "paddle_tesseract_psm": "作用：Tesseract 对照 OCR 的 Page Segmentation Mode。当前词头候选带常见 PSM 6（单一均匀文本块）与 PSM 4（单栏但行/字号更灵活）；若开启【自动比较 PSM 4/6】，程序会自行比较，不必手动固定。\n\n调整：只有 Tesseract 对照结果明显分行错误且自动比较关闭时才改。它不影响 PaddleOCR。",
         "paddle_lens_language": "Google Lens OCR 语言自动跟随【词头 OCR 语言】，不再单独配置。Profile 或 OCR 语言变化时会同步更新。",
         "paddle_lens_timeout": "作用：一次 Google Lens 网络 OCR 最长等待时间。超时后该次 Lens 结果会失败/缺失，但本地 Paddle/Tesseract 流程仍可继续。\n\n调整：网络慢而频繁超时时可增大；过大则在服务不可达时等待更久。Lens 是可选网络依赖，不建议用超长超时掩盖网络配置问题。",
@@ -240,7 +241,7 @@ SETTING_HELP = {
         "layout_transform": "作用：内部分析时可对原图做临时 identity/mirror/rotate 变换，以统一阅读顺序。\n\n坐标规则：这是内部处理方式，不是第二套用户坐标。所有设置和最终结果在离开内部处理边界前都回到原图 X/Y。",
         "layout_columns_policy": "作用：决定栏数是由版面检测自动估计（detect）还是固定使用项目设置值（fixed）。\n\n选择：不同页面栏数稳定且检测容易受插图/空白干扰时可固定；版式可能变化或希望按实际页面估计时用 detect。fixed 下【正文栏数】尤为关键。通过项目 Profile 确认版面时，向导会保存已确认的固定栏数；向导内的自动检测是设置辅助，不等于启用每页自动检测。",
         "layout_column_separator_mode": "作用：告诉版面检测中央/栏间是否存在明显分隔线：auto 自动判断，present 明确存在，absent 明确没有。该信息会改变栏边搜索区域和分隔线检测策略。\n\n选择：有稳定印刷竖线时 present 可减少歧义；明确无竖线时 absent 避免程序为不存在的线留搜索空间；不确定保持 auto。",
-        "paddle_language": "作用：PaddleOCR 后端使用的语言/模型代码。通常由上层【OCR 语言】映射得到，属于后端专家覆盖项。\n\n修改：只有默认映射不适合当前模型或在调试 PaddleOCR 后端时才手动指定。与项目主语言不一致可能显著降低识别率，并可能改变 OCR 缓存签名。",
+        "paddle_language": "作用：PaddleOCR 后端使用的语言/模型代码。通常由上层【OCR 语言】映射得到，属于后端专家覆盖项。\n\n修改：只有默认映射不适合当前模型或在调试 PaddleOCR 后端时才手动指定。与项目主语言不一致可能显著降低识别率，并可能改变 OCR 缓存签名。修改词头语言或阅读方向会重新映射后端默认值；同次保存明确修改的后端字段优先。已配置 Profile 未改变语言/阅读方向时保留原后端配置。",
         "detection_method": "作用：设置主界面默认使用哪条“画线”路径。融合画线（推荐）让普通几何检测与 OCR 语义检测独立产生候选，再按同栏 Y 位置一对一配对、继承 OCR 文字并严格去重；OCR 或普通模式仍可单独运行用于诊断。\n\n选择：日常优先融合画线；需要判断问题究竟来自几何规则还是 OCR/parser 时，再分别运行单独模式。",
         "paddle_lens_mode": (
             "作用：控制 Google Lens 在共享 OCR 通道中的调用方式。off 表示 Lens 完全不运行；"

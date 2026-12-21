@@ -174,3 +174,31 @@ def test_clean_settings_form_skips_repeated_publication_and_redraw():
     calls.clear()
     assert gui.SettingsDialog.save(dialog, close=True, show_errors=False)
     assert calls == ["close"]
+
+
+def test_center_language_change_respects_explicit_backend_edits():
+    from types import SimpleNamespace
+    from picture_capture import app as gui
+    from picture_capture.models import AppSettings
+    from picture_capture.profile.dictionary import language_effective_settings
+
+    settings = AppSettings(ocr_language="eng", paddle_language="en")
+    values = {"ocr_language": "eng", "paddle_language": "en", "layout_writing_mode": "horizontal-tb"}
+    dialog = SimpleNamespace(
+        parent=SimpleNamespace(settings=settings, image=None, project=None,
+                               sync_quick_settings=lambda: None, redraw=lambda: None),
+        vars={name: SimpleNamespace(get=lambda n=name: values[n]) for name in values},
+        SETTING_CHOICES={}, SETTING_LABELS={}, _casts={name: str for name in values},
+        _settings_saved_inputs=dict(values), _crop_saved_inputs={}, crop_vars={},
+        rules_text=SimpleNamespace(get=lambda *_: ""),
+    )
+    values.update(ocr_language="jpn", paddle_language="custom_model")
+    assert gui.SettingsDialog.save(dialog, close=False, show_errors=False)
+    assert settings.paddle_language == "custom_model"
+    assert settings.paddle_lens_language == "jpn"
+    assert settings.tesseract_language == language_effective_settings("jpn")["tesseract_language"]
+    values["layout_writing_mode"] = "vertical-rl"
+    assert gui.SettingsDialog.save(dialog, close=False, show_errors=False)
+    derived = language_effective_settings("jpn", "vertical-rl")
+    assert settings.tesseract_language == derived["tesseract_language"]
+    assert settings.paddle_language == derived["paddle_language"]

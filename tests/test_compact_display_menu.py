@@ -119,7 +119,7 @@ def test_all_compact_task_menus_share_regular_row_spacing_and_label_alignment():
     assert 'def _label(row: ttk.Frame, text: str, width: int | None = None)' in task
     assert '_label(row, "OCR语言")' in task
     assert '_label(row, "识别带宽%")' in task
-    assert '_label(row, "左缘容差")' in task
+    assert '_label(row, "左缘容差px")' in task
     assert '_label(row, "横线与文字安全距离px")' in task
     assert '_label(row, "几何纠正模式", width=12)' in task
     assert 'for pair in margins:' in task
@@ -149,7 +149,7 @@ def test_display_field_casts_and_loaded_value_formatting():
     assert QUICK_FIELD_TYPES["batch_interval"] is float
     assert QUICK_FIELD_TYPES["right_ratio"] is float
     assert QUICK_FIELD_TYPES["crop_width_percent"] is float
-    assert QUICK_FIELD_TYPES["main_entry_x_ratio"] is int
+    assert QUICK_FIELD_TYPES["main_entry_x_ratio"] is float
     assert QUICK_FIELD_TYPES["guide_opacity"] is float
     assert QUICK_FIELD_TYPES["headword_marker_opacity"] is float
     assert QUICK_FIELD_TYPES["illustration_fill_opacity"] is float

@@ -1,6 +1,7 @@
 """Owner for Project Profile settings assembly from visible wizard controls."""
 from __future__ import annotations
 from typing import TYPE_CHECKING
+from .ocr_parameter_contract import retained_backend_overrides
 if TYPE_CHECKING:
     from ..models import AppSettings
 
@@ -156,6 +157,10 @@ def settings_from_ui(self, *, deps) -> AppSettings:
     for name, value in language_effective_settings(s.ocr_language, s.layout_writing_mode).items():
         if hasattr(s, name):
             setattr(s, name, value)
+    # Opening an already configured Profile to change metadata or a template
+    # is not a request to replace explicitly configured OCR backends.
+    for name, value in retained_backend_overrides(self.working, s).items():
+        setattr(s, name, value)
     apply_headword_tuning(s, profile_key, s.profile_headword_tuning_level)
     # The preset may seed the hidden legacy rescue setting, but after Profile
     # step 3 the user's explicit tail-structure choice is authoritative.

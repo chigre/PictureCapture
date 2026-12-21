@@ -99,7 +99,7 @@ def test_ocr_and_drawing_panels_keep_existing_handlers_in_requested_order():
     assert 'title = "三之一、OCR画线设置"' in ocr
     expected = [
         '"识别策略"', '"OCR引擎:"', '"PaddleOCR"', '"Tesseract"',
-        '"Google Lens"', '"OCR语言"', '"识别带宽%"', '"左缘容差"',
+        '"Google Lens"', '"OCR语言"', '"识别带宽%"', '"左缘容差px"',
         '"横线与文字安全距离px"', '"OCR图像预处理"',
         '"环境中心"', '"OCR画线设置..."',
     ]
