@@ -708,6 +708,9 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
     self.bind("<Escape>", lambda _event: self._close_validated())
     self.protocol("WM_DELETE_WINDOW", self._close_validated)
     self._autosave_job: str | None = None
+    self._settings_saved_inputs = {name: str(var.get()) for name, var in self.vars.items()}
+    self._crop_saved_inputs = {name: str(var.get()) for name, var in self.crop_vars.items()}
+    self._rules_saved_text = self.rules_text.get("1.0", "end-1c")
     self._autosave_ready = True
     for _name, _var in self.vars.items():
         try:

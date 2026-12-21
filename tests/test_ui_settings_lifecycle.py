@@ -116,3 +116,36 @@ def test_unchanged_modeless_geometry_preserves_newer_project_values():
     settings.profile_header_percent = 7.54321
     assert gui.SettingsDialog.save(dialog, close=False, show_errors=False)
     assert settings.profile_header_percent == 7.54321
+
+
+def test_unchanged_non_geometry_inputs_preserve_external_edits():
+    from types import SimpleNamespace
+    from picture_capture import app as gui
+    from picture_capture.models import AppSettings
+
+    settings = AppSettings(guide_opacity=60.0, show_column_guides=True)
+    values = {"guide_opacity": "60.0", "show_column_guides": True, "right_ratio": "100"}
+    dialog = SimpleNamespace(
+        parent=SimpleNamespace(settings=settings, image=None, project=None,
+                               sync_quick_settings=lambda: None, redraw=lambda: None),
+        vars={name: SimpleNamespace(get=lambda n=name: values[n]) for name in values},
+        SETTING_CHOICES={}, SETTING_LABELS={}, _casts={"guide_opacity": float, "right_ratio": float},
+        _settings_saved_inputs={name: str(value) for name, value in values.items()},
+        _crop_saved_inputs={}, crop_vars={},
+        _current_profile_key=lambda: (_ for _ in ()).throw(AssertionError("unchanged Profile")),
+        _save_integrated_crop_settings=lambda: (_ for _ in ()).throw(AssertionError("unchanged crop")),
+        rules_text=SimpleNamespace(get=lambda *_: ""),
+    )
+    settings.guide_opacity = 45.5
+    settings.show_column_guides = False
+    values["right_ratio"] = "90"
+    assert gui.SettingsDialog.save(dialog, close=False, show_errors=False)
+    assert settings.guide_opacity == 45.5
+    assert settings.show_column_guides is False
+    assert settings.right_ratio == 90
+    values["guide_opacity"] = "33.5"
+    assert gui.SettingsDialog.save(dialog, close=False, show_errors=False)
+    assert settings.guide_opacity == 33.5
+    settings.right_ratio = 85
+    assert gui.SettingsDialog.save(dialog, close=False, show_errors=False)
+    assert settings.right_ratio == 85

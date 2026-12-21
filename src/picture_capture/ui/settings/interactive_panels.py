@@ -58,6 +58,13 @@ def add_check_group(
             )
         check = ttk.Checkbutton(group, text=label, variable=self.vars[name])
         check.grid(row=row, column=0, sticky="w", pady=4)
+        if name.startswith("layout_scale_") and name != "layout_scale_enabled":
+            scale_master = self.vars.get("layout_scale_enabled")
+            if scale_master is not None:
+                def sync_scale_state(*_ignored, master=scale_master, child=check):
+                    child.configure(state="normal" if master.get() else "disabled")
+                scale_master.trace_add("write", sync_scale_state)
+                sync_scale_state()
         if name == "layout_mask_illustrations_use_existing":
             parent_mask = self.vars.get("layout_mask_illustrations")
             if parent_mask is not None:

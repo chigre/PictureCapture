@@ -203,15 +203,16 @@ def save_settings(self, *, close: bool = True, show_errors: bool = True, deps: d
             )
         }
         geometry_inputs = getattr(self, "_geometry_saved_inputs", {})
-        edited_geometry = {}
+        saved_inputs = getattr(self, "_settings_saved_inputs", geometry_inputs)
+        edited_inputs = {}
         for name, var in self.vars.items():
             value = var.get()
-            # The settings dialog is modeless. Unedited geometry must neither
-            # round-trip through the display nor overwrite a newer main edit.
-            if name in geometry_inputs:
-                if str(value) == geometry_inputs[name]:
+            # The modeless form may outlive edits made in the main window or
+            # Project Profile. Publish only controls actually changed here.
+            if name in saved_inputs:
+                if str(value) == saved_inputs[name]:
                     continue
-                edited_geometry[name] = str(value)
+                edited_inputs[name] = str(value)
             if name in self.SETTING_CHOICES:
                 raw_value = self.SETTING_CHOICES[name].get(str(value), str(value))
                 cast = self._casts.get(name, str)
@@ -255,7 +256,7 @@ def save_settings(self, *, close: bool = True, show_errors: bool = True, deps: d
         ).startswith("vertical"):
             if (
                 "start_y" in self.vars
-                and ("start_y" not in geometry_inputs or "start_y" in edited_geometry)
+                and ("start_y" not in saved_inputs or "start_y" in edited_inputs)
                 and str(getattr(self.parent.settings, "profile_header_mode", "auto") or "auto")
                 == "present"
             ):
@@ -267,7 +268,7 @@ def save_settings(self, *, close: bool = True, show_errors: bool = True, deps: d
                 self.parent.settings.profile_header_percent = round(percent, 6)
             if (
                 "bottom_y" in self.vars
-                and ("bottom_y" not in geometry_inputs or "bottom_y" in edited_geometry)
+                and ("bottom_y" not in saved_inputs or "bottom_y" in edited_inputs)
                 and str(getattr(self.parent.settings, "profile_footer_mode", "auto") or "auto")
                 == "present"
             ):
@@ -337,12 +338,16 @@ def save_settings(self, *, close: bool = True, show_errors: bool = True, deps: d
             raise ValueError("横线显示长度必须在 1–100% 之间。")
         if self.parent.settings.headword_sort_mode == "custom":
             parse_custom_order(self.parent.settings.headword_custom_order)
-        self.parent.settings.dictionary_profile_id = self._current_profile_key()
+        if not hasattr(self, "_settings_saved_inputs") or getattr(self, "_profile_selection_changed", False):
+            self.parent.settings.dictionary_profile_id = self._current_profile_key()
         rules_text = self.rules_text.get("1.0", "end-1c")
         parse_headword_filter_rules(rules_text, "规则编辑框")
         # Validate the filter rules before any integrated crop file is written.
         # The lifecycle rollback restores memory, not earlier disk publications.
-        self._save_integrated_crop_settings()
+        crop_inputs = getattr(self, "_crop_saved_inputs", None)
+        current_crop_inputs = {name: str(var.get()) for name, var in getattr(self, "crop_vars", {}).items()}
+        if crop_inputs is None or current_crop_inputs != crop_inputs:
+            self._save_integrated_crop_settings()
         if self.parent.project:
             self.parent.settings.to_json(settings_path(self.parent.project.root))
             write_project_profile(
@@ -352,11 +357,16 @@ def save_settings(self, *, close: bool = True, show_errors: bool = True, deps: d
                 force=bool(getattr(self, "_profile_selection_changed", False)),
             )
             rules_path = headword_filter_rules_path(self.parent.project.root, HEADWORD_FILTER_RULES_FILENAME)
-            rules_path.parent.mkdir(parents=True, exist_ok=True)
-            rules_path.write_text(rules_text.rstrip() + "\n", encoding="utf-8")
+            if rules_text != getattr(self, "_rules_saved_text", None) or not rules_path.exists():
+                rules_path.parent.mkdir(parents=True, exist_ok=True)
+                rules_path.write_text(rules_text.rstrip() + "\n", encoding="utf-8")
             self.parent._request_wordslist_reload(persist=False, redraw=False)
         self.parent.sync_quick_settings(); self.parent.redraw()
-        geometry_inputs.update(edited_geometry)
+        saved_inputs.update(edited_inputs)
+        geometry_inputs.update({name: value for name, value in edited_inputs.items() if name in geometry_inputs})
+        if crop_inputs is not None:
+            self._crop_saved_inputs = current_crop_inputs
+        self._rules_saved_text = rules_text
         if close:
             self.destroy()
         return True

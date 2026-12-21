@@ -212,3 +212,12 @@ def test_profile_percent_text_preserves_fractional_template_values():
     source = Path(compact_layout_profile_menu.__file__).read_text(encoding="utf-8")
     assert 'if val == float(getattr(app.settings, name)):' in source
     assert 'profile_vars[name].set(_profile_percent_text(getattr(app.settings, name)))' in source
+
+
+def test_compact_profile_low_frequency_groups_keep_original_owners():
+    source = Path(compact_layout_profile_menu.__file__).read_text(encoding="utf-8")
+    assert 'metadata_open = tk.BooleanVar(value=False)' in source
+    assert 'analysis_open = tk.BooleanVar(value=False)' in source
+    assert 'layout_container = metadata_body' in source
+    assert 'layout_container = analysis_body' in source
+    assert 'layout_container = ordinary_host\n\n    auto_row = row()' in source

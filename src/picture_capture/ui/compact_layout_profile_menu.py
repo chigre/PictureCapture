@@ -171,9 +171,25 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
         combo.bind("<<ComboboxSelected>>", lambda _e, key=name: save_field(key))
         profile_buttons[name] = combo
 
-    # Project metadata: all four fields are the original Profile setting keys.
+    # Keep low-frequency metadata accessible without consuming the primary
+    # layout controls' vertical space. These are the original Profile keys.
+    metadata_group = ttk.Frame(panel)
+    metadata_group.pack(fill="x", pady=(0, 3))
+    metadata_body = ttk.Frame(metadata_group)
+    metadata_open = tk.BooleanVar(value=False)
+    def toggle_metadata():
+        if metadata_open.get():
+            metadata_body.pack(fill="x")
+        else:
+            metadata_body.pack_forget()
+    ttk.Checkbutton(
+        metadata_group, text="词典资料（展开编辑）",
+        variable=metadata_open, command=toggle_metadata,
+    ).pack(anchor="w")
+    layout_container = metadata_body
     for title, key in PROFILE_TEXT_FIELDS:
         text_field(key, title)
+    layout_container = panel
     # Independent family selector. Ordinary settings are preserved but hidden
     # for spatial pages; mixed mode uses exact filename overrides.
     from .illustrated_profile_menu import (
@@ -232,8 +248,22 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
             first.configure(state="readonly" if app.settings.profile_page_pair_mode == "alternate"
                             else "disabled")
 
-    # Shared, persisted Layout controls appear immediately above the
-    # per-page automatic geometry master switch.
+    # Keep experimental analysis controls in an optional group. The normal
+    # per-page geometry controls remain visible and unchanged.
+    analysis_group = ttk.Frame(ordinary_host)
+    analysis_group.pack(fill="x", pady=(0, 3))
+    analysis_body = ttk.Frame(analysis_group)
+    analysis_open = tk.BooleanVar(value=False)
+    def toggle_analysis():
+        if analysis_open.get():
+            analysis_body.pack(fill="x")
+        else:
+            analysis_body.pack_forget()
+    ttk.Checkbutton(
+        analysis_group, text="分析图与缩图（高级）",
+        variable=analysis_open, command=toggle_analysis,
+    ).pack(anchor="w")
+    layout_container = analysis_body
     denoise_row = row()
     for label, name in (
         ("共享分析图去噪", "analysis_denoise_enabled"),
@@ -290,6 +320,7 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
             widget.configure(state=state)
     scale_master.trace_add("write", refresh_scale_widgets)
     refresh_scale_widgets()
+    layout_container = ordinary_host
 
     auto_row = row()
     ttk.Checkbutton(
