@@ -174,7 +174,7 @@ def settings_from_ui(self, *, deps) -> AppSettings:
     )
     column_width = max(1, int(getattr(s, "column_width", 1) or 1))
     s.paddle_left_tolerance = max(
-        1, int(round(column_width * left_percent / 100.0))
+        0, int(round(column_width * left_percent / 100.0))
     )
     s.paddle_height_ratio = max(
         0.5, min(3.0, float(self.headword_height_ratio_var.get()))

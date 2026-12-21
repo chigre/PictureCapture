@@ -311,3 +311,21 @@ def test_quick_entry_offset_retains_fractional_ratio():
     app.quick_vars["main_entry_x_ratio"] = var("67.125")
     assert apply()
     assert settings.main_entry_x_ratio == 0.67125
+
+
+def test_quick_safety_limit_preserves_legacy_until_explicit_correction():
+    app, settings, calls, errors, var, apply = _quick_apply_fixture()
+    settings.paddle_separator_safety_px = 80
+    settings.profile_last_validated_pages = ["sample.png"]
+    app.quick_vars = {"paddle_separator_safety_px": var("80"), "right_ratio": var("90")}
+    app.quick_field_casts = {"paddle_separator_safety_px": int, "right_ratio": float}
+    assert apply()
+    assert settings.paddle_separator_safety_px == 80
+    assert settings.profile_last_validated_pages == ["sample.png"]
+    app.quick_vars["paddle_separator_safety_px"] = var("51")
+    assert not apply()
+    assert settings.paddle_separator_safety_px == 80
+    app.quick_vars["paddle_separator_safety_px"] = var("4")
+    assert apply()
+    assert settings.paddle_separator_safety_px == 4
+    assert settings.profile_last_validated_pages == []

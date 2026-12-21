@@ -75,9 +75,9 @@ NUMBER_BOUNDS = {
 def read_profile_numeric(settings: Any, name: str) -> float | int:
     """Profile presents left-edge tolerance in %, OCR stores it in pixels."""
     if name == "paddle_left_tolerance":
-        return round(
+        return (
             100.0 * float(settings.paddle_left_tolerance) /
-            max(1, int(settings.column_width)), 2,
+            max(1, int(settings.column_width))
         )
     return getattr(settings, name)
 
@@ -88,7 +88,7 @@ def parse_profile_numeric(settings: Any, name: str, raw: str) -> float | int:
     if not low <= value <= high:
         raise ValueError(f"{name} 超出允许范围 {low:g}–{high:g}")
     if name == "paddle_left_tolerance":
-        return max(1, round(int(settings.column_width) * value / 100.0))
+        return max(0, round(max(1, int(settings.column_width)) * value / 100.0))
     return value
 
 
@@ -147,8 +147,7 @@ def build_headword_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
             var.set(str(getattr(settings, key) or ""))
         for key, var in num_vars.items():
             value = read_profile_numeric(settings, key)
-            var.set(f"{value:.2f}".rstrip("0").rstrip(".")
-                    if isinstance(value, float) else str(value))
+            var.set(str(value).removesuffix(".0") if isinstance(value, float) else str(value))
 
     def persist() -> None:
         persist_profile_changes(app)
@@ -189,6 +188,8 @@ def build_headword_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
             return
         if not profile_changes_allowed(app):
             refresh()
+            return
+        if value == getattr(app.settings, name):
             return
         setattr(app.settings, name, value)
         persist()

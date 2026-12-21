@@ -146,6 +146,10 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
                 return
             setattr(app.settings, name, raw)
 
+        # Geometry and body-page selection affect representative-page evidence;
+        # descriptive dictionary metadata alone does not.
+        if name not in {"dictionary_full_name", "dictionary_abbreviation", "dictionary_isbn"}:
+            app.settings.profile_last_validated_pages = []
         if name not in {"dictionary_full_name", "dictionary_abbreviation",
                         "dictionary_isbn", "dictionary_body_page_range"}:
             app.settings.profile_setup_version = max(

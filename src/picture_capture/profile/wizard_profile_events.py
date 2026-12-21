@@ -91,7 +91,7 @@ def specificity_defaults_for_profile(self, key: str, *, deps) -> tuple[int, floa
             setattr(temp, name, value)
     column_width = max(1, int(getattr(temp, "column_width", 700) or 700))
     left_percent = (
-        float(getattr(temp, "paddle_left_tolerance", 34) or 34)
+        float(getattr(temp, "paddle_left_tolerance", 34))
         * 100.0 / column_width
     )
     return (

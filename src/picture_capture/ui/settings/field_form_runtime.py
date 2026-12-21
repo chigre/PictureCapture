@@ -7,7 +7,7 @@ from __future__ import annotations
 from typing import Any, TYPE_CHECKING
 from copy import copy
 from ...io.formats import write_text_atomic
-from ...profile.ocr_parameter_contract import validate_separator_safety_px, OCR_BACKEND_FIELDS
+from ...profile.ocr_parameter_contract import validate_separator_safety_px, OCR_BACKEND_FIELDS, profile_validation_changed
 if TYPE_CHECKING:
     import tkinter as tk
     import tkinter.ttk as ttk
@@ -345,6 +345,8 @@ def save_settings(self, *, close: bool = True, show_errors: bool = True, deps: d
             self.parent.settings.dictionary_profile_id = self._current_profile_key()
         rules_text = self.rules_text.get("1.0", "end-1c")
         parse_headword_filter_rules(rules_text, "规则编辑框")
+        if profile_validation_changed(original_settings, self.parent.settings):
+            self.parent.settings.profile_last_validated_pages = []
         # Validate the filter rules before any integrated crop file is written.
         # The lifecycle rollback restores memory, not earlier disk publications.
         crop_inputs = getattr(self, "_crop_saved_inputs", None)

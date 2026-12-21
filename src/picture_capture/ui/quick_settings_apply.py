@@ -6,7 +6,7 @@ seams and settings fields remain controlled by the owning GUI instance.
 from __future__ import annotations
 from copy import copy
 from .settings.ratio_text import percent_text_to_ratio
-from ..profile.ocr_parameter_contract import validate_separator_safety_px
+from ..profile.ocr_parameter_contract import validate_separator_safety_px, profile_validation_changed
 from typing import Any
 import tkinter as tk
 from ..proofreading.main_editor_sync import stage_main_only_editor_draft_for_view
@@ -110,6 +110,10 @@ def apply_quick_settings(self, show_status: bool = True, persist: bool = False, 
             if name == "paddle_band_width_ratio" and not 1.0 <= float(value) <= 100.0:
                 raise ValueError("候选带宽比例必须在 1–100 之间；100 即原候选带宽。")
             if name == "paddle_separator_safety_px":
+                # Legacy out-of-range values must not block an unrelated
+                # quick edit or silently migrate existing projects.
+                if value == getattr(self.settings, name):
+                    continue
                 value = validate_separator_safety_px(value)
             if name == "paddle_separator_roi_width_ratio" and not 10.0 <= float(value) <= 100.0:
                 raise ValueError("Y精修横向分析范围必须在 10–100% 之间。")
@@ -162,6 +166,8 @@ def apply_quick_settings(self, show_status: bool = True, persist: bool = False, 
         stage("paddle_lens_mode", LENS_MODE_VALUES.get(self.lens_mode_var.get(), candidate.paddle_lens_mode))
         stage("hide_overlays", bool(self.hide_var.get()))
         stage("polygon_mode", bool(self.polygon_var.get()))
+        if profile_validation_changed(self.settings, candidate):
+            stage("profile_last_validated_pages", [])
         for name, value in pending.items():
             setattr(self.settings, name, value)
         if persist: self.save_settings()

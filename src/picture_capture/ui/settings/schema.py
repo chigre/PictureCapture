@@ -366,7 +366,7 @@ SETTING_SPIN = {
         "column_track_max_step": (0.5, 50.0, 0.5),
         "paddle_band_width_ratio": (1.0, 100.0, 0.1), "paddle_band_left_margin": (0, 5000, 1),
         "paddle_left_tolerance": (0.0, 100.0, 0.1), "paddle_max_input_side": (256, 20000, 64),
-        "paddle_separator_safety_px": (0, 1000, 1),
+        "paddle_separator_safety_px": (0, 50, 1),
         "paddle_separator_band_radius": (0, 200, 1),
         "paddle_separator_roi_width_ratio": (10.0, 100.0, 0.1),
         "paddle_separator_column_margin": (0, 2000, 1),

@@ -6,19 +6,20 @@ import pytest
 from picture_capture.models import AppSettings
 from picture_capture.profile.ocr_parameter_contract import (
     OCR_BACKEND_FIELDS, retained_backend_overrides, validate_separator_safety_px,
+    profile_validation_changed,
 )
 from picture_capture.ui.settings.schema import SETTING_SPIN
 
 
-@pytest.mark.parametrize("value", [0, 2, 50, 51, 1000, "1000"])
+@pytest.mark.parametrize("value", [0, 2, 49, 50, "50"])
 def test_separator_safety_range_matches_center(value):
     assert validate_separator_safety_px(value) == int(value)
-    assert SETTING_SPIN["paddle_separator_safety_px"] == (0, 1000, 1)
+    assert SETTING_SPIN["paddle_separator_safety_px"] == (0, 50, 1)
 
 
-@pytest.mark.parametrize("value", [-1, 1001, 2.5, "nan", "inf", "", "abc"])
+@pytest.mark.parametrize("value", [-1, 51, 1000, 2.5, "nan", "inf", "", "abc"])
 def test_invalid_safety_value_is_not_silently_clamped(value):
-    with pytest.raises(ValueError, match="0–1000"):
+    with pytest.raises(ValueError, match="0–50"):
         validate_separator_safety_px(value)
 
 
@@ -34,3 +35,18 @@ def test_unrelated_profile_edit_preserves_existing_backend_values():
     assert not retained_backend_overrides(original, replace(changed, layout_writing_mode="vertical-rl"))
     assert not retained_backend_overrides(original, replace(changed, layout_text_direction="rtl"))
     assert not retained_backend_overrides(replace(original, profile_setup_version=0), changed)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("paddle_separator_safety_px", 3), ("paddle_left_tolerance", 0),
+    ("profile_header_percent", 12.5), ("column_width", 1777),
+    ("ocr_language", "jpn"), ("dictionary_body_page_range", "5-100"),
+])
+def test_processing_edits_invalidate_representative_pages(field, value):
+    old = AppSettings(profile_last_validated_pages=["sample.png"])
+    new = replace(old, **{field: value})
+    assert profile_validation_changed(old, new)
+    assert old.profile_last_validated_pages == ["sample.png"]
+    assert not profile_validation_changed(old, replace(old, guide_opacity=17))
+    assert not profile_validation_changed(old, replace(old, dictionary_full_name="edited"))
+    assert not profile_validation_changed(replace(old, profile_last_validated_pages=[]), new)

@@ -7,13 +7,13 @@ OCR_BACKEND_FIELDS = (
 
 
 def validate_separator_safety_px(value):
-    """Match the Settings Center's existing spinner range, without clamping."""
+    """Use the original quick-edit 0–50 px range, without clamping."""
     try:
         number = float(value)
     except (TypeError, ValueError, OverflowError) as exc:
-        raise ValueError("Y精修安全留白必须为0–1000的整数（原图px）。") from exc
-    if not 0 <= number <= 1000 or not number.is_integer():
-        raise ValueError("Y精修安全留白必须为0–1000的整数（原图px）。")
+        raise ValueError("Y精修安全留白必须为0–50的整数（原图px）。") from exc
+    if not 0 <= number <= 50 or not number.is_integer():
+        raise ValueError("Y精修安全留白必须为0–50的整数（原图px）。")
     return int(number)
 
 
@@ -30,3 +30,38 @@ def retained_backend_overrides(previous, current):
         return {}
     return {name: getattr(previous, name) for name in OCR_BACKEND_FIELDS
             if hasattr(previous, name)}
+
+
+# Explicitly reviewed processing inputs; display settings and export metadata
+# are deliberately excluded. This is not an exhaustive Profile fingerprint.
+VALIDATION_SENSITIVE_FIELDS = (
+    "ocr_language", *OCR_BACKEND_FIELDS, "paddle_lens_language",
+    "paddle_use_paddleocr", "paddle_compare_tesseract", "paddle_enable_lens",
+    "paddle_lens_mode", "paddle_preprocessing", "paddle_max_input_side",
+    "paddle_band_width_ratio", "paddle_band_left_margin", "paddle_left_tolerance",
+    "paddle_height_ratio", "paddle_boldness_ratio", "paddle_min_candidate_score",
+    "paddle_separator_safety_px", "paddle_separator_band_radius",
+    "paddle_separator_search_ratio", "paddle_separator_roi_width_ratio",
+    "paddle_separator_column_margin", "separator_y_max_shift_ratio",
+    "layout_writing_mode", "layout_text_direction", "layout_transform",
+    "layout_columns_policy", "layout_column_separator_mode",
+    "columns", "start_y", "bottom_y", "manual_x", "column_width", "gutter",
+    "character_height", "row_padding", "body_indent", "horizontal_tolerance",
+    "dictionary_body_page_range", "dictionary_profile_id",
+    "profile_header_mode", "profile_header_percent",
+    "profile_footer_mode", "profile_footer_percent",
+    "profile_side_content_mode", "profile_side_percent",
+    "profile_side_percent_a", "profile_side_percent_b",
+    "profile_page_pair_mode", "profile_first_page_variant",
+    "ordinary_auto_layout", "ordinary_auto_columns", "ordinary_auto_start_y",
+    "ordinary_auto_manual_x", "ordinary_auto_column_width", "ordinary_auto_gutter",
+    "ordinary_auto_character_height", "ordinary_auto_row_padding",
+)
+
+
+def profile_validation_changed(previous, current):
+    """Invalidate existing representative-page evidence on known input changes."""
+    return bool(getattr(previous, "profile_last_validated_pages", None)) and any(
+        getattr(previous, name, None) != getattr(current, name, None)
+        for name in VALIDATION_SENSITIVE_FIELDS
+    )

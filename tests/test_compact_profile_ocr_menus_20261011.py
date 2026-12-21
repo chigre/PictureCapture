@@ -139,3 +139,16 @@ def test_legacy_profile_alias_uses_same_selection_as_wizard():
     assert 'if name == "cjk_visual":' in source
     assert "serialize_visual_marker_samples(samples)" in source
     assert 'settings.paddle_allow_strong_edge_visual_rescue = bool(' in source
+
+
+def test_profile_specificity_zero_and_large_column_round_trip():
+    from picture_capture.models import AppSettings
+    from picture_capture.ui import compact_headword_profile_menu as ocr
+
+    settings = AppSettings(column_width=80001, paddle_left_tolerance=0)
+    assert ocr.read_profile_numeric(settings, "paddle_left_tolerance") == 0.0
+    assert ocr.parse_profile_numeric(settings, "paddle_left_tolerance", "0") == 0
+    for pixels in (1, 123, 54321):
+        settings.paddle_left_tolerance = pixels
+        shown = ocr.read_profile_numeric(settings, "paddle_left_tolerance")
+        assert ocr.parse_profile_numeric(settings, "paddle_left_tolerance", str(shown)) == pixels
