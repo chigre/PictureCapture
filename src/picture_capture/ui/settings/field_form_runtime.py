@@ -7,7 +7,7 @@ from __future__ import annotations
 from typing import Any, TYPE_CHECKING
 from copy import copy
 from ...io.formats import write_text_atomic
-from ...profile.ocr_parameter_contract import validate_separator_safety_px, OCR_BACKEND_FIELDS, profile_validation_changed
+from ...profile.ocr_parameter_contract import validate_refinement_input, OCR_BACKEND_FIELDS, profile_validation_changed
 if TYPE_CHECKING:
     import tkinter as tk
     import tkinter.ttk as ttk
@@ -214,8 +214,9 @@ def save_settings(self, *, close: bool = True, show_errors: bool = True, deps: d
                 edited_inputs[name] = str(value)
             if name in OCR_BACKEND_FIELDS:
                 explicit_backend.add(name)
-            if name == "paddle_separator_safety_px":
-                validate_separator_safety_px(value)
+            if name in {"paddle_separator_safety_px", "paddle_separator_search_ratio",
+                        "separator_y_max_shift_ratio", "paddle_separator_roi_width_ratio"}:
+                validate_refinement_input(name, value)
             if name in self.SETTING_CHOICES:
                 raw_value = self.SETTING_CHOICES[name].get(str(value), str(value))
                 cast = self._casts.get(name, str)

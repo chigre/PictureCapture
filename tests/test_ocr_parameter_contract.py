@@ -50,3 +50,25 @@ def test_processing_edits_invalidate_representative_pages(field, value):
     assert not profile_validation_changed(old, replace(old, guide_opacity=17))
     assert not profile_validation_changed(old, replace(old, dictionary_full_name="edited"))
     assert not profile_validation_changed(replace(old, profile_last_validated_pages=[]), new)
+
+
+@pytest.mark.parametrize("field,good,bad", [
+    ("paddle_separator_search_ratio", [0.05, 0.3, 0.8], [0, 0.049, 0.81, 2]),
+    ("separator_y_max_shift_ratio", [0, 0.45, 1.5], [-0.01, 1.51]),
+    ("paddle_separator_roi_width_ratio", [10, 60, 100], [0, 9.9, 101]),
+])
+def test_refinement_input_matches_effective_engine_bounds(field, good, bad):
+    from picture_capture.profile.ocr_parameter_contract import validate_refinement_input
+    for value in good:
+        assert validate_refinement_input(field, value) == value
+    for value in (*bad, "nan", "inf", ""):
+        with pytest.raises(ValueError):
+            validate_refinement_input(field, value)
+    assert SETTING_SPIN[field][:2] == (good[0], good[-1])
+
+
+def test_y_help_has_single_owner_and_explains_effective_zero():
+    from picture_capture.ui.settings import schema, refinement_settings_help
+    help_text = schema.SETTING_HELP["paddle_separator_safety_px"]
+    assert help_text == refinement_settings_help.REFINEMENT_SETTING_HELP["paddle_separator_safety_px"]
+    assert all(term in help_text for term in ("0–50", "默认2", "至少保留1px", "字顶", "允许0px"))

@@ -357,12 +357,12 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
     )
     self._add_check_group(
         separator_y_page, "启用与安全检查", self.SEPARATOR_Y_CHECKS,
-        intro="白缝安全核验为实验性功能，默认关闭。",
+        intro="自动 Y 精修默认开启，包含白缝墨迹安全核验；手动精修已有横线不受此开关限制。",
     )
     self._add_setting_group(
         separator_y_page, "精修参数", self.SEPARATOR_Y_FIELDS,
-        intro="横向范围 100% 表示在扣除栏边余量后的整栏可用宽度内寻找空白带；"
-        "并非保证每条线均不穿字。",
+        intro="默认搜索半径0.30倍行高、最大位移0.45倍行高。"
+        "自动画线的横向范围100%表示扣除栏边余量后的整栏；手动精修仍核查整栏墨迹。",
     )
 
     _settings_illustration_ui.build_illustration_settings_tab(self, illustration_tab)

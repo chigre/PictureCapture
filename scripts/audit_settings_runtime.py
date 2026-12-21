@@ -169,13 +169,14 @@ def ui_reference_evidence(fields):
 def literal_schema_metadata():
     """Extract only literal labels, units and spinner bounds without importing Tk."""
     found = {}
-    for source in (SCHEMA, HELP_CATALOG):
+    for source in (SCHEMA, HELP_CATALOG, HELP_CATALOG.with_name("refinement_settings_help.py")):
         for node in ast.parse(source.read_text(encoding="utf-8")).body:
             if not isinstance(node, ast.Assign) or not isinstance(node.value, ast.Dict):
                 continue
             for target in node.targets:
-                if isinstance(target, ast.Name) and target.id in {"SETTING_LABELS", "SETTING_UNITS", "SETTING_SPIN", "SETTING_HELP", "CHECK_HELP"}:
-                    mapping = found.setdefault(target.id, {})
+                if isinstance(target, ast.Name) and target.id in {"SETTING_LABELS", "SETTING_UNITS", "SETTING_SPIN", "SETTING_HELP", "CHECK_HELP", "REFINEMENT_SETTING_HELP", "REFINEMENT_CHECK_HELP"}:
+                    canonical = target.id.removeprefix("REFINEMENT_")
+                    mapping = found.setdefault(canonical, {})
                     for key, value in zip(node.value.keys, node.value.values):
                         if isinstance(key, ast.Constant) and isinstance(key.value, str):
                             try:

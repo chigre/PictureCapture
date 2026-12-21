@@ -66,3 +66,28 @@ def profile_validation_changed(previous, current):
         getattr(previous, name, None) != getattr(current, name, None)
         for name in VALIDATION_SENSITIVE_FIELDS
     )
+
+
+def validate_refinement_input(name, value):
+    """Validate only explicitly edited Y-refinement parameters.
+
+    Runtime has existing clamping/fallback semantics for historical files.
+    These checks prevent knowingly storing new ineffective values.
+    """
+    if name == "paddle_separator_safety_px":
+        return validate_separator_safety_px(value)
+    ranges = {
+        "paddle_separator_search_ratio": (0.05, 0.80),
+        "separator_y_max_shift_ratio": (0.0, 1.5),
+        "paddle_separator_roi_width_ratio": (10.0, 100.0),
+    }
+    if name not in ranges:
+        return value
+    lower, upper = ranges[name]
+    try:
+        number = float(value)
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise ValueError(f"{name} 必须是有效数字，范围{lower:g}–{upper:g}。") from exc
+    if not lower <= number <= upper:
+        raise ValueError(f"{name} 必须在{lower:g}–{upper:g}之间。")
+    return number

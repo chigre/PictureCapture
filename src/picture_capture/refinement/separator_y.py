@@ -76,7 +76,7 @@ def refine_separator_y(
     )
     payload.setdefault(
         "band_radius",
-        int(getattr(settings, "separator_y_band_radius", 2) or 2),
+        int(getattr(settings, "separator_y_band_radius", 2)),
     )
     payload.setdefault(
         "safety_px",
@@ -84,7 +84,7 @@ def refine_separator_y(
     )
     payload.setdefault(
         "roi_width_ratio",
-        float(getattr(settings, "separator_y_roi_width_ratio", 60.0) or 60.0),
+        float(getattr(settings, "separator_y_roi_width_ratio", 100.0)),
     )
     return int(refined_y), payload
 

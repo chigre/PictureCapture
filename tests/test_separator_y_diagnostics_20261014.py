@@ -38,3 +38,13 @@ def test_replay_has_dedicated_y_refinement_stage():
     source = inspect.getsource(page_pipeline.detect_entries_impl)
     assert "separator_y_per_line" in source
     assert "横线 Y 精修诊断（逐条）" in source
+
+
+def test_shared_refiner_diagnostic_retains_explicit_zero_band_radius(monkeypatch):
+    import numpy as np
+    from picture_capture.models import AppSettings
+    from picture_capture.refinement import separator_y
+    monkeypatch.setattr(separator_y, "_ENGINE_REFINE_SEPARATOR_Y", lambda *args, **kwargs: (10, {}))
+    settings = AppSettings(paddle_separator_band_radius=0)
+    _, details = separator_y.refine_separator_y(np.full((40, 40), 255, dtype=np.uint8), 10, 20, settings)
+    assert details["band_radius"] == 0
