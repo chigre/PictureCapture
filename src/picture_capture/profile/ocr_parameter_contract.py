@@ -144,6 +144,7 @@ def validate_refinement_input(name, value):
 # the definition of a normalized confidence/similarity. Do not infer an
 # algorithm's recommended operating range merely from a numeric type.
 REVIEWED_INPUT_BOUNDS = {
+    "paddle_band_width_ratio": (1.0, 100.0, False),
     "paddle_height_ratio": (0.5, 3.0, False),
     "paddle_boldness_ratio": (0.5, 3.0, False),
     "paddle_min_candidate_score": (0.0, 12.0, False),
