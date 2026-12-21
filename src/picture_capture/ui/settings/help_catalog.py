@@ -80,7 +80,7 @@ SETTING_LABELS = {
         "dictionary_custom_profile_name": "自定义 Profile 显示名称",
         "detection_method": "默认画线方式",
         "paddle_lens_mode": "Google Lens 运行模式",
-        "ocr_engine": "普通文本 OCR 引擎",
+        "ocr_engine": "旧版单引擎回退（兼容）",
         "headword_sort_mode": "词头排序预设",
         "headword_custom_order": "自定义排序单元",
         "headword_custom_fold_accents": "自定义排序重音折叠",

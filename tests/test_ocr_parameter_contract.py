@@ -99,3 +99,40 @@ def test_white_threshold_order_is_explicit():
     validate_white_threshold_order(AppSettings(white_threshold_high=900, white_threshold_low=700))
     with pytest.raises(ValueError, match="白度下限"):
         validate_white_threshold_order(AppSettings(white_threshold_high=600, white_threshold_low=700))
+
+
+def test_configured_profile_only_reseeds_on_deliberate_structure_or_language_change():
+    from dataclasses import replace
+    from picture_capture.models import AppSettings
+    from picture_capture.profile.ocr_parameter_contract import should_reseed_headword_preset
+    old = AppSettings(profile_setup_version=1, dictionary_profile_id="latin_regular",
+                      ocr_language="eng", paddle_gap_ratio=1.23,
+                      paddle_pos_search_chars=88, paddle_require_visual_cue=False)
+    for new in (
+        replace(old, dictionary_full_name="renamed"),
+        replace(old, profile_header_percent=12),
+        replace(old, profile_headword_tuning_level=1),
+    ):
+        assert not should_reseed_headword_preset(old, new, "latin_regular")
+        assert new.paddle_gap_ratio == 1.23
+    assert should_reseed_headword_preset(old, old, "latin_regular", explicit=True)
+    assert should_reseed_headword_preset(old, old, "marker_prefixed")
+    assert should_reseed_headword_preset(old, replace(old, ocr_language="jpn"), "latin_regular")
+    assert should_reseed_headword_preset(replace(old, profile_setup_version=0), old, "latin_regular")
+
+
+@pytest.mark.parametrize("field,value", [
+    ("paddle_require_visual_cue", False), ("paddle_pos_search_chars", 41),
+    ("paddle_refine_separator_y", False), ("separator_y_ink_safe_max_fraction", 0.12),
+    ("analysis_denoise_strength", "strong"), ("column_track_radius", 7.5),
+])
+def test_newly_reviewed_recognition_fields_invalidate_old_sample_evidence(field, value):
+    from dataclasses import replace
+    from picture_capture.models import AppSettings
+    from picture_capture.profile.ocr_parameter_contract import profile_validation_changed
+    old = AppSettings(profile_last_validated_pages=["sample.png"])
+    old_value = getattr(old, field)
+    if old_value == value:
+        old = replace(old, **{field: not value if isinstance(value, bool) else
+                              value + 1 if isinstance(value, (int, float)) else "auto"})
+    assert profile_validation_changed(old, replace(old, **{field: value}))

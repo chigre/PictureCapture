@@ -1,7 +1,7 @@
 """Owner for Project Profile settings assembly from visible wizard controls."""
 from __future__ import annotations
 from typing import TYPE_CHECKING
-from .ocr_parameter_contract import retained_backend_overrides
+from .ocr_parameter_contract import retained_backend_overrides, should_reseed_headword_preset
 if TYPE_CHECKING:
     from ..models import AppSettings
 
@@ -153,7 +153,14 @@ def settings_from_ui(self, *, deps) -> AppSettings:
     s.profile_cjk_right_context_width_percent = max(
         30, min(200, int(self.cjk_right_context_width_var.get()))
     )
-    apply_headword_profile(s, profile_key)
+    reseed = should_reseed_headword_preset(
+        self.working, s, profile_key,
+        explicit=bool(getattr(self, "_headword_preset_reset_pending", False)),
+    )
+    if reseed:
+        apply_headword_profile(s, profile_key)
+    else:
+        s.dictionary_profile_id = profile_key
     for name, value in language_effective_settings(s.ocr_language, s.layout_writing_mode).items():
         if hasattr(s, name):
             setattr(s, name, value)
@@ -161,7 +168,10 @@ def settings_from_ui(self, *, deps) -> AppSettings:
     # is not a request to replace explicitly configured OCR backends.
     for name, value in retained_backend_overrides(self.working, s).items():
         setattr(s, name, value)
-    apply_headword_tuning(s, profile_key, s.profile_headword_tuning_level)
+    if reseed:
+        apply_headword_tuning(s, profile_key, s.profile_headword_tuning_level)
+    # Otherwise the visible feedback controls already carry their tuned
+    # values. Reapplying the preset would erase unrelated expert overrides.
     # The preset may seed the hidden legacy rescue setting, but after Profile
     # step 3 the user's explicit tail-structure choice is authoritative.
     s.paddle_allow_strong_edge_visual_rescue = bool(

@@ -1,6 +1,7 @@
 """Explicit Profile wizard save, step transitions and close behavior; no schema changes."""
 from __future__ import annotations
 from typing import TYPE_CHECKING
+from .ocr_parameter_contract import profile_validation_changed
 if TYPE_CHECKING:
     from ..models import AppSettings
 
@@ -26,6 +27,10 @@ def persist_current_profile(
     settings.profile_last_validated_pages = list(
         getattr(self.working, "profile_last_validated_pages", []) or []
     )
+    # Catch effective input changes even if a Tk after-idle change callback
+    # has not run yet (for example Return followed immediately by Save).
+    if profile_validation_changed(self.working, settings):
+        settings.profile_last_validated_pages = []
     copy_settings(self.parent.settings, settings)
     self.parent.settings.to_json(settings_path(self.project.root))
     write_project_profile(
@@ -35,6 +40,7 @@ def persist_current_profile(
         force=True,
     )
     self.working = replace(settings)
+    self._headword_preset_reset_pending = False
     self.parent.sync_quick_settings()
     if apply_runtime:
         self.parent.redraw()

@@ -6,6 +6,7 @@ existing batch dispatcher callback on the Tk main thread.
 from __future__ import annotations
 
 from ..preprocess.page_pixels import normalize_owned_decoder_rgb
+from ..ocr_channel import resolve_ocr_channel_plan
 from typing import Any
 from tkinter import TclError
 
@@ -75,7 +76,11 @@ def ocr_current(self, *, deps: dict[str, Any]) -> None:
     page_sections = list(self.page_sections)
     pages_meta = self.pages_tuple(page_index)
     rules_path = replace_rules_path(project.root)
-    engine_name = OCR_ENGINE_LABELS.get(settings.ocr_engine, settings.ocr_engine)
+    plan = resolve_ocr_channel_plan(settings)
+    labels = {"paddle": "PaddleOCR", "tesseract": "Tesseract", "lens": "Google Lens"}
+    # Report the configured shared channel, not the old single-engine fallback.
+    # An enabled conditional engine may not have been invoked on this page.
+    engine_name = "共享通道（" + " / ".join(labels.get(name, name) for name in plan.enabled_engines) + "）"
 
     def worker(_item, _position: int, _total: int):
         source_hash = _source_image_sha256(page)

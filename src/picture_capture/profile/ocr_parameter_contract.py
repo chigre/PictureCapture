@@ -47,6 +47,21 @@ VALIDATION_SENSITIVE_FIELDS = (
     "white_threshold_high", "white_threshold_low", "row_step_multiplier",
     "ordinary_right_divisor", "upward_ratio", "whitespace_adjustment",
     "physical_row_projection_width_percent",
+    "analysis_threshold_mode", "analysis_denoise_enabled", "analysis_denoise_strength",
+    "layout_denoise_enabled", "analysis_left", "analysis_right",
+    "follow_column_deformation", "column_track_radius", "column_track_block_height",
+    "column_track_max_step", "ordinary_compound_head_auto_enabled",
+    "ordinary_compound_head_enabled", "ordinary_compound_head_min_height_ratio",
+    "ordinary_compound_head_lane_width_ratio",
+    "paddle_require_visual_cue", "paddle_require_pos_or_symbol",
+    "paddle_remove_syllable_separators", "paddle_pos_search_chars",
+    "paddle_auto_header_rule", "paddle_header_search_height",
+    "paddle_header_rule_ink_ratio", "paddle_header_rule_margin",
+    "paddle_tesseract_rescue", "paddle_tesseract_auto_psm",
+    "paddle_dual_ocr_arbitration", "paddle_refine_separator_y",
+    "separator_y_ink_safe_max_fraction", "separator_y_ink_safe_ink_threshold",
+    "separator_y_ink_safe_existing_ink_ratio", "separator_y_ink_safe_gap_ink_ratio",
+    "paddle_headword_regex", "paddle_pos_regex", "paddle_special_symbol_regex",
     "paddle_separator_safety_px", "paddle_separator_band_radius",
     "paddle_separator_search_ratio", "paddle_separator_roi_width_ratio",
     "paddle_separator_column_margin", "separator_y_max_shift_ratio",
@@ -135,3 +150,17 @@ def validate_white_threshold_order(settings):
     """The old detector swaps inverted endpoints; prevent new ambiguity."""
     if settings.white_threshold_low > settings.white_threshold_high:
         raise ValueError("普通画线白度下限不能高于白度上限。")
+
+
+def should_reseed_headword_preset(previous, current, profile_key, *, explicit=False):
+    """Preset defaults are applied for setup or a deliberate structure change.
+
+    The wizard owns its visible specificity and parser controls. Opening an
+    already configured project to edit metadata or its page template must not
+    overwrite expert recognition thresholds that are not on the wizard.
+    """
+    return (
+        explicit or not getattr(previous, "profile_setup_version", 0)
+        or previous.dictionary_profile_id != profile_key
+        or previous.ocr_language != current.ocr_language
+    )

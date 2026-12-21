@@ -525,40 +525,16 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
         self.PROJECT_RUNTIME_FIELDS,
         intro="OCR 模型与 Tesseract 语言包代码稳定后无需频繁修改；模型或语言发生变化时应重新 OCR。",
     )
-    text_ocr_group = ttk.LabelFrame(
-        project_page, text="普通文本 OCR（不是 OCR画线）", padding=(12, 9)
+    shared_ocr_note = ttk.Label(
+        project_page, text="仅OCR与OCR画线使用共享OCR通道。引擎开关与Lens模式统一在【OCR画线】中设置。",
+        foreground="#666666", justify="left",
     )
-    text_ocr_group.pack(fill="x", pady=(0, 10))
-    text_ocr_group.columnconfigure(2, weight=1)
-    ocr_engine_var = tk.StringVar(
-        value=OCR_ENGINE_LABELS.get(
-            parent.settings.ocr_engine, OCR_ENGINE_LABELS["tesseract"]
-        )
-    )
-    self.vars["ocr_engine"] = ocr_engine_var
-    ttk.Label(text_ocr_group, text="OCR 引擎：").grid(
-        row=0, column=0, sticky="e", padx=(0, 10), pady=4
-    )
-    ocr_engine_combo = ttk.Combobox(
-        text_ocr_group, textvariable=ocr_engine_var,
-        values=tuple(OCR_ENGINE_VALUES), state="readonly", width=28,
-    )
-    ocr_engine_combo.grid(row=0, column=1, sticky="w", pady=4)
-    self._bind_help_widget(
-        ocr_engine_combo,
-        lambda: self._show_setting_help("ocr_engine"),
-    )
-    text_ocr_help = ttk.Label(
-        text_ocr_group,
-        text="用于“已有横线后再识别整行文本”的普通 OCR 功能；"
-             "OCR画线使用“OCR画线”页签的多引擎流程，两者不要混淆。",
-        foreground="#666666",
-        justify="left",
-    )
-    text_ocr_help.grid(row=0, column=2, sticky="ew", padx=(12, 0), pady=4)
+    shared_ocr_note.pack(anchor="w", fill="x", pady=(0, 4))
     self._bind_responsive_labels(
-        text_ocr_help, text_ocr_help, horizontal_padding=4, min_wrap=120
+        project_page, shared_ocr_note, horizontal_padding=12, min_wrap=120,
     )
+    ttk.Button(project_page, text="打开共享 OCR 设置…",
+               command=lambda: self.select_tab("ocr")).pack(anchor="w", pady=(0, 10))
     project_checks = (
         ("OCR 后执行替换规则", "ocr_replace"),
         ("普通 OCR 文本转小写", "lowercase_ocr"),
@@ -579,6 +555,40 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
         advanced, text="打开项目Profile（推荐）…", command=parent.open_project_profile
     ).pack(anchor="w", pady=(0, 10))
     self._add_setting_group(advanced, "版面与后端", self.EXPERT_FIELDS)
+    text_ocr_group = ttk.LabelFrame(
+        advanced, text="旧项目兼容：单引擎回退", padding=(12, 9)
+    )
+    text_ocr_group.pack(fill="x", pady=(0, 10))
+    text_ocr_group.columnconfigure(2, weight=1)
+    ocr_engine_var = tk.StringVar(
+        value=OCR_ENGINE_LABELS.get(
+            parent.settings.ocr_engine, OCR_ENGINE_LABELS["tesseract"]
+        )
+    )
+    self.vars["ocr_engine"] = ocr_engine_var
+    ttk.Label(text_ocr_group, text="兼容回退引擎：").grid(
+        row=0, column=0, sticky="e", padx=(0, 10), pady=4
+    )
+    ocr_engine_combo = ttk.Combobox(
+        text_ocr_group, textvariable=ocr_engine_var,
+        values=tuple(OCR_ENGINE_VALUES), state="readonly", width=28,
+    )
+    ocr_engine_combo.grid(row=0, column=1, sticky="w", pady=4)
+    self._bind_help_widget(
+        ocr_engine_combo,
+        lambda: self._show_setting_help("ocr_engine"),
+    )
+    text_ocr_help = ttk.Label(
+        text_ocr_group,
+        text="仅供旧项目或旧版调用回退；日常仅OCR与OCR画线均使用共享引擎配置。"
+             "不应通过本字段切换现代OCR流程。",
+        foreground="#666666",
+        justify="left",
+    )
+    text_ocr_help.grid(row=0, column=2, sticky="ew", padx=(12, 0), pady=4)
+    self._bind_responsive_labels(
+        text_ocr_help, text_ocr_help, horizontal_padding=4, min_wrap=120
+    )
 
     def _wheel(event) -> str | None:
         selected = notebook.select()

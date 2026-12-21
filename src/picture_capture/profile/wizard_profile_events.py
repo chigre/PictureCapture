@@ -116,6 +116,7 @@ def headword_changed(self, *, deps) -> None:
     _normalize_cjk_visual_symbol_roles = deps["_normalize_cjk_visual_symbol_roles"]
     # Selecting a structure preset seeds human-readable parser checkboxes;
     # users may then customize them without opening advanced parameters.
+    self._headword_preset_reset_pending = True
     self.headword_tuning_level_var.set(0)
     key = self._current_profile_key()
     self._set_structure_defaults_for_profile(key)

@@ -366,6 +366,10 @@ def save_settings(self, *, close: bool = True, show_errors: bool = True, deps: d
         current_crop_inputs = {name: str(var.get()) for name, var in getattr(self, "crop_vars", {}).items()}
         crop_changed = crop_inputs is None or current_crop_inputs != crop_inputs
         rules_changed = rules_text != getattr(self, "_rules_saved_text", None)
+        if rules_changed and getattr(self, "_rules_saved_text", None) is not None:
+            # Recognition evidence from the prior candidate filter rules
+            # cannot establish validity of the changed rule set.
+            self.parent.settings.profile_last_validated_pages = []
         # A clean, fully initialized form can close or validate without
         # publishing settings or invalidating the live workspace.
         if (
