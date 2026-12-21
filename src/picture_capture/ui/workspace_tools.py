@@ -12,6 +12,7 @@ from tkinter import font as tkfont, ttk
 from typing import Any
 
 from .compat import screen_work_area
+from .page_index_seed import reconcile_native_page_rows
 
 from .compact_display_menu import build_compact_display_menu
 from .compact_headword_profile_menu import build_headword_profile_menu
@@ -898,23 +899,25 @@ def refresh_compact_page_index(app: Any) -> None:
         return
     try:
         selected = source.selection()
-        existing = set(mini.get_children())
-        desired = []
-        for iid in source.get_children():
-            values = source.item(iid, "values")
-            if len(values) < 2:
-                continue
-            desired.append(iid)
-            if iid in existing:
-                if tuple(map(str, mini.item(iid, "values"))) != tuple(map(str, values)):
-                    mini.item(iid, values=values)
-            else:
-                mini.insert("", "end", iid=iid, values=values)
-        stale = existing.difference(desired)
-        if stale:
-            mini.delete(*stale)
-        if tuple(desired) != mini.get_children():
-            mini.set_children("", *desired)
+        if not reconcile_native_page_rows(source, mini):
+            # Preserve alternate widgets and injected method behavior.
+            existing = set(mini.get_children())
+            desired = []
+            for iid in source.get_children():
+                values = source.item(iid, "values")
+                if len(values) < 2:
+                    continue
+                desired.append(iid)
+                if iid in existing:
+                    if tuple(map(str, mini.item(iid, "values"))) != tuple(map(str, values)):
+                        mini.item(iid, values=values)
+                else:
+                    mini.insert("", "end", iid=iid, values=values)
+            stale = existing.difference(desired)
+            if stale:
+                mini.delete(*stale)
+            if tuple(desired) != mini.get_children():
+                mini.set_children("", *desired)
         current_selection = mini.selection()
         if selected and mini.exists(selected[0]):
             if current_selection != (selected[0],):

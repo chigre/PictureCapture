@@ -6,6 +6,8 @@ from tkinter import ttk
 _NATIVE_INSERT = ttk.Treeview.insert
 _NATIVE_CHILDREN = ttk.Treeview.get_children
 _NATIVE_DELETE = ttk.Treeview.delete
+_NATIVE_ITEM = ttk.Treeview.item
+_NATIVE_SET_CHILDREN = ttk.Treeview.set_children
 _BATCH_SIZE = 512
 _INSERT_ROWS = (
     "tree rows",
@@ -47,3 +49,53 @@ def clear_page_rows(tree) -> None:
         children = tree.get_children()
         if children:
             tree.delete(*children)
+
+
+# Pass the widget paths as Tcl arguments. The script never evaluates the
+# filenames, row IDs, or values it reads from either native Treeview.
+_RECONCILE_ROWS = (
+    ("source", "mini"),
+    """
+    set existing {}; set desired {}; set previous [$mini children {}]
+    foreach iid $previous {dict set existing $iid 1}
+    foreach iid [$source children {}] {
+        set values [$source item $iid -values]
+        if {[llength $values] < 2} {continue}
+        lappend desired $iid
+        if {[dict exists $existing $iid]} {
+            if {[list {*}[$mini item $iid -values]] ne [list {*}$values]} {
+                $mini item $iid -values $values
+            }
+            dict unset existing $iid
+        } else {$mini insert {} end -id $iid -values $values}
+    }
+    set stale [dict keys $existing]
+    if {[llength $stale]} {$mini delete $stale}
+    if {[$mini children {}] ne $desired} {$mini children {} $desired}
+    """,
+)
+
+
+def reconcile_native_page_rows(source, mini) -> bool:
+    """Keep a native compact mirror exact without per-row Python/Tcl calls.
+
+    Return False only when the native route is ineligible. Once a script
+    starts, let its errors propagate; retrying a partial mutation through
+    the adapter would hide failures. Selection and viewport remain owned
+    by the caller.
+    """
+    if (source is mini or type(source) is not ttk.Treeview
+            or type(mini) is not ttk.Treeview or source.tk is not mini.tk
+            or not source.tk.wantobjects()):
+        return False
+    for tree, methods in (
+        (source, (("get_children", _NATIVE_CHILDREN), ("item", _NATIVE_ITEM))),
+        (mini, (("get_children", _NATIVE_CHILDREN), ("item", _NATIVE_ITEM),
+                ("insert", _NATIVE_INSERT), ("delete", _NATIVE_DELETE),
+                ("set_children", _NATIVE_SET_CHILDREN))),
+    ):
+        if any(getattr(getattr(tree, name), "__func__", None) is not original
+               for name, original in methods):
+            return False
+    source.tk.call("apply", _RECONCILE_ROWS, str(source), str(mini))
+    return True

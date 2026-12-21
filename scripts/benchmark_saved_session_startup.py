@@ -196,7 +196,7 @@ def _measure_worker_turns(app_class, enabled):
 
 def _profile_targets(module):
     from picture_capture import models
-    from picture_capture.ui import overlay_opacity
+    from picture_capture.ui import overlay_opacity, workspace_tools
     from picture_capture.project import state_opening
     from picture_capture.profile import settings_model
     from picture_capture.crop import publish
@@ -223,6 +223,7 @@ def _profile_targets(module):
         ("main_workspace_style", app, "_configure_main_workspace_styles"),
         ("main_apply_appearance", app, "_apply_current_appearance"),
         ("project_page_rows", project_session_workflow, "_populate_project_page_rows"),
+        ("main_compact_page_mirror", workspace_tools, "refresh_compact_page_index"),
         ("project_fill_status", app, "_load_word_fill_status"),
         ("project_session_save", app, "_save_session_state"),
         ("project_layout_restore", app, "_restore_workspace_layout"),
