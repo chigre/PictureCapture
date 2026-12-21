@@ -35,7 +35,8 @@ def retained_backend_overrides(previous, current):
 # Explicitly reviewed processing inputs; display settings and export metadata
 # are deliberately excluded. This is not an exhaustive Profile fingerprint.
 VALIDATION_SENSITIVE_FIELDS = (
-    "ocr_language", *OCR_BACKEND_FIELDS, "paddle_lens_language",
+    # Lens language is derived from ocr_language, not an independent input.
+    "ocr_language", *OCR_BACKEND_FIELDS,
     "paddle_use_paddleocr", "paddle_compare_tesseract", "paddle_enable_lens",
     "paddle_lens_mode", "paddle_preprocessing", "paddle_max_input_side",
     "paddle_band_width_ratio", "paddle_band_left_margin", "paddle_left_tolerance",
