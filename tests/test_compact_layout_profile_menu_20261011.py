@@ -221,3 +221,11 @@ def test_compact_profile_low_frequency_groups_keep_original_owners():
     assert 'layout_container = metadata_body' in source
     assert 'layout_container = analysis_body' in source
     assert 'layout_container = ordinary_host\n\n    auto_row = row()' in source
+
+
+def test_compact_profile_noop_and_batch_protection():
+    source = Path(compact_layout_profile_menu.__file__).read_text(encoding="utf-8")
+    assert "if not profile_changes_allowed(app):" in source
+    assert 'if raw == str(getattr(app.settings, name, "")):' in source
+    assert "selected == reading_choice_from_settings(app.settings)" in source
+    assert "raw == indent_type_label(app.settings)" in source

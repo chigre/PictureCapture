@@ -10,6 +10,7 @@ from tkinter import ttk
 from typing import Any
 
 from .compact_ordinary_evidence_menu import build_ordinary_visual_evidence
+from .compact_profile_persistence import profile_changes_allowed
 from .widgets.event_aliases import bind_event_aliases
 
 from picture_capture.profile.indent_ui import (
@@ -96,6 +97,9 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
     def save_field(name: str) -> None:
         if ui_syncing:
             return
+        if not profile_changes_allowed(app):
+            refresh()
+            return
         raw = profile_vars[name].get().strip()
         if name in {field for _title, field, _limit in PROFILE_PERCENT_FIELDS}:
             try:
@@ -116,17 +120,17 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
             selected = next(
                 (key for key, label in READING_LABELS.items() if label == raw), None
             )
-            if selected is None:
+            if selected is None or selected == reading_choice_from_settings(app.settings):
                 return
             apply_reading_choice(app.settings, selected)
         elif name == "profile_indent_label":
-            if raw not in INDENT_TYPE_CHOICES:
+            if raw not in INDENT_TYPE_CHOICES or raw == indent_type_label(app.settings):
                 return
             apply_indent_type_label(app.settings, raw)
         elif name in {"profile_header_mode", "profile_footer_mode", "profile_side_content_mode"}:
             labels = next(mapping for _, field, mapping in PROFILE_TEMPLATE_FIELDS if field == name)
             selected = labels.get(raw)
-            if selected is None:
+            if selected is None or selected == getattr(app.settings, name):
                 return
             setattr(app.settings, name, selected)
             if name == "profile_side_content_mode":
@@ -134,10 +138,12 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
                     "alternate" if selected in {"outer", "inner"} else "same"
                 )
         elif name == "profile_first_page_variant":
-            if raw not in {"A", "B"}:
+            if raw not in {"A", "B"} or raw == app.settings.profile_first_page_variant:
                 return
             app.settings.profile_first_page_variant = raw
         else:
+            if raw == str(getattr(app.settings, name, "")):
+                return
             setattr(app.settings, name, raw)
 
         if name not in {"dictionary_full_name", "dictionary_abbreviation",

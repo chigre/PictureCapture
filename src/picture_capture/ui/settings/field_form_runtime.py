@@ -5,6 +5,7 @@ implementations and obtains runtime-patchable globals from its caller.
 """
 from __future__ import annotations
 from typing import Any, TYPE_CHECKING
+from ...io.formats import write_text_atomic
 if TYPE_CHECKING:
     import tkinter as tk
     import tkinter.ttk as ttk
@@ -359,7 +360,7 @@ def save_settings(self, *, close: bool = True, show_errors: bool = True, deps: d
             rules_path = headword_filter_rules_path(self.parent.project.root, HEADWORD_FILTER_RULES_FILENAME)
             if rules_text != getattr(self, "_rules_saved_text", None) or not rules_path.exists():
                 rules_path.parent.mkdir(parents=True, exist_ok=True)
-                rules_path.write_text(rules_text.rstrip() + "\n", encoding="utf-8")
+                write_text_atomic(rules_path, rules_text.rstrip() + "\n", encoding="utf-8")
             self.parent._request_wordslist_reload(persist=False, redraw=False)
         self.parent.sync_quick_settings(); self.parent.redraw()
         saved_inputs.update(edited_inputs)

@@ -2558,10 +2558,12 @@ def test_project_profile_wizard_uses_analysis_as_a_setup_aid_then_stable_columns
     assert 'text="词典简称(字母)："'.strip() in text
     assert 'text="ISBN："' in text
     assert 'text="正文页码："' in text
-    assert 'row=0, column=0' in text
-    assert 'row=0, column=2' in text
-    assert 'row=1, column=0' in text
-    assert 'row=1, column=2' in text
+    # Identity fields now stack vertically to fit the wizard's narrow left pane.
+    identity_form = reading_owner.split('text="词典项目详情"', 1)[1].split('text="阅读方式：页面怎么读？"', 1)[0]
+    for row in range(4):
+        assert f'row={row}, column=0' in identity_form
+        assert f'row={row}, column=1' in identity_form
+    assert 'column=2' not in identity_form and 'column=3' not in identity_form
     assert "suggested_body_page_range(self.project.images)" in text
     assert "s.dictionary_full_name = self.dictionary_full_name_var.get().strip()" in text
     assert "s.dictionary_body_page_range = self.dictionary_body_page_range_var.get().strip()" in text

@@ -22,7 +22,6 @@ from ...crop.single_line_merge_settings import (
     MERGE_HELP,
     MERGE_LABEL,
     load_merge_by_page,
-    save_merge_by_page,
 )
 from ...crop.unlined_export_filter_settings import (
     BLANK_HELP,
@@ -31,7 +30,6 @@ from ...crop.unlined_export_filter_settings import (
     FILTER_LABEL,
     THRESHOLD_HELP,
     load_unlined_filter_settings,
-    save_unlined_filter_settings,
 )
 from ..dialogs.crop_settings import CropSettingsDialog
 
@@ -163,14 +161,11 @@ def build_crop_settings_tab(dialog, tab: ttk.Frame) -> None:
         else {}
     )
     for name, value in defaults.items():
-        if name == UNLINED_LEFT_WHITE_PERCENT_KEY:
-            dialog.crop_vars[name] = tk.DoubleVar(value=float(value))
-        else:
-            dialog.crop_vars[name] = (
-                tk.BooleanVar(value=value)
-                if isinstance(value, bool)
-                else tk.StringVar(value=str(value))
-            )
+        dialog.crop_vars[name] = (
+            tk.BooleanVar(value=value)
+            if isinstance(value, bool)
+            else tk.StringVar(value=str(value))
+        )
 
     general = ttk.LabelFrame(page, text="通用切图规则", padding=(12, 10))
     general.pack(fill="x", pady=(0, 10))
@@ -247,18 +242,10 @@ def build_crop_settings_tab(dialog, tab: ttk.Frame) -> None:
     ).grid(row=6, column=0, columnspan=4, sticky="w", pady=(0, 4))
 
     if project_root is not None:
-        def persist_merge_by_page() -> None:
-            try:
-                enabled = bool(dialog.crop_vars[SINGLE_LINE_MERGE_KEY].get())
-            except Exception:
-                return
-            save_merge_by_page(project_root, enabled)
-
         merge_check = ttk.Checkbutton(
             general,
             text=MERGE_LABEL,
             variable=dialog.crop_vars[SINGLE_LINE_MERGE_KEY],
-            command=persist_merge_by_page,
         )
         merge_check.grid(row=7, column=0, columnspan=2, sticky="w", pady=4)
         merge_info = ttk.Label(general, text="ⓘ", foreground="#6b7280", cursor="hand2")
@@ -272,22 +259,6 @@ def build_crop_settings_tab(dialog, tab: ttk.Frame) -> None:
         merge_info.bind("<Button-1>", lambda _event: show_merge_help(), add="+")
 
     if project_root is not None:
-        def persist_unlined_filter() -> None:
-            try:
-                enabled = bool(dialog.crop_vars[UNLINED_FILTER_ENABLED_KEY].get())
-                blank = bool(dialog.crop_vars[UNLINED_FILTER_BLANK_KEY].get())
-                threshold = float(
-                    dialog.crop_vars[UNLINED_LEFT_WHITE_PERCENT_KEY].get()
-                )
-            except Exception:
-                return
-            save_unlined_filter_settings(
-                project_root,
-                enabled=enabled,
-                blank=blank,
-                left_white_percent=threshold,
-            )
-
         filter_master = ttk.Checkbutton(
             general,
             text=FILTER_LABEL,
@@ -328,13 +299,10 @@ def build_crop_settings_tab(dialog, tab: ttk.Frame) -> None:
             except tk.TclError:
                 pass
 
-        filter_master.configure(
-            command=lambda: (sync_unlined_filter_state(), persist_unlined_filter())
-        )
-        filter_blank_check.configure(
-            command=lambda: (sync_unlined_filter_state(), persist_unlined_filter())
-        )
-        filter_threshold_spin.configure(command=persist_unlined_filter)
+        # Variable traces use Settings Center's validated autosave path.
+        # The command callbacks update only the local control state.
+        filter_master.configure(command=sync_unlined_filter_state)
+        filter_blank_check.configure(command=sync_unlined_filter_state)
 
         filter_master.grid(
             row=8, column=0, columnspan=2, sticky="w", pady=(5, 2)
@@ -373,12 +341,6 @@ def build_crop_settings_tab(dialog, tab: ttk.Frame) -> None:
         filter_info.bind("<Button-1>", lambda _event: show_filter_help(), add="+")
         filter_blank_check.bind(
             "<Button-1>", lambda _event: show_blank_help(), add="+"
-        )
-        filter_threshold_spin.bind(
-            "<FocusOut>", lambda _event: persist_unlined_filter(), add="+"
-        )
-        filter_threshold_spin.bind(
-            "<Return>", lambda _event: persist_unlined_filter(), add="+"
         )
         sync_unlined_filter_state()
 
@@ -480,8 +442,8 @@ def crop_settings_payload(dialog) -> dict:
         left_white_percent = float(
             dialog.crop_vars[UNLINED_LEFT_WHITE_PERCENT_KEY].get()
         )
-    except (TypeError, ValueError, tk.TclError):
-        left_white_percent = DEFAULT_UNLINED_LEFT_WHITE_PERCENT
+    except (TypeError, ValueError, tk.TclError) as exc:
+        raise ValueError("左侧连续白宽占比阈值必须是有效数字") from exc
     if not MIN_UNLINED_LEFT_WHITE_PERCENT <= left_white_percent <= MAX_UNLINED_LEFT_WHITE_PERCENT:
         raise ValueError("左侧连续白宽占比阈值必须在 0–100% 之间")
     width_mode = (
@@ -529,6 +491,21 @@ def crop_settings_payload(dialog) -> dict:
 
 def save_integrated_crop_settings(dialog) -> None:
     payload = crop_settings_payload(dialog)
+    saved_inputs = getattr(dialog, "_crop_saved_inputs", None)
+    if saved_inputs is not None and dialog.parent.project:
+        # The integrated form does not own SECTION edits made after it opened.
+        # Merge unchanged inputs from the latest normalized crop configuration.
+        latest = dialog.parent._load_crop_settings()
+        for name, previous in saved_inputs.items():
+            if name in dialog.crop_vars and name in latest and name in payload:
+                if str(dialog.crop_vars[name].get()) == previous:
+                    payload[name] = latest[name]
+        if isinstance(latest.get("special_pages"), dict):
+            payload["special_pages"] = dict(latest["special_pages"])
+        if payload["general_bottom_y"] and payload["general_bottom_y"] <= payload["general_top_y"]:
+            raise ValueError("一般页切图下边界必须大于上边界，或填0表示页面底部")
+        if payload["entry_width_mode"] == "fixed" and payload["entry_fixed_width"] < 1:
+            raise ValueError("手动词条宽度必须大于0")
     dialog.parent.settings.crop_parallel_workers = int(payload["parallel_workers"])
     if not dialog.parent.project:
         return

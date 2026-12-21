@@ -187,7 +187,8 @@ def test_single_line_merge_is_output_only_and_page_worker_reads_crop_option():
     assert MERGE_LABEL == "单行切图按页合并"
     assert 'CROP_SETTINGS_FILENAME = "_CropSettings.json"' in merge_source
     assert "SINGLE_LINE_MERGE_KEY" in schema_source
-    assert "save_merge_by_page(project_root, enabled)" in crop_source
+    assert "save_merge_by_page(project_root, enabled)" not in crop_source
+    assert "write_text_atomic(" in crop_source
     assert "variable=dialog.crop_vars[SINGLE_LINE_MERGE_KEY]" in crop_source
     assert "dialog.__init__ =" not in merge_source
     assert "setattr(dialog" not in merge_source
