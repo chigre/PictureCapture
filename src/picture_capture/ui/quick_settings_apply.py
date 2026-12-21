@@ -5,6 +5,7 @@ seams and settings fields remain controlled by the owning GUI instance.
 """
 from __future__ import annotations
 from copy import copy
+from .settings.ratio_text import percent_text_to_ratio
 from typing import Any
 import tkinter as tk
 from ..proofreading.main_editor_sync import stage_main_only_editor_draft_for_view
@@ -116,7 +117,7 @@ def apply_quick_settings(self, show_status: bool = True, persist: bool = False, 
             if name == "main_entry_x_ratio":
                 if not 0 <= float(value) <= 125:
                     raise ValueError("词条文本框偏移必须在 0–125% 之间。")
-                value = float(value) / 100.0
+                value = percent_text_to_ratio(var.get())
             if name in {"illustration_outline_width", "illustration_label_border_width", "page_section_width"} and not 1 <= int(value) <= 20:
                 raise ValueError("线条/外框粗细必须在 1–20 之间。")
             if name == "illustration_label_font_size" and not 5 <= int(value) <= 200:

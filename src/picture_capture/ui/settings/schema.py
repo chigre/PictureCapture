@@ -333,6 +333,7 @@ SETTING_UNITS = {
         "illustration_outline_width": "px",
         "illustration_label_border_width": "px",
         "illustration_label_font_size": "pt", "main_entry_font_size": "pt",
+        "main_entry_x_ratio": "栏宽比 0–1.25",
         "review_entry_font_size": "pt", "review_entry_vertical_padding": "px",
         "review_single_cjk_line_height": "原图px", "review_zoom_percent": "%",
     }
@@ -383,6 +384,7 @@ SETTING_SPIN = {
         "illustration_label_border_width": (1, 20, 1),
         "illustration_label_font_size": (5, 200, 1),
         "main_entry_font_size": (5, 200, 1), "review_entry_font_size": (6, 200, 1),
+        "main_entry_x_ratio": (0.0, 1.25, 0.01),
         "review_entry_vertical_padding": (0, 30, 1),
         "review_single_cjk_line_height": (0, 500, 1), "review_zoom_percent": (0.0, 250.0, 0.5),
     }

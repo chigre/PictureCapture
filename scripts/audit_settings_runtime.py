@@ -130,6 +130,9 @@ def schema_help_keys():
 
 def user_ui_path(groups_for_field, field_name=None):
     paths = [GROUP_TO_PATH[name] for name in groups_for_field if name in GROUP_TO_PATH]
+    if field_name and field_name.startswith("ordinary_auto_") and "NORMAL_CHECKS" in groups_for_field:
+        paths = [path for path in paths if path != GROUP_TO_PATH["NORMAL_CHECKS"]]
+        paths.append("设置中心/常用/逐页版面适配")
     if field_name == "crop_parallel_workers":
         paths.append("设置中心/切图/并行处理（自定义控件）")
     if paths:
@@ -137,6 +140,49 @@ def user_ui_path(groups_for_field, field_name=None):
     if any(name in REGISTRY_ONLY for name in groups_for_field):
         return "", "registry_only_not_proven_visible"
     return "", "no_schema_location_check_custom_ui"
+
+
+def ui_reference_evidence(fields):
+    """Record source evidence from all three surfaces; not a widget census."""
+    owners = {
+        "main_quick": ("ui/quick_state.py", "ui/compact_display_menu.py",
+                       "ui/compact_task_menus.py", "ui/compact_layout_profile_menu.py",
+                       "ui/compact_ordinary_evidence_menu.py"),
+        "profile": ("profile/wizard_settings_assembly.py", "profile/wizard_state_initialization.py",
+                    "profile/parameter_help_ui.py", "ui/compact_layout_profile_menu.py"),
+        "center_custom": ("ui/settings/dialog_initialization.py", "ui/settings/crop.py",
+                          "ui/settings/interactive_panels.py", "ui/settings/search.py"),
+    }
+    result = {name: {surface: [] for surface in owners} for name in fields}
+    for surface, paths in owners.items():
+        for relative in paths:
+            source = PACKAGE / relative
+            tree = ast.parse(source.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                name = (node.attr if isinstance(node, ast.Attribute) else
+                        node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None)
+                if name in fields:
+                    result[name][surface].append(f"{relative}:{node.lineno}")
+    return result
+
+
+def literal_schema_metadata():
+    """Extract only literal labels, units and spinner bounds without importing Tk."""
+    found = {}
+    for source in (SCHEMA, HELP_CATALOG):
+        for node in ast.parse(source.read_text(encoding="utf-8")).body:
+            if not isinstance(node, ast.Assign) or not isinstance(node.value, ast.Dict):
+                continue
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id in {"SETTING_LABELS", "SETTING_UNITS", "SETTING_SPIN", "SETTING_HELP", "CHECK_HELP"}:
+                    mapping = found.setdefault(target.id, {})
+                    for key, value in zip(node.value.keys, node.value.values):
+                        if isinstance(key, ast.Constant) and isinstance(key.value, str):
+                            try:
+                                mapping[key.value] = ast.literal_eval(value)
+                            except (ValueError, TypeError):
+                                continue
+    return found
 
 
 def source_runtime_refs(field_reads):
@@ -257,6 +303,8 @@ def main():
     groups = schema_locations(fields)
     refs, literals = scan_reads_writes(fields)
     help_keys = schema_help_keys()
+    ui_refs = ui_reference_evidence(fields)
+    metadata = literal_schema_metadata()
     threshold_review = list(classified_candidates(literals, fields))
     rows = []
     for name, default in fields.items():
@@ -266,6 +314,14 @@ def main():
         rows.append({
             "name": name,
             "default": default,
+            "ui_label": metadata.get("SETTING_LABELS", {}).get(name, ""),
+            "center_display_unit": metadata.get("SETTING_UNITS", {}).get(name, ""),
+            "center_spinner_bounds_step": metadata.get("SETTING_SPIN", {}).get(name, ""),
+            "literal_help_text": metadata.get("SETTING_HELP", {}).get(name, metadata.get("CHECK_HELP", {}).get(name, "")),
+            "main_quick_reference_sites": ";".join(sorted(set(ui_refs[name]["main_quick"]))),
+            "profile_reference_sites": ";".join(sorted(set(ui_refs[name]["profile"]))),
+            "center_custom_reference_sites": ";".join(sorted(set(ui_refs[name]["center_custom"]))),
+            "ui_contract_review": "manual_scope_precedence_and_runtime_review_required",
             "settings_center_groups": ";".join(groups.get(name, ())),
             "settings_center_path": ui_path,
             "ui_evidence": ui_evidence,
@@ -322,6 +378,9 @@ def main():
     summary = {
         "all_appsettings_fields": len(rows),
         "with_schema_group": sum(bool(row["settings_center_groups"]) for row in rows),
+        "with_main_quick_reference": sum(bool(row["main_quick_reference_sites"]) for row in rows),
+        "with_profile_reference": sum(bool(row["profile_reference_sites"]) for row in rows),
+        "with_center_custom_reference": sum(bool(row["center_custom_reference_sites"]) for row in rows),
         "visible_settings_center_path": sum(bool(row["settings_center_path"]) for row in rows),
         "with_static_runtime_read": sum(bool(row["runtime_static_read_count"]) for row in rows),
         "with_dedicated_schema_help": sum(bool(row["dedicated_help"]) for row in rows),
@@ -334,6 +393,8 @@ def main():
         "limitations": [
             "AppSettings includes internal/profile/storage fields, not all require UI",
             "UI built through custom modules may not reference schema group",
+            "Main/Profile/custom reference sites are static candidates, not confirmed controls or runtime ownership",
+            "Spinner bounds are presentation hints, not proof of validation; absent literal metadata can be dynamically supplied",
             "AST attribute sites can refer to other objects having the same property name",
             "numeric literals include mathematical/safety conditions, not all tunable",
             "dynamic attribute names and nested scripts may escape this static scan",

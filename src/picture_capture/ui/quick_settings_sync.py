@@ -6,6 +6,7 @@ thread/queue callbacks, and OCR runtime helpers are injected per invocation.
 from __future__ import annotations
 from contextlib import nullcontext
 from typing import Any
+from .settings.ratio_text import ratio_to_percent_text
 
 
 def sync_quick_settings_impl(self, *, deps: dict[str, Any]) -> None:
@@ -39,7 +40,7 @@ def sync_quick_settings_impl(self, *, deps: dict[str, Any]) -> None:
                         if pixel_var is not None:
                             pixel_var.set(str(int(round(source_value))))
                     if name == "main_entry_x_ratio":
-                        value = round(float(value) * 100)
+                        value = ratio_to_percent_text(value)
                     if name in {
                         "main_entry_font_family",
                         "illustration_label_font_family",

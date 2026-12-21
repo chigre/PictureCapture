@@ -293,3 +293,21 @@ def test_unedited_quick_geometry_does_not_round_or_overwrite_project_baseline():
     assert apply_quick_settings(app, persist=True, deps=deps)
     assert settings.column_width == 2351
     assert settings.profile_header_percent == 6.123456
+
+
+def test_quick_entry_offset_retains_fractional_ratio():
+    from picture_capture.ui.quick_state import QUICK_FIELD_TYPES, _initial_field_text
+    from picture_capture.ui.settings.ratio_text import ratio_to_percent_text, percent_text_to_ratio
+    app, settings, calls, errors, var, apply = _quick_apply_fixture()
+    assert QUICK_FIELD_TYPES["main_entry_x_ratio"] is float
+    for ratio in (0.0, 0.66, 0.6612345678901234, 0.9999999999999999, 1.25):
+        settings.main_entry_x_ratio = ratio
+        assert percent_text_to_ratio(ratio_to_percent_text(ratio)) == ratio
+        app.quick_vars = {"main_entry_x_ratio": var(_initial_field_text(settings, "main_entry_x_ratio")),
+                          "right_ratio": var("85")}
+        app.quick_field_casts = {"main_entry_x_ratio": float, "right_ratio": float}
+        assert apply()
+        assert settings.main_entry_x_ratio == ratio
+    app.quick_vars["main_entry_x_ratio"] = var("67.125")
+    assert apply()
+    assert settings.main_entry_x_ratio == 0.67125

@@ -522,7 +522,7 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
         project_page,
         "运行与性能",
         self.PROJECT_RUNTIME_FIELDS,
-        intro="OCR 模型和 Tesseract 路径稳定后不要频繁修改；模型/语言发生变化时应重新 OCR。",
+        intro="OCR 模型与 Tesseract 语言包代码稳定后无需频繁修改；模型或语言发生变化时应重新 OCR。",
     )
     text_ocr_group = ttk.LabelFrame(
         project_page, text="普通文本 OCR（不是 OCR画线）", padding=(12, 9)
@@ -550,7 +550,7 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
     text_ocr_help = ttk.Label(
         text_ocr_group,
         text="用于“已有横线后再识别整行文本”的普通 OCR 功能；"
-             "OCR画线使用上一个页签中的多引擎流程，两者不要混淆。",
+             "OCR画线使用“OCR画线”页签的多引擎流程，两者不要混淆。",
         foreground="#666666",
         justify="left",
     )

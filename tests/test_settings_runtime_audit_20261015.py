@@ -91,6 +91,12 @@ def test_audit_maps_all_fields_and_new_separator_controls(tmp_path):
         rows = list(csv.DictReader(handle))
     assert len(rows) == len(field_names)
     assert {row["name"] for row in rows} == field_names
+    by_name = {row["name"]: row for row in rows}
+    assert "quick_state.py:" in by_name["main_entry_x_ratio"]["main_quick_reference_sites"]
+    assert "wizard_settings_assembly.py:" in by_name["profile_header_percent"]["profile_reference_sites"]
+    assert "0–1.25" in by_name["main_entry_x_ratio"]["center_display_unit"]
+    assert "逐页版面适配" in by_name["ordinary_auto_columns"]["settings_center_path"]
+    assert all(row["ui_contract_review"] == "manual_scope_precedence_and_runtime_review_required" for row in rows)
     assert all(row["load_mechanism"] and row["gui_save_mechanism"] for row in rows)
     for row in rows:
         if row["name"] in names:

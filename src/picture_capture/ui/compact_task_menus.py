@@ -239,7 +239,7 @@ def build_ocr_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
     _label(row, "识别带宽%")
     _entry(row, app.quick_vars["paddle_band_width_ratio"], 5,
            app._quick_parameter_changed)
-    _label(row, "左缘容差")
+    _label(row, "左缘容差px")
     _entry(row, app.quick_vars["paddle_left_tolerance"], 4,
            app._quick_parameter_changed)
 
