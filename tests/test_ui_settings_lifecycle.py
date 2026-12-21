@@ -273,3 +273,19 @@ def test_settings_to_profile_handoff_never_discards_invalid_draft():
     assert settings.columns == original_columns
     dialog.save = lambda **kwargs: events.append(kwargs) or True
     assert settings_lifecycle.close_for_profile(dialog)
+
+
+def test_ref_spinboxes_match_existing_validation_contract():
+    from types import SimpleNamespace
+    import pytest
+    from picture_capture.ui.settings.schema import SETTING_SPIN
+    for key in ("ref_box_width_lines", "ref_box_height_lines", "ref_match_threshold",
+                "ref_match_scale_tolerance_percent", "ref_box_font_size",
+                "ref_text_label_gap", "ref_text_label_padding", "ref_box_fill_opacity",
+                "ref_box_filled_opacity", "ref_text_label_background_opacity"):
+        low, high, _step = SETTING_SPIN[key]
+        for value in (low, high):
+            settings_lifecycle.validate_ref_box_controls({key: SimpleNamespace(get=lambda: value)})
+        for value in (low - 0.001, high + 0.001, float("nan")):
+            with pytest.raises(ValueError):
+                settings_lifecycle.validate_ref_box_controls({key: SimpleNamespace(get=lambda: value)})

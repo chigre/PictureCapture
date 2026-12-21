@@ -7,6 +7,7 @@ from __future__ import annotations
 from typing import Any, TYPE_CHECKING
 from copy import copy
 from ...io.formats import write_text_atomic
+from ...illustration.candidate_size import validate_illustration_edits
 from ...profile.ocr_parameter_contract import (
     validate_refinement_input, OCR_BACKEND_FIELDS, profile_validation_changed,
     REVIEWED_INPUT_BOUNDS, validate_reviewed_input, validate_white_threshold_order,
@@ -297,6 +298,7 @@ def save_settings(self, *, close: bool = True, show_errors: bool = True, deps: d
                     raise ValueError("页尾必须位于原图底部 35% 范围内。")
                 self.parent.settings.profile_footer_percent = round(percent, 6)
 
+        validate_illustration_edits(self.parent.settings, edited_fields)
         if edited_fields.intersection({"white_threshold_high", "white_threshold_low"}):
             validate_white_threshold_order(self.parent.settings)
         current_language = str(getattr(self.parent.settings, "ocr_language", "") or "")
