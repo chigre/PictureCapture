@@ -103,26 +103,26 @@ def processed_image_with_canvas(
         int(canvas.height),
         content.height + canvas.margin_top + canvas.margin_bottom,
     )
-    if width != canvas.width or height != canvas.height:
-        canvas = canvas_info_factory(
-            analysis,
-            enabled=True,
-            mode=canvas.mode,
-            requested_width=canvas.requested_width,
-            requested_height=canvas.requested_height,
-            canvas_width=width,
-            canvas_height=height,
-            margin_top=canvas.margin_top,
-            margin_bottom=canvas.margin_bottom,
-            margin_left=canvas.margin_left,
-            margin_right=canvas.margin_right,
-            align_x=canvas.align_x,
-            align_y=canvas.align_y,
-        )
     # The GUI preflights the whole batch; direct callers must have the
     # same allocation guard, including a forged or stale canvas descriptor.
     try:
         validate_unified_canvas_size(width, height)
+        if width != canvas.width or height != canvas.height:
+            canvas = canvas_info_factory(
+                analysis,
+                enabled=True,
+                mode=canvas.mode,
+                requested_width=canvas.requested_width,
+                requested_height=canvas.requested_height,
+                canvas_width=width,
+                canvas_height=height,
+                margin_top=canvas.margin_top,
+                margin_bottom=canvas.margin_bottom,
+                margin_left=canvas.margin_left,
+                margin_right=canvas.margin_right,
+                align_x=canvas.align_x,
+                align_y=canvas.align_y,
+            )
         output = Image.new("RGB", (width, height), "white")
         try:
             output.paste(content, (canvas.content_box[0], canvas.content_box[1]))

@@ -557,3 +557,23 @@ def test_canvas_preflight_stops_before_any_batch_for_pathological_custom_size(mo
     view._start_batch_task = lambda *a, **k: pytest.fail("analysis started for invalid custom canvas")
     app_module.PictureCaptureApp.export_preprocess_images(view)
     assert errors and "安全预算" in errors[0][1]
+
+
+def test_canvas_preflight_rejects_combined_batch_extents_before_publication(tmp_path, monkeypatch):
+    from picture_capture.models import AppSettings
+    pages = [tmp_path / "wide.png", tmp_path / "tall.png"]
+    view, run_batch, idle, tasks = _export_view(
+        SimpleNamespace(root=tmp_path, images=pages, settings=AppSettings()))
+    # Individually small pages can require an oversized common canvas.
+    view._preprocess_export_config = lambda: (
+        True, "batch_max", 0, 0, 100, 100, 100, 100, "center", "top")
+    shapes = {pages[0]: (0, 0, 20000, 1000), pages[1]: (0, 0, 1000, 20000)}
+    view._preprocess_analysis_for_export = lambda project, page, *args: SimpleNamespace(crop_box=shapes[page])
+    errors = []
+    monkeypatch.setattr(app_module.messagebox, "showerror", lambda *a, **k: errors.append(a))
+    app_module.PictureCaptureApp.export_preprocess_images(view)
+    assert len(tasks) == 1
+    assert run_batch() is None
+    assert not tasks and not idle
+    assert errors and "安全预算" in errors[0][1]
+    assert not any(path.is_file() for path in tmp_path.rglob("*"))
