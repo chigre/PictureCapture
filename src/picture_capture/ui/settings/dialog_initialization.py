@@ -312,6 +312,24 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
         intro="勾选字段只允许当前页临时采用检测值；关闭总开关保留各项选择。"
               "不修改项目基准或固定页眉/页尾比例。",
     )
+    adaptation_status = tk.StringVar()
+    adaptation_label = ttk.Label(common, textvariable=adaptation_status, justify="left")
+    adaptation_label.pack(anchor="w", fill="x", pady=(0, 8))
+    self._bind_responsive_labels(common, adaptation_label, horizontal_padding=12, min_wrap=120)
+
+    def refresh_adaptation_status(*_args):
+        selected = sum(bool(self.vars[key].get()) for _, key in shared_layout_checks
+                       if key != "ordinary_auto_layout")
+        enabled = bool(self.vars["ordinary_auto_layout"].get())
+        adaptation_status.set(
+            "逐页适配关闭：使用项目基准；保留子项选择。" if not enabled else
+            "逐页适配开启，但未选择任何字段：普通画线跳过额外版面估计。" if not selected else
+            f"逐页适配开启：允许 {selected} 项使用当页检测值；不写回项目基准。"
+        )
+
+    for _, key in shared_layout_checks:
+        self.vars[key].trace_add("write", refresh_adaptation_status)
+    refresh_adaptation_status()
     normal = self._scrollable_settings_page(normal_tab)
     self._settings_intro(
         normal,
@@ -325,12 +343,16 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
         self.NORMAL_COMMON_FIELDS,
         intro="正文缩进和微调判据用于普通画线；典型行高与行间空白与【常用】共享同一值。墨迹判断方式建议保持自动。",
     )
+    scale_checks = tuple(item for item in self.NORMAL_CHECKS if item[1].startswith("layout_scale_"))
     self._add_check_group(
         normal,
         "版面行为",
-        tuple(item for item in self.NORMAL_CHECKS if item not in shared_layout_checks),
+        tuple(item for item in self.NORMAL_CHECKS if item not in shared_layout_checks and item not in scale_checks),
         intro="【跟随栏左缘倾斜/弯曲】及其三个百分比参数用于页面局部几何跟踪。"
               "逐页适配总开关和七个子项统一在【常用 → 逐页版面适配】。",
+    )
+    self._add_collapsible_settings(
+        normal, "实验：缩图版面估计（默认关闭）", (), scale_checks,
     )
     self._add_collapsible_settings(
         normal,
@@ -361,10 +383,9 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
          ("手动强制复合大字头（覆盖自动选择）", "ordinary_compound_head_enabled")),
         intro="与项目 Profile 使用同一组设置。仅在兼容的横排 CJK 无明显缩进版式生效。",
     )
-    self._add_setting_group(
-        normal, "复合大字头视觉参数",
+    self._add_collapsible_settings(
+        normal, "专家：复合大字头视觉参数（优先保留默认值）",
         ("ordinary_compound_head_min_height_ratio", "ordinary_compound_head_lane_width_ratio"),
-        intro="两个参数均以普通行高为单位；推荐保留默认值，异常页面再调整。",
     )
 
     # Cross-cutting feature, not an OCR-only or ordinary-only option.

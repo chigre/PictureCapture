@@ -229,3 +229,19 @@ def test_compact_profile_noop_and_batch_protection():
     assert 'if raw == str(getattr(app.settings, name, "")):' in source
     assert "selected == reading_choice_from_settings(app.settings)" in source
     assert "raw == indent_type_label(app.settings)" in source
+
+
+def test_delayed_marker_callback_cannot_write_to_a_different_project():
+    from types import SimpleNamespace
+    from picture_capture.ui.compact_profile_persistence import profile_callback_project_current
+    messages = []
+    owner = object()
+    app = SimpleNamespace(project=owner, status_var=SimpleNamespace(set=messages.append),
+                          _batch_active=False)
+    assert profile_callback_project_current(app, owner)
+    app.project = object()
+    assert not profile_callback_project_current(app, owner)
+    assert "项目已切换" in messages[-1]
+    app.project = owner
+    app._batch_active = True
+    assert not profile_callback_project_current(app, owner)

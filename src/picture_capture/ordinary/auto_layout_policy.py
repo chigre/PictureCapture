@@ -28,6 +28,14 @@ def ordinary_page_layout_settings(
     if not bool(getattr(current, "ordinary_auto_layout", False)):
         return current, {}
 
+    selected = tuple((field, switch) for field, switch in field_switches
+                     if bool(getattr(current, switch, True)))
+    if not selected:
+        # No detected field could be consumed. Preserve the same effective
+        # copy as the previous path without running a full-page detector.
+        current.manual_columns = False
+        return current, {}
+
     from ..layout.detection import detect_layout_parameters
 
     detector_settings = replace_fn(current)
@@ -40,9 +48,7 @@ def ordinary_page_layout_settings(
     from ..layout.parameter_evidence import row_padding_is_measured
 
     applied: dict[str, int] = {}
-    for field_name, switch_name in field_switches:
-        if not bool(getattr(current, switch_name, True)):
-            continue
+    for field_name, _switch_name in selected:
         if field_name == "row_padding" and not row_padding_is_measured(estimate):
             continue
         value = int(getattr(estimate, field_name))

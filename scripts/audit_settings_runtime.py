@@ -154,6 +154,11 @@ def schema_help_keys():
 
 def user_ui_path(groups_for_field, field_name=None):
     paths = [GROUP_TO_PATH[name] for name in groups_for_field if name in GROUP_TO_PATH]
+    if field_name and field_name.startswith("layout_scale_") and "NORMAL_CHECKS" in groups_for_field:
+        paths = [path for path in paths if path != GROUP_TO_PATH["NORMAL_CHECKS"]]
+        paths.append("设置中心/普通画线/缩图实验（折叠）")
+    if field_name in {"ordinary_compound_head_min_height_ratio", "ordinary_compound_head_lane_width_ratio"}:
+        paths.append("设置中心/普通画线/复合大字头专家（折叠）")
     if field_name and field_name.startswith("ordinary_auto_") and "NORMAL_CHECKS" in groups_for_field:
         paths = [path for path in paths if path != GROUP_TO_PATH["NORMAL_CHECKS"]]
         paths.append("设置中心/常用/逐页版面适配")

@@ -105,6 +105,8 @@ def test_audit_maps_all_fields_and_new_separator_controls(tmp_path):
     assert "专家（折叠）" in by_name["separator_y_ink_safe_max_fraction"]["settings_center_path"]
     assert "OCR后端（折叠）" in by_name["tesseract_language"]["settings_center_path"]
     assert "解析正则（折叠）" in by_name["paddle_headword_regex"]["settings_center_path"]
+    assert "缩图实验（折叠）" in by_name["layout_scale_enabled"]["settings_center_path"]
+    assert "复合大字头专家（折叠）" in by_name["ordinary_compound_head_min_height_ratio"]["settings_center_path"]
     for key in ("illustration_detect_min_area_percent", "focused_review_page_range", "manual_columns", "paddle_band_width"):
         assert by_name[key]["necessity_triage"] == "compatibility_storage"
         assert not by_name[key]["settings_center_path"]

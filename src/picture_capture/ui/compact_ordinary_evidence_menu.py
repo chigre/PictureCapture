@@ -11,7 +11,7 @@ from ..visual.marker_templates import (
 )
 from ..visual.marker_ui import VisualMarkerCaptureDialog, VisualMarkerSamplesDialog
 from .compact_profile_persistence import (
-    persist_profile_changes, profile_changes_allowed,
+    persist_profile_changes, profile_changes_allowed, profile_callback_project_current,
 )
 
 
@@ -94,7 +94,7 @@ def build_ordinary_visual_evidence(app: Any, parent: tk.Misc) -> ttk.Frame:
             app, project.images,
             initial_index=max(0, int(getattr(app, "current_index", 0))),
             initial_role=initial_role, initial_literal=literal,
-            on_saved=captured,
+            on_saved=lambda item: captured(item) if profile_callback_project_current(app, project) else None,
         )
 
     def show_samples() -> None:
@@ -104,7 +104,20 @@ def build_ordinary_visual_evidence(app: Any, parent: tk.Misc) -> ttk.Frame:
                 "视觉标记样本", "尚未保存样本。请先从页面采样。", parent=app,
             )
             return
-        VisualMarkerSamplesDialog(app, current, on_changed=changed)
+        project = getattr(app, "project", None)
+        # Reject stale replacement lists rather than erase samples added by
+        # another editor while this manager was open.
+        expected = app.settings.profile_symbol_templates_json
+        def publish_manager(items):
+            nonlocal expected
+            if not profile_callback_project_current(app, project):
+                return
+            if app.settings.profile_symbol_templates_json != expected:
+                app.status_var.set("视觉样本已在其他窗口更新，请关闭后重新打开样本管理。")
+                return
+            changed(items)
+            expected = app.settings.profile_symbol_templates_json
+        VisualMarkerSamplesDialog(app, current, on_changed=publish_manager)
 
     buttons = ttk.Frame(panel)
     buttons.pack(fill="x", pady=(1, 3))

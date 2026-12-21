@@ -83,6 +83,12 @@ VALIDATION_SENSITIVE_FIELDS = (
     "ordinary_auto_layout", "ordinary_auto_columns", "ordinary_auto_start_y",
     "ordinary_auto_manual_x", "ordinary_auto_column_width", "ordinary_auto_gutter",
     "ordinary_auto_character_height", "ordinary_auto_row_padding",
+    "layout_scale_enabled", "layout_scale_columns", "layout_scale_column_width",
+    "layout_scale_gutter", "layout_scale_start_y", "layout_scale_manual_x",
+    "layout_scale_character_height", "layout_scale_row_padding",
+    "profile_parser_controls_version", "profile_cjk_allow_single_headword",
+    "profile_symbol_template_version", "profile_symbol_template_threshold",
+    "profile_symbol_templates_json",
 )
 
 

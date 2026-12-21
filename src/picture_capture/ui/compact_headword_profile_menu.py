@@ -195,6 +195,7 @@ def build_headword_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
             refresh()
             return
         if value == getattr(app.settings, name):
+            refresh()
             return
         setattr(app.settings, name, value)
         persist()
