@@ -9,6 +9,7 @@ The shared analysis_image owner re-exports the exact function objects.
 """
 
 from collections.abc import Iterator
+from contextlib import nullcontext
 
 import numpy as np
 from PIL import ExifTags, Image, ImageFilter, ImageOps
@@ -19,9 +20,10 @@ def _normalize_binary_transparent_indexed_png(image: Image.Image, *, owned_gray_
 
     An RGB palette plus exactly one fully transparent index has a simple
     per-index compositing result. Change that palette entry to white on a
-    private P-mode copy, then expand to RGB once. Do not change source indices,
-    palette, transparency, orientation or decoder ownership. Complex alpha
-    tables, animated PNGs, other formats and orientations keep the old path.
+    private P-mode copy, or on the exclusively owned decoder which will
+    immediately be retired, then expand to RGB once. The public normalizer
+    never mutates caller pixels, palette or metadata. Complex alpha tables,
+    animated PNGs, other formats and orientations keep the old path.
     """
     if image.mode != "P" or getattr(image, "format", None) != "PNG":
         return None
@@ -52,10 +54,13 @@ def _normalize_binary_transparent_indexed_png(image: Image.Image, *, owned_gray_
             gray = len(palette) == 768 or image.getextrema()[1] < len(palette) // 3
         except (OSError, ValueError, MemoryError, TypeError):
             pass
-    # The P copy uses one byte per pixel, rather than the four-byte RGBA
-    # expansion in the general alpha path. Pillow's palette conversion also
-    # retains its native treatment of unspecified short-palette indices.
-    with image.copy() as indexed:
+    # Only the owned decoder adapter requests owned_gray_proof. It closes
+    # the decoder immediately after normalization. For a writable, unmapped
+    # decoder we can update its palette without cloning a full index plane.
+    # Public normalization and any read-only/mapped decoder retain the copy.
+    can_reuse = (owned_gray_proof and not image.readonly
+                 and getattr(image, "map", None) is None)
+    with (nullcontext(image) if can_reuse else image.copy()) as indexed:
         indexed.info.pop("transparency", None)
         indexed.putpalette(palette, rawmode="RGB")
         result = indexed.convert("RGB")

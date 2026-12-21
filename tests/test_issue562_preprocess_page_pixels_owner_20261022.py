@@ -554,3 +554,27 @@ def test_indexed_gray_proof_is_optional_and_fails_closed(tmp_path, monkeypatch):
         assert not pixels.decoder_has_normalized_gray_pixels(owned, pixels.normalize_page_rgb)
     with expected, actual:
         assert actual.info == expected.info and actual.tobytes() == expected.tobytes()
+
+
+@pytest.mark.parametrize("colored", [False, True])
+def test_owned_writable_indexed_decoder_avoids_index_plane_copy(tmp_path, monkeypatch, colored):
+    path = tmp_path / "owned.png"
+    with Image.new("P", (137, 191)) as scan:
+        scan.putpalette([17, 19, 23, 80, 80, 90 if colored else 80, 200, 200, 200])
+        scan.putdata([i % 3 for i in range(137 * 191)])
+        scan.save(path, transparency=0, dpi=(300, 300))
+    original_bytes = path.read_bytes()
+    with Image.open(path) as source:
+        expected = pixels.normalize_page_rgb(source)
+    with Image.open(path) as owned:
+        owned.load()
+        assert not owned.readonly and getattr(owned, "map", None) is None
+        def forbidden_copy():
+            raise AssertionError("unnecessary full-page index-plane copy")
+        monkeypatch.setattr(owned, "copy", forbidden_copy)
+        actual = pixels.normalize_owned_decoder_rgb(owned)
+        assert pixels.decoder_has_normalized_gray_pixels(owned, pixels.normalize_page_rgb) is (not colored)
+    with expected, actual:
+        assert (actual.mode, actual.size, actual.info, actual.tobytes()) == (
+            expected.mode, expected.size, expected.info, expected.tobytes())
+    assert path.read_bytes() == original_bytes

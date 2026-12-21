@@ -63,3 +63,11 @@ def test_repeated_tooltips_preserve_interleaved_instance_bindings(root):
     widget.bind("<Enter>", lambda e: calls.append("after"), add="+")
     widget.event_generate("<Enter>")
     assert calls == ["before", "tip1", "between", "tip2", "after"]
+
+
+def test_shared_tooltip_scripts_keep_all_native_events(root):
+    widget = ttk.Button(root)
+    bind_tooltip_events(widget, lambda: None, lambda: None)
+    command = root._pc_tooltip_command
+    for sequence, action in (("<Enter>", "show"), ("<Leave>", "hide"), ("<Destroy>", "hide")):
+        assert f"{command} %W {action} 0" in widget.bind(sequence)

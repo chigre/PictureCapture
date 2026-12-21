@@ -196,7 +196,7 @@ def _measure_worker_turns(app_class, enabled):
 
 def _profile_targets(module):
     from picture_capture import models
-    from picture_capture.ui import overlay_opacity, workspace_tools
+    from picture_capture.ui import overlay_opacity, workspace_tools, tooltip_bindings
     from picture_capture.project import state_opening
     from picture_capture.profile import settings_model
     from picture_capture.crop import publish
@@ -236,6 +236,10 @@ def _profile_targets(module):
         ("startup_seed_consume", StartupReviewSeed, "take"),
         ("project_page_commit", app, "load_page"),
         ("main_redraw", app, "redraw"),
+        ("main_entry_overlay", app, "_draw_entry_overlay"),
+        ("main_tooltip_bindings", tooltip_bindings, "bind_tooltip_events"),
+        ("main_entry_sort", app, "_sort_entries_reading_order"),
+        ("main_entry_ocr_restore", app, "_restore_entry_ocr_metadata"),
         ("main_alpha_line_raster", overlay_opacity, "render_supersampled_rgba"),
         ("main_geometry", app, "_get_cached_display_geometry"),
         ("main_display_photo", app, "_get_cached_display_photo"),

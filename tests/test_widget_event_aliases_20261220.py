@@ -44,3 +44,27 @@ def test_native_aliases_keep_event_substitution_break_and_widget_lifetime():
             assert not root.tk.call("info", "commands", command)
     finally:
         root.destroy()
+
+
+def test_native_three_aliases_and_single_alias_keep_exact_scripts():
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("native Tk display unavailable")
+    try:
+        entry = tk.Entry(root)
+        events = []
+        sequences = ("<<PCFirst>>", "<<PCSecond>>", "<<PCThird>>")
+        before = set(entry._tclCommands or ())
+        bind_event_aliases(entry, sequences, lambda e: events.append(e.widget) or "break")
+        assert len(set(entry._tclCommands or ()) - before) == 1
+        assert len({entry.bind(sequence) for sequence in sequences}) == 1
+        bind_event_aliases(entry, ("<<PCSingle>>",), lambda e: events.append(e.widget))
+        assert entry.bind("<<PCSingle>>")
+        entry.pack()
+        root.update()
+        for sequence in (*sequences, "<<PCSingle>>"):
+            entry.event_generate(sequence)
+        assert events == [entry] * 4
+    finally:
+        root.destroy()
