@@ -59,6 +59,9 @@ def test_audit_maps_all_fields_and_new_separator_controls(tmp_path):
 
     field_names = {f.name for f in fields(AppSettings())}
     assert field_names == set(audit.field_defaults())
+    assert field_names == set(audit.REVIEWED_OWNERS), (
+        field_names - set(audit.REVIEWED_OWNERS), set(audit.REVIEWED_OWNERS) - field_names,
+    )
     groups = audit.schema_locations(field_names)
     help_keys = audit.schema_help_keys()
     names = {
@@ -238,3 +241,14 @@ def test_audit_preserves_utf8_comparison_spans_and_setting_word_boundaries(tmp_p
     assert [item["existing_settings_mentioned"] for item in actual] == expected_mentions
     assert actual[0]["triage"] == "review_candidate_no_direct_settings"
     assert all(item["reviewed"] is False for item in actual)
+
+def test_review_digit_map_partial_legacy_values_keep_original_key_positions():
+    from picture_capture.ui.review_window_initialization import _review_digit_map_values
+
+    defaults = list("áéíóúãçñõü")
+    assert _review_digit_map_values([]) == defaults
+    assert _review_digit_map_values(None) == defaults
+    assert _review_digit_map_values("invalid legacy value") == defaults
+    assert _review_digit_map_values(["A", ""]) == ["A", ""] + defaults[2:]
+    assert _review_digit_map_values([""] * 10) == [""] * 10
+    assert _review_digit_map_values(["x"] * 12) == ["x"] * 10

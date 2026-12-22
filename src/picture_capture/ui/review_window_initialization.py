@@ -11,6 +11,14 @@ if TYPE_CHECKING:
     from ..models import Entry as WordEntry
 
 
+def _review_digit_map_values(saved: Any) -> list[str]:
+    """Preserve configured key positions, including explicitly blank keys."""
+    defaults = list("áéíóúãçñõü")
+    values = saved if isinstance(saved, (list, tuple)) else []
+    return [str(values[i]) if i < len(values) else defaults[i]
+            for i in range(len(defaults))]
+
+
 def initialize_review_window(self: Any, parent: Any, *, deps: dict[str, Any]) -> None:
     tk = deps["tk"]
     font = deps["font"]
@@ -272,9 +280,9 @@ def initialize_review_window(self: Any, parent: Any, *, deps: dict[str, Any]) ->
     }
     self._review_right_sections: dict[str, dict[str, object]] = {}
     self.autosave_label_var = tk.StringVar(value="")
-    saved_digit_map = list(getattr(parent.settings, "review_digit_map", []) or [])
-    defaults = list("áéíóúãçñõü")
-    saved_digit_map = (saved_digit_map + defaults)[:10]
+    saved_digit_map = _review_digit_map_values(
+        getattr(parent.settings, "review_digit_map", []),
+    )
     self.digit_map_vars = [tk.StringVar(value=str(saved_digit_map[i])) for i in range(10)]
     self.active_candidate: dict | None = None
     # Adjacent-page proofreading prefetch. PIL/image/file parsing runs in a
