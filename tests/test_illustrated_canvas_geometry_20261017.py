@@ -162,3 +162,15 @@ def test_illustrated_guide_ticket_streams_complete_bytes(tmp_path, monkeypatch, 
     assert guide_ticket(tmp_path, page) == sha256(raw).hexdigest()
     target.unlink()
     assert guide_ticket(tmp_path, page) is None
+
+@pytest.mark.parametrize("as_iterator", [False, True])
+def test_hidden_objects_are_not_snap_targets(as_iterator):
+    hidden = replace(make_entry(30, 40, 20, 20), hidden=True)
+    visible = make_entry(90, 100, 20, 20)
+    def targets(items):
+        return iter(items) if as_iterator else items
+    kwargs = dict(snap_grid=False, snap_guides=False, tolerance=8, scale=1)
+    assert snap_position(32, 42, (32, 42, 10, 10),
+                         other_boxes=targets([hidden, visible]), **kwargs) == (32, 42)
+    assert snap_position(92, 102, (92, 102, 10, 10),
+                         other_boxes=targets([hidden, visible]), **kwargs) == (90, 100)
