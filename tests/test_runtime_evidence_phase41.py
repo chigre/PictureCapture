@@ -131,3 +131,57 @@ def test_actual_visual_rescue_guards_distinguish_reported_from_reached_threshold
     assert data["outcomes"]["visual_rescue_skipped_numeric_gate"] == 1
     assert any(row["site"] == "visual_rescue_reached:visible_profile_specificity"
                and row["value"] == 1.3 for row in data["fields"]["paddle_boldness_ratio"])
+
+def test_extended_actual_auto_tracking_and_denoise_owners():
+    from PIL import Image
+    from picture_capture.models import AppSettings
+    from picture_capture.ordinary import auto_layout_policy
+    from picture_capture.geometry import column_tracking_math
+    from picture_capture.preprocess import analysis_image
+    from dataclasses import replace
+    from study_parameter_schema import AUTO_FIELDS
+    import numpy as np
+
+    settings = AppSettings(ordinary_auto_layout=False, analysis_denoise_enabled=False)
+    with Image.new("RGB", (100,100), "white") as image, observe_runtime() as evidence:
+        current, applied = auto_layout_policy.ordinary_page_layout_settings(
+            image, settings, replace_fn=replace,
+            field_switches=tuple((f, "ordinary_auto_"+f) for f in AUTO_FIELDS))
+        assert current is not settings and not applied
+        dims = column_tracking_math._column_tracking_dimensions(100,1000,settings)
+        ink = np.zeros((100,100), dtype=bool)
+        ink[50,50] = True
+        result = analysis_image.build_analysis_image(image, settings, ink_mask=ink)
+        result.close()
+    data = evidence.export()
+    assert data["fields"]["ordinary_auto_layout"][0]["value"] is False
+    assert data["fields"]["column_track_radius"][0]["value"] == dims[0]
+    assert data["outcomes"]["denoise_compute_calls"] == 1
+    assert data["outcomes"]["denoise_removed_pixel_occurrences"] == 0
+    assert any(row["value"] == "off" for row in data["fields"]["analysis_denoise_strength"])
+
+
+def test_extended_scale_and_cjk_actual_return_evidence():
+    from PIL import Image
+    from picture_capture.models import AppSettings
+    from picture_capture.layout import scale_experiment
+    from picture_capture import paddle_headwords_core as core
+    import numpy as np
+
+    settings = AppSettings(layout_scale_enabled=False, profile_cjk_right_context_enabled=True,
+                           profile_cjk_right_context_width_percent=100)
+    sentinel = object()
+    with Image.new("RGB",(100,100),"white") as image, observe_runtime() as evidence:
+        result = scale_experiment.detect_at_scale(image,settings,None,lambda *a: sentinel)
+        assert result == (sentinel,1.0)
+        metrics = core._cjk_right_context_metrics(np.full((100,100),255,dtype=np.uint8),
+                                                  (20,40),20,settings)
+    data = evidence.export()
+    assert data["fields"]["layout_scale_enabled"][0]["value"] == 1.0
+    assert data["fields"]["layout_scale_columns"] == []
+    assert data["outcomes"]["cjk_context_calls"] == 1
+    if metrics["available"]:
+        value = data["fields"]["profile_cjk_right_context_width_percent"][0]["value"]
+        assert value["width_px"] == metrics["width_px"]
+    else:
+        assert data["fields"]["profile_cjk_right_context_width_percent"] == []

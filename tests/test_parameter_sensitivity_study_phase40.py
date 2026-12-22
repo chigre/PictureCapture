@@ -47,9 +47,9 @@ def fixture(tmp_path):
 
 
 def fake_runner(plan, page, ref, config, base):
-    initial = dict(paddle_rec_score_threshold=.2, paddle_min_candidate_score=1.,
-                   paddle_boldness_ratio=1.12, paddle_alignment_min_similarity=.55,
-                   paddle_alignment_y_tolerance_ratio=.85, separator_y_max_shift_ratio=.45)
+    from picture_capture.models import AppSettings
+    settings = AppSettings()
+    initial = {key: getattr(settings, key) for key in study.STUDY_RANGES}
     return {**{k:ref[k] for k in ("project","page","split","stratum","image_sha256","source_size")},
             "format":"picture-capture-page-prediction-v1","config":config["name"],"mode":plan["mode"],
             "revision":plan["revision"],"page_index":page["page_index"],"timing_ms":1.,
@@ -159,3 +159,22 @@ def test_missing_runtime_evidence_blocks_complete_report(tmp_path):
         return result
     result = study.run(plan,"development",tmp_path/"dev",runner=missing)
     assert not result["complete"] and result["failed"] == 3
+
+@pytest.mark.parametrize("field,value", [
+    ("ordinary_auto_layout", 1), ("analysis_denoise_strength", "invalid"),
+    ("profile_cjk_right_context_width_percent", 80.5), ("column_track_radius", True)])
+def test_extended_study_types_are_strict(field, value):
+    with pytest.raises(ValueError):
+        page_study.validate_overrides({field: value})
+
+
+def test_extended_study_typed_overrides():
+    from picture_capture.models import AppSettings
+    settings = page_study.apply_study_overrides(AppSettings(), {
+        "ordinary_auto_layout": False, "analysis_denoise_strength": "weak",
+        "profile_cjk_right_context_width_percent": 100, "column_track_radius": 6})
+    assert settings.ordinary_auto_layout is False
+    assert settings.analysis_denoise_strength == "weak"
+    assert type(settings.profile_cjk_right_context_width_percent) is int
+    assert type(settings.column_track_radius) is float
+    assert len(study.STUDY_RANGES) == 35

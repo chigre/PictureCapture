@@ -11,11 +11,9 @@ from contextlib import ExitStack, contextmanager
 import json
 from unittest.mock import patch
 
-FIELDS = (
-    "paddle_rec_score_threshold", "paddle_min_candidate_score",
-    "paddle_boldness_ratio", "paddle_alignment_min_similarity",
-    "paddle_alignment_y_tolerance_ratio", "separator_y_max_shift_ratio",
-)
+from study_parameter_schema import AUTO_FIELDS, CJK_FLAGS, STUDY_RANGES
+
+FIELDS = tuple(STUDY_RANGES)
 
 
 class RuntimeEvidence:
@@ -48,6 +46,25 @@ class RuntimeEvidence:
                      float(settings.paddle_boldness_ratio), evidence="call_input_with_rows")
         for row in normal:
             f = row.get("features", {}) or {}
+            single, bracketed = bool(f.get("cjk_single_visual")), bool(f.get("cjk_bracketed"))
+            if single or bracketed:
+                self.outcomes[engine+":cjk_candidate_rows"] += 1
+                relevant = ["profile_cjk_require_left_edge"]
+                if single:
+                    relevant.extend(("profile_cjk_allow_single_headword",
+                                     "profile_cjk_require_visual_evidence",
+                                     "profile_cjk_right_context_enabled"))
+                if bracketed:
+                    relevant.extend(("profile_cjk_allow_bracketed_headword",
+                                     "profile_cjk_brackets_in_body"))
+                for field in relevant:
+                    self.observe(field, engine+":cjk_candidate_input", bool(getattr(settings, field)),
+                                 evidence="call_input_with_relevant_rows")
+                for key in ("cjk_single_prominent", "cjk_single_strong_visual",
+                            "cjk_single_sparse_context_rescue", "cjk_bracket_extra_required",
+                            "cjk_bracket_visual_supported"):
+                    if f.get(key) is True:
+                        self.outcomes[engine+":"+key] += 1
             for field, key in (
                 ("paddle_rec_score_threshold", "visual_rescue_confidence_threshold"),
                 ("paddle_boldness_ratio", "visual_rescue_boldness_threshold"),
@@ -63,6 +80,64 @@ class RuntimeEvidence:
             ref = row.get("separator_refinement", {}) or {}
             if ref.get("reason"):
                 self.outcomes[engine+":refinement:"+str(ref["reason"])] += 1
+
+    def auto_layout_result(self, settings, current, applied):
+        enabled = bool(settings.ordinary_auto_layout)
+        self.observe("ordinary_auto_layout", "ordinary_auto:master", enabled, evidence="call_input")
+        for field in AUTO_FIELDS:
+            switch = "ordinary_auto_"+field
+            selected = bool(getattr(settings, switch))
+            self.observe(switch, "ordinary_auto:field_result", {
+                "selected": selected, "master": enabled,
+                "applied": field in applied, "value": getattr(current, field),
+            }, evidence="observed_return")
+            if enabled and selected and field not in applied:
+                self.outcomes["ordinary_auto:selected_not_applied:"+field] += 1
+        self.outcomes["ordinary_auto_calls"] += 1
+
+    def scale_result(self, settings, estimate, factor):
+        self.observe("layout_scale_enabled", "layout_scale:actual_factor", float(factor),
+                     evidence="observed_return")
+        self.outcomes["layout_scale_calls"] += 1
+        if factor == 1.0:
+            return
+        for field in AUTO_FIELDS:
+            name = "layout_scale_"+field
+            self.observe(name, "layout_scale:returned_field", {
+                "selected": bool(getattr(settings, name)), "value": getattr(estimate, field),
+            }, evidence="observed_return")
+        self.outcomes["layout_scale_reduced_calls"] += 1
+
+    def tracking_result(self, settings, dimensions):
+        for field, value in zip(("column_track_radius", "column_track_block_height",
+                                 "column_track_max_step"), dimensions):
+            self.observe(field, "column_tracking:analysis_pixels", int(value),
+                         evidence="observed_return")
+
+    def denoise_mode(self, mode):
+        for field in ("analysis_denoise_enabled", "analysis_denoise_strength"):
+            self.observe(field, "denoise:resolved_mode", str(mode), evidence="observed_return")
+
+    def denoise_result(self, profile):
+        values = {"requested": profile.requested, "effective_scale": profile.effective_scale,
+                  "local5_limit": profile.local5_limit, "local11_limit": profile.local11_limit,
+                  "directional_limit": profile.directional_limit, "near_text_limit": profile.near_text_limit}
+        for field in ("analysis_denoise_enabled", "analysis_denoise_strength"):
+            self.observe(field, "denoise:actual_profile", values, evidence="observed_return")
+        self.outcomes["denoise_compute_calls"] += 1
+        self.outcomes["denoise_removed_pixel_occurrences"] += profile.removed_pixels
+
+    def cjk_context(self, metrics):
+        self.observe("profile_cjk_right_context_enabled", "cjk_context:enabled",
+                     bool(metrics["enabled"]), evidence="observed_return")
+        self.outcomes["cjk_context_calls"] += 1
+        if metrics["available"]:
+            self.observe("profile_cjk_right_context_width_percent", "cjk_context:sampled_width", {
+                "effective_percent": metrics["width_percent"], "width_px": metrics["width_px"],
+            }, evidence="observed_return")
+            self.outcomes["cjk_context_available"] += 1
+        else:
+            self.outcomes["cjk_context_unavailable"] += 1
 
     def confidence_pool(self, engine, threshold, before, rows):
         """The final repair output immediately precedes the confidence filter.
@@ -161,6 +236,8 @@ class RuntimeEvidence:
                     "Reached visual-rescue threshold resolver and fuzzy scoring callbacks are separate from reported/derived configuration values.",
                     "Maximum shift ratio is not a universal OCR movement bound; existing-PDic refinement is outside this capture.",
                     "Layout adapter diagnostics add measurement overhead; runtime is instrumented detector wall time.",
+                    "Auto/scale/tracking/denoise/context evidence records selected call returns only; cache hits, disabled branches and other consumers may not be observed.",
+                    "CJK candidate flags are contextual inputs, not proof every acceptance predicate executed; pixel occurrence counts may include multiple calls.",
                 ]}
 
 
@@ -170,6 +247,10 @@ def observe_runtime():
     from picture_capture import processing
     from picture_capture.quality import detection_entry_fusion
     from picture_capture.ocr import visual_rescue_policy
+    from picture_capture.ordinary import auto_layout_policy
+    from picture_capture.layout import scale_experiment
+    from picture_capture.geometry import column_tracking_math, column_path_tracking
+    from picture_capture.preprocess import analysis_image
 
     evidence = RuntimeEvidence()
     original_filter = core.filter_headword_records
@@ -179,6 +260,53 @@ def observe_runtime():
     original_visual_rescue = visual_rescue_policy.ordinary_strong_edge_visual_rescue
     original_layout = processing.refined_layout_entry_y_by_line
     original_fusion = detection_entry_fusion.fuse_detection_entries
+    original_auto = auto_layout_policy.ordinary_page_layout_settings
+    original_scale = scale_experiment.detect_at_scale
+    original_dimensions = column_tracking_math._column_tracking_dimensions
+    original_paths = column_path_tracking.estimate_column_paths
+    original_denoise_mode = analysis_image.resolve_denoise_strength
+    original_denoise = analysis_image.adaptive_speck_remove_mask
+    original_context = core._cjk_right_context_metrics
+
+    def auto_call(image, settings, **kwargs):
+        result = original_auto(image, settings, **kwargs)
+        evidence.auto_layout_result(settings, *result)
+        return result
+
+    def scale_call(image, settings, backend, detector):
+        result = original_scale(image, settings, backend, detector)
+        evidence.scale_result(settings, *result)
+        return result
+
+    def dimension_call(column_width, body_height, settings):
+        result = original_dimensions(column_width, body_height, settings)
+        evidence.tracking_result(settings, result)
+        return result
+
+    def paths_call(analysis, scale, starts_analysis, widths_analysis, top_analysis,
+                   bottom_analysis, settings, geometry_to_analysis, *, deps):
+        result = original_paths(analysis, scale, starts_analysis, widths_analysis, top_analysis,
+                                bottom_analysis, settings, geometry_to_analysis, deps=deps)
+        evidence.observe("follow_column_deformation", "column_tracking:enabled",
+                         bool(settings.follow_column_deformation), evidence="call_input")
+        evidence.outcomes["column_path_calls"] += 1
+        evidence.outcomes["column_path_anchor_occurrences"] += sum(len(path.points) for path in result)
+        return result
+
+    def denoise_mode_call(settings=None):
+        result = original_denoise_mode(settings)
+        evidence.denoise_mode(result)
+        return result
+
+    def denoise_call(ink_mask, *, strength="auto"):
+        result = original_denoise(ink_mask, strength=strength)
+        evidence.denoise_result(result[1])
+        return result
+
+    def context_call(*args, **kwargs):
+        result = original_context(*args, **kwargs)
+        evidence.cjk_context(result)
+        return result
 
     def filter_call(records, band, source_top, source_column_x, settings, *args, **kwargs):
         # engine_name is the third optional positional argument.
@@ -246,6 +374,13 @@ def observe_runtime():
                                review_candidates, image, deps=deps)
 
     with ExitStack() as stack:
+        stack.enter_context(patch.object(auto_layout_policy, "ordinary_page_layout_settings", auto_call))
+        stack.enter_context(patch.object(scale_experiment, "detect_at_scale", scale_call))
+        stack.enter_context(patch.object(column_tracking_math, "_column_tracking_dimensions", dimension_call))
+        stack.enter_context(patch.object(column_path_tracking, "estimate_column_paths", paths_call))
+        stack.enter_context(patch.object(analysis_image, "resolve_denoise_strength", denoise_mode_call))
+        stack.enter_context(patch.object(analysis_image, "adaptive_speck_remove_mask", denoise_call))
+        stack.enter_context(patch.object(core, "_cjk_right_context_metrics", context_call))
         stack.enter_context(patch.object(core, "filter_headword_records", filter_call))
         stack.enter_context(patch.object(core, "_pair_ocr_candidates", pair_call))
         stack.enter_context(patch.object(visual_rescue_policy, "ordinary_strong_edge_visual_rescue", visual_rescue_call))

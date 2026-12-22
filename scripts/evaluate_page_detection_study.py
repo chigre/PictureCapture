@@ -30,31 +30,30 @@ from picture_capture.quality.performance_metrics import timing_summary_ms
 
 MODES = ("left_edge", "paddleocr", "combined")
 AXES = ("identity", "mirror_x", "rotate_ccw90", "rotate_cw90")
-# Conservative first-batch experimental bounds, not recommended ranges.
-STUDY_RANGES = {
-    "paddle_rec_score_threshold": (0.0, 1.0),
-    "paddle_min_candidate_score": (0.0, 12.0),
-    "paddle_boldness_ratio": (0.5, 3.0),
-    "paddle_alignment_min_similarity": (0.0, 1.0),
-    "paddle_alignment_y_tolerance_ratio": (0.35, 1.5),
-    "separator_y_max_shift_ratio": (0.0, 1.5),
-}
+from study_parameter_schema import STUDY_RANGES, INTEGER_FIELDS
 
 
 def validate_overrides(overrides):
     require(isinstance(overrides, dict), "overrides must be an object")
     for name, value in overrides.items():
-        require(name in STUDY_RANGES, "field not enabled for first-batch experiment: " + name)
-        lo, hi = STUDY_RANGES[name]
-        require(type(value) in (int, float) and math.isfinite(value) and lo <= value <= hi,
-                "experimental value outside bounds: " + name)
+        require(name in STUDY_RANGES, "field not enabled for experiment: " + name)
+        spec = STUDY_RANGES[name]
+        if spec is bool:
+            valid = type(value) is bool
+        elif isinstance(spec[0], str):
+            valid = type(value) is str and value in spec
+        else:
+            valid = (type(value) in ((int,) if name in INTEGER_FIELDS else (int, float))
+                     and math.isfinite(value) and spec[0] <= value <= spec[1])
+        require(valid, "experimental value outside bounds/type: " + name)
     return dict(overrides)
 
 
 def apply_study_overrides(settings, overrides):
-    """Apply after historical settings migration, never through a second load."""
+    """Apply typed overrides after migration; no production settings writes."""
     for name, value in validate_overrides(overrides).items():
-        setattr(settings, name, float(value))
+        setattr(settings, name, value if isinstance(value, (bool, str)) or name in INTEGER_FIELDS
+                else float(value))
     return settings
 
 

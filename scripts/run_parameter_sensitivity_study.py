@@ -64,7 +64,7 @@ def manifest(path):
         signatures.add(signature)
     require("baseline" in names, "baseline required")
     if value["mode"] == "left_edge":
-        require(all(not key.startswith("paddle_") for item in configs for key in item["overrides"]),
+        require(all(not key.startswith(("paddle_", "profile_cjk_")) for item in configs for key in item["overrides"]),
                 "OCR parameter sweep requires OCR or combined mode")
     pages = value.get("pages")
     require(isinstance(pages, list) and pages, "pages required")

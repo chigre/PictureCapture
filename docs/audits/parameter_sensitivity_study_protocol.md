@@ -122,3 +122,30 @@ All are scoped offline spies, not exhaustive instrumentation. Counts may
 include pre-pair and final-pair calls; do not interpret them as unique words.
 Three additional tests exercise actual filter/pair/rescue owners on injected
 OCR observations without native inference.
+
+## Phase 42: expanded typed field study
+
+The shared allowlist now contains 35 fields (previous six plus 29).
+Additional groups: ordinary_auto_layout and seven child switches;
+layout_scale_enabled and seven field switches; follow_column_deformation
+and three numeric tracking controls; analysis_denoise_enabled and
+analysis_denoise_strength (off/weak/auto/strong); six CJK booleans and
+integer context width 30–200%. Tracking bounds mirror the current
+dimension resolver (radius 0.1–50%, block 0.1–25%, step 0.1–50%).
+Boolean variants require JSON true/false, not 0/1; modes require exact
+strings. OCR/CJK sweeps are disallowed in left_edge-only plans.
+These are experiment guardrails, not recommended values.
+
+Evidence hooks use actual owner return values: automatic applied field
+mapping, scale factor and selected returned fields (only on reduced runs),
+tracking analysis-pixel dimensions, path anchor counts, denoise mode and
+adaptive removal profile, and available CJK context width. Relevant CJK
+candidate inputs remain labelled contextual, not proven predicate execution.
+A selected automatic row-padding field not applied is recorded, not assumed
+to be measured. The scale detector cache may bypass the hook; environment
+overrides and small pages may leave factor at 1. Denoise cache reuse may
+bypass actual compute. No observation is not proof of inactivity.
+Existing plans still work; older prediction evidence with only six fields
+cannot satisfy the expanded batch contract and must be regenerated.
+Seven additional synthetic test instances check typed values and actual
+owner calls. No native scan results or changed production defaults.
