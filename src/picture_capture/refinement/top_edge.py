@@ -161,12 +161,14 @@ def _refine_existing_marker_once(
         band: list[tuple[int, int, int, int, int]] = []
         for y in range(low, high + 1):
             i = y - y0
-            triple = full_ink[i - 1:i + 2]
-            if len(triple) != 3:
-                continue
-            candidate = (ink_top - y, int(triple.sum()),
+            # Bounds above guarantee three rows. Read their integer counts
+            # directly instead of creating a slice and two NumPy reductions
+            # for every candidate, including the reciprocal scan.
+            before, center, after = (int(full_ink[i - 1]), int(full_ink[i]),
+                                     int(full_ink[i + 1]))
+            candidate = (ink_top - y, before + center + after,
                          abs(y - coarse), y, ink_top)
-            if np.all(triple <= allowed):
+            if before <= allowed and center <= allowed and after <= allowed:
                 white.append(candidate)
             band.append(candidate)
 

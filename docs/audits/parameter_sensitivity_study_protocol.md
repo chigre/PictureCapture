@@ -336,3 +336,24 @@ their actual three-row tolerance. 44 cases still advanced toward the
 same detected top on a second invocation. Local test settings were an
 explicit substitute for AppSettings; full repository CI and native image
 results remain separate.
+
+
+## Phase 53: exact three-row candidate scoring optimization
+
+Replace per-candidate NumPy slicing and reductions with three Python integer
+counts. The existing candidate bounds imply 1 <= i <= len(full_ink)-2;
+the full ROI and scan interval share their row count, so all three indices
+exist. Retain the sum for ranking and the independent per-row tolerance
+checks for the white gate (not a tolerance on the total). This also applies
+to the reciprocal check; no changes to candidate selection, thresholds,
+bounds, rejection reason or default settings.
+
+Four new synthetic test instances cover the per-row versus total distinction
+and clipped scan intervals. Sixteen isolated pytest instances passed using
+the same explicit substitute settings as earlier probes, not AppSettings.
+All 1,500 original seeded cases and 600 additional cases (including narrow
+ROIs, clipped bounds, noncontiguous views and 1200x800 images) matched the
+previous leaf exactly, including complete diagnostics. In seven alternating
+sweeps of the original 1,500 cases, median elapsed time was 206.52 ms before
+and 170.10 ms after (17.6% reduction; noisy, synthetic leaf timing only).
+Native project throughput and full application regression remain separate.

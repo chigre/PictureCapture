@@ -307,3 +307,26 @@ def test_reciprocal_guard_skips_second_scan_for_noop(monkeypatch):
     page = np.full((170, 130), 255, dtype=np.uint8)
     assert _refine(page, 35)[0] == 35
     assert calls == [35]
+
+
+def test_white_gate_checks_each_row_not_total_score():
+    page = _page(40)
+    page[37:40, 96] = 0
+    y, detail = _refine(page, 36)
+    assert y == 38
+    assert detail['full_width_ink_tolerance'] == 1
+    assert detail['whole_column_ink_score'] == 3
+    assert detail['reason'] == 'verified_whole_column_blank'
+    page[38, 97] = 0
+    y, detail = _refine(page, 36)
+    assert y == 36
+    assert detail['whole_column_ink_score'] == 1
+
+
+@pytest.mark.parametrize('upper,reason', [(41, 'scan_interval_too_short'), (42, 'no_whole_column_blank_y'), (60, 'verified_whole_column_blank')])
+def test_candidate_scan_boundary_preserves_complete_three_row_window(upper, reason):
+    y, detail = refine_existing_marker_to_ink_top(
+        _page(40), 38, 26, _settings(), anchor_x=15,
+        column_left=10, column_right=110, lower_bound=36, upper_bound=upper)
+    assert y == 38
+    assert detail['reason'] == reason
