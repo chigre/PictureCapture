@@ -623,3 +623,7 @@ texto ◆ referencia  → 不命中（符号不在行首）
 
 新增 scripts/evaluate_ocr_score_ablation.py，复用生产纯评分函数，不复制或修改原权重。候选分实验为基线+12单项+2组合移除，在预设0–12阈值网格上报告候选池混淆矩阵、敏感性/特异性/精确率/F1及门槛变化；q实验为基线+10组移除，区分正确/错误排序、平局、双正确/双错误与排序覆盖。两者均非端到端OCR准确率。强制规则加减分保留，不改生产接受、投票或坐标。
 输入严格要求完整原始特征、明确标签、唯一病例ID、项目级开发/验证互斥，拒绝OCR接受状态作为标签；合成与人工标签声明分开。按split/stratum输出，不自动选择阈值。真实数据采集与标签连接尚待完成，详见 docs/audits/ocr_score_ablation_protocol.md。固定5.5分是review_risk风险信号，不等于普通最低接受分（默认1.0）；仅更新说明，保持风险策略及默认值。第35阶段exact-head三平台主CI、启动/导航、Windows/Linux CPU OCR及Paddle模型推理通过；macOS OCR smoke取消导致整体未通过；安全阻塞仍在。
+
+### 第37阶段：离线原始评分采集与人工标签连接
+
+新增 scripts/collect_ocr_score_study.py 的capture、labels-template、join三条命令，连接第36阶段评分实验。仅独立本地OCR画线页；输入图像字节固定，设置/规则/Profile和临时缓存隔离，禁用Lens，不回写项目PDIC。实际评分函数call-through快照按同一运行的普通诊断顺序、数量、分值和对象身份核验；仅保留实际选中的PSM诊断，CJK特殊固定分数单独计数。q快照绑定实际pair对象与引擎；不使用量化候选ID或近邻PDIC推断标签。人工标签模板默认null；严格核对capture字节哈希、完整唯一行ID、人工标签及配对物理身份，排除必须说明原因。跨项目划分、重复图像及特征类型检查衔接现有实验器。原生采集未运行，SECTION/PPP、combined、人工回放及完整页面召回不在本轮范围。详见 docs/audits/ocr_score_capture_protocol.md。第36阶段OCR smoke及启动通过，主CI尚在排队，依赖安全未通过。
