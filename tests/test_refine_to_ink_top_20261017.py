@@ -2,6 +2,7 @@
 from dataclasses import replace
 
 import numpy as np
+import pytest
 
 from picture_capture.refinement.top_edge import refine_existing_marker_to_ink_top
 from picture_capture.models import AppSettings
@@ -248,3 +249,61 @@ def test_manual_refine_candidate_respects_hard_shift_and_page_lower_bound():
         column_right=110, lower_bound=39, upper_bound=60)
     assert unchanged == 40
     assert detail["reason"] == "no_whole_column_blank_y"
+
+
+@pytest.mark.parametrize("start,proposal,threshold,reverse_threshold",
+                         [(20, 16, 150, 105), (16, 20, 105, 150)])
+def test_reciprocal_refinement_keeps_original_y(start, proposal, threshold,
+                                                reverse_threshold):
+    gray = np.full((170, 130), 255, dtype=np.uint8)
+    gray[65:74, 91:110] = 150
+    gray[36:59, 46:113] = 150
+    gray[40:67, 77:109] = 0
+    settings = _settings(paddle_separator_search_ratio=.8,
+                         separator_y_max_shift_ratio=.15,
+                         paddle_separator_safety_px=20,
+                         paddle_separator_roi_width_ratio=10,
+                         paddle_separator_column_margin=12,
+                         paddle_separator_band_radius=1)
+    bounds = dict(anchor_x=106, column_left=17, column_right=116,
+                  lower_bound=4, upper_bound=131)
+    y = start
+    for _ in range(4):
+        y, detail = refine_existing_marker_to_ink_top(gray, y, 30, settings, **bounds)
+        assert y == start
+        assert detail["reason"] == "reciprocal_move_rejected"
+        assert detail["shift"] == 0
+        assert detail["proposed_y"] == proposal
+        assert detail["proposed_details"]["threshold"] == threshold
+        assert detail["reverse_details"]["threshold"] == reverse_threshold
+        assert detail["proposed_details"]["shift"] == proposal-start
+        assert detail["reverse_details"]["shift"] == start-proposal
+
+
+@pytest.mark.parametrize("start,expected", [(32, 38), (42, 38), (38, 38)])
+def test_reciprocal_guard_retains_normal_move_or_noop(start, expected):
+    page = _page(40, prior=(6, 25))
+    assert _refine(page, start)[0] == expected
+    assert _refine(page, expected)[0] == expected
+
+
+def test_reciprocal_guard_does_not_block_bounded_forward_progress():
+    page = _page(40)
+    settings = _settings(separator_y_max_shift_ratio=.15)
+    assert _refine(page, 32, settings)[0] == 36
+    assert _refine(page, 36, settings)[0] == 38
+
+
+def test_reciprocal_guard_skips_second_scan_for_noop(monkeypatch):
+    from picture_capture.refinement import top_edge
+    actual = top_edge._refine_existing_marker_once
+    calls = []
+
+    def record(*args, **kwargs):
+        calls.append(args[1])
+        return actual(*args, **kwargs)
+
+    monkeypatch.setattr(top_edge, "_refine_existing_marker_once", record)
+    page = np.full((170, 130), 255, dtype=np.uint8)
+    assert _refine(page, 35)[0] == 35
+    assert calls == [35]

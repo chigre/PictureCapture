@@ -309,3 +309,30 @@ establish best ranges or dead parameters. No production logic, defaults,
 or existing standalone allowlist changes. Separate existing-marker study
 coverage must bind original marker and geometry inputs, not treat the
 detector's newly generated marker list as the original PDIC.
+
+
+## Phase 52: reciprocal existing-marker refinement guard
+
+A synthetic three-rectangle example produced a two-cycle (20→16→20)
+because moving the anchor observation window changed Otsu from 150 to 105
+and the detected ink top from 36 to 40. Preserve the original single-pass
+algorithm and evaluate its proposal once at the proposed coordinate using
+the same fixed geometry/settings. Reject an immediate reciprocal move
+with a non-verified reason and zero actual shift; nested diagnostics
+retain both proposals. An unchanged first pass incurs no second scan.
+No changes to ink safety gates, ranking, per-invocation move limits,
+persisted fields or default values. This guarantees no immediate
+two-cycle at the leaf with identical fixed inputs, not convergence across
+geometry changes or longer cycles. Same-direction bounded progress is
+still allowed. The second scan adds work to moved markers; native project
+latency and GUI acceptance remain outstanding.
+
+Seven added synthetic test instances cover both ends of the known cycle,
+normal movement/no-op, bounded progress, and no-op scan count. An isolated
+leaf probe on 1,500 seeded synthetic cases compared previous/new output
+and diagnostics: 1,499 exact matches and one reciprocal move rejected;
+all new outputs respected bounds, and all verified white outcomes passed
+their actual three-row tolerance. 44 cases still advanced toward the
+same detected top on a second invocation. Local test settings were an
+explicit substitute for AppSettings; full repository CI and native image
+results remain separate.

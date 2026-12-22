@@ -45,6 +45,44 @@ def refine_existing_marker_to_ink_top(
     lower_bound: int = 0,
     upper_bound: int | None = None,
 ) -> tuple[int, dict[str, Any]]:
+    """Refine once, refusing a move that immediately proposes its own reversal.
+
+    A shifted observation window can change the local Otsu threshold. Check
+    reciprocal proposals without changing the original candidate ranking,
+    safety gates or single-invocation movement budget. No-op proposals do
+    not need a second scan. This is not a general convergence guarantee.
+    """
+    coarse = int(coarse_y)
+    bounds = dict(anchor_x=anchor_x, column_left=column_left,
+                  column_right=column_right, lower_bound=lower_bound,
+                  upper_bound=upper_bound)
+    chosen, details = _refine_existing_marker_once(
+        gray, coarse, line_height, settings, **bounds)
+    if chosen == coarse:
+        return chosen, details
+    reverse, reverse_details = _refine_existing_marker_once(
+        gray, chosen, line_height, settings, **bounds)
+    if reverse == coarse:
+        return coarse, {
+            "method": details["method"], "reason": "reciprocal_move_rejected",
+            "shift": 0, "proposed_y": chosen, "proposed_details": details,
+            "reverse_details": reverse_details,
+        }
+    return chosen, details
+
+
+def _refine_existing_marker_once(
+    gray: np.ndarray,
+    coarse_y: int,
+    line_height: int,
+    settings: Any,
+    *,
+    anchor_x: int,
+    column_left: int,
+    column_right: int,
+    lower_bound: int = 0,
+    upper_bound: int | None = None,
+) -> tuple[int, dict[str, Any]]:
     """Search both ways around a saved Y for white rows or a local ink valley.
 
     The small headword-anchor ROI identifies the first text band; the separate
