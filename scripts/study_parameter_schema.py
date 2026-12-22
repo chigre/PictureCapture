@@ -26,5 +26,30 @@ STUDY_RANGES = {
     "analysis_denoise_strength": ("off", "weak", "auto", "strong"),
     **{field: bool for field in CJK_FLAGS},
     "profile_cjk_right_context_width_percent": (30, 200),
+    # Conservative offline pixel bounds, not UI percentages or recommended
+    # settings. Actual page dimensions and selected layout can override these.
+    "columns": (1, 12),
+    "start_y": (0, 100000),
+    "manual_x": (0, 100000),
+    "column_width": (10, 100000),
+    "gutter": (0, 100000),
+    "character_height": (1, 100000),
+    "row_padding": (0, 100000),
+    "bottom_y": (0, 100000),
+    "crop_to_bottom_y": bool,
+    "body_indent": (1, 100000),
+    "layout_columns_policy": ("detect", "fixed"),
+    "layout_column_separator_mode": ("auto", "present", "absent"),
+    "analysis_threshold_mode": ("auto", "otsu", "adaptive", "fixed"),
+    "darkness_threshold": (0, 765),
+    "paddle_refine_separator_y": bool,
+    "paddle_separator_roi_width_ratio": (10.0, 100.0),
+    "paddle_separator_column_margin": (0, 100000),
+    "separator_y_ink_safe_max_fraction": (0.01, 0.30),
+    "separator_y_ink_safe_ink_threshold": (0, 255),
+    "separator_y_ink_safe_existing_ink_ratio": (0.0, 0.20),
+    "separator_y_ink_safe_gap_ink_ratio": (0.0, 0.10),
 }
-INTEGER_FIELDS = {"profile_cjk_right_context_width_percent"}
+INTEGER_FIELDS = {"profile_cjk_right_context_width_percent", *AUTO_FIELDS,
+                  "bottom_y", "body_indent", "darkness_threshold",
+                  "paddle_separator_column_margin", "separator_y_ink_safe_ink_threshold"}

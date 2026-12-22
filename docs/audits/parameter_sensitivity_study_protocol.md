@@ -191,3 +191,27 @@ such comparisons are a reproducibility warning rather than an estimated
 parameter effect. This is not a dedicated repeat-run experiment; native
 model/runtime stochasticity remains unquantified. Boolean vs numeric echoes
 are no longer accepted as evidence of the requested detector input.
+
+## Phase 45: base geometry, layout mask and ink-gap fields
+
+The allowlist grows from 35 to 56. Seven nominal geometry/scale fields,
+bottom_y/crop_to_bottom_y/body_indent, fixed/detect columns, separator mode,
+analysis threshold mode, darkness_threshold, shared separator refinement,
+local ROI width/margin and four ink-gap settings are enabled. Nominal pixel
+bounds are conservative study guardrails (not UI percentages or optimal
+ranges); image geometry, Profile and auto-layout may override them.
+Column count is 1–12, pixel bounds up to 100000, darkness RGB sum 0–765;
+white-gap bounds use the model clamps. Legacy white-high/low and additional
+valley/ink-top parameters are not yet added.
+
+Evidence records returned canonical geometry, actual auto/scale values,
+actual layout foreground mask shape/count/digest and fixed gray threshold
+as a derived formula, actual local separator ROI bounds, shared refiner
+shift and white-gap guard outcomes. A reached original-ink test is distinct
+from the later three-row gap search: already-safe rows do not witness the
+gap threshold. Context arguments remain context, not observed effects.
+Body-indent and unvisited branches may have no evidence; returned geometry
+does not establish that a specific nominal input caused it. The VB RGB-sum
+anchor and existing-marker top-edge path are not instrumented by this batch.
+Older 35-field prediction files require regeneration. Ten synthetic cases,
+no native experiments or production default changes.

@@ -177,7 +177,7 @@ def test_extended_study_typed_overrides():
     assert settings.analysis_denoise_strength == "weak"
     assert type(settings.profile_cjk_right_context_width_percent) is int
     assert type(settings.column_track_radius) is float
-    assert len(study.STUDY_RANGES) == 35
+    assert len(study.STUDY_RANGES) == 56
 
 def test_complete_run_matrix_keeps_all_fields_and_unvaried_distinct(tmp_path):
     plan = fixture(tmp_path)
@@ -227,3 +227,12 @@ def test_bool_numeric_detector_echo_is_not_equivalent(tmp_path):
     report = study.run(plan,"development",tmp_path/"dev",runner=wrong)
     assert not report["complete"]
     assert "did not reach" in report["attempts"][1]["error"]
+
+@pytest.mark.parametrize("field,value", [
+    ("columns",13), ("manual_x",2.5), ("darkness_threshold",766),
+    ("analysis_threshold_mode","bad"), ("separator_y_ink_safe_ink_threshold",185.5),
+    ("separator_y_ink_safe_gap_ink_ratio",.11), ("crop_to_bottom_y",1),
+])
+def test_phase45_new_field_guardrails(field,value):
+    with pytest.raises(ValueError):
+        page_study.validate_overrides({field:value})

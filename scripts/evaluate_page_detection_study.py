@@ -224,6 +224,7 @@ def capture(args):
                         force_paddle_refresh=True, paddle_filter_rules_path=rule_path,
                         profile_page_index=args.page_index, source_image_path=None,
                     )
+                runtime_evidence.final_geometry(_geometry)
                 elapsed = (perf_counter() - start) * 1000
             finally:
                 image.close()

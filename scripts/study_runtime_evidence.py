@@ -7,6 +7,7 @@ Missing sites mean not observed, not proof of a dead setting.
 from __future__ import annotations
 
 from collections import Counter
+import hashlib
 from contextlib import ExitStack, contextmanager
 import json
 from unittest.mock import patch
@@ -96,6 +97,9 @@ class RuntimeEvidence:
             if enabled and selected and field not in applied:
                 self.outcomes["ordinary_auto:selected_not_applied:"+field] += 1
         self.outcomes["ordinary_auto_calls"] += 1
+        for field in AUTO_FIELDS:
+            self.observe(field, "ordinary_auto:returned_base_value", getattr(current, field),
+                         evidence="observed_return")
 
     def scale_result(self, settings, estimate, factor):
         self.observe("layout_scale_enabled", "layout_scale:actual_factor", float(factor),
@@ -109,6 +113,9 @@ class RuntimeEvidence:
                 "selected": bool(getattr(settings, name)), "value": getattr(estimate, field),
             }, evidence="observed_return")
         self.outcomes["layout_scale_reduced_calls"] += 1
+        for field in AUTO_FIELDS:
+            self.observe(field, "layout_scale:returned_base_value", getattr(estimate, field),
+                         evidence="observed_return")
 
     def tracking_result(self, settings, dimensions):
         for field, value in zip(("column_track_radius", "column_track_block_height",
@@ -225,6 +232,72 @@ class RuntimeEvidence:
                 if "protected_stroke_max_y" in row:
                     self.outcomes["layout_adapter_protected_stroke"] += 1
 
+    def final_geometry(self, geometry):
+        # Returned shared geometry, not proof that a specific nominal setting
+        # caused it. Canonical geometry must not be confused with source XY.
+        starts = [int(x) for x in geometry.column_starts]
+        widths = [int(x) for x in geometry.column_widths]
+        values = {
+            "columns": len(starts), "layout_columns_policy": len(starts),
+            "manual_x": starts, "column_width": widths,
+            "gutter": [b-a-w for a,b,w in zip(starts, starts[1:], widths)],
+            "start_y": int(geometry.top), "bottom_y": int(geometry.bottom),
+            "crop_to_bottom_y": int(geometry.bottom),
+            "layout_column_separator_mode": {"starts": starts, "widths": widths},
+        }
+        for field, value in values.items():
+            self.observe(field, "detector:returned_canonical_geometry", value,
+                         evidence="observed_return")
+
+    def ink_mask_result(self, gray, settings, mask):
+        import numpy as np
+        mode = str(getattr(settings, "analysis_threshold_mode", "auto") or "auto").strip().lower()
+        self.observe("analysis_threshold_mode", "layout_mask:mode", mode, evidence="call_input")
+        signature = {"shape": list(mask.shape), "ink_pixels": int(np.count_nonzero(mask)),
+                     "mask_sha256": hashlib.sha256(np.packbits(mask).tobytes()).hexdigest()}
+        self.observe("analysis_threshold_mode", "layout_mask:result", signature,
+                     evidence="observed_return")
+        if mode == "fixed":
+            threshold = min(255, max(0, int(round(float(settings.darkness_threshold)/3.0))))
+            self.observe("darkness_threshold", "layout_mask:fixed_gray_threshold", threshold,
+                         evidence="derived_from_call")
+            self.observe("darkness_threshold", "layout_mask:result", signature,
+                         evidence="observed_return")
+        self.outcomes["layout_mask_calls"] += 1
+
+    def separator_roi_result(self, bounds):
+        value = [int(x) for x in bounds]
+        for field in ("paddle_separator_roi_width_ratio", "paddle_separator_column_margin"):
+            self.observe(field, "separator_roi:returned_bounds", value, evidence="observed_return")
+
+    def gap_result(self, original_y, result, kwargs):
+        refined, details = result
+        reason = str(details.get("gap_reason", "unknown"))
+        self.outcomes["ink_gap:" + reason] += 1
+        self.observe("paddle_refine_separator_y", "ink_gap:guard_called", True,
+                     evidence="call_input")
+        # Fraction/window is only known as configured at this seam.
+        # An out-of-window early return is not a measured ink comparison.
+        self.observe("separator_y_ink_safe_max_fraction", "ink_gap:input_fraction",
+                     float(kwargs.get("max_fraction", .25)), evidence="call_input")
+        if "original_ink_fraction" not in details:
+            return
+        value = {"reason": reason, "shift_px": int(refined)-int(original_y),
+                 "original_ink_fraction": details["original_ink_fraction"]}
+        for field, key, default in (
+            ("separator_y_ink_safe_ink_threshold", "ink_threshold", 185),
+            ("separator_y_ink_safe_existing_ink_ratio", "existing_ink_ratio", .045),
+            ("separator_y_ink_safe_max_fraction", "max_fraction", .25),
+        ):
+            self.observe(field, "ink_gap:reached_input", kwargs.get(key, default),
+                         evidence="call_input_with_rows")
+            self.observe(field, "ink_gap:returned_result", value, evidence="observed_return")
+        if reason != "already_ink_safe":
+            self.observe("separator_y_ink_safe_gap_ink_ratio", "ink_gap:reached_input",
+                         kwargs.get("gap_ink_ratio", .02), evidence="call_input_with_rows")
+            self.observe("separator_y_ink_safe_gap_ink_ratio", "ink_gap:returned_result",
+                         value, evidence="observed_return")
+
     def export(self):
         return {"format": "picture-capture-runtime-evidence-v1",
                 "fields": {field: [{**json.loads(key), "count": count}
@@ -253,6 +326,9 @@ def observe_runtime():
     from picture_capture.layout import scale_experiment
     from picture_capture.geometry import column_tracking_math, column_path_tracking
     from picture_capture.preprocess import analysis_image
+    from picture_capture.layout import detector_legacy
+    from picture_capture.ocr import boundary_measurements
+    from picture_capture.refinement import ink_safe_separator, separator_y
 
     evidence = RuntimeEvidence()
     original_filter = core.filter_headword_records
@@ -269,6 +345,33 @@ def observe_runtime():
     original_denoise_mode = analysis_image.resolve_denoise_strength
     original_denoise = analysis_image.adaptive_speck_remove_mask
     original_context = core._cjk_right_context_metrics
+    original_mask = detector_legacy._analysis_ink_mask
+    original_roi = boundary_measurements.separator_analysis_x_bounds
+    original_gap = ink_safe_separator.refine_to_verified_white_gap
+    original_shared_refine = separator_y.refine_separator_y
+
+    def mask_call(gray, settings):
+        result = original_mask(gray, settings)
+        evidence.ink_mask_result(gray, settings, result)
+        return result
+
+    def roi_call(width, settings, pixel_scale=1.0):
+        result = original_roi(width, settings, pixel_scale)
+        evidence.separator_roi_result(result)
+        return result
+
+    def gap_call(gray, original_y, coarse_y, line_height, **kwargs):
+        result = original_gap(gray, original_y, coarse_y, line_height, **kwargs)
+        evidence.gap_result(original_y, result, kwargs)
+        return result
+
+    def shared_refine_call(gray, coarse_y, line_height, settings, *args, **kwargs):
+        result = original_shared_refine(gray, coarse_y, line_height, settings, *args, **kwargs)
+        evidence.observe("paddle_refine_separator_y", "shared_refine:enabled",
+                         bool(result[1].get("enabled", True)), evidence="call_input")
+        evidence.observe("paddle_refine_separator_y", "shared_refine:returned_shift",
+                         int(result[0])-int(coarse_y), evidence="observed_return")
+        return result
 
     def auto_call(image, settings, **kwargs):
         result = original_auto(image, settings, **kwargs)
@@ -382,6 +485,10 @@ def observe_runtime():
                                review_candidates, image, deps=deps)
 
     with ExitStack() as stack:
+        stack.enter_context(patch.object(detector_legacy, "_analysis_ink_mask", mask_call))
+        stack.enter_context(patch.object(boundary_measurements, "separator_analysis_x_bounds", roi_call))
+        stack.enter_context(patch.object(ink_safe_separator, "refine_to_verified_white_gap", gap_call))
+        stack.enter_context(patch.object(separator_y, "refine_separator_y", shared_refine_call))
         stack.enter_context(patch.object(auto_layout_policy, "ordinary_page_layout_settings", auto_call))
         stack.enter_context(patch.object(scale_experiment, "detect_at_scale", scale_call))
         stack.enter_context(patch.object(column_tracking_math, "_column_tracking_dimensions", dimension_call))

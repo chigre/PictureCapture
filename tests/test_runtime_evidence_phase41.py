@@ -185,3 +185,48 @@ def test_extended_scale_and_cjk_actual_return_evidence():
         assert value["width_px"] == metrics["width_px"]
     else:
         assert data["fields"]["profile_cjk_right_context_width_percent"] == []
+
+def test_phase45_actual_fixed_mask_and_roi_are_observed():
+    import numpy as np
+    from picture_capture.models import AppSettings
+    from picture_capture.layout import detector_legacy
+    from picture_capture.ocr import boundary_measurements
+    settings = AppSettings(analysis_threshold_mode="fixed", darkness_threshold=300,
+                           paddle_separator_roi_width_ratio=50, paddle_separator_column_margin=5)
+    gray = np.array([[99,100,101]],dtype=np.uint8)
+    with observe_runtime() as e:
+        mask = detector_legacy.analysis_ink_mask(gray,settings)
+        bounds = boundary_measurements.separator_analysis_x_bounds(100,settings)
+    assert mask.tolist() == [[True,False,False]]
+    doc=e.export()
+    assert any(r["value"] == 100 for r in doc["fields"]["darkness_threshold"])
+    assert any(r["value"] == list(bounds) for r in doc["fields"]["paddle_separator_roi_width_ratio"])
+    assert doc["outcomes"]["layout_mask_calls"] == 1
+
+
+def test_phase45_gap_gate_early_exit_not_claimed_as_gap_threshold_execution():
+    import numpy as np
+    from picture_capture.refinement import ink_safe_separator
+    gray = np.full((40,20),255,dtype=np.uint8)
+    with observe_runtime() as e:
+        y,info = ink_safe_separator.refine_to_verified_white_gap(gray,20,20,20)
+        assert y == 20 and info["gap_reason"] == "already_ink_safe"
+    doc=e.export()
+    assert doc["fields"]["separator_y_ink_safe_gap_ink_ratio"] == []
+    assert doc["fields"]["separator_y_ink_safe_existing_ink_ratio"]
+    gray[20,:]=0
+    with observe_runtime() as e:
+        y,info=ink_safe_separator.refine_to_verified_white_gap(gray,20,20,20)
+        assert y != 20 and info["gap_reason"] == "verified_gap"
+    assert e.export()["fields"]["separator_y_ink_safe_gap_ink_ratio"]
+
+
+def test_phase45_final_geometry_is_canonical_output_not_requested_values():
+    e=RuntimeEvidence()
+    e.final_geometry(SimpleNamespace(column_starts=[10,60],column_widths=[40,30],top=5,bottom=99))
+    f=e.export()["fields"]
+    assert f["columns"][0]["value"] == 2
+    assert f["manual_x"][0]["value"] == [10,60]
+    assert f["gutter"][0]["value"] == [10]
+    assert f["start_y"][0]["value"] == 5
+    assert f["body_indent"] == []
