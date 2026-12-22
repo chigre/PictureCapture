@@ -148,3 +148,63 @@ def test_agreement_excludes_original_y_fallback_and_non_headword_body_rows():
     assert summary["candidate_union"] == 1
     assert summary["paired"] == 1 and summary["exact"] == 1
     assert summary["agreement"] == 1.0
+
+def test_repeated_lemma_anchor_matches_nearest_physical_row():
+    pairs = core._pair_ocr_candidates(
+        [candidate("alpha", 20), candidate("alpha", 80), candidate("beta", 120)],
+        [candidate("alpha", 81), candidate("beta", 121)], tolerance=8)
+    assert [(p["paddle_y"], p["tesseract_y"]) for p in pairs] == [
+        (20, None), (80, 81), (120, 121)]
+
+
+@pytest.mark.parametrize("word,other", [("alpha", "alpha"), ("alphabet", "alphabeta"),
+                                        ("汉字", "汉字")])
+def test_high_similarity_cannot_pair_distant_rows(word, other):
+    pairs = core._pair_ocr_candidates(
+        [candidate(word, 20)], [candidate(other, 200)], tolerance=8)
+    assert len(pairs) == 2
+    assert all(p["paddle_y"] is None or p["tesseract_y"] is None for p in pairs)
+
+
+def test_empty_alignment_keys_are_not_exact_consensus():
+    pairs = core._pair_ocr_candidates(
+        [candidate("", 20, accepted=False)], [candidate("", 21, accepted=False)], tolerance=8)
+    assert len(pairs) == 2
+
+
+def test_zero_coordinate_and_inclusive_position_window():
+    pairs = core._pair_ocr_candidates(
+        [candidate("alpha", 0), candidate("beta", 40)],
+        [candidate("alpha", 20), candidate("beta", 61)], tolerance=8)
+    assert [(p["paddle_y"], p["tesseract_y"]) for p in pairs] == [
+        (0, 20), (40, None), (None, 61)]
+
+
+def test_fuzzy_pairing_preserves_reading_order_and_cardinality(monkeypatch):
+    p = [candidate("p1", 10), candidate("p2", 20)]
+    t = [candidate("t1", 12), candidate("t2", 21)]
+    scores = {("p1", "t1"): .65, ("p1", "t2"): .99,
+              ("p2", "t1"): .64, ("p2", "t2"): .65}
+    monkeypatch.setattr(core, "_candidate_pair_score",
+                        lambda a, b, tol: scores[(a["normalized_headword"], b["normalized_headword"])])
+    pairs = core._pair_ocr_candidates(p, t, tolerance=8)
+    assert [(x["paddle_y"], x["tesseract_y"]) for x in pairs] == [(10, 12), (20, 21)]
+
+
+def test_lens_distant_same_word_cannot_vote_on_local_pair():
+    pairs = core._pair_ocr_candidates(
+        [candidate("alpha", 20)], [candidate("alpha", 21)], tolerance=8)
+    result = core._pair_with_lens_candidates(
+        pairs, [candidate("alpha", 200)], tolerance=8, min_similarity=.55)
+    assert len(result) == 2
+    assert result[0]["lens_y"] is None
+    assert result[1]["lens_y"] == 200 and result[1]["paddle_y"] is None
+
+
+def test_lens_ordered_matching_does_not_steal_next_rows_only_partner():
+    pairs = [core._make_ocr_pair(candidate("alpha", 10), None),
+             core._make_ocr_pair(candidate("alpha", 30), None)]
+    result = core._pair_with_lens_candidates(
+        pairs, [candidate("alpha", 0), candidate("alpha", 12)],
+        tolerance=8, min_similarity=.55)
+    assert [(p["paddle_y"], p["lens_y"]) for p in result] == [(10, 0), (30, 12)]

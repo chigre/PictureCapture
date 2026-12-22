@@ -29,7 +29,8 @@ def test_exact_sequence_anchor_and_replace_threshold():
     pair = pairing_arbitration._pair_ocr_candidates
     p = [{"normalized_headword": "alpha", "y": 10}]
     exact = [{"normalized_headword": "alpha", "y": 1000}]
-    assert pair(deps, p, exact, 4, 1.0)[0]["method"] == "sequence_exact"
+    assert len(pair(deps, p, exact, 4, 1.0)) == 2
+    assert pair(deps, p, [{"normalized_headword": "alpha", "y": 12}], 4, 1.0)[0]["method"] == "sequence_exact"
     different = [{"normalized_headword": "alfa", "y": 12}]
     assert pair(deps, p, different, 4, 0.55)[0]["method"] == "sequence_y_similar"
     assert len(pair(deps, p, different, 4, 1.0)) == 2

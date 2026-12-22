@@ -15,6 +15,7 @@ import re
 import unicodedata
 
 from ..models import AppSettings
+from ..quality.ordered_marker_matching import match_ordered_markers
 from .engine_quality_scoring import EngineQualityFeatures, score_engine_quality
 
 if TYPE_CHECKING:
@@ -95,14 +96,23 @@ def _eligible_alignment_rows(
     return sorted(result, key=lambda x: _candidate_axis_v(x) or 0)
 
 
+def _pairing_window(tolerance: int) -> float:
+    """Preserve the existing positional score window as a hard safety bound."""
+    return max(1.0, tolerance * 2.5)
+
+
+def _weighted_pair_score(similarity: float, distance: int, tolerance: int) -> float:
+    y_score = max(0.0, 1.0 - distance / _pairing_window(tolerance))
+    return 0.72 * similarity + 0.28 * y_score
+
+
 def _candidate_pair_score(
     deps: OcrPairingDeps, p: dict[str, Any], t: dict[str, Any], tolerance: int) -> float:
     _candidate_axis_v = deps._candidate_axis_v
     _lemma_similarity = deps._lemma_similarity
     sim = _lemma_similarity(str(p.get("normalized_headword", "")), str(t.get("normalized_headword", "")))
     dy = abs((_candidate_axis_v(p) or 0) - (_candidate_axis_v(t) or 0))
-    y_score = max(0.0, 1.0 - dy / max(1.0, tolerance * 2.5))
-    return 0.72 * sim + 0.28 * y_score
+    return _weighted_pair_score(sim, dy, tolerance)
 
 
 def _pair_ocr_candidates(
@@ -112,15 +122,14 @@ def _pair_ocr_candidates(
     tolerance: int,
     min_similarity: float = 0.55,
 ) -> list[dict[str, Any]]:
-    """Align Paddle/Tesseract candidate sequences using lemma order + Y.
+    """Align by nonempty exact lemma anchors and bounded ordered fuzzy pairs.
 
-    SequenceMatcher first anchors stable equal subsequences. Replace blocks are
-    then matched by a combined lemma-similarity/Y score. This prevents a single
-    missing OCR row from shifting every subsequent nearest-Y pairing.
+    Exact keys are matched one-to-one within the same positional window as
+    fuzzy candidates. Repeated keys cannot anchor arbitrarily distant rows.
+    Preserve reading order between anchors and leave unpaired rows visible.
     """
     _candidate_axis_v = deps._candidate_axis_v
     _alignment_key = deps._alignment_key
-    _lemma_similarity = deps._lemma_similarity
     _eligible_alignment_rows = deps._eligible_alignment_rows
     _candidate_pair_score = deps._candidate_pair_score
     _make_ocr_pair = deps._make_ocr_pair
@@ -128,53 +137,49 @@ def _pair_ocr_candidates(
     tess = _eligible_alignment_rows(tess_diagnostics)
     pkeys = [_alignment_key(str(x.get("normalized_headword", ""))) for x in paddle]
     tkeys = [_alignment_key(str(x.get("normalized_headword", ""))) for x in tess]
-    matcher = difflib.SequenceMatcher(None, pkeys, tkeys, autojunk=False)
+    py = [_candidate_axis_v(row) for row in paddle]
+    ty = [_candidate_axis_v(row) for row in tess]
+    window = _pairing_window(tolerance)
+    exact_edges = [
+        (abs(pv - tv), i, j)
+        for i, pv in enumerate(py) if pv is not None and pkeys[i]
+        for j, tv in enumerate(ty) if tv is not None and pkeys[i] == tkeys[j]
+        and abs(pv - tv) <= window
+    ]
+    anchors = match_ordered_markers(len(paddle), len(tess), exact_edges) if exact_edges else []
     paired: list[tuple[dict[str, Any] | None, dict[str, Any] | None, str]] = []
 
-    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
-        if tag == "equal":
-            for offset in range(i2 - i1):
-                paired.append((paddle[i1 + offset], tess[j1 + offset], "sequence_exact"))
-            continue
-        pblock = list(range(i1, i2))
-        tblock = list(range(j1, j2))
-        if tag == "replace" and pblock and tblock:
-            options: list[tuple[float, int, int]] = []
-            for pi in pblock:
-                for tj in tblock:
-                    score = _candidate_pair_score(paddle[pi], tess[tj], tolerance)
-                    dy = abs(
-                        int(_candidate_axis_v(paddle[pi]) or 0)
-                        - int(_candidate_axis_v(tess[tj]) or 0)
-                    )
-                    sim = _lemma_similarity(
-                        str(paddle[pi].get("normalized_headword", "")),
-                        str(tess[tj].get("normalized_headword", "")),
-                    )
-                    # Very similar words may drift a little in Y; dissimilar
-                    # words must be geometrically close to be considered a pair.
-                    if score >= max(0.34, min_similarity * 0.76) and (dy <= tolerance * 2.5 or sim >= max(0.68, min_similarity)):
-                        options.append((score, pi, tj))
-            used_p: set[int] = set(); used_t: set[int] = set()
-            for score, pi, tj in sorted(options, reverse=True):
-                if pi in used_p or tj in used_t:
+    def append_gap(i1: int, i2: int, j1: int, j2: int) -> None:
+        # Preserve the established score cutoff and weights. Within an
+        # anchor-delimited gap, maximize eligible ordered pairs, then score.
+        edges = []
+        for i in range(i1, i2):
+            for j in range(j1, j2):
+                if py[i] is None or ty[j] is None or abs(py[i] - ty[j]) > window:
                     continue
-                used_p.add(pi); used_t.add(tj)
-                paired.append((paddle[pi], tess[tj], "sequence_y_similar"))
-            for pi in pblock:
-                if pi not in used_p:
-                    paired.append((paddle[pi], None, "sequence_paddle_only"))
-            for tj in tblock:
-                if tj not in used_t:
-                    paired.append((None, tess[tj], "sequence_tesseract_only"))
-        elif tag == "delete":
-            paired.extend((paddle[pi], None, "sequence_paddle_only") for pi in pblock)
-        elif tag == "insert":
-            paired.extend((None, tess[tj], "sequence_tesseract_only") for tj in tblock)
+                # Empty normalized keys are not textual agreement.
+                if not (pkeys[i] or tkeys[j]):
+                    continue
+                score = _candidate_pair_score(paddle[i], tess[j], tolerance)
+                if score >= max(0.34, min_similarity * 0.76):
+                    edges.append((max(0.0, 1.0 - score), i - i1, j - j1))
+        matches = match_ordered_markers(i2 - i1, j2 - j1, edges) if edges else []
+        used_p = {i1 + i for i, _ in matches}
+        used_t = {j1 + j for _, j in matches}
+        paired.extend((paddle[i1 + i], tess[j1 + j], "sequence_y_similar") for i, j in matches)
+        paired.extend((paddle[i], None, "sequence_paddle_only") for i in range(i1, i2) if i not in used_p)
+        paired.extend((None, tess[j], "sequence_tesseract_only") for j in range(j1, j2) if j not in used_t)
 
+    i1 = j1 = 0
+    for i, j in anchors:
+        append_gap(i1, i, j1, j)
+        paired.append((paddle[i], tess[j], "sequence_exact"))
+        i1, j1 = i + 1, j + 1
+    append_gap(i1, len(paddle), j1, len(tess))
     result = [_make_ocr_pair(p, t, method) for p, t, method in paired]
     result.sort(key=lambda item: min(
-        int(item.get("paddle_y") or 10**9), int(item.get("tesseract_y") or 10**9)
+        (int(value) for value in (item.get("paddle_y"), item.get("tesseract_y"))
+         if value is not None), default=10**9,
     ))
     return result
 
@@ -373,31 +378,34 @@ def _pair_with_lens_candidates(
     _make_ocr_pair = deps._make_ocr_pair
     _copy_candidate_to_pair = deps._copy_candidate_to_pair
     lens_rows = _eligible_alignment_rows(lens_diagnostics)
-    used: set[int] = set()
-    for pair in pairs:
-        base_y_values = [pair.get("paddle_y"), pair.get("tesseract_y")]
-        base_y_values = [int(value) for value in base_y_values if value is not None]
-        if not base_y_values:
-            continue
-        base_y = round(sum(base_y_values) / len(base_y_values))
+    bases = []
+    for index, pair in enumerate(pairs):
+        values = [int(value) for value in (pair.get("paddle_y"), pair.get("tesseract_y")) if value is not None]
+        if values:
+            bases.append((round(sum(values) / len(values)), index))
+    bases.sort()
+    edges = []
+    for base_index, (base_y, pair_index) in enumerate(bases):
+        pair = pairs[pair_index]
         base_words = [str(pair.get("paddle_lemma") or ""), str(pair.get("tesseract_lemma") or "")]
-        options: list[tuple[float, int]] = []
         for index, candidate in enumerate(lens_rows):
-            if index in used:
+            cy = _candidate_axis_v(candidate)
+            if cy is None or abs(cy - base_y) > _pairing_window(tolerance):
                 continue
-            cy = _candidate_axis_v(candidate) or 0
             lemma = str(candidate.get("normalized_headword", ""))
+            if not lemma and not any(base_words):
+                continue
             similarity = max((_lemma_similarity(lemma, word) for word in base_words if word), default=0.0)
-            dy = abs(cy - base_y)
-            y_score = max(0.0, 1.0 - dy / max(1.0, tolerance * 2.5))
-            score = 0.72 * similarity + 0.28 * y_score
-            if score >= max(0.34, min_similarity * 0.76) and (dy <= tolerance * 2.5 or similarity >= 0.68):
-                options.append((score, index))
-        if options:
-            _, index = max(options)
-            used.add(index)
-            _copy_candidate_to_pair(pair, "lens", lens_rows[index])
-            pair["lens_alignment_method"] = "sequence_y_similar"
+            score = _weighted_pair_score(similarity, abs(cy - base_y), tolerance)
+            if score >= max(0.34, min_similarity * 0.76):
+                edges.append((max(0.0, 1.0 - score), base_index, index))
+    matches = match_ordered_markers(len(bases), len(lens_rows), edges) if edges else []
+    used: set[int] = set()
+    for base_index, index in matches:
+        pair = pairs[bases[base_index][1]]
+        used.add(index)
+        _copy_candidate_to_pair(pair, "lens", lens_rows[index])
+        pair["lens_alignment_method"] = "sequence_y_similar"
 
     for index, candidate in enumerate(lens_rows):
         if index in used:

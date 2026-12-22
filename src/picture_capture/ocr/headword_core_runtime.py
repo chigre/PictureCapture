@@ -1407,9 +1407,8 @@ def _pair_ocr_candidates(
 ) -> list[dict[str, Any]]:
     """Align Paddle/Tesseract candidate sequences using lemma order + Y.
 
-    SequenceMatcher first anchors stable equal subsequences. Replace blocks are
-    then matched by a combined lemma-similarity/Y score. This prevents a single
-    missing OCR row from shifting every subsequent nearest-Y pairing.
+    Nonempty exact lemma anchors and fuzzy pairs are constrained by reading
+    position and matched in order, preserving unmatched observations.
     """
     return _ocr_pairing._pair_ocr_candidates(_ocr_pairing_deps(), paddle_diagnostics, tess_diagnostics, tolerance, min_similarity=min_similarity)
 
