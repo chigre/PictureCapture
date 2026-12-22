@@ -36,8 +36,9 @@ The exact snapshot collection point is the existing pure scoring seam in
 candidate_filter.py and pairing_arbitration.py. For offline fixture collection,
 the existing R5.1/R5.2 tests demonstrate intercepting the scorer with a
 call-through spy and saving asdict(snapshot). Do this in a separate test
-process, not the running application. A real-page extraction/label-joining
-tool remains a separate task. Do not reconstruct unavailable features from
+process, not the running application. The standalone capture/label join tool is now documented in
+[the score capture protocol](ocr_score_capture_protocol.md). Native real-page
+capture and independent label collection still need verification. Do not reconstruct unavailable features from
 accepted status or total score. Do not label all existing PDIC entries or
 nearest saved lines as independently reviewed truth; candidate IDs may
 collide, and nearest-neighbor links do not prove ownership.

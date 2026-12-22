@@ -119,3 +119,109 @@ def test_label_join_rejects_unresolved_or_ambiguous_data(tmp_path, fault):
     a[1].write_text(json.dumps(labels), encoding="utf-8")
     with pytest.raises(ValueError):
         study.join_labels([a, a, b] if fault == "duplicate_page" else [a, b])
+
+def test_projection_mutation_consumes_snapshot_without_shifting_later_rows():
+    observer = study.Capture()
+    owner = SimpleNamespace(score_candidate=candidate_scoring.score_candidate)
+    changed = {"source_x": 0, "source_y": 0}
+    normal = {"source_x": 0, "source_y": 4}
+    appended = {"parser_stage": "chinese_visual_projection_rescue"}
+    special = "chinese_visual_projection_rescue"
+    expected = candidate_scoring.CandidateScoreFeatures(**{
+        f.name: f.name == "selected_pos" for f in fields(candidate_scoring.CandidateScoreFeatures)})
+
+    def filter_fn():
+        owner.score_candidate(features())
+        normal["score"] = owner.score_candidate(expected)
+        changed.update(parser_stage=special, score=8.75)
+        return [], [{"meta": {"line_count": 2}}, changed, normal, appended]
+
+    observer.filter_call(filter_fn, owner)
+    observer.report_call(lambda p: {}, {"columns": [
+        {"column": 0, "candidates": [changed, normal, appended],
+         "tesseract": {"skipped": True}}]})
+    rows = observer.rows((10, 10))
+    assert len(rows) == 1 and rows[0]["features"] == asdict(expected)
+    assert rows[0]["source_xy"] == [0, 4]
+    assert observer.special_rows == 2
+    assert observer.summary["tesseract_skipped_columns"] == 1
+    assert observer.rows((10, 10)) == rows and observer.special_rows == 2
+
+
+def test_real_filter_snapshot_association_without_native_ocr():
+    from PIL import Image
+    from picture_capture import paddle_headwords_core as core
+    from picture_capture.models import AppSettings
+    from picture_capture.ocr import candidate_filter
+    from picture_capture.ocr.headword_models import OCRRecord
+
+    observer = study.Capture()
+    with Image.new("RGB", (160, 120), "white") as image:
+        _, rows = observer.filter_call(
+            core.filter_headword_records, candidate_filter,
+            [OCRRecord("árbol m. tree", .99, (2, 20, 135, 35))],
+            image, 45, 12, AppSettings(ocr_language="spa"))
+    observed = [row for row in rows if "meta" not in row]
+    assert len(observed) == 1
+    # Source-coordinate attachment is normally done by the page owner.
+    geometry = SimpleNamespace(x_at=lambda c, y: 12,
+                               canonical_to_source=lambda x, y: (x, y))
+    core._attach_source_candidate_coordinates(rows, geometry, 0)
+    observer.report_call(lambda p: {}, {"columns": [{"column": 0, "candidates": rows}]})
+    result = observer.rows((160, 200))
+    assert len(result) == 1
+    assert result[0]["source_xy"][0] == 12
+    assert result[0]["score"] == observed[0]["score"]
+
+
+def test_review_packet_masks_scores_and_engine_and_joins_without_reconstruction(tmp_path):
+    a = capture_files(tmp_path, "a", "development")
+    b = capture_files(tmp_path, "b", "validation")
+    for path, label_path in (a, b):
+        capture = json.loads(path.read_bytes())
+        capture["source_size"] = [100, 100]
+        observation = dict(source_xy=[0, 2], ocr_text="alpha text", lemma="alpha",
+                           engine="paddle", score=7.0, q=8.0, confidence=.99)
+        capture["rows"][0].update(column=0, **observation)
+        capture["rows"][1]["column"] = 0
+        for side in ("left", "right"):
+            capture["rows"][1][side].update(observation)
+        path.write_text(json.dumps(capture), encoding="utf-8")
+        packet = study.review_packet(path)
+        assert packet["source"]["size"] == [100, 100]
+        c, q = packet["labels"]
+        assert set(c["observation"]) == {"kind", "column", "source_xy", "ocr_text", "lemma"}
+        assert set(q["observation"]["left"]) == {"source_xy", "ocr_text", "lemma"}
+        assert c["include"] is None and q["left_correct"] is None
+        packet["reviewer"] = "reviewer"
+        c.update(include=True, is_headword=True)
+        q.update(include=False, reason="pair refers to different entries")
+        label_path.write_text(json.dumps(packet), encoding="utf-8")
+    result = study.join_labels([a, b])
+    assert len(result["rows"]) == 2
+    assert all(c["exclusions"][0]["reason"] == "pair refers to different entries"
+               for c in result["captures"])
+    assert result["rows"][0]["features"] == asdict(features())
+
+
+@pytest.mark.parametrize("raw", [b'{"x":1,"x":2}', b'{"row":{"label":true,"label":false}}',
+                                 b'{"score":NaN}', b'{"score":Infinity}'])
+def test_strict_study_json_rejects_ambiguous_keys_and_nonfinite(raw):
+    with pytest.raises(ValueError):
+        study.strict_json(raw)
+
+
+def test_excluded_capture_cannot_hide_project_split_leakage(tmp_path):
+    a = capture_files(tmp_path, "a", "development")
+    b = capture_files(tmp_path, "b", "validation")
+    c = capture_files(tmp_path, "c", "validation")
+    capture = json.loads(c[0].read_bytes())
+    capture.update(project="a", page="002")
+    c[0].write_text(json.dumps(capture), encoding="utf-8")
+    labels = study.label_template(c[0])
+    labels["reviewer"] = "reviewer"
+    for label in labels["labels"]:
+        label.update(include=False, reason="excluded for test")
+    c[1].write_text(json.dumps(labels), encoding="utf-8")
+    with pytest.raises(ValueError, match="project leakage"):
+        study.join_labels([a, b, c])
