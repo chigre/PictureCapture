@@ -274,3 +274,66 @@ def test_previous_raw_cache_key_is_safe_miss(tmp_path):
                             executable="tesseract", auto_psm=True, fixed_psm=4,
                             vertical=False, engine_status=status,
                             line_merge_y_ratio=0.7).read(0, 4) == ([], "")
+
+def test_exact_band_cache_partial_reuse_and_transform_invalidation(tmp_path):
+    from PIL import Image
+    from picture_capture.ocr.tesseract_raw_cache import (
+        PAGE_BAND_SOURCE, source_band_signature,
+    )
+
+    source = tmp_path / "page.json"
+    options = dict(language="eng", executable="tesseract", auto_psm=True,
+                   fixed_psm=6, vertical=False, engine_status={"version": "5"},
+                   line_merge_y_ratio=0.7)
+
+    def cache(**overrides):
+        return TesseractRawCache(source, PAGE_BAND_SOURCE, **dict(options, **overrides))
+
+    sample = [{"text": "lemma", "confidence": 0.95, "box": [1, 2, 10, 8]}]
+    with Image.new("RGB", (30, 40), "white") as left, Image.new("RGB", (30, 40), "gray") as right:
+        a = source_band_signature(left, "identity")
+        b = source_band_signature(right, "identity")
+        assert a != b
+        with left.copy() as same:
+            assert source_band_signature(same, "identity") == a
+        first = cache()
+        first.record(0, 4, sample, "lemma", band_signature=a)
+        first.record(1, 4, sample, "lemma", band_signature=b)
+        first.record(0, 6, [], "")  # cannot publish without verified input
+        first.save()
+        left.putpixel((10, 10), (0, 0, 0))
+        changed = source_band_signature(left, "identity")
+        assert changed != a
+        reopened = cache(fixed_psm=11)
+        assert reopened.read(0, 4, band_signature=changed) is None
+        assert reopened.read(1, 4, band_signature=b) == (sample, "lemma")
+        assert reopened.read(1, 4) is None
+        assert reopened.read(0, 6, band_signature=a) is None
+        assert reopened.read(1, 4, band_signature=source_band_signature(right, "mirror_x")) is None
+        with Image.new("RGB", (40, 30), "gray") as different_size:
+            assert source_band_signature(different_size, "identity") != b
+        assert cache(force_refresh=True).read(1, 4, band_signature=b) is None
+        assert cache(language="fra").read(1, 4, band_signature=b) is None
+        assert cache(line_merge_y_ratio=0.9).read(1, 4, band_signature=b) is None
+
+        reopened.record(0, 4, [], "", band_signature=changed)
+        reopened.save()
+        again = cache()
+        assert again.read(0, 4, band_signature=changed) == ([], "")
+        assert again.read(0, 4, band_signature=a) is None
+        assert again.read(1, 4, band_signature=b) == (sample, "lemma")
+
+
+def test_page_band_cache_does_not_adopt_old_page_signature(tmp_path):
+    from picture_capture.ocr.tesseract_raw_cache import PAGE_BAND_SOURCE
+
+    source = tmp_path / "page.json"
+    options = dict(language="eng", executable="tesseract", auto_psm=True,
+                   fixed_psm=6, vertical=False, engine_status={"version": "5"})
+    old = TesseractRawCache(source, "old-paddle-signature", **options)
+    old.record(0, 4, [], "")
+    old.save()
+    before = old.path.read_bytes()
+    new = TesseractRawCache(source, PAGE_BAND_SOURCE, **options)
+    assert new.read(0, 4, band_signature="verified") is None
+    assert new.path.read_bytes() == before

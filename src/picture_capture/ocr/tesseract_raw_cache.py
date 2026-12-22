@@ -13,9 +13,26 @@ from typing import Any
 
 from ..io.formats import _file_bytes_equal, native_text_bytes, write_text_atomic
 from .channel_policy import page_tesseract_psms
+from .source_coordinate_persistence import image_cache_fingerprint
+from ..preprocess.page_pixels import normalize_page_rgb
 
 
 CACHE_FORMAT = "picture-capture-tesseract-raw-v1"
+PAGE_BAND_SOURCE = "exact-tesseract-source-band-v1"
+
+
+def source_band_signature(band: Any, transform_kind: str) -> str:
+    """Fingerprint actual normalized OCR input and its box projection.
+
+    Records are local to the band, not page coordinates. The caller attaches
+    current page coordinates after reading them. Include the pre-normalization
+    size used for source-to-canonical box projection as well as pixel content.
+    """
+    pixels = image_cache_fingerprint(
+        band, normalize_rgb_fn=normalize_page_rgb, hash_module=hashlib,
+    )
+    params = (PAGE_BAND_SOURCE, pixels, tuple(band.size), str(transform_kind))
+    return hashlib.sha256(json.dumps(params).encode("utf-8")).hexdigest()
 
 
 def tesseract_variant_path(ocr_cache_path: Path) -> Path:
@@ -61,6 +78,7 @@ class TesseractRawCache:
         line_merge_y_ratio: float | None = None,
     ):
         self.path = tesseract_variant_path(ocr_cache_path)
+        self.require_band_signature = source_signature == PAGE_BAND_SOURCE
         self.key = _engine_key(
             source_signature, language=language, executable=executable,
             auto_psm=auto_psm, fixed_psm=fixed_psm, vertical=vertical,
@@ -80,9 +98,13 @@ class TesseractRawCache:
             except (OSError, ValueError, TypeError):
                 pass
 
-    def read(self, column: int, psm: int) -> tuple[list[dict[str, Any]], str] | None:
+    def read(self, column: int, psm: int, *, band_signature: str | None = None) -> tuple[list[dict[str, Any]], str] | None:
         item = self.records.get(f"{int(column)}:{int(psm)}")
         if not isinstance(item, dict):
+            return None
+        if self.require_band_signature and not band_signature:
+            return None
+        if band_signature is not None and item.get("band_signature") != band_signature:
             return None
         records, text = item.get("records"), item.get("text")
         if not isinstance(records, list) or not isinstance(text, str):
@@ -100,10 +122,14 @@ class TesseractRawCache:
     def record(
         self, column: int, psm: int,
         canonical_records: list[dict[str, Any]], text: str,
+        *, band_signature: str | None = None,
     ) -> None:
-        self.records[f"{int(column)}:{int(psm)}"] = {
-            "records": list(canonical_records), "text": str(text),
-        }
+        if self.require_band_signature and not band_signature:
+            return
+        item = {"records": list(canonical_records), "text": str(text)}
+        if band_signature is not None:
+            item["band_signature"] = band_signature
+        self.records[f"{int(column)}:{int(psm)}"] = item
 
     def save(self) -> None:
         payload = {

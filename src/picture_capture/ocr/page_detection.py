@@ -219,9 +219,9 @@ def detect_paddle_headwords(
         use_tesseract and cache_path is not None
         and bool(getattr(settings, "ocr_cache_tesseract_raw", False))
     ):
-        from .tesseract_raw_cache import TesseractRawCache
+        from .tesseract_raw_cache import PAGE_BAND_SOURCE, TesseractRawCache
         raw_tesseract_cache = TesseractRawCache(
-            cache_path, signature, language=tess_language,
+            cache_path, PAGE_BAND_SOURCE, language=tess_language,
             executable=str(settings.ocr_executable),
             auto_psm=bool(settings.paddle_tesseract_auto_psm),
             fixed_psm=int(settings.paddle_tesseract_psm),
@@ -352,13 +352,22 @@ def detect_paddle_headwords(
                 auto_psm=bool(settings.paddle_tesseract_auto_psm),
                 fixed_psm=settings.paddle_tesseract_psm,
             )
+            band_signature = None
+            if raw_tesseract_cache is not None:
+                from .tesseract_raw_cache import source_band_signature
+                try:
+                    band_signature = source_band_signature(band, transform_kind)
+                except (OSError, ValueError, TypeError, MemoryError):
+                    # Optional caching must not prevent the engine from trying
+                    # recognition. Never reuse or publish unverified records.
+                    pass
             variants: list[tuple[tuple[float, ...], int, list[OCRRecord], str, list[Entry], list[dict[str, Any]]]] = []
             errors: list[str] = []
             for psm in dict.fromkeys(psm_values):
                 try:
                     cached_tess = (
-                        raw_tesseract_cache.read(col, psm)
-                        if raw_tesseract_cache is not None else None
+                        raw_tesseract_cache.read(col, psm, band_signature=band_signature)
+                        if raw_tesseract_cache is not None and band_signature is not None else None
                     )
                     if cached_tess is None:
                         source_candidate_records, candidate_text = run_tesseract_band_records(
@@ -367,10 +376,10 @@ def detect_paddle_headwords(
                         candidate_records = _records_to_canonical_band(
                             source_candidate_records, band.size, transform_kind
                         )
-                        if raw_tesseract_cache is not None:
+                        if raw_tesseract_cache is not None and band_signature is not None:
                             raw_tesseract_cache.record(
                                 col, psm, [asdict(record) for record in candidate_records],
-                                candidate_text,
+                                candidate_text, band_signature=band_signature,
                             )
                     else:
                         raw_records, candidate_text = cached_tess

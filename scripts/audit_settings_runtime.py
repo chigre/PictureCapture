@@ -99,7 +99,7 @@ REVIEWED_OWNERS = {
     "paddle_dual_ocr_arbitration": ("branch_specific_control", "有Tesseract候选时关闭会进入Paddle主导兼容路径；无Tesseract候选时仍调用仲裁函数", "ocr/page_detection.py"),
     "paddle_peer_style_rescue": ("conditional_runtime_input", "同栏样式补救显式开关，独立于通用候选评分和引擎投票", "ocr/evidence_fusion.py"),
     "ocr_lazy_tesseract_diagnostics": ("conditional_runtime_input", "仅Paddle与Tesseract均启用、无补漏及仲裁、Lens关闭且至少两条高可信结构候选时允许跳过", "ocr/lazy_secondary.py"),
-    "ocr_cache_tesseract_raw": ("conditional_runtime_input", "Tesseract启用且存在缓存路径才建立原始记录缓存；按栏和PSM读取", "ocr/page_detection.py"),
+    "ocr_cache_tesseract_raw": ("conditional_runtime_input", "Tesseract启用且存在缓存路径才建立原始记录缓存；按实际栏像素、投影及PSM验证，独立于Paddle签名", "ocr/page_detection.py"),
     "paddle_tesseract_psm": ("conditional_runtime_input", "横排自动4/6或竖排固定5时固定值不生效；缓存已使用实际PSM组合", "ocr/tesseract_raw_cache.py"),
     "paddle_tesseract_auto_psm": ("runtime_switch", "横排自动比较4/6或固定max(3,PSM)，竖排固定5；缓存键与实际PSM共用策略", "ocr/page_detection.py"),
     "paddle_ocr_version": ("raw_input_and_cache", "模型版本参与Paddle引擎初始化与原始缓存签名", "ocr/paddle_engine_lifecycle.py"),

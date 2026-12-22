@@ -85,7 +85,7 @@ def test_tesseract_key_tracks_effective_psms():
     assert key("same-input", **kwargs) == key(
         "same-input", **dict(kwargs, fixed_psm=4))
     assert key("same-input", **kwargs) != key(
-        "other-paddle-input-signature", **kwargs)
+        "other-cache-source-contract", **kwargs)
     vertical = dict(kwargs, vertical=True)
     assert key("same-input", **vertical) == key(
         "same-input", **dict(vertical, auto_psm=False, fixed_psm=11))
