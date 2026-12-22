@@ -72,7 +72,7 @@ SETTING_LABELS = {
         "separator_y_ink_safe_gap_ink_ratio": "候选白缝最大墨迹比例",
         "paddle_max_input_side": "OCR 最大输入边长",
         "paddle_preprocessing": "OCR 图像预处理",
-        "paddle_device": "PaddleOCR 运行设备 旧项目设备字段目前仍进入原始OCR缓存签名；它并不决定本机实际推理设备。",
+        "paddle_device": "PaddleOCR 运行设备 旧项目设备字段不再参与原始OCR缓存签名；启用Paddle时使用本机解析的设备，关闭Paddle时不探测设备。",
         "paddle_ocr_version": "PaddleOCR 模型版本",
         "ocr_executable": "Tesseract 程序路径",
         "batch_interval": "自动保存间隔",
@@ -338,7 +338,7 @@ CHECK_HELP = {
             "现代共享通道中，若运行模式仍为 off，不会启用Lens；若所有现代引擎关闭，共享文字OCR的旧项目单引擎Lens回退是例外，OCR画线不会回退。Lens 是网络 OCR，不建议作为唯一的默认本地识别来源。"
         ),
         "paddle_require_visual_cue": "名称是历史遗留。当前实现并不是“必须有纯视觉证据”，而是要求候选至少有一个结构或视觉 fallback cue：POS/变形/描述符/特殊符号，或字高/粗体/行前空白之一。\n\n开启可抑制只有合法字母形态、却没有任何词条特征的正文行；关闭会放宽候选门槛，除非 diagnostics 明确显示真实词头因此被拒，否则不建议关闭。",
-        "paddle_require_pos_or_symbol": "旧版普通词头结构门槛：未启用显式词后结构规则时，要求POS、变形、描述符或词条符号等证据，允许强视觉补救。已保存显式词后规则的Profile，普通候选接受改由词后证据要求与补救开关决定；本项仍可能影响拒绝原因及后续仲裁，因此并非完全无效。优先在Profile调整词后结构，不要用本项替代它。",
+        "paddle_require_pos_or_symbol": "旧版普通词头结构门槛：未启用显式词后结构规则时，要求POS、变形、描述符或词条符号等证据，允许强视觉补救。已保存显式词后规则的Profile，普通候选接受改由词后证据要求与补救开关决定；新版显式词后规则不再使用本项生成拒绝原因，避免旧开关改变后续仲裁。优先在Profile调整词后结构，不要用本项替代它。",
         **REFINEMENT_CHECK_HELP,
         "paddle_compare_tesseract": (
             "开启：把 Tesseract 加入共享 OCR 通道，与 PaddleOCR 在同一图像/候选带上运行。"

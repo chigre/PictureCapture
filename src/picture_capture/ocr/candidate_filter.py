@@ -732,7 +732,7 @@ def filter_headword_records(
             reject_reason = "cjk_single_not_visually_prominent"
         elif tail_controls_active and tail_required and not tail_requirement_ok:
             reject_reason = "missing_selected_tail_structure"
-        elif settings.paddle_require_pos_or_symbol and not structural_cue:
+        elif not tail_controls_active and settings.paddle_require_pos_or_symbol and not structural_cue:
             reject_reason = "missing_pos_inflection_descriptor_or_symbol"
         elif score < settings.paddle_min_candidate_score:
             reject_reason = "score_below_threshold"

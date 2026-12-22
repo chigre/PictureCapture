@@ -63,7 +63,7 @@ REVIEWED_OWNERS = {
     "focused_review_page_range": ("compatibility_storage", "旧独立校对页码；现用主界面指定范围", "profile/settings_model.py"),
     "manual_columns": ("compatibility_storage", "旧手动分栏模式；当前逐页适配由 ordinary_auto_layout 及子项控制", "ordinary/auto_layout_policy.py"),
     "paddle_band_width": ("compatibility_storage", "旧固定OCR带宽；当前按检测栏宽比例取样", "ocr/column_band_sampling.py"),
-    "paddle_device": ("machine_local_replacement", "项目JSON值仅兼容；实际设备由机器级运行环境解析；旧字段仍进入原始OCR缓存签名，尚待按实际设备统一", "ocr/paddle_engine_lifecycle.py"),
+    "paddle_device": ("machine_local_replacement", "项目JSON值仅兼容；原始OCR签名及引擎初始化共用本机设备解析；Paddle关闭时不探测设备", "ocr/paddle_engine_lifecycle.py"),
     "ocr_engine": ("legacy_fallback", "共享文字OCR旧调用回退；OCR画线没有有效引擎时明确报错", "ocr/channel_policy.py"),
     "separator_y_ink_safe_gap": ("compatibility_storage", "旧独立白缝开关；自动Y精修与核验由同一开关控制", "refinement/separator_y.py"),
     "profile_symbol_inventory_enabled": ("role_specific_control", "独立入口符号库存开关，括号词头单独控制", "ocr/symbol_inventory.py"),
@@ -79,7 +79,7 @@ REVIEWED_OWNERS = {
     "paddle_gap_ratio": ("runtime_input", "行高加行留白乘比例形成行前空白提示，并非独立接受门槛", "ocr/candidate_filter.py"),
     "paddle_line_merge_y_ratio": ("runtime_input", "在置信度过滤与候选评分前合并同行OCR片段；Tesseract原始合并文本也依赖本值，已加入缓存键", "ocr/candidate_filter.py"),
     "paddle_require_visual_cue": ("branch_specific_control", "普通候选要求结构或视觉证据，并非必须纯视觉；专用CJK与文本规则可另行接受", "ocr/candidate_filter.py"),
-    "paddle_require_pos_or_symbol": ("legacy_gate_with_diagnostic_consumers", "旧普通结构门槛被显式词后规则替代，但拒绝原因仍读取它，且原因参与下游仲裁；不能直接删除", "ocr/candidate_filter.py"),
+    "paddle_require_pos_or_symbol": ("legacy_fallback", "仅旧版普通词头接受与拒绝原因门槛；新版显式词后结构不再由此改变拒绝原因或仲裁入口", "ocr/candidate_filter.py"),
     "paddle_allow_strong_edge_visual_rescue": ("legacy_profile_fallback", "词后结构版本0的补救开关；显式版本改由profile_tail_allow_visual_rescue控制", "ocr/visual_rescue_policy.py"),
     "paddle_strong_edge_visual_boldness_ratio": ("legacy_profile_fallback", "版本0取旧粗度下限与可见粗度阈值×1.03的较大值；显式版本不用旧下限", "ocr/visual_rescue_policy.py"),
     "paddle_strong_edge_visual_height_ratio": ("legacy_profile_fallback", "版本0保留旧字高下限与0.75安全底线；显式版本不另设字高门槛", "ocr/visual_rescue_policy.py"),
@@ -131,6 +131,8 @@ PERSISTENCE_REGRESSION = (
     "test_every_appsettings_value_roundtrips_through_json"
 )
 TARGETED_RUNTIME_TESTS = {
+    "paddle_device": "tests/test_settings_effective_runtime_phase26.py::test_core_cache_uses_resolved_device_and_column_starts",
+    "paddle_require_pos_or_symbol": "tests/test_settings_effective_runtime_phase26.py::test_explicit_tail_rejection_and_arbitration_ignore_legacy_pos_gate",
     "paddle_alignment_y_tolerance_ratio": "tests/test_settings_effective_runtime_phase23.py::test_exact_sequence_anchor_and_replace_threshold",
     "paddle_alignment_min_similarity": "tests/test_settings_effective_runtime_phase23.py::test_exact_sequence_anchor_and_replace_threshold",
     "ocr_lazy_tesseract_diagnostics": "tests/test_settings_effective_runtime_phase23.py::test_lazy_secondary_all_gates",

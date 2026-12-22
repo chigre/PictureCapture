@@ -59,22 +59,23 @@ def test_raw_signature_distinguishes_input_from_candidate_settings():
                                column_paths=[], top=0, bottom=20,
                                column_widths=[40])
     with Image.new("RGB", (40, 20)) as image:
-        def signature(s):
+        def signature(s, device="cpu"):
             return paddle_raw_cache_signature.cache_signature(
                 image, geometry, s, image_fingerprint=lambda _: "same-pixels",
-                paddle_language=lambda _: "en", raw_threshold=0.1)
+                paddle_language=lambda _: "en", raw_threshold=0.1, resolved_device=device)
         original = signature(settings)
         for key, value in (("paddle_rec_score_threshold", 0.8),
                            ("paddle_min_candidate_score", 3.0),
                            ("paddle_boldness_ratio", 1.5),
-                           ("paddle_alignment_min_similarity", 0.9)):
+                           ("paddle_alignment_min_similarity", 0.9),
+                           ("paddle_device", "gpu")):
             assert signature(replace(settings, **{key: value})) == original
         for key, value in (("paddle_max_input_side", 1500),
                            ("paddle_preprocessing", "grayscale"),
                            ("paddle_use_textline_orientation", True),
-                           ("paddle_ocr_version", "PP-OCRv5"),
-                           ("paddle_device", "cpu")):
+                           ("paddle_ocr_version", "PP-OCRv5")):
             assert signature(replace(settings, **{key: value})) != original
+        assert signature(settings, device="gpu") != original
 
 
 def test_tesseract_key_tracks_effective_psms():

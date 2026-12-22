@@ -1301,6 +1301,9 @@ def _cache_signature(image: Image.Image, geometry: "Geometry", settings: AppSett
         image_fingerprint=_image_cache_fingerprint,
         paddle_language=_paddle_language,
         raw_threshold=_RAW_OCR_THRESHOLD,
+        # Do not probe/import Paddle in a Tesseract/Lens-only draw. When
+        # enabled, use the same machine-local resolver as get_paddle_engine.
+        resolved_device=resolve_paddle_device() if bool(getattr(settings, "paddle_use_paddleocr", True)) else None,
     )
 
 
