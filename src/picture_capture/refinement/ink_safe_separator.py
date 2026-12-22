@@ -1,9 +1,8 @@
-"""Optional, ink-safe original-image Y correction for existing separator candidates.
+"""Ink-safe original-image Y correction for existing separator candidates.
 
-Does not classify, add, or remove entries. The usual shared OCR/Layout
-separator refiner runs first; this safeguard only moves its result when that
-exact row crosses substantial ink AND a verified local multi-row white gap
-exists. It defaults OFF pending full-scan accuracy benchmarking.
+Does not classify, add, or remove entries. The shared automatic-Y switch owns
+both the valley refiner and this safeguard. Only move a row crossing ink when
+a verified local multi-row gap exists within the caller's allowed region.
 """
 from __future__ import annotations
 
@@ -16,6 +15,7 @@ def refine_to_verified_white_gap(
     gray: np.ndarray, original_y: int, coarse_y: int, line_height: float,
     *, max_fraction: float = 0.25, ink_threshold: int = 185,
     existing_ink_ratio: float = 0.045, gap_ink_ratio: float = 0.02,
+    lower_bound: int = 0,
 ) -> tuple[int, dict[str, Any]]:
     """Find the nearest safe, multi-row white gap within a bounded ink ROI.
 
@@ -43,7 +43,8 @@ def refine_to_verified_white_gap(
     # Quantize by character height; never jump into another physical row.
     radius = max(1, int(round(max(2.0, float(line_height)) * float(max_fraction))))
     radius = min(radius, max(1, int(round(float(line_height) * 0.30))))
-    low, high = max(2, int(coarse_y) - radius), min(h - 3, int(coarse_y) + radius)
+    low = max(2, int(lower_bound), int(coarse_y) - radius)
+    high = min(h - 3, int(coarse_y) + radius)
     if not low <= y <= high or high < low:
         info["gap_reason"] = "outside_anchor_window"
         return y, info

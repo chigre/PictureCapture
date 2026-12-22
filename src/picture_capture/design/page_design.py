@@ -334,13 +334,12 @@ def _leading_width(
     if not math.isfinite(requested):
         requested = 42.0
     requested = max(10.0, min(100.0, requested))
-    return max(
-        24,
-        min(column_width, max(
-            round(column_width * requested / 100.0),
-            round(scale * 7.0), 96,
-        )),
-    )
+    # The actual column boundary outranks sampling-width safeguards.
+    # A narrow remnant column must never borrow ink from its neighbor.
+    return max(0, min(column_width, max(
+        24, round(column_width * requested / 100.0),
+        round(scale * 7.0), 96,
+    )))
 
 
 def _line_runs(ink: np.ndarray, scale: float) -> list[tuple[int, int]]:

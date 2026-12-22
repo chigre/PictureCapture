@@ -66,6 +66,9 @@ def refine_separator_y(
         ink_threshold=int(settings.separator_y_ink_safe_ink_threshold),
         existing_ink_ratio=float(settings.separator_y_ink_safe_existing_ink_ratio),
         gap_ink_ratio=float(settings.separator_y_ink_safe_gap_ink_ratio),
+        # Historical positional arguments are (pixel_scale, lower_bound).
+        # The secondary guard must not undo the engine's header/body bound.
+        lower_bound=int(kwargs.get("lower_bound", args[1] if len(args) > 1 else 0)),
     )
     payload.update(gap_details)
     payload.setdefault("refiner", "shared_separator_y")
