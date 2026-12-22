@@ -279,3 +279,33 @@ predictions must be regenerated. This validates evidence structure, not
 whether the tracer observes every applicable gate. Fourteen synthetic test
 instances cover invalid outcomes, zero counts and isolated outcome drift;
 no new study fields, production settings or native results.
+
+
+## Phase 50: existing-PDIC top-edge owner contract (synthetic witnesses)
+
+The independent page-detection runner does not exercise the explicit PDIC
+refinement action. Its existing-entry geometry owner calls the top-edge
+routine with transformed marker coordinates, effective character height,
+page bounds, and the fixed-half-gutter band (including in the normal
+ink-top path). It subsequently maps back to source coordinates and retains
+the original entry text. The leaf receives six shared settings, but their
+semantics differ from the automatic separator path:
+
+| Setting | Actual existing-marker semantics |
+| --- | --- |
+| separator_y_max_shift_ratio | Clamp 0–1.5, round times row height; zero is a no-op |
+| paddle_separator_search_ratio | Clamp .05–.80, minimum radius 2px; scan extends by max(radius, hard shift) plus asymmetric row-height padding |
+| paddle_separator_safety_px | Minimum gap max(1, integer pixels); actual white/valley candidate may be farther away |
+| paddle_separator_column_margin | Nonnegative integer, capped per side at one tenth of the supplied band; only full-column ROI |
+| paddle_separator_roi_width_ratio | Clamp 10–100%; anchor width has 12px floor and row-height cap, then clips at the right bound; full-column ROI unchanged |
+| paddle_separator_band_radius | In this leaf, any positive value enables a single-row gap bridge, not a variable smoothing radius |
+
+The existing regression file adds five synthetic tests on the real leaf:
+margin saturation, independent anchor/full-width ROIs, search-window
+saturation under the hard shift, zero vs positive bridge semantics, and
+hard shift/page lower-bound protection. These tests do not exercise
+whole-project persistence, GUI, LayoutRows, or native scanned books, nor
+establish best ranges or dead parameters. No production logic, defaults,
+or existing standalone allowlist changes. Separate existing-marker study
+coverage must bind original marker and geometry inputs, not treat the
+detector's newly generated marker list as the original PDIC.

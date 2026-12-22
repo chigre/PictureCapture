@@ -192,3 +192,59 @@ def test_flat_whole_column_ink_without_valley_keeps_saved_y():
     result, details = _refine(image, 34)
     assert result == 34
     assert details["reason"] == "no_whole_column_blank_y"
+
+
+def test_manual_refine_margin_is_capped_at_one_tenth_per_side():
+    page = _page(40)
+    _, no_margin = _refine(page, 38, _settings(paddle_separator_column_margin=0))
+    _, capped = _refine(page, 38, _settings(paddle_separator_column_margin=200))
+    assert (no_margin["full_roi_x0"], no_margin["full_roi_x1"]) == (10, 110)
+    assert (capped["full_roi_x0"], capped["full_roi_x1"]) == (20, 100)
+    assert (no_margin["anchor_roi_x0"], no_margin["anchor_roi_x1"]) == (
+        capped["anchor_roi_x0"], capped["anchor_roi_x1"])
+
+
+def test_manual_refine_anchor_width_does_not_change_full_column_roi():
+    page = _page(40)
+    _, narrow = _refine(page, 38, _settings(paddle_separator_roi_width_ratio=10))
+    _, wide = _refine(page, 38, _settings(paddle_separator_roi_width_ratio=100))
+    assert (narrow["anchor_roi_x0"], narrow["anchor_roi_x1"]) == (15, 27)
+    assert (wide["anchor_roi_x0"], wide["anchor_roi_x1"]) == (15, 80)
+    assert (narrow["full_roi_x0"], narrow["full_roi_x1"]) == (
+        wide["full_roi_x0"], wide["full_roi_x1"]) == (10, 110)
+
+
+def test_manual_refine_search_window_uses_larger_of_radius_and_shift():
+    page = _page(40)
+    _, small = _refine(page, 38, _settings(paddle_separator_search_ratio=.05))
+    _, medium = _refine(page, 38, _settings(paddle_separator_search_ratio=.30))
+    _, large = _refine(page, 38, _settings(paddle_separator_search_ratio=.80))
+    assert (small["scan_y0"], small["scan_y1"]) == (18, 76)
+    assert (medium["scan_y0"], medium["scan_y1"]) == (18, 76)
+    assert (large["scan_y0"], large["scan_y1"]) == (9, 85)
+
+
+def test_manual_refine_positive_band_radius_only_bridges_one_row():
+    page = np.full((170, 130), 255, dtype=np.uint8)
+    page[40:43, 15:85] = 0
+    page[44:48, 15:85] = 0
+    unchanged, no_bridge = _refine(page, 35, _settings(paddle_separator_band_radius=0))
+    assert unchanged == 35
+    assert no_bridge["reason"] == "no_whole_column_blank_y"
+    bridged = [_refine(page, 35, _settings(paddle_separator_band_radius=r))
+               for r in (1, 2, 50)]
+    assert bridged[0][0] == 38
+    assert bridged[0][1]["reason"] == "verified_whole_column_blank"
+    assert bridged[0] == bridged[1] == bridged[2]
+
+
+def test_manual_refine_candidate_respects_hard_shift_and_page_lower_bound():
+    page = _page(40)
+    moved, detail = _refine(page, 32, _settings(separator_y_max_shift_ratio=.15))
+    assert moved == 36
+    assert detail["shift"] == 4
+    unchanged, detail = refine_existing_marker_to_ink_top(
+        page, 40, 26, _settings(), anchor_x=15, column_left=10,
+        column_right=110, lower_bound=39, upper_bound=60)
+    assert unchanged == 40
+    assert detail["reason"] == "no_whole_column_blank_y"
