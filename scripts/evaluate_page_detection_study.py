@@ -7,6 +7,7 @@ No project/cache/PDIC writes; no automatic ground truth or parameter tuning.
 from __future__ import annotations
 
 import argparse
+from dataclasses import asdict
 import io
 import json
 import math
@@ -28,6 +29,32 @@ from picture_capture.quality.performance_metrics import timing_summary_ms
 
 MODES = ("left_edge", "paddleocr", "combined")
 AXES = ("identity", "mirror_x", "rotate_ccw90", "rotate_cw90")
+# Conservative first-batch experimental bounds, not recommended ranges.
+STUDY_RANGES = {
+    "paddle_rec_score_threshold": (0.0, 1.0),
+    "paddle_min_candidate_score": (0.0, 12.0),
+    "paddle_boldness_ratio": (0.5, 3.0),
+    "paddle_alignment_min_similarity": (0.0, 1.0),
+    "paddle_alignment_y_tolerance_ratio": (0.35, 1.5),
+    "separator_y_max_shift_ratio": (0.0, 1.5),
+}
+
+
+def validate_overrides(overrides):
+    require(isinstance(overrides, dict), "overrides must be an object")
+    for name, value in overrides.items():
+        require(name in STUDY_RANGES, "field not enabled for first-batch experiment: " + name)
+        lo, hi = STUDY_RANGES[name]
+        require(type(value) in (int, float) and math.isfinite(value) and lo <= value <= hi,
+                "experimental value outside bounds: " + name)
+    return dict(overrides)
+
+
+def apply_study_overrides(settings, overrides):
+    """Apply after historical settings migration, never through a second load."""
+    for name, value in validate_overrides(overrides).items():
+        setattr(settings, name, float(value))
+    return settings
 
 
 def nonblank(value):
@@ -167,12 +194,20 @@ def capture(args):
         settings_path = root / "settings.json"
         settings_path.write_bytes(settings_raw)
         settings = AppSettings.from_json(settings_path)
+        overrides = validate_overrides(getattr(args, "overrides", {}))
+        baseline_values = {key: getattr(settings, key) for key in STUDY_RANGES}
+        apply_study_overrides(settings, overrides)
         paddle, tess, lens = explicit_engine_selection(settings)
         require(lens == "off" and not settings.paddle_enable_lens and
                 str(settings.ocr_engine).strip().lower() not in ("lens", "google_lens", "google lens"),
                 "disable remote OCR explicitly")
         require(args.mode == "left_edge" or paddle or tess, "enable local OCR")
         settings.detection_method = args.mode
+        # The detector may subsequently derive page-specific settings and
+        # clamp branch inputs; this hash records its entry snapshot only.
+        detector_input_sha256 = digest(json.dumps(asdict(settings), sort_keys=True,
+                                                  ensure_ascii=True, allow_nan=False).encode("utf-8"))
+        detector_input_values = {key: getattr(settings, key) for key in STUDY_RANGES}
         rule_path = root / "rules.txt" if rules_raw is not None else None
         if rule_path is not None:
             rule_path.write_bytes(rules_raw)
@@ -200,6 +235,10 @@ def capture(args):
         "project": args.project, "page": args.page, "stratum": args.stratum, "split": args.split,
         "config": args.config, "mode": args.mode, "revision": args.revision,
         "settings_sha256": digest(settings_raw),
+        "detector_input_sha256": detector_input_sha256,
+        "study_overrides": overrides,
+        "baseline_study_values": baseline_values,
+        "detector_input_study_values": detector_input_values,
         "rules_sha256": digest(rules_raw) if rules_raw is not None else None,
         "profile_sha256": digest(profile_raw) if profile_raw is not None else None,
         "page_index": args.page_index, "timing_ms": elapsed,
@@ -377,6 +416,7 @@ def main():
             p.add_argument("--revision", required=True)
             p.add_argument("--config", required=True)
             p.add_argument("--page-index", type=int, required=True)
+            p.add_argument("--overrides-json", default="{}", help="offline study fields after migration")
     p = sub.add_parser("evaluate")
     p.add_argument("--pair", nargs=2, action="append", type=Path, required=True)
     p.add_argument("--tolerance-v", type=int, required=True)
@@ -386,6 +426,7 @@ def main():
         if args.command == "reference-template":
             result = annotation_template(args)
         elif args.command == "capture":
+            args.overrides = validate_overrides(strict_json(args.overrides_json))
             from contextlib import redirect_stdout
             with redirect_stdout(sys.stderr):
                 result = capture(args)

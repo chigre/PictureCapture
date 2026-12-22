@@ -65,3 +65,5 @@ count-exact page rate (not zero pixel error), matched-word exact fraction
 denominators are null, including empty/empty F1; verified blank pages still
 count toward count-exact page rate. No optimal-range or significance claim
 is made. Full native GUI and project workflow acceptance remain separate.
+
+For a frozen one-factor batch comparison and development-only selection, see [parameter sensitivity runner](parameter_sensitivity_study_protocol.md).
