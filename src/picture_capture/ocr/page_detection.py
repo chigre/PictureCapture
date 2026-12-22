@@ -23,6 +23,7 @@ from ..models import AppSettings, Entry
 from ..preprocess.page_pixels import normalized_rgb_array_snapshot
 from ..persistence.page_sections import PageSection
 from .headword_models import OCRRecord
+from .channel_policy import page_tesseract_psms
 
 if TYPE_CHECKING:
     from ..processing import Geometry
@@ -226,6 +227,7 @@ def detect_paddle_headwords(
             fixed_psm=int(settings.paddle_tesseract_psm),
             vertical=str(getattr(settings, "layout_writing_mode", "")).startswith("vertical"),
             engine_status=tess_availability,
+            line_merge_y_ratio=settings.paddle_line_merge_y_ratio,
             force_refresh=force_refresh,
         )
     lens_mode = str(settings.paddle_lens_mode or "off").strip().lower()
@@ -345,10 +347,11 @@ def detect_paddle_headwords(
             tess_payload["skipped"] = True
             tess_payload["skip_reason"] = "diagnostic_only_high_trust_paddle_column"
         if use_tesseract and not skip_secondary_diagnostic:
-            if str(getattr(settings, "layout_writing_mode", "horizontal-tb")).startswith("vertical"):
-                psm_values = [5]
-            else:
-                psm_values = [4, 6] if settings.paddle_tesseract_auto_psm else [max(3, int(settings.paddle_tesseract_psm))]
+            psm_values = page_tesseract_psms(
+                vertical=str(getattr(settings, "layout_writing_mode", "horizontal-tb")).startswith("vertical"),
+                auto_psm=bool(settings.paddle_tesseract_auto_psm),
+                fixed_psm=settings.paddle_tesseract_psm,
+            )
             variants: list[tuple[tuple[float, ...], int, list[OCRRecord], str, list[Entry], list[dict[str, Any]]]] = []
             errors: list[str] = []
             for psm in dict.fromkeys(psm_values):

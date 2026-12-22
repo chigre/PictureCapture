@@ -77,12 +77,22 @@ def test_raw_signature_distinguishes_input_from_candidate_settings():
             assert signature(replace(settings, **{key: value})) != original
 
 
-def test_tesseract_key_currently_includes_inactive_fixed_psm():
-    # Record current over-invalidation separately from a desired cache redesign.
+def test_tesseract_key_tracks_effective_psms():
     key = tesseract_raw_cache._engine_key
     kwargs = dict(language="eng", executable="tesseract", auto_psm=True,
-                  fixed_psm=6, vertical=False, engine_status={"version": "5"})
-    assert key("same-input", **kwargs) != key(
+                  fixed_psm=6, vertical=False, engine_status={"version": "5"},
+                  line_merge_y_ratio=0.7)
+    assert key("same-input", **kwargs) == key(
         "same-input", **dict(kwargs, fixed_psm=4))
     assert key("same-input", **kwargs) != key(
         "other-paddle-input-signature", **kwargs)
+    vertical = dict(kwargs, vertical=True)
+    assert key("same-input", **vertical) == key(
+        "same-input", **dict(vertical, auto_psm=False, fixed_psm=11))
+    fixed = dict(kwargs, auto_psm=False)
+    assert key("same-input", **fixed) != key(
+        "same-input", **dict(fixed, fixed_psm=4))
+    assert key("same-input", **dict(fixed, fixed_psm=0)) == key(
+        "same-input", **dict(fixed, fixed_psm=3))
+    assert key("same-input", **kwargs) != key(
+        "same-input", **dict(kwargs, line_merge_y_ratio=0.9))

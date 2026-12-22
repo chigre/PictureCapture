@@ -88,3 +88,11 @@ def needs_conflict_lens(
         if text_key(item.text)
     }
     return len(keys) > 1
+
+def page_tesseract_psms(*, vertical: bool, auto_psm: bool, fixed_psm: int) -> tuple[int, ...]:
+    """Effective Tesseract PSMs for OCR drawing, not standalone text OCR."""
+    if vertical:
+        return (5,)
+    if auto_psm:
+        return (4, 6)
+    return (max(3, int(fixed_psm)),)

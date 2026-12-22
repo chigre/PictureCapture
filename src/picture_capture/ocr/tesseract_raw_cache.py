@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from ..io.formats import _file_bytes_equal, native_text_bytes, write_text_atomic
+from .channel_policy import page_tesseract_psms
 
 
 CACHE_FORMAT = "picture-capture-tesseract-raw-v1"
@@ -25,14 +26,21 @@ def _engine_key(
     source_signature: str, *, language: str, executable: str,
     auto_psm: bool, fixed_psm: int, vertical: bool,
     engine_status: dict[str, Any] | None,
+    line_merge_y_ratio: float | None = None,
 ) -> str:
     params = {
         "format": CACHE_FORMAT,
         "ocr_input_signature": str(source_signature),
         "language": str(language),
         "executable": str(executable),
-        "auto_psm": bool(auto_psm),
-        "fixed_psm": int(fixed_psm),
+        # Key on the PSMs actually run, not inactive configuration values.
+        "effective_psms": page_tesseract_psms(
+            vertical=vertical, auto_psm=auto_psm, fixed_psm=fixed_psm,
+        ),
+        # The stored text was grouped in source-band coordinates by
+        # tesseract_runner. Canonical records alone do not prove parity of
+        # regrouping after a transform. Invalidate when that grouping changes.
+        "line_merge_y_ratio": line_merge_y_ratio,
         "vertical": bool(vertical),
         # Includes the installed binary/version reported by availability
         # diagnostics. An unknown engine version should be a cache miss if its
@@ -50,12 +58,13 @@ class TesseractRawCache:
         language: str, executable: str, auto_psm: bool, fixed_psm: int,
         vertical: bool, engine_status: dict[str, Any] | None = None,
         force_refresh: bool = False,
+        line_merge_y_ratio: float | None = None,
     ):
         self.path = tesseract_variant_path(ocr_cache_path)
         self.key = _engine_key(
             source_signature, language=language, executable=executable,
             auto_psm=auto_psm, fixed_psm=fixed_psm, vertical=vertical,
-            engine_status=engine_status,
+            engine_status=engine_status, line_merge_y_ratio=line_merge_y_ratio,
         )
         self.records: dict[str, dict[str, Any]] = {}
         if not force_refresh and self.path.is_file():

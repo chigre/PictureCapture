@@ -183,7 +183,7 @@ SETTING_HELP = {
         "paddle_header_rule_margin": "作用：识别到页眉横线后，再向正文方向额外留出的安全距离，单位为原图像素。该值不再按页面宽度缩放。\n\n调整：增大可避免页眉残留，但可能吃掉第一条正文词头；减小则更贴近横线。",
         "paddle_pos_search_chars": "作用：lemma 提取后，语法解析在其后的多长文本范围内寻找 POS/变形等结构提示。这样可利用近邻语法标签，同时避免把很后面的释义正文缩写误当词头证据。\n\n调整：长词头、长性别变体或 POS 距离较远时可适当增大；过大可能在定义正文里误命中缩写。存在活动 Dictionary Profile 时，POS 标签集合通常由 Profile 的 pos_labels 决定。",
         **REFINEMENT_SETTING_HELP,
-        "paddle_tesseract_psm": "作用：Tesseract 对照 OCR 的 Page Segmentation Mode。当前词头候选带常见 PSM 6（单一均匀文本块）与 PSM 4（单栏但行/字号更灵活）；若开启【自动比较 PSM 4/6】，程序会自行比较，不必手动固定。\n\n调整：只有 Tesseract 对照结果明显分行错误且自动比较关闭时才改。它不影响 PaddleOCR。 自动PSM开启时，修改固定PSM不会改变画线的4/6比较，但当前缓存键仍会因此失效。",
+        "paddle_tesseract_psm": "作用：Tesseract 对照 OCR 的 Page Segmentation Mode。当前词头候选带常见 PSM 6（单一均匀文本块）与 PSM 4（单栏但行/字号更灵活）；若开启【自动比较 PSM 4/6】，程序会自行比较，不必手动固定。\n\n调整：只有 Tesseract 对照结果明显分行错误且自动比较关闭时才改。它不影响 PaddleOCR。 横排画线自动PSM开启时固定值不影响4/6比较；竖排画线固定使用PSM 5。原始Tesseract缓存现在按实际使用的PSM组合失效，不受这些未生效设置影响。",
         "paddle_lens_language": "Google Lens OCR 语言自动跟随【词头 OCR 语言】，不再单独配置。Profile 或 OCR 语言变化时会同步更新。",
         "paddle_lens_timeout": "作用：一次 Google Lens 网络 OCR 最长等待时间。超时后该次 Lens 结果会失败/缺失，但本地 Paddle/Tesseract 流程仍可继续。\n\n调整：网络慢而频繁超时时可增大；过大则在服务不可达时等待更久。Lens 是可选网络依赖，不建议用超长超时掩盖网络配置问题。",
         "paddle_lens_default_confidence": "作用：Lens 没有提供可直接比较的真实置信度时，给它一个用于多 OCR 质量比较的默认值。这个数会影响 Lens 在可投票模式下的相对权重。\n\n调整：提高会让无置信度 Lens 结果更容易与本地 OCR 竞争；降低则更保守。除非已系统评估 Lens 在本项目上的可靠性，否则保持默认。",
@@ -250,9 +250,9 @@ SETTING_HELP = {
             "仅诊断模式不能单独承担文字识别，至少还需要一个可参与决策的本地引擎。通常建议使用 conflict。"
         ),
         "ocr_engine": (
-            "兼容字段：这是旧版单 OCR 选择。当前主流程的【仅OCR】和【OCR画线】都使用同一套共享 OCR 通道，"
+            "兼容字段：这是旧版单 OCR 选择。【仅OCR】共享 OCR 通道和【OCR画线】使用相同的现代引擎设置，"
             "以 PaddleOCR / Tesseract / Google Lens 三个开关及 Lens 运行模式为准。\n\n"
-            "旧项目或非 GUI 调用在三个共享开关都未提供有效选择时，才可能读取此字段作为兼容回退；"
+            "【仅OCR】等共享通道调用在现代引擎未提供有效选择时才可能使用旧值回退；【OCR画线】要求至少选择一个有效引擎，不会自动回退。"
             "日常项目不应通过它切换共享 OCR 通道。"
         ),
         "headword_sort_mode": "作用：决定校对/索引检查采用的词头排序规则。可随 OCR 语言提供语言专用预设，也可使用通用 Unicode 或自定义字母表。\n\n注意：排序只改变比较/显示顺序和索引语义，不会改变扫描页面物理顺序、PDIC 坐标或 OCR 文字。",
@@ -330,12 +330,12 @@ CHECK_HELP = {
         "paddle_use_textline_orientation": "开启：让 PaddleOCR 额外处理文字行方向/旋转信息，适合文字行方向不稳定、局部旋转或特殊扫描。\n\n代价：通常增加计算并可能改变模型路径。普通已经规范化的横排/竖排页面不需要为了“更准”而默认开启，优先让 Project Profile 的页面变换处理整体方向。",
         "paddle_remove_syllable_separators": "开启：最终 lemma 归一化时去掉音节分隔点（如 ·、•、∙、‧），并对部分 OCR 分隔符误识别做保守清理；真正的单个词内连字符原则上保留。\n\n关闭：保留词头中的这些分隔符，适合词典索引本身就要求保留音节标记的项目。它改变输出 lemma 文本，不改变词头 Y。",
         "ocr_resume_completed_pages": "可选的 OCR画线/融合画线跨程序断点恢复，默认关闭。开启后按页保存已成功写出的 PDIC 摘要；同一项目再次批量运行时，仅对原图完整内容、设置、Profile、过滤规则、SECTION 结构和 PDIC 文件内容全部一致的页面跳过 OCR，任何差异都会重新检测。\n\n这不是自动恢复人工修改：人工编辑了 PDIC 的页面不满足已完成校验，重新画线仍需按原流程确认覆盖。缓存摘要不是永久备份。",
-        "ocr_cache_tesseract_raw": "实验性分层缓存，默认关闭。开启后，按原图/几何/语言/二次引擎版本及 PSM 参数分别保存 Tesseract 原始文字框；修改词头规则时可重用 OCR 文字而重新仲裁，避免每次运行两个 PSM。\n\n切换模型、语言、原图或版面会自动失效；强制重新识别会跳过旧缓存。此选项不会关闭 Tesseract，也不改变词头接受算法。",
+        "ocr_cache_tesseract_raw": "实验性分层缓存，默认关闭。开启后，按原图/几何/语言/二次引擎版本及 PSM 参数分别保存 Tesseract 原始文字框；修改词头规则时可重用 OCR 文字而重新仲裁，避免每次运行两个 PSM。同行碎片合并容差会影响缓存中的原始合并文本，修改后会重新生成该缓存。\n\n切换模型、语言、原图或版面会自动失效；强制重新识别会跳过旧缓存。此选项不会关闭 Tesseract，也不改变词头接受算法。",
         "ocr_lazy_tesseract_diagnostics": "实验性按需二次 OCR，默认关闭。只在 Tesseract 仅作诊断对照、没有补漏或双引擎仲裁权、Lens 关闭，并且该栏至少两条 Paddle 候选全部通过高可信语法/置信度检查时，才跳过该栏的 Tesseract 调用。\n\n启用会减少部分候选对照证据，不能保证发现仅 Tesseract 识别到的漏词；需要完整 OCR 诊断或对照测量时应关闭。不会在 Tesseract 有补漏/融合作用时跳过。",
         "paddle_auto_header_rule": "开启：在页面顶部指定范围内寻找高横向墨迹占比的页眉横线，并把其上方内容排除出候选区。可减少 running header、页码等误词头。\n\n关闭：不做这套自动横线截断。若 Project Profile 已明确提供页眉模板，优先相信模板；第一条正文被误裁时检查搜索高度、墨迹比例和页眉后余量。",
         "paddle_enable_lens": (
             "开启：允许 Google Lens 进入共享 OCR 通道；是否真的调用以及是否参与结果，由【Lens 运行模式】决定。\n\n"
-            "现代共享通道中，若运行模式仍为 off，不会启用Lens；若所有现代引擎关闭，旧项目单引擎Lens回退是例外。Lens 是网络 OCR，不建议作为唯一的默认本地识别来源。"
+            "现代共享通道中，若运行模式仍为 off，不会启用Lens；若所有现代引擎关闭，共享文字OCR的旧项目单引擎Lens回退是例外，OCR画线不会回退。Lens 是网络 OCR，不建议作为唯一的默认本地识别来源。"
         ),
         "paddle_require_visual_cue": "名称是历史遗留。当前实现并不是“必须有纯视觉证据”，而是要求候选至少有一个结构或视觉 fallback cue：POS/变形/描述符/特殊符号，或字高/粗体/行前空白之一。\n\n开启可抑制只有合法字母形态、却没有任何词条特征的正文行；关闭会放宽候选门槛，除非 diagnostics 明确显示真实词头因此被拒，否则不建议关闭。",
         "paddle_require_pos_or_symbol": "旧版普通词头结构门槛：未启用显式词后结构规则时，要求POS、变形、描述符或词条符号等证据，允许强视觉补救。已保存显式词后规则的Profile，普通候选接受改由词后证据要求与补救开关决定；本项仍可能影响拒绝原因及后续仲裁，因此并非完全无效。优先在Profile调整词后结构，不要用本项替代它。",
@@ -346,7 +346,7 @@ CHECK_HELP = {
             "需要本机可用的 Tesseract 与相应语言包。"
         ),
         "paddle_tesseract_rescue": "开启：允许满足结构/位置条件的 Tesseract 独有候选补回 Paddle 漏掉的词头，而不只是做诊断对照。即使未勾选Tesseract对照，此开关也会启用共享通道的Tesseract。\n\n风险：可提高召回，也会引入 Tesseract 特有误检。建议先开启对照看 comparison/issues，再决定是否让其参与补漏。",
-        "paddle_tesseract_auto_psm": "开启：程序自动比较 Tesseract PSM 4 与 PSM 6，选择更适合当前候选带的结果；减少手动猜 Page Segmentation Mode。\n\n关闭：固定使用【Tesseract 对照 PSM】。只有已验证某本词典某个 PSM 明显更稳定、且自动选择反复选错时才关闭。",
+        "paddle_tesseract_auto_psm": "开启：程序自动比较 Tesseract PSM 4 与 PSM 6，选择更适合当前候选带的结果；减少手动猜 Page Segmentation Mode。\n\n关闭：横排画线固定使用【Tesseract 对照 PSM】；竖排画线始终使用PSM 5，不受此开关影响。只有已验证某本词典某个 PSM 明显更稳定、且自动选择反复选错时才关闭。",
         "paddle_dual_ocr_arbitration": "开启：对 Paddle/Tesseract（以及可投票的 Lens）候选按 原图位置、lemma 相似度、结构与质量做融合/仲裁，而不是让某个引擎简单覆盖另一个。\n\n关闭：更接近单引擎/诊断式工作流。正常多 OCR 项目建议开启；需要复现实验性的单引擎结果时再关闭。 有Tesseract候选时关闭会进入Paddle主导的兼容路径；没有Tesseract候选时仍执行仲裁，因此不是全局禁止仲裁的开关。",
         "paddle_show_candidate_checkboxes": "开启：主图为栏左 OCR 候选显示人工复选框，可把自动拒绝但合理的候选手工加入，也可取消自动接受结果；人工决定保存到独立 sidecar，便于追溯。\n\n关闭：界面更干净，但失去逐候选快速覆盖入口。只影响人工复核 UI，不重新运行 OCR。",
         "paddle_peer_style_rescue": "实验性选项，默认关闭。仅用于拉丁词典的词头/正文续行仲裁：当被误判为续行的候选同时有明确语法、真实图像空白边界及同栏已接受词头的字号、粗度和左缘支持时，保守补回词头。\n\n开启会改变 OCR画线结果，尚未完成真实整页 FP/FN 对照验证；如出现额外误线，关闭后可恢复原有算法行为。关闭不会影响其他已存在的词头救回规则，也不会删除人工修正。",

@@ -200,3 +200,77 @@ def test_tesseract_cache_comparison_failure_retains_writer_attempt(tmp_path, mon
     cache.save()
     assert calls == [cache.path]
     assert cache.path.read_bytes() == old
+
+@pytest.mark.parametrize("vertical,auto_psm,fixed_psm,expected", [
+    (False, True, 4, (4, 6)),
+    (False, True, 11, (4, 6)),
+    (False, False, 6, (6,)),
+    (False, False, 0, (3,)),
+    (True, True, 6, (5,)),
+    (True, False, 11, (5,)),
+])
+def test_effective_page_psm_policy(vertical, auto_psm, fixed_psm, expected):
+    from picture_capture.ocr.channel_policy import page_tesseract_psms
+    assert page_tesseract_psms(vertical=vertical, auto_psm=auto_psm,
+                              fixed_psm=fixed_psm) == expected
+
+
+def test_real_cache_reuses_only_equivalent_page_psm_settings(tmp_path):
+    source = tmp_path / "00001.json"
+    options = dict(language="eng", executable="tesseract", auto_psm=True,
+                   fixed_psm=6, vertical=False, engine_status={"version": "5"},
+                   line_merge_y_ratio=0.7)
+
+    def cache(**changes):
+        return TesseractRawCache(source, "pixels-v1", **dict(options, **changes))
+
+    sample = [{"text": "lemma", "confidence": 0.95, "box": [1, 2, 10, 8]}]
+    first = cache()
+    first.record(0, 4, sample, "lemma")
+    first.record(0, 6, [], "")
+    first.save()
+    reopened = cache(fixed_psm=11)
+    assert reopened.read(0, 4) == (sample, "lemma")
+    assert reopened.read(0, 6) == ([], "")
+    assert cache(auto_psm=False).read(0, 6) is None
+    assert cache(line_merge_y_ratio=0.9).read(0, 4) is None
+    assert cache(force_refresh=True).read(0, 4) is None
+    assert cache(vertical=True).read(0, 4) is None
+
+    vertical = cache(vertical=True)
+    vertical.record(0, 5, sample, "lemma")
+    vertical.save()
+    assert cache(vertical=True, auto_psm=False, fixed_psm=11).read(0, 5) == (
+        sample, "lemma")
+    assert cache(vertical=True, line_merge_y_ratio=0.9).read(0, 5) is None
+
+
+def test_previous_raw_cache_key_is_safe_miss(tmp_path):
+    import hashlib
+    from picture_capture.ocr.tesseract_raw_cache import CACHE_FORMAT
+
+    source = tmp_path / "old.json"
+    status = {"version": "5"}
+    old_params = dict(format=CACHE_FORMAT, ocr_input_signature="pixels-v1",
+                      language="eng", executable="tesseract", auto_psm=True,
+                      fixed_psm=6, vertical=False, engine_status=status)
+    old_key = hashlib.sha256(json.dumps(
+        old_params, sort_keys=True, default=str, ensure_ascii=False,
+    ).encode("utf-8")).hexdigest()
+    path = tesseract_variant_path(source)
+    path.write_text(json.dumps(dict(format=CACHE_FORMAT, key=old_key,
+                                    records={"0:4": {"records": [], "text": ""}})),
+                    encoding="utf-8")
+    old_bytes = path.read_bytes()
+    reopened = TesseractRawCache(source, "pixels-v1", language="eng",
+                                executable="tesseract", auto_psm=True, fixed_psm=6,
+                                vertical=False, engine_status=status,
+                                line_merge_y_ratio=0.7)
+    assert reopened.read(0, 4) is None
+    assert path.read_bytes() == old_bytes
+    reopened.record(0, 4, [], "")
+    reopened.save()
+    assert TesseractRawCache(source, "pixels-v1", language="eng",
+                            executable="tesseract", auto_psm=True, fixed_psm=4,
+                            vertical=False, engine_status=status,
+                            line_merge_y_ratio=0.7).read(0, 4) == ([], "")
