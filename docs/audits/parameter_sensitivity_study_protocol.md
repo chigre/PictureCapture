@@ -215,3 +215,31 @@ does not establish that a specific nominal input caused it. The VB RGB-sum
 anchor and existing-marker top-edge path are not instrumented by this batch.
 Older 35-field prediction files require regeneration. Ten synthetic cases,
 no native experiments or production default changes.
+
+## Phase 46: independent repeatability diagnostic
+
+Use the same frozen sensitivity plan, but a distinct development-only runner:
+
+```sh
+python scripts/run_parameter_repeatability_study.py plan.json --repeats 3 --output-dir repeat-baseline
+python scripts/run_parameter_repeatability_study.py plan.json --repeats 3 --config baseline --config score3 --output-dir repeat-variants
+```
+
+Two to ten repeats; baseline only by default, or explicitly declared
+configurations including baseline. Every round contains the same jobs in
+a reproducible shuffled order (seed 67146). Each uses the existing child
+process / frozen input / temporary OCR cache runner. No validation repeats
+or reuse as a selection freeze. This diagnostic does not automatically
+select parameters or modify the sensitivity report.
+
+For each exact page/configuration, verify input hashes and full detector
+entry hash/values across repeats. Compare all pairs, not only repeat 1:
+coordinate and coordinate+word multisets, evidence row values/counts,
+runtime outcome counts, TP/FP/FN differences against the fixed independent
+reference; separately report timing min/median/max/range. Repeated runs
+are not independent projects or new sample size. No CI/p-values or
+variance subtraction from parameter effects. Different input hashes,
+failed attempts or incomplete groups block the completed summary; all
+attempt artifacts remain available. Model cache/hardware load and model
+binary/environment identity are not controlled. Eleven synthetic tests
+only; no actual native repeatability measurement.
