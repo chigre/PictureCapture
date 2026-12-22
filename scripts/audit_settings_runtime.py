@@ -363,7 +363,7 @@ REVIEWED_OWNERS = {
     "layout_mask_illustrations": ("dependent_control", "开启才创建临时白化Layout分析图；不修改原始扫描", "layout/illustration_mask.py"),
     "layout_mask_illustrations_use_existing": ("dependent_control", "白化开启时只读复用PPP；缺失跳过不偷偷重识别", "layout/illustration_mask.py"),
     "ocr_resume_completed_pages": ("operational_control", "Paddle/combined非强制批次读取可信检查点；强制重跑可更新", "ui/detection_batch_execution.py"),
-    "separator_y_max_shift_ratio": ("branch_specific_control", "手动贴墨顶最大偏移行高×0–1.5；0不移动，普通搜索另用search_ratio", "refinement/top_edge.py"),
+    "separator_y_max_shift_ratio": ("branch_specific_control", "手动贴墨顶最大偏移行高×0–1.5；0不移动；Layout适配器另有至少3px移动护栏及compound保护；OCR普通谷值/CJK自适应/白隙保护不共用此上限", "refinement/top_edge.py"),
     "paddle_separator_safety_px": ("branch_specific_control", "贴墨顶安全间隔至少1px；其他精修路径另有实现", "refinement/top_edge.py"),
     "paddle_separator_search_ratio": ("branch_specific_control", "贴墨顶搜索半径按行高×0.05–0.80且至少2px", "refinement/top_edge.py"),
     "paddle_separator_band_radius": ("branch_specific_control", "贴墨顶仅>0启用三行连接；其他精修路径可能另有意义", "refinement/top_edge.py"),

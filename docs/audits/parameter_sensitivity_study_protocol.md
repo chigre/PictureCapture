@@ -89,3 +89,20 @@ reference bytes/page coverage, pooled detection counts, coordinate errors,
 spelling and runtime. Native real-page experiments, robust sample selection,
 uncertainty and best practical ranges remain unvalidated. The synthetic
 tests only verify orchestration and data contracts.
+
+## Runtime evidence (phase 41)
+
+Capture includes scoped runtime_evidence and instrumented_detector_wall_ms.
+Filter input with retained normal rows, reported rounded visual thresholds,
+actual pairing arguments, source-derived pairing/fusion limits, and actual
+Layout adapter max_move diagnostics are distinct evidence types. Empty
+filter pools cannot distinguish absent input from threshold rejection.
+The existing-marker alignment path is not called by this standalone study.
+OCR valley search, adaptive CJK rescue and white-gap guard have separate
+limits; separator_y_max_shift_ratio is not a universal maximum.
+
+Completed reports compare each variant with its page baseline using observed
+value sets per site, site coverage changes, and final marker coordinate/word
+multisets. Identical sets or output on one page do not prove a parameter dead.
+Not-observed is explicit. Tracing adds runtime overhead and does not establish
+causal effects or an optimal range. Missing evidence fails the new batch run.

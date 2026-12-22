@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from collect_ocr_score_study import digest, require, strict_json
+from study_runtime_evidence import observe_runtime
 from picture_capture.geometry.layout_transform import LayoutTransform
 from picture_capture.quality.ordered_marker_matching import match_ordered_markers
 from picture_capture.quality.performance_metrics import timing_summary_ms
@@ -217,7 +218,7 @@ def capture(args):
             image = opened.convert("RGB")
             try:
                 start = perf_counter()
-                with patch.object(core, "compact_ocr_cache_payload", inspect_report):
+                with observe_runtime() as runtime_evidence, patch.object(core, "compact_ocr_cache_payload", inspect_report):
                     entries, _geometry = detect_entries(
                         image, settings,
                         paddle_cache_path=root / "ocr" / "page.json" if args.mode != "left_edge" else None,
@@ -239,6 +240,8 @@ def capture(args):
         "study_overrides": overrides,
         "baseline_study_values": baseline_values,
         "detector_input_study_values": detector_input_values,
+        "runtime_evidence": runtime_evidence.export(),
+        "timing_scope": "instrumented_detector_wall_ms",
         "rules_sha256": digest(rules_raw) if rules_raw is not None else None,
         "profile_sha256": digest(profile_raw) if profile_raw is not None else None,
         "page_index": args.page_index, "timing_ms": elapsed,

@@ -19,6 +19,8 @@ from evaluate_page_detection_study import (
     sha256, strict_json, validate_overrides, validate_prediction, validate_reference,
 )
 
+from study_runtime_evidence import compare_evidence, compare_markers
+
 SCRIPT = Path(__file__).with_name("evaluate_page_detection_study.py")
 
 
@@ -178,6 +180,13 @@ def _verify_prediction(prediction, plan, page, ref, config):
             set(initial) == set(applied) == set(STUDY_RANGES), "incomplete parameter evidence")
     require(all(applied[key] == config["overrides"].get(key, initial[key]) for key in STUDY_RANGES),
             "parameter did not reach detector input")
+    evidence = prediction.get("runtime_evidence")
+    require(isinstance(evidence, dict) and evidence.get("format") == "picture-capture-runtime-evidence-v1"
+            and isinstance(evidence.get("fields"), dict) and set(evidence["fields"]) == set(STUDY_RANGES)
+            and all(isinstance(rows, list) and all(isinstance(row, dict) and
+                    nonblank(row.get("site")) and nonblank(row.get("evidence")) and "value" in row and
+                    type(row.get("count")) is int and row["count"] > 0 for row in rows)
+                    for rows in evidence["fields"].values()), "missing runtime observation evidence")
     return [key for key, val in config["overrides"].items() if initial[key] == val]
 
 
@@ -206,6 +215,7 @@ def run(plan_path, split, output_dir, *, freeze_path=None, report_path=None, run
                 "jobs": [_job_key(ref, c) for _, ref, c in jobs], "freeze": frozen_selection})
     attempts, pairs = [], []
     baseline_snapshots = {}
+    observations = {}
     for index, (page, ref, config) in enumerate(jobs):
         key = _job_key(ref, config)
         item = {"key": key, "status": "failed"}
@@ -225,6 +235,7 @@ def run(plan_path, split, output_dir, *, freeze_path=None, report_path=None, run
                 stream.write(ref_raw)
             write_new(ppath, prediction)
             pairs.append((rpath, ppath))
+            observations[tuple(key)] = prediction
             item.update(status="success", prediction=ppath.name, reference=rpath.name,
                         detector_input_sha256=prediction["detector_input_sha256"],
                         unchanged_overrides=unchanged, timing_ms=prediction["timing_ms"])
@@ -241,6 +252,16 @@ def run(plan_path, split, output_dir, *, freeze_path=None, report_path=None, run
         try:
             report["evaluation"] = evaluate(pairs, tolerance_u=plan["tolerance_u"],
                                             tolerance_v=plan["tolerance_v"])
+            comparisons = []
+            for (project, page_id, name), variant in observations.items():
+                if name == "baseline":
+                    continue
+                baseline = observations[(project, page_id, "baseline")]
+                field = next(iter(variant["study_overrides"]))
+                comparisons.append({"key": [project, page_id, name],
+                    **compare_evidence(baseline["runtime_evidence"], variant["runtime_evidence"], field),
+                    **compare_markers(baseline["markers"], variant["markers"])})
+            report["runtime_comparisons"] = comparisons
         except Exception as exc:
             report["complete"] = False
             report["evaluation_error"] = type(exc).__name__ + ": " + str(exc)

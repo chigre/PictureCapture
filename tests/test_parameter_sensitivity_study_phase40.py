@@ -56,6 +56,8 @@ def fake_runner(plan, page, ref, config, base):
             "settings_sha256":page["settings"]["sha256"],"rules_sha256":None,"profile_sha256":None,
             "detector_input_sha256":"c"*64,"study_overrides":config["overrides"],
             "baseline_study_values":initial,"detector_input_study_values":{**initial,**config["overrides"]},
+            "runtime_evidence":{"format":"picture-capture-runtime-evidence-v1",
+                                "fields":{key:[] for key in study.STUDY_RANGES}},
             "markers":[{"id":"p","source_xy":[1,1],"word":"a"}]}
 
 
@@ -139,3 +141,21 @@ def test_incorrect_parameter_echo_is_failure_not_accuracy(tmp_path):
     report = study.run(plan,"development",tmp_path/"dev",runner=wrong)
     assert not report["complete"] and report["evaluation"] is None
     assert "did not reach" in report["attempts"][1]["error"]
+
+def test_batch_reports_unobserved_site_separately_from_identical_final_markers(tmp_path):
+    plan = fixture(tmp_path)
+    report = study.run(plan,"development",tmp_path/"dev",runner=fake_runner)
+    assert report["complete"]
+    assert len(report["runtime_comparisons"]) == 2
+    assert all(row["status"] == "not_observed" and row["same_coordinate_multiset"]
+               for row in report["runtime_comparisons"])
+
+
+def test_missing_runtime_evidence_blocks_complete_report(tmp_path):
+    plan = fixture(tmp_path)
+    def missing(*args):
+        result = fake_runner(*args)
+        result.pop("runtime_evidence")
+        return result
+    result = study.run(plan,"development",tmp_path/"dev",runner=missing)
+    assert not result["complete"] and result["failed"] == 3
