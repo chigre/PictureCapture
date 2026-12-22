@@ -243,3 +243,27 @@ failed attempts or incomplete groups block the completed summary; all
 attempt artifacts remain available. Model cache/hardware load and model
 binary/environment identity are not controlled. Eleven synthetic tests
 only; no actual native repeatability measurement.
+
+## Phase 47: VB, recognition-band and valley parameters
+
+74 fields (56 + 18). Adds six VB controls (white thresholds, upward ratio,
+right divisor, whitespace adjustment, support brightness), nine OCR controls
+(recognition width/margin, left tolerance, height/gap ratios, four header
+controls), and three shared refinement controls (search ratio, band radius,
+safety pixels). Bounds are experimental guardrails, not recommended values.
+Ordinary plans now explicitly allow shared paddle_* separator controls
+instead of rejecting by prefix. OCR-only and previously restricted CJK
+fields remain excluded from ordinary-only plans.
+
+VB evidence distinguishes full-white return from actual fallback score
+callback and optional extra-white probes; sorted threshold inputs are
+derived, not automatically reached, and result/offset are observed. Support
+brightness returns may include bounds rejection. Recognition-band width
+ratio is observed only on non-explicit-width sampling; explicit separator
+bands bypass it. Header cutoff output and derived threshold are distinct;
+disabled/too-small paths do not witness ink threshold. Left-limit diagnostics
+are observed; height/gap inputs remain context because legacy rounded
+features do not expose exact gate decisions. Normal valley actual radius
+and band radius are separate from adaptive CJK safety-pixel diagnostics.
+Existing-PDic top-edge refinement remains outside standalone page capture.
+Ten synthetic tests; no real page results or production parameter changes.

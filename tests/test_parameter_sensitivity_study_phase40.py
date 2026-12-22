@@ -177,7 +177,7 @@ def test_extended_study_typed_overrides():
     assert settings.analysis_denoise_strength == "weak"
     assert type(settings.profile_cjk_right_context_width_percent) is int
     assert type(settings.column_track_radius) is float
-    assert len(study.STUDY_RANGES) == 56
+    assert len(study.STUDY_RANGES) == 74
 
 def test_complete_run_matrix_keeps_all_fields_and_unvaried_distinct(tmp_path):
     plan = fixture(tmp_path)
@@ -234,5 +234,29 @@ def test_bool_numeric_detector_echo_is_not_equivalent(tmp_path):
     ("separator_y_ink_safe_gap_ink_ratio",.11), ("crop_to_bottom_y",1),
 ])
 def test_phase45_new_field_guardrails(field,value):
+    with pytest.raises(ValueError):
+        page_study.validate_overrides({field:value})
+
+def test_phase47_shared_separator_study_allowed_in_ordinary_mode(tmp_path):
+    plan=fixture(tmp_path)
+    value=json.loads(plan.read_bytes())
+    value["mode"]="left_edge"
+    value["configurations"]=[{"name":"baseline","overrides":{}},
+                              {"name":"refine","overrides":{"paddle_separator_search_ratio":.4}},
+                              {"name":"white","overrides":{"white_threshold_low":650}}]
+    save(plan,value)
+    assert study.manifest(plan)[1]["mode"]=="left_edge"
+    value["configurations"][1]["overrides"]={"paddle_band_width_ratio":80}
+    save(plan,value)
+    with pytest.raises(ValueError,match="OCR parameter sweep"):
+        study.manifest(plan)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("white_threshold_high",1001), ("paddle_band_left_margin",1.5),
+    ("paddle_band_width_ratio",0), ("paddle_separator_search_ratio",.81),
+    ("paddle_header_rule_ink_ratio",.99), ("paddle_auto_header_rule",1),
+])
+def test_phase47_bounds(field,value):
     with pytest.raises(ValueError):
         page_study.validate_overrides({field:value})

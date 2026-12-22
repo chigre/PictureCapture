@@ -20,6 +20,7 @@ from evaluate_page_detection_study import (
 )
 
 from study_runtime_evidence import compare_evidence, compare_markers
+from study_parameter_schema import OCR_ONLY_FIELDS
 
 SCRIPT = Path(__file__).with_name("evaluate_page_detection_study.py")
 
@@ -64,7 +65,7 @@ def manifest(path):
         signatures.add(signature)
     require("baseline" in names, "baseline required")
     if value["mode"] == "left_edge":
-        require(all(not key.startswith(("paddle_", "profile_cjk_")) for item in configs for key in item["overrides"]),
+        require(all(key not in OCR_ONLY_FIELDS for item in configs for key in item["overrides"]),
                 "OCR parameter sweep requires OCR or combined mode")
     pages = value.get("pages")
     require(isinstance(pages, list) and pages, "pages required")

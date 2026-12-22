@@ -39,6 +39,18 @@ class RuntimeEvidence:
         self.outcomes["filter_normal_rows:"+engine] += len(normal)
         if not normal:
             return
+        meta = next((r["meta"] for r in rows if "meta" in r), {})
+        if "left_limit_band_x" in meta:
+            self.observe("paddle_left_tolerance", engine+":reported_left_limit",
+                         int(meta["left_limit_band_x"]), evidence="observed_return")
+            self.observe("paddle_band_left_margin", engine+":reported_left_limit",
+                         int(meta["left_limit_band_x"]), evidence="observed_return")
+        # These two gates are not exported as exact primitive decisions in
+        # legacy diagnostics. Never infer them from rounded height/gap values.
+        for field in ("paddle_height_ratio", "paddle_gap_ratio"):
+            if hasattr(settings, field):
+                self.observe(field, engine+":candidate_gate_input",
+                             float(getattr(settings, field)), evidence="call_input_with_rows")
         self.observe("paddle_rec_score_threshold", engine+":post_merge_confidence",
                      float(settings.paddle_rec_score_threshold), evidence="call_input_with_rows")
         self.observe("paddle_min_candidate_score", engine+":ordinary_score_gate",
@@ -298,6 +310,102 @@ class RuntimeEvidence:
             self.observe("separator_y_ink_safe_gap_ink_ratio", "ink_gap:returned_result",
                          value, evidence="observed_return")
 
+    def vb_separator_result(self, candidate_y, kwargs, result, brightness_calls, fallback_calls):
+        y, details = result
+        reason = str(details.get("reason", "unknown"))
+        self.outcomes["vb_separator:"+reason] += 1
+        if "span" not in details:
+            return
+        span = int(details["span"])
+        self.observe("ordinary_right_divisor", "vb_separator:actual_span", span,
+                     evidence="observed_return")
+        self.observe("upward_ratio", "vb_separator:returned_result", {
+            "reason": reason, "offset": None if y is None else int(y)-int(candidate_y)
+        }, evidence="observed_return")
+        self.observe("upward_ratio", "vb_separator:nominal_upward_px",
+                     max(1, round(max(1, int(kwargs["row_height"]))/max(.1, float(kwargs["upward_ratio"])))),
+                     evidence="derived_from_call")
+        self.observe("darkness_threshold", "vb_separator:fixed_dark_limit",
+                     max(0, min(765, int(kwargs["darkness_threshold"]))),
+                     evidence="call_input_with_rows")
+        # White thresholds are sorted in the owner. Method 1 normally
+        # bypasses both; its optional extra-white probe uses only high.
+        low, high = sorted(max(0, min(1000, int(kwargs[k])))
+                           for k in ("white_threshold_low", "white_threshold_high"))
+        if brightness_calls or fallback_calls:
+            self.observe("white_threshold_high", "vb_separator:sorted_high", high,
+                         evidence="derived_from_call")
+        if fallback_calls:
+            self.outcomes["vb_brightness_fallback_calls"] += 1
+            self.observe("white_threshold_low", "vb_separator:sorted_low", low,
+                         evidence="derived_from_call")
+            for field in ("white_threshold_high", "white_threshold_low"):
+                self.observe(field, "vb_separator:fallback_result", {
+                    "reason": reason, "threshold": details.get("threshold"),
+                    "offset": None if y is None else int(y)-int(candidate_y)
+                }, evidence="observed_return")
+        if brightness_calls:
+            self.outcomes["vb_extra_white_probe_calls"] += brightness_calls
+            self.observe("whitespace_adjustment", "vb_separator:extra_white_rows",
+                         int(details.get("extra_white_rows", 0)), evidence="observed_return")
+        if fallback_calls:
+            self.observe("whitespace_adjustment", "vb_separator:fallback_result",
+                         {"reason":reason,"offset":None if y is None else int(y)-int(candidate_y)},
+                         evidence="observed_return")
+
+    def band_result(self, settings, source_width, result):
+        band, top, margin = result
+        signature = {"size": list(band.size), "top": int(top),
+                     "left_margin": int(margin)}
+        self.observe("paddle_band_left_margin", "ocr_band:actual_margin", int(margin),
+                     evidence="observed_return")
+        # Explicit-width separator sampling bypasses the recognition ratio.
+        if source_width is None:
+            self.observe("paddle_band_width_ratio", "ocr_band:returned_size",
+                         list(band.size), evidence="observed_return")
+            self.outcomes["ocr_recognition_band_calls"] += 1
+        else:
+            self.outcomes["ocr_explicit_width_band_calls"] += 1
+        self.observe("paddle_band_left_margin", "ocr_band:returned_geometry",
+                     signature, evidence="observed_return")
+
+    def header_result(self, gray, settings, ratio, result):
+        enabled = bool(settings.paddle_auto_header_rule)
+        self.observe("paddle_auto_header_rule", "ocr_header:returned_cutoff",
+                     int(result), evidence="observed_return")
+        if not enabled or gray.size == 0:
+            return
+        search_height = min(gray.shape[0], max(1, round(settings.paddle_header_search_height*ratio)))
+        self.observe("paddle_header_search_height", "ocr_header:search_height",
+                     int(search_height), evidence="derived_from_call")
+        if search_height <= 1:
+            return
+        self.observe("paddle_header_rule_ink_ratio", "ocr_header:effective_ratio",
+                     min(.98,max(.05,float(settings.paddle_header_rule_ink_ratio))),
+                     evidence="derived_from_call")
+        for field in ("paddle_header_search_height","paddle_header_rule_ink_ratio"):
+            self.observe(field, "ocr_header:returned_cutoff", int(result),
+                         evidence="observed_return")
+        if result > 0:
+            self.observe("paddle_header_rule_margin", "ocr_header:returned_cutoff",
+                         int(result), evidence="observed_return")
+
+    def valley_result(self, result):
+        _, details = result
+        # Actual normal valley diagnostics, not shared wrapper defaults or
+        # the separate fixed-window adaptive CJK branch.
+        for field, key in (("paddle_separator_search_ratio","search_radius"),
+                           ("paddle_separator_band_radius","band_radius")):
+            if key in details:
+                self.observe(field, "ocr_valley:"+key, int(details[key]),
+                             evidence="observed_return")
+
+    def adaptive_result(self, result):
+        _, details = result
+        if "safety_pixels" in details:
+            self.observe("paddle_separator_safety_px", "cjk_adaptive:effective_safety_px",
+                         int(details["safety_pixels"]), evidence="observed_return")
+
     def export(self):
         return {"format": "picture-capture-runtime-evidence-v1",
                 "fields": {field: [{**json.loads(key), "count": count}
@@ -329,6 +437,8 @@ def observe_runtime():
     from picture_capture.layout import detector_legacy
     from picture_capture.ocr import boundary_measurements
     from picture_capture.refinement import ink_safe_separator, separator_y
+    from picture_capture.ordinary import legacy_separator_search, legacy_brightness_sampling
+    from picture_capture.ocr import column_band_sampling, cjk_recovery
 
     evidence = RuntimeEvidence()
     original_filter = core.filter_headword_records
@@ -349,6 +459,60 @@ def observe_runtime():
     original_roi = boundary_measurements.separator_analysis_x_bounds
     original_gap = ink_safe_separator.refine_to_verified_white_gap
     original_shared_refine = separator_y.refine_separator_y
+    original_vb_separator = legacy_separator_search.find_separator_y
+    original_vb_support = legacy_brightness_sampling.legacy_is_point
+    original_band = column_band_sampling.unwrap_column_band_impl
+    original_header = boundary_measurements.header_cutoff
+    original_valley = cjk_recovery.refine_separator_y
+    original_adaptive = cjk_recovery.refine_separator_y_adaptive
+
+    def vb_separator_call(rgb_sum, candidate_x, candidate_y, **kwargs):
+        brightness_calls = fallback_calls = 0
+        row_fn = kwargs["row_brightness_fn"]
+        scores_fn = kwargs["brightness_scores_fn"]
+        def row_call(*args, **kw):
+            nonlocal brightness_calls
+            brightness_calls += 1
+            return row_fn(*args, **kw)
+        def scores_call(*args, **kw):
+            nonlocal fallback_calls
+            fallback_calls += 1
+            return scores_fn(*args, **kw)
+        result = original_vb_separator(rgb_sum, candidate_x, candidate_y,
+            **{**kwargs,"row_brightness_fn":row_call,"brightness_scores_fn":scores_call})
+        evidence.vb_separator_result(candidate_y, kwargs, result, brightness_calls, fallback_calls)
+        return result
+
+    def vb_support_call(rgb_sum, x, y, area_x, area_y, max_brightness_percent, **kwargs):
+        result = original_vb_support(rgb_sum, x, y, area_x, area_y,
+                                     max_brightness_percent, **kwargs)
+        evidence.observe("body_indent", "vb_support:sample_dimensions",
+                         [int(area_x),int(area_y)], evidence="call_input")
+        evidence.observe("dark_area_percent", "vb_support:threshold",
+                         float(max_brightness_percent), evidence="call_input")
+        evidence.observe("dark_area_percent", "vb_support:returned_gate",
+                         bool(result), evidence="observed_return")
+        return result
+
+    def band_call(image, geometry, column, settings, source_width=None, **kwargs):
+        result = original_band(image, geometry, column, settings, source_width, **kwargs)
+        evidence.band_result(settings, source_width, result)
+        return result
+
+    def header_call(gray, settings, ratio, **kwargs):
+        result = original_header(gray, settings, ratio, **kwargs)
+        evidence.header_result(gray, settings, ratio, result)
+        return result
+
+    def valley_call(*args, **kwargs):
+        result = original_valley(*args, **kwargs)
+        evidence.valley_result(result)
+        return result
+
+    def adaptive_call(*args, **kwargs):
+        result = original_adaptive(*args, **kwargs)
+        evidence.adaptive_result(result)
+        return result
 
     def mask_call(gray, settings):
         result = original_mask(gray, settings)
@@ -485,6 +649,12 @@ def observe_runtime():
                                review_candidates, image, deps=deps)
 
     with ExitStack() as stack:
+        stack.enter_context(patch.object(legacy_separator_search, "find_separator_y", vb_separator_call))
+        stack.enter_context(patch.object(legacy_brightness_sampling, "legacy_is_point", vb_support_call))
+        stack.enter_context(patch.object(column_band_sampling, "unwrap_column_band_impl", band_call))
+        stack.enter_context(patch.object(boundary_measurements, "header_cutoff", header_call))
+        stack.enter_context(patch.object(cjk_recovery, "refine_separator_y", valley_call))
+        stack.enter_context(patch.object(cjk_recovery, "refine_separator_y_adaptive", adaptive_call))
         stack.enter_context(patch.object(detector_legacy, "_analysis_ink_mask", mask_call))
         stack.enter_context(patch.object(boundary_measurements, "separator_analysis_x_bounds", roi_call))
         stack.enter_context(patch.object(ink_safe_separator, "refine_to_verified_white_gap", gap_call))

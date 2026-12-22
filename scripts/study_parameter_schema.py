@@ -49,7 +49,45 @@ STUDY_RANGES = {
     "separator_y_ink_safe_ink_threshold": (0, 255),
     "separator_y_ink_safe_existing_ink_ratio": (0.0, 0.20),
     "separator_y_ink_safe_gap_ink_ratio": (0.0, 0.10),
+    "white_threshold_high": (0, 1000),
+    "white_threshold_low": (0, 1000),
+    "upward_ratio": (0.1, 10.0),
+    "ordinary_right_divisor": (1.0, 20.0),
+    "whitespace_adjustment": (0, 100),
+    "dark_area_percent": (1.0, 100.0),
+    "paddle_band_width_ratio": (1.0, 100.0),
+    "paddle_band_left_margin": (0, 1000),
+    "paddle_left_tolerance": (0, 1000),
+    "paddle_height_ratio": (0.1, 5.0),
+    "paddle_gap_ratio": (0.0, 5.0),
+    "paddle_auto_header_rule": bool,
+    "paddle_header_search_height": (1, 10000),
+    "paddle_header_rule_ink_ratio": (0.05, 0.98),
+    "paddle_header_rule_margin": (0, 1000),
+    "paddle_separator_search_ratio": (0.05, 0.80),
+    "paddle_separator_band_radius": (0, 100),
+    "paddle_separator_safety_px": (0, 100),
 }
 INTEGER_FIELDS = {"profile_cjk_right_context_width_percent", *AUTO_FIELDS,
                   "bottom_y", "body_indent", "darkness_threshold",
-                  "paddle_separator_column_margin", "separator_y_ink_safe_ink_threshold"}
+                  "paddle_separator_column_margin", "separator_y_ink_safe_ink_threshold",
+                  "white_threshold_high", "white_threshold_low", "whitespace_adjustment",
+                  "paddle_band_left_margin", "paddle_left_tolerance", "paddle_header_search_height",
+                  "paddle_header_rule_margin", "paddle_separator_band_radius", "paddle_separator_safety_px"}
+
+# Historical paddle_* names include shared geometry/refinement controls.
+# Those must remain testable in ordinary drawing.
+SHARED_REFINEMENT_FIELDS = frozenset({
+    "paddle_refine_separator_y", "paddle_separator_roi_width_ratio",
+    "paddle_separator_column_margin", "paddle_separator_search_ratio",
+    "paddle_separator_band_radius", "paddle_separator_safety_px",
+})
+OCR_ONLY_FIELDS = frozenset(
+    field for field in STUDY_RANGES if field.startswith("paddle_")
+    and field not in SHARED_REFINEMENT_FIELDS
+)
+# Profile CJK rules are retained as previously restricted by the study
+# protocol; ordinary CJK consumers require a separate coverage audit.
+OCR_ONLY_FIELDS = OCR_ONLY_FIELDS | frozenset(CJK_FLAGS) | {
+    "profile_cjk_right_context_width_percent"
+}

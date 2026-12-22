@@ -230,3 +230,72 @@ def test_phase45_final_geometry_is_canonical_output_not_requested_values():
     assert f["gutter"][0]["value"] == [10]
     assert f["start_y"][0]["value"] == 5
     assert f["body_indent"] == []
+
+def test_phase47_vb_white_branch_bypasses_fallback_thresholds():
+    import numpy as np
+    from picture_capture import processing_core as core
+    pixels=np.full((50,60),765,dtype=np.uint16)
+    kwargs=dict(column_width=30,direction=1,row_height=10,upward_ratio=1.,
+                ordinary_right_divisor=1.,darkness_threshold=300,
+                white_threshold_high=999,white_threshold_low=700,
+                whitespace_adjustment=0,top=0,x_min=0,x_max=59)
+    with observe_runtime() as e:
+        y,info=core._legacy_find_separator_y(pixels,5,25,**kwargs)
+    assert info["reason"]=="vb_full_white" and y==24
+    doc=e.export()
+    assert doc["fields"]["white_threshold_high"]==[]
+    assert doc["fields"]["white_threshold_low"]==[]
+    assert doc["fields"]["ordinary_right_divisor"]
+    pixels[15:25,6]=0
+    with observe_runtime() as e:
+        y,info=core._legacy_find_separator_y(pixels,5,25,**kwargs)
+    assert info["reason"]=="vb_brightness_fallback"
+    assert e.export()["outcomes"]["vb_brightness_fallback_calls"]==1
+    assert e.export()["fields"]["white_threshold_low"]
+
+
+def test_phase47_recognition_band_ratio_does_not_control_explicit_width():
+    from PIL import Image
+    from picture_capture import processing_core as geometry_core
+    from picture_capture import paddle_headwords_core as core
+    from picture_capture.models import AppSettings
+    settings=AppSettings(columns=1,manual_x=0,column_width=100,start_y=0,
+                         follow_column_deformation=False,paddle_band_left_margin=0,
+                         paddle_band_width_ratio=50)
+    with Image.new("RGB",(100,60),"white") as image:
+        geometry=geometry_core.derive_geometry(image,settings)
+        with observe_runtime() as e:
+            band,_,_=core.unwrap_column_band(image,geometry,0,settings)
+            try:
+                assert band.width==50
+            finally:
+                band.close()
+            band,_,_=core.unwrap_column_band(image,geometry,0,settings,source_width=80)
+            try:
+                assert band.width==80
+            finally:
+                band.close()
+    doc=e.export()
+    assert doc["fields"]["paddle_band_width_ratio"][0]["value"]==[50,60]
+    assert doc["outcomes"]["ocr_explicit_width_band_calls"]==1
+
+
+def test_phase47_header_disabled_and_normal_valley_report_actual_result():
+    import numpy as np
+    from picture_capture.models import AppSettings
+    from picture_capture.ocr import boundary_measurements
+    from picture_capture.refinement import separator_y
+    gray=np.full((60,40),255,dtype=np.uint8)
+    gray[5,:]=0
+    settings=AppSettings(paddle_auto_header_rule=False,paddle_separator_search_ratio=.3,
+                         paddle_separator_band_radius=2,paddle_refine_separator_y=True)
+    with observe_runtime() as e:
+        assert boundary_measurements.header_cutoff(gray,settings,1.)==0
+        _,details=separator_y.refine_separator_y(gray,30,20,settings)
+    doc=e.export()
+    assert doc["fields"]["paddle_header_rule_ink_ratio"]==[]
+    assert doc["fields"]["paddle_header_rule_margin"]==[]
+    assert any(r["value"]==details["search_radius"]
+               for r in doc["fields"]["paddle_separator_search_ratio"])
+    assert any(r["value"]==details["band_radius"]
+               for r in doc["fields"]["paddle_separator_band_radius"])
