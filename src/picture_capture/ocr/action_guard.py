@@ -13,6 +13,8 @@ PictureCaptureApp method is patched at GUI startup.
 
 from typing import Any
 
+from .channel_policy import normalized_lens_mode
+
 
 LENS_MODE_LABELS = {
     "off": "① 关闭",
@@ -60,7 +62,7 @@ def _ineffective_lens_only_selection(
         getattr(getattr(app, "settings", None), "paddle_tesseract_rescue", False)
     )
     lens_checked = _quick_bool(app, "paddle_enable_lens", False)
-    lens_mode = _quick_lens_mode(app, app_module)
+    lens_mode = normalized_lens_mode(_quick_lens_mode(app, app_module))
     return bool(lens_checked and lens_mode in {"off", "diagnostic"} and not paddle and not tesseract)
 
 
@@ -106,6 +108,7 @@ __all__ = [
 
 def describe_shared_ocr_selection(*, paddle, compare, rescue, lens, mode):
     """Explain configured engines, not installed-engine availability."""
+    mode = normalized_lens_mode(mode)
     engines = []
     if paddle:
         engines.append("PaddleOCR")

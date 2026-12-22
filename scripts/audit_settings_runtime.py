@@ -276,7 +276,7 @@ REVIEWED_OWNERS = {
     "separator_y_ink_safe_ink_threshold": ("dependent_control", "白缝检查灰度小于阈值视为墨迹；整数0–255", "refinement/ink_safe_separator.py"),
     "separator_y_ink_safe_existing_ink_ratio": ("dependent_control", "现有Y墨迹比例≤门槛保持原位；输入0–0.20", "refinement/ink_safe_separator.py"),
     "separator_y_ink_safe_gap_ink_ratio": ("dependent_control", "候选三连续行最大墨迹比例须≤门槛；输入0–0.10", "refinement/ink_safe_separator.py"),
-    "paddle_special_symbol_regex": ("compiled_input", "参与正则编译并可能产生非法正则错误；尚未证明其在全部新版结构策略有接受作用，需进一步消融", "ocr/pos_cue_policy.py"),
+    "paddle_special_symbol_regex": ("branch_specific_control", "实际候选过滤读取special_pattern：旧词后规则参与structural_cue，新版在marker_prefix_enabled时参与front_structure_cue及评分；解析、内部符号与其他接受门槛仍独立", "ocr/candidate_filter.py"),
     "profile_headword_tuning_level": ("preset_seed", "-2至2，Profile重设时按策略调整底层阈值；不是每次运行再叠加的独立阈值", "profile/semantics.py"),
     "ocr_language": ("shared_runtime_input", "词头OCR语义、Paddle语言映射、Tesseract/Lens回退与CJK识别分支共享；非单一模型语言", "ocr/language_resolution.py"),
     "ocr_replace": ("branch_specific_control", "普通OCR文本读取/补词时开启替换及小写处理；关闭直接原文trim，括号清理仍可执行", "ocr/legacy_entry_text_reading.py"),
@@ -399,10 +399,10 @@ REVIEWED_OWNERS = {
     "paddle_header_rule_ink_ratio": ("dependent_control", "自动页眉横线检测的行墨迹比例；有效值夹在0.05至0.98", "ocr/boundary_measurements.py"),
     "paddle_header_rule_margin": ("dependent_control", "只在检测到合格横线后增加截断距离", "ocr/boundary_measurements.py"),
     "paddle_use_paddleocr": ("runtime_switch", "现代Paddle启用；共享文字OCR允许旧单引擎回退，画线不回退", "ocr/channel_policy.py"),
-    "paddle_compare_tesseract": ("overlapping_enable_control", "与补漏开关OR决定共享通道是否启用Tesseract；诊断和补漏职责仍不同", "ocr/channel_policy.py"),
-    "paddle_tesseract_rescue": ("overlapping_enable_control", "即使关闭对照也启用Tesseract；不能把两个功能合并成单一开关", "ocr/channel_policy.py"),
+    "paddle_compare_tesseract": ("overlapping_enable_control", "共享现代引擎选择由compare OR rescue启用Tesseract；诊断与补漏职责仍不同，不能直接合并", "ocr/channel_policy.py"),
+    "paddle_tesseract_rescue": ("overlapping_enable_control", "共享现代引擎选择由compare OR rescue启用Tesseract；补漏选择与对照有独立职责", "ocr/channel_policy.py"),
     "paddle_enable_lens": ("conditional_runtime_input", "现代Lens须同时启用且模式非off；仅共享文字OCR允许旧引擎回退", "ocr/channel_policy.py"),
-    "paddle_lens_mode": ("conditional_runtime_input", "共享文字OCR的旧Lens回退为full、无效模式转conflict；OCR画线无回退、无效模式转off", "ocr/channel_policy.py"),
+    "paddle_lens_mode": ("dependent_control", "现代共享文字OCR与画线共用模式解析；开关开启且有效非off才启用；未知模式关闭，诊断不投票；旧共享文字OCR回退另有兼容规则", "ocr/channel_policy.py"),
     "paddle_alignment_y_tolerance_ratio": ("shared_branch_specific_control", "双OCR与Lens统一2.5倍基础容差位置上限（基础至少0.35行高及4px）；普通+OCR融合夹在0.25–0.55，单汉字另有0.55下限", "ocr/page_detection.py"),
     "paddle_alignment_min_similarity": ("branch_specific_control", "双OCR及Lens近似配对使用加权得分下限max(0.34,相似度×0.76)，非空精确本地锚点不受综合分阈值限制但须满足位置上限", "ocr/pairing_arbitration.py"),
     "paddle_conflict_review_margin": ("branch_specific_control", "用于部分质量接近的冲突复核；两引擎都接受的异词冲突始终需复核，Lens本地共识另有分支", "ocr/pairing_arbitration.py"),
@@ -742,7 +742,67 @@ def _comparison_source_segment(lines, node):
                        lines[last][:node.end_col_offset])).decode("utf-8")
 
 
-def scan_reads_writes(fields):
+def _indirect_setting_access(node, fields, relative):
+    """Additional evidence, not resolved dataflow or proof of a live consumer.
+
+    Record literal mapping/hasattr accesses and computed keys separately from
+    direct reads. For f-strings, retain only field names matching all literal
+    fragments. Unknown expressions stay unresolved, never mark all fields used.
+    """
+    key = None
+    kind = None
+    if isinstance(node, ast.Call):
+        if isinstance(node.func, ast.Name) and node.func.id in {
+            "getattr", "setattr", "delattr", "hasattr",
+        } and len(node.args) >= 2:
+            key = node.args[1]
+            kind = node.func.id
+            if kind != "hasattr" and isinstance(key, ast.Constant):
+                return None  # existing direct reader owns these
+        elif isinstance(node.func, ast.Attribute) and node.func.attr in {
+            "get", "pop", "setdefault", "__getitem__", "__setitem__",
+        } and node.args:
+            key = node.args[0]
+            kind = "mapping_" + node.func.attr
+    elif isinstance(node, ast.Subscript):
+        key = node.slice
+        kind = "mapping_subscript_write" if isinstance(node.ctx, (ast.Store, ast.Del)) else "mapping_subscript_read"
+    if key is None:
+        return None
+    if isinstance(key, ast.Constant):
+        if not isinstance(key.value, str) or key.value not in fields:
+            return None
+        candidates = [key.value]
+        resolution = "literal_candidate"
+    elif isinstance(key, ast.JoinedStr):
+        fragments = [part.value for part in key.values
+                     if isinstance(part, ast.Constant) and isinstance(part.value, str)]
+        pattern = "".join(re.escape(part.value)
+                          if isinstance(part, ast.Constant) and isinstance(part.value, str)
+                          else ".*" for part in key.values)
+        candidates = sorted(name for name in fields if re.fullmatch(pattern, name)) if fragments else []
+        if not candidates and kind.startswith("mapping_"):
+            return None
+        resolution = "pattern_candidates" if candidates else "unresolved"
+    elif kind in {"getattr", "setattr", "delattr", "hasattr"}:
+        candidates = []
+        resolution = "unresolved"
+    else:
+        # Generic mapping keys and integer/array indexing would swamp the
+        # queue. Retain computed mapping access only on settings-like owners.
+        receiver = node.value if isinstance(node, ast.Subscript) else node.func.value
+        if not re.search(r"settings|config|payload", ast.unparse(receiver), re.I):
+            return None
+        if isinstance(key, (ast.Slice, ast.Tuple)):
+            return None
+        candidates = []
+        resolution = "unresolved"
+    return {"file": relative, "line": node.lineno, "kind": kind,
+            "key_expression": ast.unparse(key), "resolution": resolution,
+            "field_candidates": candidates, "reviewed": False}
+
+
+def scan_reads_writes(fields, *, indirect_access=None):
     references = {name: {"reads": [], "writes": []} for name in fields}
     literals = []
     for path in sorted(PACKAGE.rglob("*.py")):
@@ -755,6 +815,10 @@ def scan_reads_writes(fields):
             continue
         source_lines = None
         for node in ast.walk(tree):
+            if indirect_access is not None:
+                candidate = _indirect_setting_access(node, fields, relative)
+                if candidate is not None:
+                    indirect_access.append(candidate)
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 positional = list(node.args.defaults)
                 kw_defaults = list(node.args.kw_defaults)
@@ -818,7 +882,12 @@ def main():
     args.out.mkdir(parents=True, exist_ok=True)
     fields = field_defaults()
     groups = schema_locations(fields)
-    refs, literals = scan_reads_writes(fields)
+    indirect_access = []
+    refs, literals = scan_reads_writes(fields, indirect_access=indirect_access)
+    indirect_by_field = {name: [] for name in fields}
+    for item in indirect_access:
+        for name in item["field_candidates"]:
+            indirect_by_field[name].append(f'{item["file"]}:{item["line"]}:{item["kind"]}')
     help_keys = schema_help_keys()
     ui_refs = ui_reference_evidence(fields)
     metadata = literal_schema_metadata()
@@ -858,6 +927,8 @@ def main():
             "targeted_algorithm_runtime_test": TARGETED_RUNTIME_TESTS.get(name, ""),
             "runtime_static_read_count": len(live_reads),
             "runtime_static_read_sites": ";".join(live_reads[:80]),
+            "indirect_access_candidate_count": len(indirect_by_field[name]),
+            "indirect_access_candidate_sites": ";".join(indirect_by_field[name][:80]),
             "source_reads_count": len(evidence["reads"]),
             "source_writes_count": len(evidence["writes"]),
             "source_read_sites": ";".join(evidence["reads"][:80]),
@@ -883,6 +954,9 @@ def main():
     ]
     (args.out / "parameter_necessity_review.json").write_text(
         json.dumps(queue, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    (args.out / "indirect_setting_access_candidates.json").write_text(
+        json.dumps(indirect_access, indent=2, ensure_ascii=False), encoding="utf-8"
     )
     (args.out / "hardcoded_threshold_candidates.json").write_text(
         json.dumps(threshold_review, indent=2, ensure_ascii=False), encoding="utf-8"
@@ -929,6 +1003,8 @@ def main():
         ),
         "without_schema_group": [row["name"] for row in rows if not row["settings_center_groups"]],
         "numeric_comparison_candidates": len(literals),
+        "indirect_access_candidates": len(indirect_access),
+        "indirect_access_unresolved": sum(item["resolution"] == "unresolved" for item in indirect_access),
         "limitations": [
             "AppSettings includes internal/profile/storage fields, not all require UI",
             "UI built through custom modules may not reference schema group",

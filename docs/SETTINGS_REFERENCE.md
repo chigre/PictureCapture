@@ -599,3 +599,10 @@ texto ◆ referencia  → 不命中（符号不在行首）
 - 书名/ISBN/语言元数据、Profile验证状态、诊断/工作流/显示与真正算法输入分别分类。266→358为首轮分类覆盖率，不代表每项实际敏感性、最佳范围或原生UI已验收。
 - 修复旧短数字键映射补齐时默认字符错位：仅按缺失索引补默认，保留显式空字符及用户自定义值，正常10项映射不改变，非法非序列回默认。新增回归见证，未改变PDIC、项目文件格式或OCR阈值。
 - 第31阶段主CI被取消，其他已完成检查仍可单独参考；第32阶段主CI未确认。第33阶段exact-head CI及真实扫描、原生GUI、依赖安全仍待验收。
+
+### 第34阶段：间接访问复检及现代引擎选择统一
+
+- 重新检查special regex从编译到candidate_filter评分的实际调用链：旧词后结构参与structural_cue；新版在marker_prefix_enabled时参与front_structure_cue和评分，并受独立解析/内部符号/接受门槛限制。改为分支实际消费者分类，不删除。
+- 现代引擎选择共享explicit_engine_selection：Paddle独立、Tesseract compare OR rescue、Lens开关且有效模式非off。无效Lens模式统一off，GUI描述与仅Lens预检同步；旧共享文字OCR无现代引擎时保留原单引擎回退，但已勾选Lens且模式损坏时不允许旧Lens值重新启用网络识别。画线仍拒绝无引擎，不新增回退。没有将对照与补漏功能合并。
+- 审计脚本额外输出indirect_setting_access_candidates.json，记录字面映射/hasattr候选、f-string字段模式候选以及无法解析的动态访问；CSV新增每字段候选数量及位置，summary新增总数/未解析数。复用原扫描AST，避免重复全树扫描。保持原直接读取证据独立；并非完整数据流分析，不将候选自动算作已验证消费者或死参数。manual_y与旧agreement阈值仍待运行消融/间接访问清单复检。
+- 新增96种现代开关组合的纯策略循环与异常旧回退、GUI描述及动态访问合成测试。第31/32阶段主CI已取消，第33阶段尚未完成；新提交仍须完整exact-head CI。未改变任何默认数值阈值或持久化格式。

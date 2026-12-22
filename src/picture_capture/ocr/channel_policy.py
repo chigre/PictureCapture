@@ -12,6 +12,30 @@ from typing import Any, Callable, Iterable, Mapping
 from ..models import AppSettings
 
 
+LENS_MODES = frozenset({"off", "diagnostic", "conflict", "full"})
+
+
+def normalized_lens_mode(value: object) -> str:
+    """An unknown modern mode must never opt into remote OCR."""
+    mode = str(value or "off").strip().lower()
+    return mode if mode in LENS_MODES else "off"
+
+
+def explicit_engine_selection(settings: AppSettings) -> tuple[bool, bool, str]:
+    """Modern configuration shared by text OCR and page drawing.
+
+    Legacy text-only fallback belongs to resolve_plan, not this helper.
+    """
+    paddle = bool(getattr(settings, "paddle_use_paddleocr", True))
+    tesseract = bool(
+        getattr(settings, "paddle_compare_tesseract", False)
+        or getattr(settings, "paddle_tesseract_rescue", False)
+    )
+    lens = (normalized_lens_mode(getattr(settings, "paddle_lens_mode", "off"))
+            if bool(getattr(settings, "paddle_enable_lens", False)) else "off")
+    return paddle, tesseract, lens
+
+
 def resolve_plan(
     settings: AppSettings,
     *,
@@ -21,25 +45,22 @@ def resolve_plan(
 ) -> Any:
     """Resolve enabled and voting engines from multi-engine/legacy settings."""
     enabled: list[str] = []
-    if bool(getattr(settings, "paddle_use_paddleocr", True)):
+    paddle, tesseract, lens_mode = explicit_engine_selection(settings)
+    if paddle:
         enabled.append("paddle")
-    if bool(
-        getattr(settings, "paddle_compare_tesseract", False)
-        or getattr(settings, "paddle_tesseract_rescue", False)
-    ):
+    if tesseract:
         enabled.append("tesseract")
-
-    lens_mode = str(getattr(settings, "paddle_lens_mode", "off") or "off").strip().lower()
-    if lens_mode not in {"off", "diagnostic", "conflict", "full"}:
-        lens_mode = "conflict"
-    lens_enabled = bool(getattr(settings, "paddle_enable_lens", False)) and lens_mode != "off"
-    if lens_enabled:
+    if lens_mode != "off":
         enabled.append("lens")
-    else:
-        lens_mode = "off"
 
     if not enabled:
         legacy = normalized_engine_name(getattr(settings, "ocr_engine", ""))
+        raw_mode = str(getattr(settings, "paddle_lens_mode", "off") or "off").strip().lower()
+        # An explicitly checked but corrupt modern Lens configuration must
+        # not be turned back into a network call by a stale legacy selection.
+        if (legacy == "lens" and bool(getattr(settings, "paddle_enable_lens", False))
+                and raw_mode not in LENS_MODES):
+            legacy = ""
         enabled.append(legacy or "tesseract")
         if enabled[0] == "lens":
             # A legacy Lens-only project has no separate mode setting. Treat it

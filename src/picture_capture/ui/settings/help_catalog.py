@@ -245,7 +245,7 @@ SETTING_HELP = {
         "paddle_lens_mode": (
             "作用：控制 Google Lens 在共享 OCR 通道中的调用方式。off 表示 Lens 完全不运行；"
             "diagnostic 会采集 Lens 结果但不让它参与最终文字投票；conflict 只在本地 OCR 冲突或缺失时调用；"
-            "full 允许 Lens 全量参与。\n\n"
+            "full 允许 Lens 全量参与；未知模式按 off 处理，不自动开启网络 OCR。\n\n"
             "注意：仅勾选“Google Lens”但把这里设为 off，并不构成一个可运行的 Lens OCR 配置。"
             "仅诊断模式不能单独承担文字识别，至少还需要一个可参与决策的本地引擎。通常建议使用 conflict。"
         ),

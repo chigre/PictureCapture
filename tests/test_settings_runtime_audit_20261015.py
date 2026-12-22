@@ -87,6 +87,8 @@ def test_audit_maps_all_fields_and_new_separator_controls(tmp_path):
     assert summary["numeric_comparison_candidates"] > 0
     assert (tmp_path / "appsettings_field_matrix.csv").is_file()
     assert (tmp_path / "hardcoded_threshold_candidates.json").is_file()
+    assert (tmp_path / "indirect_setting_access_candidates.json").is_file()
+    assert summary["indirect_access_candidates"] > 0
     # No blanket 'runtime verified' labels: all paths record evidence.
     with (tmp_path / "appsettings_field_matrix.csv").open(
         encoding="utf-8-sig", newline=""
@@ -252,3 +254,38 @@ def test_review_digit_map_partial_legacy_values_keep_original_key_positions():
     assert _review_digit_map_values(["A", ""]) == ["A", ""] + defaults[2:]
     assert _review_digit_map_values([""] * 10) == [""] * 10
     assert _review_digit_map_values(["x"] * 12) == ["x"] * 10
+
+def test_indirect_settings_access_is_candidate_evidence_not_proven_read(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location(
+        "settings_runtime_audit", ROOT / "scripts" / "audit_settings_runtime.py"
+    )
+    audit = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(audit)
+    package = tmp_path / "src" / "picture_capture"
+    package.mkdir(parents=True)
+    (package / "fixture.py").write_text(
+        'def read(settings, workspace, name, payload):\n'
+        '    getattr(settings, f"keyboard_scroll_{workspace}_mode", "both")\n'
+        '    getattr(settings, name)\n'
+        '    payload.get("manual_y")\n'
+        '    settings["manual_y"] = 2\n'
+        '    hasattr(settings, "manual_y")\n'
+        '    getattr(settings, "manual_y")\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(audit, "ROOT", tmp_path)
+    monkeypatch.setattr(audit, "PACKAGE", package)
+    fields = {"manual_y", "keyboard_scroll_main_mode", "keyboard_scroll_review_mode",
+              "keyboard_scroll_units"}
+    candidates = []
+    refs, _ = audit.scan_reads_writes(fields, indirect_access=candidates)
+    by_line = {row["line"]: row for row in candidates}
+    assert by_line[2]["field_candidates"] == [
+        "keyboard_scroll_main_mode", "keyboard_scroll_review_mode"]
+    assert by_line[3]["resolution"] == "unresolved"
+    assert by_line[3]["field_candidates"] == []
+    assert all(by_line[i]["field_candidates"] == ["manual_y"] for i in (4, 5, 6))
+    assert 7 not in by_line
+    assert all(not row["reviewed"] for row in candidates)
+    assert refs["manual_y"]["reads"] == ["src/picture_capture/fixture.py:7"]
+    assert not refs["keyboard_scroll_main_mode"]["reads"]

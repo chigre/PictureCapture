@@ -23,7 +23,7 @@ from ..models import AppSettings, Entry
 from ..preprocess.page_pixels import normalized_rgb_array_snapshot
 from ..persistence.page_sections import PageSection
 from .headword_models import OCRRecord
-from .channel_policy import page_tesseract_psms
+from .channel_policy import explicit_engine_selection, page_tesseract_psms
 
 if TYPE_CHECKING:
     from ..processing import Geometry
@@ -210,8 +210,7 @@ def detect_paddle_headwords(
     report_columns: list[dict[str, Any]] = []
     # Main-window engine checkboxes are authoritative. Arbitration is applied
     # only among engines that the user explicitly enabled.
-    use_paddle = bool(getattr(settings, "paddle_use_paddleocr", True))
-    use_tesseract = bool(settings.paddle_compare_tesseract or settings.paddle_tesseract_rescue)
+    use_paddle, use_tesseract, lens_mode = explicit_engine_selection(settings)
     tess_language = resolved_tesseract_language(settings)
     tess_availability = tesseract_status(settings.ocr_executable, tess_language) if use_tesseract else {}
     raw_tesseract_cache = None
@@ -230,11 +229,6 @@ def detect_paddle_headwords(
             line_merge_y_ratio=settings.paddle_line_merge_y_ratio,
             force_refresh=force_refresh,
         )
-    lens_mode = str(settings.paddle_lens_mode or "off").strip().lower()
-    if not bool(getattr(settings, "paddle_enable_lens", False)):
-        lens_mode = "off"
-    if lens_mode not in {"off", "diagnostic", "conflict", "full"}:
-        lens_mode = "off"
     if not (use_paddle or use_tesseract or lens_mode != "off"):
         raise RuntimeError("至少选择一个 OCR 引擎后才能运行 OCR 画线。")
 
