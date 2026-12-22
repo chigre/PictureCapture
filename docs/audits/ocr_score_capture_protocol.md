@@ -68,3 +68,5 @@ Native OCR and real page capture have not been executed in this change;
 synthetic tests include the actual filter with injected OCR records,
 in-place/append rescue association, masked packet roundtrip and join rules. The experiment is
 candidate-pool scoring/ranking, not end-to-end page recall or GUI acceptance.
+
+For missed headwords and final marker geometry, see [independent page evaluation](page_detection_study_protocol.md); score capture is not a substitute for that protocol.
