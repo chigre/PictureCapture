@@ -106,3 +106,19 @@ value sets per site, site coverage changes, and final marker coordinate/word
 multisets. Identical sets or output on one page do not prove a parameter dead.
 Not-observed is explicit. Tracing adds runtime overhead and does not establish
 causal effects or an optimal range. Missing evidence fails the new batch run.
+
+Additional phase 41 call-through witnesses distinguish:
+- Final multiline-repair pool size, retained ordinary line_count (or empty
+  return), removed count, all-filtered versus no input. Unknown/multiple
+  repair calls or missing count stay unresolved; no candidate row-count
+  reconstruction after CJK projection rescue.
+- Actual local fuzzy-score callbacks and eligible scored edges. The derived
+  floor is separately recorded as reached only when a fuzzy score was
+  computed; exact anchors alone do not establish gate execution.
+- Actual visual-rescue threshold resolution after semantic/enabled guards,
+  separate from rounded diagnostic threshold fields. Record skipped numeric
+  gate, numeric gate pass/fail, exact returned confidence/boldness thresholds.
+All are scoped offline spies, not exhaustive instrumentation. Counts may
+include pre-pair and final-pair calls; do not interpret them as unique words.
+Three additional tests exercise actual filter/pair/rescue owners on injected
+OCR observations without native inference.

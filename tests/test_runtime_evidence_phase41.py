@@ -65,3 +65,69 @@ def test_scoped_observer_restores_actual_call_owners_on_exception(monkeypatch):
             raise RuntimeError("fixture")
     assert original == (core.filter_headword_records,core._pair_ocr_candidates,
                         processing.refined_layout_entry_y_by_line,detection_entry_fusion.fuse_detection_entries)
+
+def test_actual_filter_distinguishes_all_filtered_from_no_input():
+    from PIL import Image
+    from picture_capture import paddle_headwords_core as core
+    from picture_capture.models import AppSettings
+    from picture_capture.ocr.headword_models import OCRRecord
+
+    settings = AppSettings(ocr_language="spa", paddle_rec_score_threshold=.95)
+    with Image.new("RGB", (160,120), "white") as image, observe_runtime() as evidence:
+        assert core.filter_headword_records(
+            [OCRRecord("arbol m. tree", .2, (2,20,135,35))],
+            image,45,12,settings)[1] == []
+        assert core.filter_headword_records([],image,45,12,settings)[1] == []
+    data = evidence.export()
+    assert data["outcomes"]["confidence_lines_before:paddle"] == 1
+    assert data["outcomes"]["confidence_lines_removed:paddle"] == 1
+    assert data["outcomes"]["confidence_all_filtered:paddle"] == 1
+    assert data["outcomes"]["confidence_no_input:paddle"] == 1
+    assert any(row["site"] == "paddle:confidence_filter_nonempty_input"
+               and row["value"] == .95
+               for row in data["fields"]["paddle_rec_score_threshold"])
+
+
+def test_actual_exact_pair_bypasses_fuzzy_scoring_but_near_text_reaches_it():
+    from picture_capture import paddle_headwords_core as core
+
+    def row(word, y):
+        return {"normalized_headword":word, "text":word, "accepted":True,
+                "confidence":.92, "score":7., "_axis_v":y, "source_x":12,
+                "source_y":y, "box":(12,y-4,85,y+15),
+                "features":{"at_left":True,"structural_cue":True}}
+
+    with observe_runtime() as exact:
+        core._pair_ocr_candidates([row("atlas",40)],[row("atlas",41)],10,.55)
+    with observe_runtime() as fuzzy:
+        core._pair_ocr_candidates([row("atlas",40)],[row("atias",41)],10,.55)
+    assert exact.export()["outcomes"]["local_pairing_no_fuzzy_edges"] == 1
+    assert fuzzy.export()["outcomes"]["local_fuzzy_scored_edges"] == 1
+    assert any(r["site"] == "local_pairing:fuzzy_gate_reached"
+               for r in fuzzy.export()["fields"]["paddle_alignment_min_similarity"])
+    assert not any(r["site"] == "local_pairing:fuzzy_gate_reached"
+                   for r in exact.export()["fields"]["paddle_alignment_min_similarity"])
+
+
+def test_actual_visual_rescue_guards_distinguish_reported_from_reached_thresholds():
+    from picture_capture import paddle_headwords_core as core
+    from picture_capture.models import AppSettings
+
+    settings = AppSettings(profile_tail_structure_version=1,
+                           profile_tail_allow_visual_rescue=True,
+                           paddle_boldness_ratio=1.3, paddle_rec_score_threshold=.4)
+    def call():
+        return core._ordinary_strong_edge_visual_rescue(
+            settings, SimpleNamespace(normalized="atlas"), at_left=True,
+            below_header=True, boldness_ratio=2.,height_ratio=1.,confidence=.9,
+            looks_like_continuation=False,marker_noise=False)
+    with observe_runtime() as evidence:
+        assert call()
+        settings.profile_tail_allow_visual_rescue = False
+        assert not call()
+    data = evidence.export()
+    assert data["outcomes"]["visual_rescue_numeric_gate_calls"] == 1
+    assert data["outcomes"]["visual_rescue_numeric_gate_pass"] == 1
+    assert data["outcomes"]["visual_rescue_skipped_numeric_gate"] == 1
+    assert any(row["site"] == "visual_rescue_reached:visible_profile_specificity"
+               and row["value"] == 1.3 for row in data["fields"]["paddle_boldness_ratio"])

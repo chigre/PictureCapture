@@ -64,7 +64,40 @@ class RuntimeEvidence:
             if ref.get("reason"):
                 self.outcomes[engine+":refinement:"+str(ref["reason"])] += 1
 
-    def pairing_result(self, tolerance, similarity, pairs):
+    def confidence_pool(self, engine, threshold, before, rows):
+        """The final repair output immediately precedes the confidence filter.
+
+        An empty result after a nonempty repair pool means no line survived.
+        Normal nonempty returns include meta.line_count, before CJK projection
+        rescue can rewrite or append diagnostics. Never infer from row count.
+        """
+        self.outcomes["confidence_pool_calls:"+engine] += 1
+        self.outcomes["confidence_lines_before:"+engine] += before
+        meta = next((row["meta"] for row in rows if "meta" in row), {})
+        after = meta.get("line_count") if rows else 0
+        if type(after) is not int or not 0 <= after <= before:
+            self.outcomes["confidence_pool_unresolved:"+engine] += 1
+            return
+        self.outcomes["confidence_lines_after:"+engine] += after
+        self.outcomes["confidence_lines_removed:"+engine] += before - after
+        if before:
+            self.observe("paddle_rec_score_threshold", engine+":confidence_filter_nonempty_input",
+                         float(threshold), evidence="observed_repair_pool_and_filter_result")
+            if not after:
+                self.outcomes["confidence_all_filtered:"+engine] += 1
+        else:
+            self.outcomes["confidence_no_input:"+engine] += 1
+
+    def visual_gate(self, thresholds):
+        """Only invoked by the actual rescue owner after its semantic guards."""
+        source = str(thresholds["source"])
+        self.outcomes["visual_rescue_numeric_gate_calls"] += 1
+        for field, key in (("paddle_rec_score_threshold", "confidence"),
+                           ("paddle_boldness_ratio", "boldness")):
+            self.observe(field, "visual_rescue_reached:"+source, float(thresholds[key]),
+                         evidence="observed_threshold_resolver_result")
+
+    def pairing_result(self, tolerance, similarity, pairs, *, fuzzy_scores=None):
         self.outcomes["local_pairing_calls"] += 1
         # These are the actual call arguments, and the documented formula
         # from the pairing owner. They are not a count of evaluated edges.
@@ -74,6 +107,15 @@ class RuntimeEvidence:
                      max(1., tolerance*2.5), evidence="derived_from_call")
         self.observe("paddle_alignment_min_similarity", "local_pairing:fuzzy_score_floor",
                      max(.34, similarity*.76), evidence="derived_from_call")
+        if fuzzy_scores is not None:
+            self.outcomes["local_fuzzy_scored_edges"] += len(fuzzy_scores)
+            cutoff = max(.34, similarity*.76)
+            self.outcomes["local_fuzzy_eligible_edges"] += sum(score >= cutoff for score in fuzzy_scores)
+            if fuzzy_scores:
+                self.observe("paddle_alignment_min_similarity", "local_pairing:fuzzy_gate_reached",
+                             cutoff, evidence="derived_from_observed_scored_edges")
+            else:
+                self.outcomes["local_pairing_no_fuzzy_edges"] += 1
         for row in pairs:
             self.outcomes["pair:"+str(row.get("alignment_method", ""))] += 1
 
@@ -115,7 +157,8 @@ class RuntimeEvidence:
                 "limitations": [
                     "Scoped call and diagnostic observation, not exhaustive dataflow or proof of causal sensitivity.",
                     "Derived pairing/fusion limits are calculated from actual call arguments; exact anchors bypass fuzzy score floor.",
-                    "Ordinary candidate gates have independent CJK/user-rule paths. Empty filter calls do not prove threshold inactivity.",
+                    "Ordinary candidate gates have independent CJK/user-rule paths. Observed final repair pool and line_count distinguish no input from all filtered; unresolved calls stay explicit.",
+                    "Reached visual-rescue threshold resolver and fuzzy scoring callbacks are separate from reported/derived configuration values.",
                     "Maximum shift ratio is not a universal OCR movement bound; existing-PDic refinement is outside this capture.",
                     "Layout adapter diagnostics add measurement overhead; runtime is instrumented detector wall time.",
                 ]}
@@ -126,23 +169,67 @@ def observe_runtime():
     from picture_capture import paddle_headwords_core as core
     from picture_capture import processing
     from picture_capture.quality import detection_entry_fusion
+    from picture_capture.ocr import visual_rescue_policy
 
     evidence = RuntimeEvidence()
     original_filter = core.filter_headword_records
     original_pair = core._pair_ocr_candidates
+    original_repair = core._repair_multiline_headword_state_machine
+    original_pair_score = core._candidate_pair_score
+    original_visual_rescue = visual_rescue_policy.ordinary_strong_edge_visual_rescue
     original_layout = processing.refined_layout_entry_y_by_line
     original_fusion = detection_entry_fusion.fuse_detection_entries
 
     def filter_call(records, band, source_top, source_column_x, settings, *args, **kwargs):
-        result = original_filter(records, band, source_top, source_column_x, settings, *args, **kwargs)
         # engine_name is the third optional positional argument.
-        engine = kwargs.get("engine_name", args[2] if len(args) > 2 else "paddle")
-        evidence.filter_result(settings, str(engine), result[1])
+        engine = str(kwargs.get("engine_name", args[2] if len(args) > 2 else "paddle"))
+        repaired_counts = []
+
+        def repair_call(*a, **k):
+            repaired = original_repair(*a, **k)
+            repaired_counts.append(len(repaired))
+            return repaired
+
+        with patch.object(core, "_repair_multiline_headword_state_machine", repair_call):
+            result = original_filter(records, band, source_top, source_column_x, settings, *args, **kwargs)
+        evidence.filter_result(settings, engine, result[1])
+        if len(repaired_counts) == 1:
+            evidence.confidence_pool(engine, settings.paddle_rec_score_threshold, repaired_counts[0], result[1])
+        else:
+            evidence.outcomes["confidence_pool_unresolved:"+engine] += 1
         return result
 
     def pair_call(paddle_diagnostics, tess_diagnostics, tolerance, min_similarity=.55):
-        result = original_pair(paddle_diagnostics, tess_diagnostics, tolerance, min_similarity)
-        evidence.pairing_result(tolerance, min_similarity, result)
+        # Observe actual scoring callbacks, not every possible pair or exact anchor.
+        scores = []
+
+        def score_call(*a, **k):
+            score = original_pair_score(*a, **k)
+            scores.append(float(score))
+            return score
+
+        with patch.object(core, "_candidate_pair_score", score_call):
+            result = original_pair(paddle_diagnostics, tess_diagnostics, tolerance, min_similarity)
+        evidence.pairing_result(tolerance, min_similarity, result, fuzzy_scores=scores)
+        return result
+
+    def visual_rescue_call(*args, thresholds_fn, **kwargs):
+        reached = False
+
+        def observed_thresholds(settings):
+            nonlocal reached
+            thresholds = thresholds_fn(settings)
+            reached = True
+            evidence.visual_gate(thresholds)
+            return thresholds
+
+        result = original_visual_rescue(*args, thresholds_fn=observed_thresholds, **kwargs)
+        if not reached:
+            evidence.outcomes["visual_rescue_skipped_numeric_gate"] += 1
+        elif result:
+            evidence.outcomes["visual_rescue_numeric_gate_pass"] += 1
+        else:
+            evidence.outcomes["visual_rescue_numeric_gate_fail"] += 1
         return result
 
     def layout_call(image, understanding, *, page_index=0, diagnostics=None):
@@ -161,6 +248,7 @@ def observe_runtime():
     with ExitStack() as stack:
         stack.enter_context(patch.object(core, "filter_headword_records", filter_call))
         stack.enter_context(patch.object(core, "_pair_ocr_candidates", pair_call))
+        stack.enter_context(patch.object(visual_rescue_policy, "ordinary_strong_edge_visual_rescue", visual_rescue_call))
         stack.enter_context(patch.object(processing, "refined_layout_entry_y_by_line", layout_call))
         stack.enter_context(patch.object(detection_entry_fusion, "fuse_detection_entries", fusion_call))
         yield evidence
