@@ -383,7 +383,7 @@ REVIEWED_OWNERS = {
     "paddle_band_left_margin": ("runtime_input", "带宽外加左余量，同时参与候选带坐标换算与词头左缘门槛；不同于左缘容差", "ocr/column_band_sampling.py"),
     "paddle_left_tolerance": ("runtime_input", "与左余量相加构成带内左缘位置上限，不改变OCR图像取样宽度", "ocr/candidate_filter.py"),
     "paddle_rec_score_threshold": ("runtime_input", "结构修复后先过滤OCR置信度；显式Profile的视觉补救复用此阈值", "ocr/candidate_filter.py"),
-    "paddle_min_candidate_score": ("branch_specific_control", "普通候选综合分数门槛；CJK大字专用接受与显式文本规则另有路径", "ocr/candidate_filter.py"),
+    "paddle_min_candidate_score": ("branch_specific_control", "普通候选综合分数门槛；CJK大字专用接受与显式文本规则另有路径；仲裁LOW_PARSER_SCORE固定5.5是独立校对风险信号，不等于接受门槛", "ocr/candidate_filter.py"),
     "paddle_height_ratio": ("runtime_input", "一般大字证据；显式Profile普通视觉补救不另设字高阈值；CJK专用条件另有常数", "ocr/candidate_filter.py"),
     "paddle_boldness_ratio": ("runtime_input", "一般粗体证据与显式Profile普通视觉补救共用；旧版补救另有更严格下限", "ocr/visual_rescue_policy.py"),
     "paddle_gap_ratio": ("runtime_input", "行高加行留白乘比例形成行前空白提示，并非独立接受门槛", "ocr/candidate_filter.py"),
