@@ -239,14 +239,13 @@ def run_lens_records(
         return self._lens_runner(image)
     participates = self.plan.lens_mode != "diagnostic"
     try:
+        configured_confidence = getattr(self.settings, "paddle_lens_default_confidence", 0.82)
+        # Zero is explicit, not an unset project value.
         confidence_default = float(
-            default_confidence
-            if default_confidence is not None
-            else (
-                getattr(self.settings, "paddle_lens_default_confidence", 0.82)
-                or 0.82
-            )
+            default_confidence if default_confidence is not None
+            else 0.82 if configured_confidence is None else configured_confidence
         )
+        configured_timeout = getattr(self.settings, "paddle_lens_timeout", 60)
         records, text, version = run_google_lens(
             normalize_page_rgb(image),
             language=str(
@@ -261,7 +260,7 @@ def run_lens_records(
             timeout=int(
                 timeout
                 if timeout is not None
-                else (getattr(self.settings, "paddle_lens_timeout", 60) or 60)
+                else 60 if configured_timeout is None else configured_timeout
             ),
             default_confidence=confidence_default,
         )

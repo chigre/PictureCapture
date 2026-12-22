@@ -276,6 +276,10 @@ def verify_manual_outcomes(
         row = rows[0]
         if ("selected" in override and bool(row.get("selected")) != override["selected"]):
             raise _manual_replay_error(f"候选 {cid} 的人工选择与最终去重冲突")
+        if override.get("word") is not None and row.get("word") != override["word"]:
+            raise _manual_replay_error(f"候选 {cid} 的人工文字与最终结果冲突")
+        if override.get("engine") and row.get("final_engine") != override["engine"]:
+            raise _manual_replay_error(f"候选 {cid} 的人工引擎与最终结果冲突")
 
 
 def apply_manual_selection_overrides(
