@@ -623,11 +623,14 @@ def detect_paddle_headwords(
     # Manual checkbox/review choices have the highest final-selection priority,
     # while parser/OCR data stays untouched for reproducibility.
     overrides = _load_manual_selection_overrides(cache_path)
-    from .review_manual_selection import preflight_manual_replay
+    from .review_manual_selection import preflight_manual_replay, verify_manual_outcomes
     manual_replay_source = preflight_manual_replay(cache_path, review_candidates, overrides)
+    if manual_replay_source is not None:
+        manual_replay_source.apply_identity_bindings()
     _apply_manual_selection_overrides(review_candidates, overrides)
     _enforce_position_variant_exclusivity(review_candidates)
     cjk_duplicates_merged = _deduplicate_selected_cjk_review_candidates(review_candidates)
+    verify_manual_outcomes(review_candidates, overrides)
     all_entries = _entries_from_review_candidates(review_candidates)
     _apply_alphabetical_warnings_to_entries(report_columns, all_entries)
 

@@ -162,3 +162,77 @@ def test_manual_replay_strict_sidecar_and_source_recheck(tmp_path):
     manual.write_bytes(b'{"overrides":{}}')
     with pytest.raises(RuntimeError, match="来源在识别期间"):
         source.verify()
+
+def test_manual_id_only_change_reuses_historical_id_without_sidecar_rewrite(tmp_path):
+    old = _manual_row()
+    overrides = {"c1-y20": {"selected": False, "word": "corrected"}}
+    cache, manual = _manual_scene(tmp_path, [old], overrides)
+    current = [_manual_row("c1-y30")]
+    original = manual.read_bytes()
+    source = review_manual_selection.preflight_manual_replay(cache, current, overrides)
+    assert current[0]["candidate_id"] == "c1-y30"
+    source.apply_identity_bindings()
+    core._apply_manual_selection_overrides(current, overrides)
+    review_manual_selection.verify_manual_outcomes(current, overrides)
+    assert current[0]["candidate_id"] == "c1-y20"
+    assert current[0]["word"] == "corrected"
+    assert current[0]["source_y"] == 20
+    assert not current[0]["selected"]
+    assert manual.read_bytes() == original
+
+
+def test_manual_replay_rebinds_complete_position_group(tmp_path):
+    old = [_manual_row(), _manual_row("c1-y20-rawy", y=18, variant="original")]
+    new = [_manual_row("c1-y30"), _manual_row("c1-y30-rawy", y=18, variant="original")]
+    for row in old:
+        row["position_group_id"] = "c1-y20"
+    for row in new:
+        row["position_group_id"] = "c1-y30"
+    overrides = {"c1-y20": {"selected": False}, "c1-y20-rawy": {"selected": True}}
+    cache, manual = _manual_scene(tmp_path, old, overrides)
+    source = review_manual_selection.preflight_manual_replay(cache, new, overrides)
+    source.apply_identity_bindings()
+    core._apply_manual_selection_overrides(new, overrides)
+    core._enforce_position_variant_exclusivity(new)
+    review_manual_selection.verify_manual_outcomes(new, overrides)
+    assert [row["candidate_id"] for row in new] == ["c1-y20", "c1-y20-rawy"]
+    assert {row["position_group_id"] for row in new} == {"c1-y20"}
+    assert [row["selected"] for row in new] == [False, True]
+
+
+def test_manual_id_rebinding_refuses_ambiguous_or_displaced_history(tmp_path):
+    import pytest
+    from copy import deepcopy
+    overrides = {"c1-y20": {"selected": False}}
+    old = _manual_row()
+    cache, manual = _manual_scene(tmp_path, [old], overrides)
+    for rows in (
+        [_manual_row("c1-y30"), _manual_row("c1-y40")],
+        [_manual_row("c1-y30"), _manual_row(y=80, lemma="other")],
+        [_manual_row("c1-y30", y=21)],
+    ):
+        snapshot = deepcopy(rows)
+        with pytest.raises(RuntimeError, match="人工校对保护"):
+            review_manual_selection.preflight_manual_replay(cache, rows, overrides)
+        assert rows == snapshot
+    cache, manual = _manual_scene(tmp_path, [old, _manual_row("c1-y30", y=90)], overrides)
+    with pytest.raises(RuntimeError, match="冲突"):
+        review_manual_selection.preflight_manual_replay(cache, [_manual_row("c1-y30")], overrides)
+
+
+def test_manual_rebinding_rejects_partial_group_and_late_selection_conflict(tmp_path):
+    import pytest
+    old = [_manual_row(), _manual_row("c1-y20-rawy", y=18, variant="original")]
+    for row in old:
+        row["position_group_id"] = "c1-y20"
+    overrides = {"c1-y20": {"selected": True}}
+    cache, manual = _manual_scene(tmp_path, old, overrides)
+    new = [_manual_row("c1-y30")]
+    new[0]["position_group_id"] = "c1-y30"
+    with pytest.raises(RuntimeError, match="人工校对保护"):
+        review_manual_selection.preflight_manual_replay(cache, new, overrides)
+    assert new[0]["candidate_id"] == "c1-y30"
+    current = [_manual_row()]
+    current[0]["selected"] = False
+    with pytest.raises(RuntimeError, match="最终去重冲突"):
+        review_manual_selection.verify_manual_outcomes(current, overrides)
