@@ -357,3 +357,38 @@ previous leaf exactly, including complete diagnostics. In seven alternating
 sweeps of the original 1,500 cases, median elapsed time was 206.52 ms before
 and 170.10 ms after (17.6% reduction; noisy, synthetic leaf timing only).
 Native project throughput and full application regression remain separate.
+
+
+## Phase 54: fixed-geometry existing-marker trajectory core
+
+The new offline core `scripts/study_existing_marker_trajectory.py` operates
+on a caller-supplied canonical uint8 grayscale page, an ordered list of
+existing markers and an effective settings object. Each marker includes
+a stable ID, lane ID, unchanged word, initial x/y, line height, column
+and page bounds, and an inclusive independently reviewed acceptable Y
+interval. No OCR, generated-marker matching, or project writes. This is
+a component of the future frozen-input study, not a PDIC reader or
+end-to-end project workflow. Reference independence and image/geometry
+hashes still need to be established by a manifest/runner.
+
+Each hypothetical page step calls the actual ink-top leaf at the current
+Y with fixed remaining inputs. Preserve the original word and x, validate
+the returned Y and single-step displacement, record full diagnostics,
+coordinate collisions and strict same-lane order inversions relative to
+the original ordering. Equal-Y pairs are not classified as inversions.
+Stop at a fixed point, repeated page state, proposed collision (do not
+accept the colliding page), or the predeclared step cap (1–20).
+Report net and cumulative displacement separately and distance to the
+reviewed interval before/after. Inversions are descriptive, not claimed
+to be rejected by the actual save guard. A fixed point is not necessarily
+accurate. Repeated movement can exceed the original one-step budget;
+that is measured rather than hidden.
+
+Twelve isolated synthetic pytest cases passed (0.12s) with the real
+phase 53 ink-top and grayscale histogram blobs and explicit substitute
+settings. Two exercise real image/marker trajectories; others exercise
+synthetic rejection, collision, cycle and malformed inputs (injected
+leaf outcomes in selected tests). The original image, settings and
+marker rows are unchanged in the real-leaf test, including Unicode word
+identity. No native book, real PDIC binding, source/canonical mapping,
+simplified companion validation, GUI or save transaction tested here.
