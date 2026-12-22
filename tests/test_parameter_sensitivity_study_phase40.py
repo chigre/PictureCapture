@@ -178,3 +178,27 @@ def test_extended_study_typed_overrides():
     assert type(settings.profile_cjk_right_context_width_percent) is int
     assert type(settings.column_track_radius) is float
     assert len(study.STUDY_RANGES) == 35
+
+def test_complete_run_matrix_keeps_all_fields_and_unvaried_distinct(tmp_path):
+    plan = fixture(tmp_path)
+    report = study.run(plan,"development",tmp_path/"dev",runner=fake_runner)
+    assert report["complete"]
+    matrix = report["parameter_evidence_matrix"]
+    fields = {r["field"]:r for r in matrix["fields"]}
+    assert set(fields) == set(study.STUDY_RANGES)
+    score = fields["paddle_min_candidate_score"]
+    assert score["comparisons"] == 2 and score["study_status"] == "compared"
+    assert all(v["status_counts"] == {"not_observed":1} for v in score["variants"])
+    assert fields["analysis_denoise_strength"]["study_status"] == "not_varied"
+    assert fields["analysis_denoise_strength"]["comparisons"] == 0
+
+
+def test_matrix_failure_cannot_publish_complete_evaluation(tmp_path,monkeypatch):
+    import study_evidence_matrix
+    plan = fixture(tmp_path)
+    def fail(*args):
+        raise ValueError("matrix fixture")
+    monkeypatch.setattr(study_evidence_matrix,"build_matrix",fail)
+    report = study.run(plan,"development",tmp_path/"dev",runner=fake_runner)
+    assert not report["complete"] and report["evaluation"] is None
+    assert "parameter_evidence_matrix" not in report

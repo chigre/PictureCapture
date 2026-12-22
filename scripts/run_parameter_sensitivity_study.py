@@ -250,8 +250,8 @@ def run(plan_path, split, output_dir, *, freeze_path=None, report_path=None, run
               "attempted": len(attempts), "failed": sum(a["status"] != "success" for a in attempts)}
     if complete:
         try:
-            report["evaluation"] = evaluate(pairs, tolerance_u=plan["tolerance_u"],
-                                            tolerance_v=plan["tolerance_v"])
+            evaluation = evaluate(pairs, tolerance_u=plan["tolerance_u"],
+                                  tolerance_v=plan["tolerance_v"])
             comparisons = []
             for (project, page_id, name), variant in observations.items():
                 if name == "baseline":
@@ -261,9 +261,14 @@ def run(plan_path, split, output_dir, *, freeze_path=None, report_path=None, run
                 comparisons.append({"key": [project, page_id, name],
                     **compare_evidence(baseline["runtime_evidence"], variant["runtime_evidence"], field),
                     **compare_markers(baseline["markers"], variant["markers"])})
+            from study_evidence_matrix import build_matrix
+            matrix = build_matrix(observations, evaluation)
+            report["evaluation"] = evaluation
             report["runtime_comparisons"] = comparisons
+            report["parameter_evidence_matrix"] = matrix
         except Exception as exc:
             report["complete"] = False
+            report["evaluation"] = None
             report["evaluation_error"] = type(exc).__name__ + ": " + str(exc)
     write_new(output / "report.json", report)
     return report

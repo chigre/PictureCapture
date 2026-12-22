@@ -84,6 +84,8 @@ class RuntimeEvidence:
     def auto_layout_result(self, settings, current, applied):
         enabled = bool(settings.ordinary_auto_layout)
         self.observe("ordinary_auto_layout", "ordinary_auto:master", enabled, evidence="call_input")
+        self.observe("ordinary_auto_layout", "ordinary_auto:applied_fields",
+                     dict(sorted(applied.items())), evidence="observed_return")
         for field in AUTO_FIELDS:
             switch = "ordinary_auto_"+field
             selected = bool(getattr(settings, switch))
@@ -291,6 +293,12 @@ def observe_runtime():
                          bool(settings.follow_column_deformation), evidence="call_input")
         evidence.outcomes["column_path_calls"] += 1
         evidence.outcomes["column_path_anchor_occurrences"] += sum(len(path.points) for path in result)
+        # Capture actual path geometry separately from a changed checkbox.
+        # Hash the ordered path points instead of storing all page coordinates.
+        import hashlib
+        payload = json.dumps([path.points for path in result], separators=(",", ":"), allow_nan=False)
+        evidence.observe("follow_column_deformation", "column_tracking:path_digest",
+                         hashlib.sha256(payload.encode("utf-8")).hexdigest(), evidence="observed_return")
         return result
 
     def denoise_mode_call(settings=None):

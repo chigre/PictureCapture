@@ -149,3 +149,23 @@ Existing plans still work; older prediction evidence with only six fields
 cannot satisfy the expanded batch contract and must be regenerated.
 Seven additional synthetic test instances check typed values and actual
 owner calls. No native scan results or changed production defaults.
+
+## Phase 43: complete-run evidence matrix
+
+Every successful report now includes parameter_evidence_matrix with one row
+per allowlisted field, baseline coverage by evidence tier, explicit
+not_varied fields, per-configuration page/project counts and TP/FP/FN
+deltas, and per-page comparisons. Separate contextual/selected inputs,
+derived values, and actual scoped return/reached-gate observations.
+Automatic and scale field switches do not count as changed returned
+geometry merely because a selected flag changes. CJK context width
+distinguishes requested/effective percentage from actual sampled pixels;
+denoise mode labels do not by themselves change numeric removal limits.
+Actual ordered column path digests and automatic applied field mappings
+add output witnesses. Value-set changes, visit frequency and coverage are
+separate; unchanged entry values with changed marker/word output are
+reported as reproducibility warnings. Never certify saturation, dead
+parameters or causality from one page. A matrix error prevents publication
+of a complete evaluation. Old runtime_comparisons remain compatible but
+are not the more granular matrix. Eight new synthetic tests; no real scan
+results. No additional parameter fields or production defaults this phase.
