@@ -169,3 +169,25 @@ parameters or causality from one page. A matrix error prevents publication
 of a complete evaluation. Old runtime_comparisons remain compatible but
 are not the more granular matrix. Eight new synthetic tests; no real scan
 results. No additional parameter fields or production defaults this phase.
+
+## Phase 44: paired project-level effect and reproducibility reports
+
+A complete batch now includes paired_project_effects, separate for each
+configuration, split and stratum. Calculate variant-minus-baseline pooled
+precision, recall and F1 using identical page coverage. Report per-project
+counts and deltas so large books cannot masquerade as independent pages.
+An exploratory paired cluster bootstrap resamples projects, retaining all
+their pages and both configurations, with fixed seed 67144 and 2,000 draws.
+Intervals are suppressed below five independent projects, for undefined
+point estimates, or if more than 5% of bootstrap denominators are undefined.
+The five-project floor is not a power or adequacy claim. No p-values,
+multiplicity correction, automatic ranking or optimal-range inference.
+The same project in multiple strata contributes separately to each
+descriptive stratum; these reports are not independent tests.
+
+Also record identical_input_comparisons whenever the full detector-entry
+settings SHA-256 equals its page baseline. Coordinate/word differences in
+such comparisons are a reproducibility warning rather than an estimated
+parameter effect. This is not a dedicated repeat-run experiment; native
+model/runtime stochasticity remains unquantified. Boolean vs numeric echoes
+are no longer accepted as evidence of the requested detector input.

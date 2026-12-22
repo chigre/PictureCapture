@@ -202,3 +202,28 @@ def test_matrix_failure_cannot_publish_complete_evaluation(tmp_path,monkeypatch)
     report = study.run(plan,"development",tmp_path/"dev",runner=fake_runner)
     assert not report["complete"] and report["evaluation"] is None
     assert "parameter_evidence_matrix" not in report
+
+def test_complete_run_adds_project_effects_and_identical_input_witnesses(tmp_path):
+    plan = fixture(tmp_path)
+    report = study.run(plan,"development",tmp_path/"dev",runner=fake_runner)
+    assert report["complete"]
+    groups = report["paired_project_effects"]["groups"]
+    assert len(groups) == 4
+    assert all(g["paired_deltas"]["f1"]["status"] == "insufficient_projects" for g in groups)
+    assert len(report["identical_input_comparisons"]) == 2
+    assert all(r["same_coordinate_and_word_multiset"] for r in report["identical_input_comparisons"])
+
+
+def test_bool_numeric_detector_echo_is_not_equivalent(tmp_path):
+    plan = fixture(tmp_path)
+    value = json.loads(plan.read_bytes())
+    value["configurations"][1]["overrides"] = {"ordinary_auto_layout": True}
+    save(plan,value)
+    def wrong(*args):
+        result = fake_runner(*args)
+        if result["config"] == "score3":
+            result["detector_input_study_values"]["ordinary_auto_layout"] = 1
+        return result
+    report = study.run(plan,"development",tmp_path/"dev",runner=wrong)
+    assert not report["complete"]
+    assert "did not reach" in report["attempts"][1]["error"]

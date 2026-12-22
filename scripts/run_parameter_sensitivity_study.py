@@ -178,7 +178,11 @@ def _verify_prediction(prediction, plan, page, ref, config):
     initial, applied = prediction.get("baseline_study_values"), prediction.get("detector_input_study_values")
     require(isinstance(initial, dict) and isinstance(applied, dict) and
             set(initial) == set(applied) == set(STUDY_RANGES), "incomplete parameter evidence")
-    require(all(applied[key] == config["overrides"].get(key, initial[key]) for key in STUDY_RANGES),
+    def equivalent(a, b):
+        # bool is a subclass of int: JSON 1 must not witness true.
+        return (type(a) is type(b) and a == b) or (
+            type(a) in (int, float) and type(b) in (int, float) and a == b)
+    require(all(equivalent(applied[key], config["overrides"].get(key, initial[key])) for key in STUDY_RANGES),
             "parameter did not reach detector input")
     evidence = prediction.get("runtime_evidence")
     require(isinstance(evidence, dict) and evidence.get("format") == "picture-capture-runtime-evidence-v1"
@@ -187,7 +191,7 @@ def _verify_prediction(prediction, plan, page, ref, config):
                     nonblank(row.get("site")) and nonblank(row.get("evidence")) and "value" in row and
                     type(row.get("count")) is int and row["count"] > 0 for row in rows)
                     for rows in evidence["fields"].values()), "missing runtime observation evidence")
-    return [key for key, val in config["overrides"].items() if initial[key] == val]
+    return [key for key, val in config["overrides"].items() if equivalent(initial[key], val)]
 
 
 def run(plan_path, split, output_dir, *, freeze_path=None, report_path=None, runner=None):
@@ -263,7 +267,21 @@ def run(plan_path, split, output_dir, *, freeze_path=None, report_path=None, run
                     **compare_markers(baseline["markers"], variant["markers"])})
             from study_evidence_matrix import build_matrix
             matrix = build_matrix(observations, evaluation)
+            from study_paired_project_effects import summarize
+            effects = summarize(evaluation)
+            # An unchanged full detector input hash is a stronger witness
+            # than equality of the one overridden setting alone.
+            reproducibility = []
+            for key, pred in observations.items():
+                if key[2] == "baseline":
+                    continue
+                base = observations[(*key[:2], "baseline")]
+                if pred["detector_input_sha256"] == base["detector_input_sha256"]:
+                    comparison = compare_markers(base["markers"], pred["markers"])
+                    reproducibility.append({"key": list(key), **comparison})
             report["evaluation"] = evaluation
+            report["paired_project_effects"] = effects
+            report["identical_input_comparisons"] = reproducibility
             report["runtime_comparisons"] = comparisons
             report["parameter_evidence_matrix"] = matrix
         except Exception as exc:
