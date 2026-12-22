@@ -623,6 +623,8 @@ def detect_paddle_headwords(
     # Manual checkbox/review choices have the highest final-selection priority,
     # while parser/OCR data stays untouched for reproducibility.
     overrides = _load_manual_selection_overrides(cache_path)
+    from .review_manual_selection import preflight_manual_replay
+    manual_replay_source = preflight_manual_replay(cache_path, review_candidates, overrides)
     _apply_manual_selection_overrides(review_candidates, overrides)
     _enforce_position_variant_exclusivity(review_candidates)
     cjk_duplicates_merged = _deduplicate_selected_cjk_review_candidates(review_candidates)
@@ -692,6 +694,8 @@ def detect_paddle_headwords(
         # intentionally runtime-only; historically duplicating them into five
         # text/TSV sidecars made large dictionary projects grow unnecessarily.
         payload = compact_ocr_cache_payload(payload)
+        if manual_replay_source is not None:
+            manual_replay_source.verify()
         _atomic_write_json(cache_path, payload)
         for obsolete in _regenerable_sidecars(cache_path):
             obsolete.unlink(missing_ok=True)

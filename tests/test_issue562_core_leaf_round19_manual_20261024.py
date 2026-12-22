@@ -67,3 +67,98 @@ def test_selection_core_hooks_are_live_and_invalid_json_is_soft(tmp_path, monkey
     assert called == [cache]
     assert core._apply_manual_selection_overrides.__module__ == "picture_capture.paddle_headwords_core"
     assert review_manual_selection.enforce_position_variant_exclusivity([]) == 0
+
+def _manual_row(cid="c1-y20", *, x=10, y=20, lemma="alpha", variant="refined"):
+    return {"candidate_id": cid, "column": 0, "source_x": x, "source_y": y,
+            "position_variant": variant, "selected": True, "word": lemma,
+            "paddle": {"source_x": x, "source_y": y, "lemma": lemma}}
+
+
+def _manual_scene(tmp_path, old, overrides):
+    cache = tmp_path / "page.json"
+    manual = core._manual_selection_path(cache)
+    cache.write_text(json.dumps({"review_candidates": old}), encoding="utf-8")
+    manual.write_text(json.dumps({"version": 1, "page": "page",
+                                  "overrides": overrides}), encoding="utf-8")
+    return cache, manual
+
+
+def test_manual_replay_accepts_unique_physical_owner_and_corrected_word(tmp_path):
+    old = _manual_row()
+    old["word"] = "human correction"
+    current = [_manual_row()]
+    overrides = {"c1-y20": {"selected": False, "word": "human correction", "engine": "paddle"}}
+    cache, manual = _manual_scene(tmp_path, [old], overrides)
+    before = (cache.read_bytes(), manual.read_bytes())
+    source = review_manual_selection.preflight_manual_replay(cache, current, overrides)
+    source.verify()
+    core._apply_manual_selection_overrides(current, overrides)
+    assert current[0]["word"] == "human correction"
+    assert current[0]["selected"] is False
+    assert current[0]["manual_override"] is True
+    assert (cache.read_bytes(), manual.read_bytes()) == before
+
+
+def test_manual_replay_refuses_ambiguous_or_changed_owner_without_mutation(tmp_path):
+    import pytest
+    from copy import deepcopy
+    overrides = {"c1-y20": {"selected": False}}
+    old = _manual_row()
+    cache, manual = _manual_scene(tmp_path, [old], overrides)
+    for rows in ([], [_manual_row("c1-y30", y=30)],
+                 [_manual_row(), _manual_row(lemma="beta")],
+                 [_manual_row(y=21)], [_manual_row(lemma="beta")],
+                 [_manual_row(variant="original")]):
+        snapshot = deepcopy(rows)
+        before = (cache.read_bytes(), manual.read_bytes())
+        with pytest.raises(RuntimeError, match="人工校对保护"):
+            review_manual_selection.preflight_manual_replay(cache, rows, overrides)
+        assert rows == snapshot
+        assert (cache.read_bytes(), manual.read_bytes()) == before
+
+    cache.write_text(json.dumps({"review_candidates": [old, old]}), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="归属不唯一"):
+        review_manual_selection.preflight_manual_replay(cache, [_manual_row()], overrides)
+    cache.unlink()
+    with pytest.raises(RuntimeError, match="缺少旧OCR"):
+        review_manual_selection.preflight_manual_replay(cache, [_manual_row()], overrides)
+
+
+def test_duplicate_manual_id_is_rejected_before_any_in_memory_mutation():
+    import pytest
+    from copy import deepcopy
+    rows = [_manual_row("unique"), _manual_row(), _manual_row(lemma="beta")]
+    original = deepcopy(rows)
+    with pytest.raises(RuntimeError, match="归属不唯一"):
+        core._apply_manual_selection_overrides(
+            rows, {"unique": {"selected": False}, "c1-y20": {"selected": False}})
+    assert rows == original
+
+
+def test_manual_replay_strict_sidecar_and_source_recheck(tmp_path):
+    import pytest
+    overrides = {"c1-y20": {"selected": False}}
+    cache, manual = _manual_scene(tmp_path, [_manual_row()], overrides)
+    for bad in (b"broken", b'{"overrides":{},"overrides":{}}',
+                b'{"version":1,"page":"foreign","overrides":{}}',
+                b'{"overrides":{"x":{"selected":"false"}}}'):
+        manual.write_bytes(bad)
+        with pytest.raises(RuntimeError, match="格式或页归属"):
+            review_manual_selection.preflight_manual_replay(cache, [_manual_row()], {})
+        assert manual.read_bytes() == bad
+    cache, manual = _manual_scene(tmp_path, [_manual_row()], overrides)
+    source = review_manual_selection.preflight_manual_replay(cache, [_manual_row()], overrides)
+    manual.write_bytes(b'{"overrides":{}}')
+    with pytest.raises(RuntimeError, match="来源在识别期间"):
+        source.verify()
+    cache, manual = _manual_scene(tmp_path, [_manual_row()], overrides)
+    source = review_manual_selection.preflight_manual_replay(cache, [_manual_row()], overrides)
+    cache.write_bytes(b'{}')
+    with pytest.raises(RuntimeError, match="旧OCR候选来源"):
+        source.verify()
+    manual.unlink()
+    source = review_manual_selection.preflight_manual_replay(cache, [], {})
+    source.verify()
+    manual.write_bytes(b'{"overrides":{}}')
+    with pytest.raises(RuntimeError, match="来源在识别期间"):
+        source.verify()
