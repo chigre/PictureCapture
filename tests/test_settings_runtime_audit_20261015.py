@@ -245,7 +245,7 @@ def test_audit_preserves_utf8_comparison_spans_and_setting_word_boundaries(tmp_p
     assert all(item["reviewed"] is False for item in actual)
 
 def test_review_digit_map_partial_legacy_values_keep_original_key_positions():
-    from picture_capture.ui.review_window_initialization import _review_digit_map_values
+    from picture_capture.ui.review_entry_actions import _review_digit_map_values
 
     defaults = list("áéíóúãçñõü")
     assert _review_digit_map_values([]) == defaults

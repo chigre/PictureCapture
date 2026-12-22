@@ -5,7 +5,7 @@ No import of the heavyweight app module; original Tk callback signatures remain.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import Any, TYPE_CHECKING
 
 from .review_widget_options import configure_review_options
 
@@ -230,6 +230,14 @@ def delete_review_entry(self, deps: ReviewEntryDeps, index: int) -> str:
         + ("（本地操作日志保存失败，PDIC 已保存）" if capture_failed else "")
     )
     return "break"
+
+
+def _review_digit_map_values(saved: Any) -> list[str]:
+    """Preserve configured key positions, including explicitly blank keys."""
+    defaults = list("áéíóúãçñõü")
+    values = saved if isinstance(saved, (list, tuple)) else []
+    return [str(values[i]) if i < len(values) else defaults[i]
+            for i in range(len(defaults))]
 
 
 def _save_digit_map(self, deps: ReviewEntryDeps) -> None:

@@ -208,3 +208,49 @@ def test_lens_ordered_matching_does_not_steal_next_rows_only_partner():
         pairs, [candidate("alpha", 0), candidate("alpha", 12)],
         tolerance=8, min_similarity=.55)
     assert [(p["paddle_y"], p["lens_y"]) for p in result] == [(10, 0), (30, 12)]
+
+def test_lens_punctuation_only_keys_do_not_attach_to_local_pair():
+    local = core._make_ocr_pair(candidate("—", 40), None)
+    pairs = core._pair_with_lens_candidates(
+        [local], [candidate("...", 40)], tolerance=8, min_similarity=.55)
+    assert len(pairs) == 2
+    assert local["lens_y"] is None
+
+
+def test_lens_missing_axis_is_not_manufactured_as_zero(monkeypatch):
+    original = core._candidate_axis_v
+    missing = candidate("orphan", 40)
+    monkeypatch.setattr(core, "_candidate_axis_v",
+                        lambda row: None if row is missing else original(row))
+    pairs = core._pair_with_lens_candidates([], [missing], tolerance=8, min_similarity=.55)
+    assert len(pairs) == 1
+    assert pairs[0]["lens_y"] is None
+    item = core._arbitrate_pair(pairs[0], 0, 12, AppSettings(paddle_lens_mode="full"))
+    assert not item["selected"]
+    assert item["final_engine"] == ""
+
+
+@pytest.mark.parametrize("chosen", ["paddle", "tesseract"])
+def test_chosen_engine_zero_axis_and_missing_coarse_stay_on_same_engine(chosen):
+    p = candidate("atlas", 0 if chosen == "paddle" else 4,
+                  score=9 if chosen == "paddle" else 3)
+    t = candidate("atlas", 0 if chosen == "tesseract" else 4,
+                  score=9 if chosen == "tesseract" else 3)
+    pair = core._make_ocr_pair(p, t, "sequence_exact")
+    pair[f"{chosen}_coarse_y"] = 0
+    pair[f"{chosen}_anchor_y"] = None
+    other = "tesseract" if chosen == "paddle" else "paddle"
+    pair[f"{other}_coarse_y"] = 3
+    pair[f"{other}_anchor_y"] = 2
+    item = core._arbitrate_pair(pair, 0, 12, AppSettings())
+    assert item["final_engine"] == chosen
+    assert (item["_axis_v"], item["_coarse_axis_v"], item["_anchor_axis_v"]) == (0, 0, 0)
+    assert item["source_y"] == 0
+
+
+def test_explicit_tail_rejection_remains_visible_as_missing_structure():
+    p = candidate("atlas", 40, accepted=False, score=7)
+    p["reject_reason"] = "missing_selected_tail_structure"
+    pair = core._make_ocr_pair(p, None)
+    item = core._arbitrate_pair(pair, 0, 12, AppSettings())
+    assert "MISSING_STRUCTURE" in item["issue_types"]

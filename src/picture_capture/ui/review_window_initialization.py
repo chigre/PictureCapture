@@ -6,17 +6,10 @@ Live app module globals are injected on every call; no Tk root is created.
 """
 from __future__ import annotations
 from typing import Any, TYPE_CHECKING
+from .review_entry_actions import _review_digit_map_values
 if TYPE_CHECKING:
     from PIL import ImageTk
     from ..models import Entry as WordEntry
-
-
-def _review_digit_map_values(saved: Any) -> list[str]:
-    """Preserve configured key positions, including explicitly blank keys."""
-    defaults = list("áéíóúãçñõü")
-    values = saved if isinstance(saved, (list, tuple)) else []
-    return [str(values[i]) if i < len(values) else defaults[i]
-            for i in range(len(defaults))]
 
 
 def initialize_review_window(self: Any, parent: Any, *, deps: dict[str, Any]) -> None:

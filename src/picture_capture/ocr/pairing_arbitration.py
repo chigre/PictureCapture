@@ -335,11 +335,13 @@ def _copy_candidate_to_pair(
     deps: OcrPairingDeps, pair: dict[str, Any], prefix: str, candidate: dict[str, Any]) -> None:
     _candidate_axis_v = deps._candidate_axis_v
     axis_v = _candidate_axis_v(candidate)
-    if axis_v is None:
-        axis_v = 0
     pair[f"{prefix}_y"] = axis_v
-    pair[f"{prefix}_coarse_y"] = int(candidate.get("_coarse_axis_v", axis_v))
-    pair[f"{prefix}_anchor_y"] = int(candidate.get("_anchor_axis_v", candidate.get("_coarse_axis_v", axis_v)))
+    # Preserve a missing reading coordinate as missing; 0 is a real pixel.
+    # Do not manufacture a selectable Lens marker at the top of a page.
+    coarse = candidate.get("_coarse_axis_v", axis_v)
+    anchor = candidate.get("_anchor_axis_v", coarse)
+    pair[f"{prefix}_coarse_y"] = int(coarse) if coarse is not None and axis_v is not None else None
+    pair[f"{prefix}_anchor_y"] = int(anchor) if anchor is not None and axis_v is not None else None
     for suffix in (
         "source_x", "source_y", "coarse_source_x", "coarse_source_y",
         "anchor_source_x", "anchor_source_y",
@@ -374,6 +376,7 @@ def _pair_with_lens_candidates(
     """Attach Lens rows to the existing Paddle/Tesseract sequence alignment."""
     _candidate_axis_v = deps._candidate_axis_v
     _lemma_similarity = deps._lemma_similarity
+    _alignment_key = deps._alignment_key
     _eligible_alignment_rows = deps._eligible_alignment_rows
     _make_ocr_pair = deps._make_ocr_pair
     _copy_candidate_to_pair = deps._copy_candidate_to_pair
@@ -393,9 +396,13 @@ def _pair_with_lens_candidates(
             if cy is None or abs(cy - base_y) > _pairing_window(tolerance):
                 continue
             lemma = str(candidate.get("normalized_headword", ""))
-            if not lemma and not any(base_words):
+            # Punctuation-only text has an empty alignment key; it cannot
+            # provide the positive textual vote that two empty keys otherwise
+            # receive from the historical similarity helper.
+            if not _alignment_key(lemma) and not any(_alignment_key(word) for word in base_words):
                 continue
-            similarity = max((_lemma_similarity(lemma, word) for word in base_words if word), default=0.0)
+            similarity = max((_lemma_similarity(lemma, word) for word in base_words
+                              if _alignment_key(word)), default=0.0)
             score = _weighted_pair_score(similarity, abs(cy - base_y), tolerance)
             if score >= max(0.34, min_similarity * 0.76):
                 edges.append((max(0.0, 1.0 - score), base_index, index))
@@ -420,8 +427,8 @@ def _pair_with_lens_candidates(
         })
         pairs.append(pair)
     pairs.sort(key=lambda item: min(
-        int(value) for value in (item.get("paddle_y"), item.get("tesseract_y"), item.get("lens_y"))
-        if value is not None
+        (int(value) for value in (item.get("paddle_y"), item.get("tesseract_y"), item.get("lens_y"))
+         if value is not None), default=10**9,
     ))
     return pairs
 
@@ -509,6 +516,7 @@ def _issues_for_pair(
     reject_map = {
         "lemma_parse_failed": "LEMMA_PARSE_FAILED",
         "missing_pos_inflection_descriptor_or_symbol": "MISSING_STRUCTURE",
+        "missing_selected_tail_structure": "MISSING_STRUCTURE",
         "continuation_fragment": "CONTINUATION_FRAGMENT",
         "marker_glyph_ocr_noise": "MARKER_GLYPH_NOISE",
         "internal_article_symbol": "INTERNAL_ARTICLE_STRUCTURE",
@@ -747,25 +755,20 @@ def _arbitrate_pair(
     if chosen in {"tesseract", "lens"} and features.get("structural_cue"):
         selected = bool(pair.get(f"{chosen}_accepted") is True)
 
-    y = int(pair.get(f"{chosen}_y") or pair.get("paddle_y") or pair.get("tesseract_y") or pair.get("lens_y") or 0)
+    def axis_value(suffix: str, fallback: int) -> int:
+        # Never mix another engine's position into a chosen engine's marker.
+        # Diagnostic-only rows without a chosen engine retain display fallback.
+        engines = (chosen,) if chosen else ("paddle", "tesseract", "lens")
+        return next((int(pair[f"{engine}_{suffix}"]) for engine in engines
+                     if pair.get(f"{engine}_{suffix}") is not None), fallback)
+
+    y = axis_value("y", 0)
     lemma = str(pair.get(f"{chosen}_lemma") or pair.get("paddle_lemma") or pair.get("tesseract_lemma") or pair.get("lens_lemma") or "")
     conf = float(pair.get(f"{chosen}_conf") or 0.0) if chosen else 0.0
     score = float(pair.get(f"{chosen}_score") or 0.0) if chosen else 0.0
     box = pair.get(f"{chosen}_box") or pair.get("paddle_box") or pair.get("tesseract_box") or pair.get("lens_box")
-    coarse_y = int(
-        pair.get(f"{chosen}_coarse_y")
-        or pair.get("paddle_coarse_y")
-        or pair.get("tesseract_coarse_y")
-        or pair.get("lens_coarse_y")
-        or y
-    )
-    anchor_y = int(
-        pair.get(f"{chosen}_anchor_y")
-        or pair.get("paddle_anchor_y")
-        or pair.get("tesseract_anchor_y")
-        or pair.get("lens_anchor_y")
-        or coarse_y
-    )
+    coarse_y = axis_value("coarse_y", y)
+    anchor_y = axis_value("anchor_y", coarse_y)
     separator_refinement = dict(
         pair.get(f"{chosen}_separator_refinement")
         or pair.get("paddle_separator_refinement")
