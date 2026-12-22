@@ -57,7 +57,7 @@ def fake_runner(plan, page, ref, config, base):
             "detector_input_sha256":"c"*64,"study_overrides":config["overrides"],
             "baseline_study_values":initial,"detector_input_study_values":{**initial,**config["overrides"]},
             "runtime_evidence":{"format":"picture-capture-runtime-evidence-v1",
-                                "fields":{key:[] for key in study.STUDY_RANGES}},
+                                "fields":{key:[] for key in study.STUDY_RANGES}, "outcomes":{}},
             "markers":[{"id":"p","source_xy":[1,1],"word":"a"}]}
 
 
@@ -260,3 +260,35 @@ def test_phase47_shared_separator_study_allowed_in_ordinary_mode(tmp_path):
 def test_phase47_bounds(field,value):
     with pytest.raises(ValueError):
         page_study.validate_overrides({field:value})
+
+
+@pytest.mark.parametrize("fault", ["missing", "null", "list", "blank_key", "bool", "negative", "float"])
+def test_phase49_invalid_outcomes_block_sensitivity_report(tmp_path, fault):
+    plan = fixture(tmp_path)
+    def runner(*args):
+        pred = fake_runner(*args)
+        if pred["config"] == "score3":
+            evidence = pred["runtime_evidence"]
+            if fault == "missing":
+                del evidence["outcomes"]
+            else:
+                evidence["outcomes"] = {
+                    "null": None, "list": [], "blank_key": {" ": 1},
+                    "bool": {"gate": True}, "negative": {"gate": -1},
+                    "float": {"gate": 1.0},
+                }[fault]
+        return pred
+    report = study.run(plan, "development", tmp_path/"dev", runner=runner)
+    assert not report["complete"] and report["failed"] == 1
+    assert report["evaluation"] is None
+    assert "runtime outcome evidence" in report["attempts"][1]["error"]
+
+
+def test_phase49_zero_outcome_is_valid(tmp_path):
+    plan = fixture(tmp_path)
+    def runner(*args):
+        pred = fake_runner(*args)
+        pred["runtime_evidence"]["outcomes"] = {"gate": 0}
+        return pred
+    report = study.run(plan, "development", tmp_path/"dev", runner=runner)
+    assert report["complete"] and report["failed"] == 0

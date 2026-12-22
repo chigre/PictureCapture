@@ -38,7 +38,7 @@ def _evidence_signatures(doc):
     fields = {}
     for field, rows in doc["fields"].items():
         fields[field] = sorted(_encoded(row) for row in rows)
-    return fields, _encoded(doc.get("outcomes", {}))
+    return fields, _encoded(doc["outcomes"])
 
 
 def _timing(values):

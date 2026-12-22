@@ -267,3 +267,15 @@ features do not expose exact gate decisions. Normal valley actual radius
 and band radius are separate from adaptive CJK safety-pixel diagnostics.
 Existing-PDic top-edge refinement remains outside standalone page capture.
 Ten synthetic tests; no real page results or production parameter changes.
+
+## Phase 49: explicit runtime outcome evidence contract
+
+Both isolated batch runners reject absent or malformed outcome mappings before
+scoring. Outcome names must be nonblank strings and counts nonnegative JSON
+integers (booleans and floats are not counts). Explicit empty mappings and
+zero counts remain valid; repeatability compares actual mappings without
+substituting an empty mapping for missing data. Older incomplete synthetic
+predictions must be regenerated. This validates evidence structure, not
+whether the tracer observes every applicable gate. Fourteen synthetic test
+instances cover invalid outcomes, zero counts and isolated outcome drift;
+no new study fields, production settings or native results.

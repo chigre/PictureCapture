@@ -93,3 +93,43 @@ def test_invalid_repeat_plan_fails_before_creating_output(tmp_path,n,names):
     with pytest.raises(ValueError):
         repeatability.run(plan,target,repeats=n,selected=names,runner=fake_runner)
     assert not target.exists()
+
+
+@pytest.mark.parametrize("fault", ["missing", "null", "bool", "negative", "float"])
+def test_phase49_invalid_outcomes_block_repeatability(tmp_path, fault):
+    plan = fixture(tmp_path)
+    calls = []
+    def runner(*args):
+        pred = fake_runner(*args)
+        calls.append(1)
+        if len(calls) == 2:
+            evidence = pred["runtime_evidence"]
+            if fault == "missing":
+                del evidence["outcomes"]
+            else:
+                evidence["outcomes"] = {
+                    "null": None, "bool": {"gate": False},
+                    "negative": {"gate": -1}, "float": {"gate": 0.0},
+                }[fault]
+        return pred
+    report = repeatability.run(plan, tmp_path/"repeat", repeats=2, runner=runner)
+    assert not report["complete"] and report["failed"] == 1
+    assert report["groups"] is None and report["summary"] is None
+    assert "runtime outcome evidence" in report["attempts"][1]["error"]
+
+
+def test_phase49_outcome_count_drift_detected_without_marker_drift(tmp_path):
+    plan = fixture(tmp_path)
+    calls = []
+    def runner(*args):
+        pred = fake_runner(*args)
+        pred["runtime_evidence"]["outcomes"] = {"gate": len(calls)}
+        calls.append(1)
+        return pred
+    report = repeatability.run(plan, tmp_path/"repeat", repeats=2, runner=runner)
+    assert report["complete"]
+    group = report["groups"][0]
+    assert group["coordinate_word_stable"] and group["count_stable"]
+    assert not group["runtime_evidence_stable"]
+    assert not group["pairwise_comparisons"][0]["same_runtime_outcomes"]
+    assert group["pairwise_comparisons"][0]["changed_runtime_fields"] == []

@@ -192,6 +192,10 @@ def _verify_prediction(prediction, plan, page, ref, config):
                     nonblank(row.get("site")) and nonblank(row.get("evidence")) and "value" in row and
                     type(row.get("count")) is int and row["count"] > 0 for row in rows)
                     for rows in evidence["fields"].values()), "missing runtime observation evidence")
+    outcomes = evidence.get("outcomes")
+    require(isinstance(outcomes, dict) and all(nonblank(key) and type(count) is int
+            and count >= 0 for key, count in outcomes.items()),
+            "missing or invalid runtime outcome evidence")
     return [key for key, val in config["overrides"].items() if equivalent(initial[key], val)]
 
 
