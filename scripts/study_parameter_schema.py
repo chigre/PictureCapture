@@ -91,3 +91,91 @@ OCR_ONLY_FIELDS = frozenset(
 OCR_ONLY_FIELDS = OCR_ONLY_FIELDS | frozenset(CJK_FLAGS) | {
     "profile_cjk_right_context_width_percent"
 }
+
+
+# These values are expressed in the saved AppSettings units. In particular,
+# the Settings Center's percentage editors convert these fields to integers
+# before assignment; the offline runner deliberately does NOT convert again.
+# The mapping names the denominator of the *UI* percentage, not a study
+# parameter range or the eventual adaptive geometry.
+UI_PERCENT_TO_SOURCE_PX = {
+    "start_y": "image_height",
+    "manual_x": "image_width",
+    "column_width": "image_width",
+    "gutter": "image_width",
+    "character_height": "image_height",
+    "row_padding": "image_height",
+    "body_indent": "image_width",
+    "paddle_header_search_height": "image_height",
+    "paddle_left_tolerance": "configured_column_width",
+}
+
+SOURCE_PIXEL_FIELDS = frozenset(UI_PERCENT_TO_SOURCE_PX) | {
+    "bottom_y", "whitespace_adjustment", "paddle_band_left_margin",
+    "paddle_header_rule_margin", "paddle_separator_column_margin",
+    "paddle_separator_band_radius", "paddle_separator_safety_px",
+}
+
+# Native percentage settings are distinct from the converted fields above.
+# Fractional proportions are not percentages either (e.g. 0.045 = 4.5%).
+NATIVE_PERCENT_FIELDS = {
+    "column_track_radius": "current_column_width",
+    "column_track_block_height": "effective_body_height",
+    "column_track_max_step": "tracking_block_height",
+    "paddle_band_width_ratio": "current_column_width",
+    "paddle_separator_roi_width_ratio": "column_width",
+    "profile_cjk_right_context_width_percent": "glyph_or_run_height",
+    "dark_area_percent": "candidate_region",
+}
+FRACTION_FIELDS = frozenset({
+    "paddle_rec_score_threshold", "paddle_alignment_min_similarity",
+    "paddle_header_rule_ink_ratio", "separator_y_ink_safe_existing_ink_ratio",
+    "separator_y_ink_safe_gap_ink_ratio",
+})
+LINE_HEIGHT_FIELDS = frozenset({
+    "separator_y_max_shift_ratio", "paddle_separator_search_ratio",
+    "separator_y_ink_safe_max_fraction", "paddle_alignment_y_tolerance_ratio",
+})
+
+
+def describe_study_parameters():
+    """Machine-readable input contract, not a recommendation or UI validator."""
+    result = {}
+    for key, spec in STUDY_RANGES.items():
+        if spec is bool:
+            row = {"type": "boolean", "choices": [False, True]}
+        elif isinstance(spec[0], str):
+            row = {"type": "string", "choices": list(spec)}
+        else:
+            row = {"type": "integer" if key in INTEGER_FIELDS else "number",
+                   "minimum": spec[0], "maximum": spec[1]}
+            if key in SOURCE_PIXEL_FIELDS:
+                row["unit"] = "source_px"
+            elif key in NATIVE_PERCENT_FIELDS:
+                row.update(unit="percent", denominator=NATIVE_PERCENT_FIELDS[key])
+            elif key in FRACTION_FIELDS:
+                row["unit"] = "fraction_0_to_1"
+            elif key in LINE_HEIGHT_FIELDS:
+                row["unit"] = "line_height_multiple"
+            elif key == "columns":
+                row["unit"] = "count"
+            elif key == "darkness_threshold":
+                row["unit"] = "rgb_sum"
+            elif key == "separator_y_ink_safe_ink_threshold":
+                row["unit"] = "grayscale"
+            else:
+                row["unit"] = "native_setting"
+            if key in UI_PERCENT_TO_SOURCE_PX:
+                row["ui_percent_denominator"] = UI_PERCENT_TO_SOURCE_PX[key]
+        result[key] = row
+    return result
+
+
+if __name__ == "__main__":
+    import json
+    print(json.dumps({
+        "format": "picture-capture-study-parameter-contract-v1",
+        "input_space": "persisted_app_settings",
+        "bounds": "experimental guardrails, not recommended or UI bounds",
+        "parameters": describe_study_parameters(),
+    }, indent=2, ensure_ascii=True, allow_nan=False))

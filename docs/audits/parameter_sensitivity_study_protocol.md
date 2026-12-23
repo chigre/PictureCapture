@@ -575,3 +575,34 @@ have not been executed here. This is not native book acceptance. Existing
 repository acceptance documentation explicitly states original full-resolution
 dictionary scans are not in the repository. Real source data and independent
 human labels remain prerequisites. No production settings or algorithm changes.
+
+
+## Phase 63: persisted-unit study contract (not UI input percentages)
+
+Exact source review of profile/settings_model.py, geometry/layout_percent_helpers.py
+and ui/settings/field_form_runtime.py confirms the Settings Center converts
+image-relative percentages to integer source pixels on save. The OCR
+left tolerance separately converts percent of configured column width to
+integer pixels. The study runner assigns stored AppSettings values directly,
+after migration; there is no second percent-to-pixel conversion. Therefore
+the existing integer allowlist is intentional, not a type mismatch.
+
+Run `python scripts/study_parameter_schema.py` to print the explicit
+machine-readable study input contract. It exposes the existing types and
+experimental bounds for every allowed parameter, distinguishing source pixels,
+converted UI denominators, native percentages, fractions and line-height
+multiples. For fields without a specifically reviewed unit the description
+says native_setting. No accepted bounds, defaults or runtime assignments
+are changed. In particular do not narrow pixel bounds to 0–100 because a
+GUI field shows percent, or interpret the broad experimental bounds as a
+recommendation. Example: on a 2000px-high page 1.3% character height means
+26 source pixels; on a configured 700px column 34px tolerance is about 4.86%.
+Pass 26 and 34 respectively to the study, not 1.3 or 4.86. Effective
+geometry may subsequently change through page adaptation.
+
+Source inspection found no int/float mismatches among the 54 directly
+declared fields; 20 additional expanded keys are boolean flags. Seven
+regression instances check the live model default types, production
+conversion map, direct pixel assignment and percent/fraction distinction.
+Tests not executed locally; CI required. No inference about empirically
+optimal ranges or native scanned-page sensitivity.
