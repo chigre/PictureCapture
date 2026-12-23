@@ -16,7 +16,7 @@ button,input,select{font:inherit;padding:7px;border:1px solid #b7c2d4;border-rad
 button{cursor:pointer}button:disabled{opacity:.5;cursor:default}.primary{background:#185abd;color:white;border-color:#185abd}
 #viewport{height:73vh;overflow:auto;background:#e4e8ef}svg{display:block;max-width:none;cursor:crosshair}
 .fields{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0}
-label{display:block;font-size:13px}label input{display:block;width:100%;margin-top:3px}
+label{display:block;font-size:13px}label input:not([type=checkbox]){display:block;width:100%;margin-top:3px}
 #word{overflow-wrap:anywhere;font-size:20px;font-weight:700}#status{min-height:38px;color:#354c72}
 .note{font-size:13px;color:#53647c}.danger{color:#a52222}
 @media(max-width:800px){main{grid-template-columns:1fr}#viewport{height:55vh}}
@@ -42,7 +42,8 @@ label{display:block;font-size:13px}label input{display:block;width:100%;margin-t
 <label>审核人<input id="reviewer" autocomplete="off"></label>
 <p><label><input type="checkbox" id="attest">我已独立审核全部原始词条，未使用待评估算法结果作为标签。</label></p>
 <div class="toolbar"><button id="draft">导出未完成草稿</button><button id="finish" class="primary" disabled>导出完整参考</button></div>
-<p class="note">只下载参考 JSON，不覆盖原 PDIC。关闭页面前请导出；此版本不自动保存或恢复会话。</p>
+<label>恢复同页审核草稿<input id="restore" type="file" accept=".json,application/json"></label>
+<p class="note">只下载参考 JSON，不覆盖原 PDIC。关闭页面前请导出草稿；恢复时核对原始文件及词条身份，须重新确认整页声明。</p>
 </aside>
 </main>
 <script id="review-data" type="application/octet-stream">__PAYLOAD__</script>
@@ -143,10 +144,57 @@ $("reuse").onclick=()=>{
  store();confirmed.delete(index);$("attest").checked=false;update();draw();say("仅复制上一词条几何，请核对；认可区间未复制");
 };
 $("confirm").onclick=()=>{store();if(!valid(rows[index])){confirmed.delete(index);update();say("请填写有效栏、行高、页面范围和认可 Y 区间");return}confirmed.add(index);update();say("当前词条已确认")};
-$("reviewer").oninput=update;$("attest").onchange=update;
+$("reviewer").oninput=()=>{$("attest").checked=false;update()};$("attest").onchange=update;
+function restoreDraft(draft){
+ const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+ const fail=()=>{throw new Error("草稿与原始页面不匹配，或数据格式无效")};
+ if(!draft||draft.complete_page_reviewed!==false||draft.label_source!==null||
+    typeof draft.reviewer!=="string"||!Array.isArray(draft.markers)||draft.markers.length!==rows.length)fail();
+ for(const key of ["format","project","page","split","image_sha256","pdic_sha256","source_size","transform"]){
+  if(!same(draft[key],doc[key]))fail();
+ }
+ const state=draft.review_session;
+ if(!state||state.version!==1||!Array.isArray(state.confirmed)||
+    !Number.isSafeInteger(state.index)||state.index<0||state.index>=rows.length)fail();
+ const restored=new Set(state.confirmed);
+ if(restored.size!==state.confirmed.length||state.confirmed.some(i=>!Number.isSafeInteger(i)||i<0||i>=rows.length))fail();
+ const nullableInt=v=>v===null||(Number.isSafeInteger(v)&&v>=0);
+ const proposed=rows.map((r,i)=>{
+  const incoming=draft.markers[i];if(!incoming)fail();
+  for(const key of ["pdic_index","id","word","source_xy","canonical_xy_for_review"]){
+   if(!same(incoming[key],r[key]))fail();
+  }
+  const next={...r};
+  if(incoming.lane!==null&&(typeof incoming.lane!=="string"||!incoming.lane.trim()||incoming.lane!==incoming.lane.trim()))fail();
+  next.lane=incoming.lane;
+  for(const [key] of defs.slice(1,6)){
+   if(!nullableInt(incoming[key]))fail();next[key]=incoming[key];
+  }
+  const a=incoming.acceptable_y;
+  if(a!==null&&(!Array.isArray(a)||a.length!==2||!a.every(nullableInt)))fail();
+  next.acceptable_y=a===null?null:[...a];
+  if(restored.has(i)&&!valid(next))fail();
+  return next;
+ });
+ // Commit only after every row and all immutable fields have passed.
+ proposed.forEach((r,i)=>Object.assign(rows[i],r));
+ confirmed.clear();restored.forEach(i=>confirmed.add(i));
+ $("reviewer").value=draft.reviewer;$("attest").checked=false;
+ load(state.index);say("草稿已恢复；请重新确认整页审核声明");
+}
+$("restore").onchange=async()=>{
+ const input=$("restore"),file=input.files[0];if(!file)return;
+ input.disabled=true;
+ try{
+  const draft=JSON.parse(await file.text());
+  if(window.confirm("恢复草稿将替换本页当前未导出的审核状态，是否继续？"))restoreDraft(draft);
+ }catch(error){say("恢复失败："+error.message)}
+ finally{input.value="";input.disabled=false}
+};
 function exportDoc(complete){
  if(complete&&(confirmed.size!==rows.length||!rows.every(valid)||!$("reviewer").value.trim()||!$("attest").checked))return;
  const out={...doc,reviewer:$("reviewer").value.trim(),label_source:complete?"independent_manual_review":null,complete_page_reviewed:complete};
+ if(!complete)out.review_session={version:1,confirmed:[...confirmed].sort((a,b)=>a-b),index};
  const url=URL.createObjectURL(new Blob([JSON.stringify(out,null,2)+"\n"],{type:"application/json"}));
  const link=document.createElement("a");link.href=url;link.download=complete?"reference.json":"reference-draft.json";link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }

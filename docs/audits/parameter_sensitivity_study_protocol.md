@@ -524,3 +524,28 @@ project environment. Full-resolution embedding may be costly for very
 large scans. Five synthetic renderer tests added; no browser interaction
 or native project acceptance verified yet. No changes to production save,
 parameters, or algorithm.
+
+
+## Phase 60: explicit draft restore and Chromium interaction smoke
+
+Draft JSON now includes a versioned review_session with confirmed row
+indices and current row. Restore checks exact immutable page identity,
+image/PDIC digests, transform, source size and each row's ordered identity,
+word and original coordinate. Validate draft types and all confirmed row
+geometry before committing any state; malformed import leaves current state
+untouched. User explicitly confirms replacement; page attestation always
+resets, and editing reviewer also resets attestation. Only drafts with
+versioned session metadata can be restored; phase 59 drafts are not
+supported. Drafts remain incomplete, complete exports omit session metadata.
+This is integrity/type checking, not authentication of manual review.
+
+Local Chromium 144/Playwright exercised the exact phase 59 and phase 60 HTML
+blobs with synthetic payload: pixel picking (100% and 150%), geometry reuse,
+draft download/import, current row and partial interval restoration, six
+invalid draft rejections without state loss, complete export and invalidation
+on reviewer or row edits. No JS errors or HTTP(S) requests observed.
+Local file navigation was blocked by environment policy; test used
+about:blank/set_content and in-browser file input/download, not file://.
+The optional smoke script is provided for reproduction; it is not a new
+mandatory app dependency or CI gate. No automatic saving or native book
+review, no production algorithm/settings/PDIC changes.
