@@ -853,6 +853,32 @@ def main() -> int:
                         and review.row_entries[i].word == explicit_word,
                         "ordinary review still displays the pre-serialized headword")
 
+                # Exercise supplementary characters and combining sequences
+                # through the real ReviewWindow Save, not just the serializer.
+                # The simplified JSON stores the user's exact correction;
+                # only the PDIC word follows the existing record normalization.
+                for original, expected, correction in (
+                    ("啁𠯩𠀀", "啁𠯩𠀀", "简𠯩"),
+                    ("cafe\u0301#𠯩", "cafe\u0301＃𠯩", "e\u0301𠀀"),
+                    ("詞\u0085𠀀\u2028末", "詞 𠀀 末", "校\u2028對𠯩"),
+                ):
+                    i = current_review_row()
+                    review.vars[i].set(original)
+                    review.simplified_vars[i].set(correction)
+                    _assert(review.vars[i].get() == original
+                            and review.simplified_vars[i].get() == correction,
+                            "Tk did not retain the exact Unicode editor values")
+                    _assert(review.save() is True, "Unicode ordinary Review Save refused")
+                    assert_review_disk(expected, correction)
+                    _assert(review.vars[i].get() == expected
+                            and review.row_entries[i].word == expected,
+                            "Unicode review did not reflect canonical PDIC")
+                    files = (pdic_path(first), simplified_review_path_for_image(first))
+                    before_resave = tuple(p.read_bytes() for p in files)
+                    _assert(review.save() is True, "Unicode unchanged resave refused")
+                    _assert(tuple(p.read_bytes() for p in files) == before_resave,
+                            "Unicode unchanged resave altered the committed file pair")
+
                 i = current_review_row()
                 next_input = "synthetic-proofread#next"
                 next_word, next_text = "synthetic-proofread＃next", "翻页保存"
