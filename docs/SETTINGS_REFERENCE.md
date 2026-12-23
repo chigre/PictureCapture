@@ -796,3 +796,21 @@ only; it does not establish the native Windows/IME or full ReviewWindow
 save failure is fixed. Repository tests cover the lifecycle, direct save
 retry after an injected Profile failure, and an optional Tk widget-to-PDIC
 roundtrip. Full CI and actual project recovery remain required.
+
+
+## Phase 68: restore literal hash-page compatibility after CI regression
+
+Phase 67 Linux CI reported two failures in the unchanged historical
+`test_pdic_backup_delimiter_guard.py` suite. Phase 66's global page-token
+hash rejection broke existing hash-named projects and otherwise valid
+neighbouring pages. Preserve historical literal '#' serialization instead;
+do not introduce an escaping convention or silently rename a page.
+The original merged-backup ambiguous-current-page rejection remains intact
+and its tests are unchanged. Literal hash metadata remains ambiguous in
+the legacy record format; this is compatibility restoration, not a claim
+that all page-token fields can be round-tripped unambiguously. Continue
+rejecting empty/non-string tokens and actual record line breaks for
+nonempty output, without modifying the target. New explicit byte-parity
+tests cover hash in current, previous and next positions. This supersedes
+the hash prohibition described in Phase 66. Existing word normalization,
+coordinates and sidecar ownership unchanged.

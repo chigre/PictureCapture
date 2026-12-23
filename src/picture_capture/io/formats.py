@@ -191,14 +191,16 @@ def canonical_pdic_word(word: str) -> str:
 def serialize_pdic_text(entries: list[Entry], image_width: int, pages: tuple[str, str, str]) -> str:
     """Serialize PDIC without touching disk; the caller owns publication."""
     current, previous, following = pages
-    # A page identifier is an exact filename stem, not editable headword text.
-    # Escaping or transliterating it would break the downstream page lookup.
-    # Refuse unrepresentable identifiers before writing any record.
+    # Keep the legacy literal '#' page-token behavior: existing projects
+    # and their neighbours must remain editable. Merged backup restoration
+    # already refuses ambiguous current-page attribution. Do not silently
+    # transliterate a filename or introduce a new escaping convention here.
+    # Actual record breaks still cannot be represented in a single row.
     if entries:
         for name, token in zip(("current", "previous", "following"), pages):
-            if not isinstance(token, str) or not token or _PDIC_WORD_UNSAFE.search(token):
+            if not isinstance(token, str) or not token or _RECORD_LINE_BREAK.search(token):
                 raise ValueError(
-                    f"PDIC {name} page identifier contains a record delimiter or is empty: {token!r}"
+                    f"PDIC {name} page identifier contains a record break or is empty: {token!r}"
                 )
     records: list[str] = []
     for entry in entries:

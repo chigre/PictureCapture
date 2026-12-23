@@ -65,7 +65,7 @@ def test_profile_unchanged_and_legacy_not_replaced(tmp_path, monkeypatch):
     assert json.loads(path.read_text()) == {"format": "legacy"}
 
 
-@pytest.mark.parametrize("index,token", [(0, "a#b"), (1, "a\n"), (2, "a\u2028b"), (0, "")])
+@pytest.mark.parametrize("index,token", [(0, "a\r"), (1, "a\n"), (2, "a\u2028b"), (0, "")])
 def test_unrepresentable_page_token_does_not_replace_pdic(tmp_path, index, token):
     path = tmp_path / "page.pdic"
     path.write_bytes(b"existing#1#2\n")
@@ -74,6 +74,20 @@ def test_unrepresentable_page_token_does_not_replace_pdic(tmp_path, index, token
     with pytest.raises(ValueError, match="page identifier"):
         write_pdic(path, [Entry(word="啁𠯩", x=15, y=32)], 200, tuple(pages))
     assert path.read_bytes() == b"existing#1#2\n"
+
+
+@pytest.mark.parametrize("pages", [
+    ("scan#section", "scan", "next"),
+    ("scan", "prefix#inner", "next"),
+    ("scan", "@", "next#inner"),
+])
+def test_literal_hash_page_metadata_keeps_legacy_bytes(tmp_path, pages):
+    # Do not impose a new filename format or break an otherwise editable
+    # neighbour. The historical merged-backup ambiguity tests still apply.
+    path = tmp_path / "page.pdic"
+    entry = Entry(word="詞", x=21, y=46)
+    write_pdic(path, [entry], 100, pages)
+    assert path.read_text(encoding="utf-8") == "詞#21#46#21#46#" + "#".join(pages) + "\n"
 
 
 def test_safe_unicode_page_identity_and_word_roundtrip(tmp_path):
