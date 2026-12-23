@@ -765,3 +765,34 @@ rename a page token to make an invalid record. Existing valid PDIC format,
 reader and coordinate semantics remain unchanged. This specifically protects
 the serializer; it does not prove the previously reported native GUI
 special-character failure has been reproduced or fixed.
+
+
+## Phase 67: prevent stale Settings Center retries and restore regression coverage
+
+Phase 65 CI failed one historical test on both Linux and Windows: the
+responsive-label regression searched for the removed literal Display group
+title. It now checks actual Display-page group calls using AST, preserving
+the responsive-label and appearance checks rather than skipping the test.
+
+An exception after the Settings Center starts its independent file
+publication sequence now fences that dialog and the same loaded project
+object on its parent. Direct Save and lifecycle retries reject before
+model mutation; automatic scheduling stops and pending callbacks cannot
+publish. The edited input remains in the dialog, with the original
+uncertainty message. A new dialog on the same loaded project is also
+fenced. A new project object can open an editor; a real reload and disk
+inspection are required, not just closing the Settings Center. A validation
+error before publication does not fence retries. This deliberately errs
+toward blocking retry even if a publication-stage exception happened before
+a file changed. It is an in-process Settings Center fence, not an
+authenticated disk journal, a cross-file transaction, a global writer lock
+or a guard for other application processes or settings writers.
+
+Three isolated guard tests passed locally. Linux Tk 8.6 under Xvfb read
+seven synthetic input strings unchanged from real ttk.Entry/StringVar
+(including CJK extension, supplementary characters, combining mark,
+hash, Unicode line separators and tab). This checks the widget readback
+only; it does not establish the native Windows/IME or full ReviewWindow
+save failure is fixed. Repository tests cover the lifecycle, direct save
+retry after an injected Profile failure, and an optional Tk widget-to-PDIC
+roundtrip. Full CI and actual project recovery remain required.

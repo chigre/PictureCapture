@@ -7,6 +7,8 @@ import re
 import tkinter as tk
 from tkinter import messagebox
 
+from .publication_guard import publication_warning
+
 
 def edited_control_variables(values: dict[str, Any], saved_inputs: dict[str, str]) -> dict[str, Any]:
     """Only edited fields may block a save; legacy values remain intact."""
@@ -132,6 +134,17 @@ def validate_ref_box_controls(values: dict[str, Any]) -> None:
 def schedule_autosave(dialog: Any) -> None:
     if not getattr(dialog, "_autosave_ready", False):
         return
+    if publication_warning(dialog):
+        job = getattr(dialog, "_autosave_job", None)
+        if job is not None:
+            try:
+                dialog.after_cancel(job)
+            except tk.TclError:
+                pass
+            dialog._autosave_job = None
+        if hasattr(dialog, "_settings_save_status_var"):
+            dialog._settings_save_status_var.set("⚠ 磁盘配置未确认；自动保存暂停")
+        return
     if hasattr(dialog, "_settings_save_status_var"):
         dialog._settings_save_status_var.set("● 有改动，正在自动保存…")
     job = getattr(dialog, "_autosave_job", None)
@@ -145,6 +158,12 @@ def schedule_autosave(dialog: Any) -> None:
 
 def _save_without_partial_settings(dialog: Any, *, close: bool, show_errors: bool) -> bool:
     """A rejected save must not leave some settings changed in memory."""
+    warning = publication_warning(dialog)
+    if warning:
+        dialog._last_settings_error = warning
+        if show_errors:
+            messagebox.showerror("参数保存未确认", warning, parent=dialog)
+        return False
     settings = dialog.parent.settings
     snapshot = {
         field.name: deepcopy(getattr(settings, field.name))
@@ -164,6 +183,8 @@ def run_autosave(dialog: Any) -> None:
         dialog._settings_save_status_var.set(
             "✓ 已自动保存"
             if ok
+            else "⚠ 磁盘配置未确认；自动保存暂停"
+            if publication_warning(dialog)
             else "⚠ 当前输入暂未保存；关闭时会提示需要修正的项目"
         )
 
@@ -172,7 +193,9 @@ def validate_settings_now(dialog: Any) -> bool:
     ok = _save_without_partial_settings(dialog, close=False, show_errors=True)
     if hasattr(dialog, "_settings_save_status_var"):
         dialog._settings_save_status_var.set(
-            "✓ 当前设置有效并已保存" if ok else "⚠ 请修正无效设置"
+            "✓ 当前设置有效并已保存" if ok else
+            "⚠ 磁盘配置未确认；请核对并重新加载项目"
+            if publication_warning(dialog) else "⚠ 请修正无效设置"
         )
     return ok
 

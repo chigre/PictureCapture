@@ -8250,9 +8250,25 @@ def test_settings_display_labels_wrap_responsively_and_color_mode_name_is_curren
     assert "_settings_field_form.add_setting_group(" in text
     assert "wraplength=0 if single_line_labels else 180" in form
     assert "group.columnconfigure(0, minsize=longest_label_width + 4)" in form
-    display_call = init.index('self._add_setting_group(\n        display,\n        "界面与校对"')
-    display_block = init[display_call:display_call + 240]
-    assert 'single_line_labels=True' not in display_block
+    # Inspect every actual Display-page group, not the old section title.
+    import ast
+    display_calls = [
+        node for node in ast.walk(ast.parse(init))
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "_add_setting_group"
+        and node.args and isinstance(node.args[0], ast.Name)
+        and node.args[0].id == "display"
+    ]
+    assert display_calls
+    for call in display_calls:
+        assert len(call.args) == 3
+        assert all(
+            keyword.arg != "single_line_labels"
+            or (isinstance(keyword.value, ast.Constant) and keyword.value.value is False)
+            for keyword in call.keywords
+        )
+        assert all(keyword.arg is not None for keyword in call.keywords)
     assert "appearance_help = ttk.Label(" in init
     assert "appearance_group, appearance_help, horizontal_padding=24, min_wrap=160" in init
 

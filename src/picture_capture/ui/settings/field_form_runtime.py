@@ -8,6 +8,7 @@ from typing import Any, TYPE_CHECKING
 from copy import copy
 from ...io.formats import write_text_atomic
 from .task_parameter_groups import validate_display_edits, review_zoom_steps
+from .publication_guard import mark_publication_uncertain, publication_warning
 from ...illustration.candidate_size import validate_illustration_edits
 from ...profile.ocr_parameter_contract import (
     validate_refinement_input, OCR_BACKEND_FIELDS, profile_validation_changed,
@@ -199,6 +200,12 @@ def save_settings(self, *, close: bool = True, show_errors: bool = True, deps: d
     headword_filter_rules_path = deps["headword_filter_rules_path"]
     HEADWORD_FILTER_RULES_FILENAME = deps["HEADWORD_FILTER_RULES_FILENAME"]
     messagebox = deps["messagebox"]
+    warning = publication_warning(self)
+    if warning:
+        self._last_settings_error = warning
+        if show_errors:
+            messagebox.showerror("参数保存未确认", warning, parent=self)
+        return False
     publication_started = False
     publication_stage = ""
     try:
@@ -428,6 +435,7 @@ def save_settings(self, *, close: bool = True, show_errors: bool = True, deps: d
                 f"{publication_stage}保存或刷新未确认：{exc}。"
                 "部分配置文件可能已写入；请核对磁盘配置并重新打开项目后再继续。"
             )
+            mark_publication_uncertain(self, self._last_settings_error)
         if show_errors:
             messagebox.showerror("参数保存未确认" if publication_started else "参数无效",
                                  self._last_settings_error, parent=self)
