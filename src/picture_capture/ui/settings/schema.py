@@ -248,7 +248,7 @@ COMMON_FIELDS = (
     )
 
 NORMAL_COMMON_FIELDS = (
-        "body_indent", "horizontal_tolerance", "character_height", "row_padding",
+        "body_indent", "horizontal_tolerance",
     )
 
 NORMAL_ADVANCED_FIELDS = (
@@ -262,7 +262,7 @@ NORMAL_ADVANCED_FIELDS = (
     )
 
 OCR_COMMON_FIELDS = (
-        "ocr_language", "paddle_preprocessing",
+        "paddle_preprocessing",
         "paddle_band_width_ratio", "paddle_left_tolerance",
     )
 

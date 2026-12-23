@@ -675,3 +675,25 @@ texto ◆ referencia  → 不命中（符号不在行首）
 ### 第47阶段：74项参数实验入口及VB/OCR/Y精修证据
 
 新增18项（VB6、OCR9、共享精修3），累计74。VB全白直接返回、额外白行探测及白度fallback分别记录；排序后阈值为派生输入，不伪称实际门槛通过。实际OCR候选带宽与显式separator带宽区分，页眉禁用/短窗口不记录墨迹阈值，词头左界记录实际报告值、高度/间隔仅context；普通谷搜索半径、平滑半径与CJK自适应安全像素分开。修复普通画线实验按paddle前缀误拒共享精修字段；现有PDIC贴墨顶仍不在独立页面实验。10个合成测试，未改生产默认值。第46阶段三平台主CI及风险门通过，macOS OCR取消，安全/remediation仍失败。
+
+
+## Phase 62: shared Settings Center edit ownership
+
+The exact-head schema and live initialization calls show three duplicated
+task-page editors: character_height and row_padding in COMMON_FIELDS and
+NORMAL_COMMON_FIELDS, and ocr_language in COMMON_FIELDS and OCR_COMMON_FIELDS.
+Keep the Common page as their sole Settings Center editor; the Normal and
+OCR pages now explicitly direct users there. Existing parameter search
+enumerates actual variable-backed widgets, so no new search index or
+duplicate editor is introduced. Preserve field metadata, storage keys,
+defaults, casts, ranges, Profile groups and main-window quick controls.
+Do not infer these duplicates were independent runtime settings or that
+they caused lost writes. Other controls remain unchanged. The previous
+separator-Y tab already separates common/expert parameters and documents
+automatic vs manual behavior; no speculative pruning of its ten controls.
+
+Static candidate review: 16 entries across the three groups before,
+13 after; same union of 13 keys, no duplicate within those groups.
+The new regression checks ownership across nine numeric/text parameter groups.
+Full Tk interaction and CI are still required. This is a UI-only
+deduplication, not evidence of algorithm sensitivity or optimal defaults.

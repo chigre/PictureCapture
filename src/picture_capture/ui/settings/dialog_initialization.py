@@ -341,7 +341,7 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
         normal,
         "常用设置",
         self.NORMAL_COMMON_FIELDS,
-        intro="正文缩进和微调判据用于普通画线；典型行高与行间空白与【常用】共享同一值。墨迹判断方式建议保持自动。",
+        intro="正文缩进和微调判据用于普通画线；典型行高与行间空白统一在【常用 → 常用版面参数】调整。墨迹判断方式建议保持自动。",
     )
     scale_checks = tuple(item for item in self.NORMAL_CHECKS if item[1].startswith("layout_scale_"))
     self._add_check_group(
@@ -454,7 +454,7 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
         ocr_page,
         "常用设置",
         self.OCR_COMMON_FIELDS,
-        intro="先调识别范围与左缘容差；候选分数、合并阈值等放在高级区。",
+        intro="OCR 语言统一在【常用 → 常用版面参数】调整；本页先调识别范围与左缘容差，候选分数、合并阈值等放在高级区。",
     )
     self._add_check_group(
         ocr_page,
