@@ -7,6 +7,7 @@ Live app module globals are injected on every call; no Tk root is created.
 from __future__ import annotations
 from typing import Any, TYPE_CHECKING
 from .search import build_parameter_search
+from .refinement_settings_help import partition_refinement_fields, refinement_status_text
 from ...ocr.action_guard import describe_shared_ocr_selection
 if TYPE_CHECKING:
     from PIL import Image
@@ -399,16 +400,20 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
         separator_y_page, "启用与安全检查", self.SEPARATOR_Y_CHECKS,
         intro="自动 Y 精修默认开启，包含白缝墨迹安全核验；手动精修已有横线不受此开关限制。",
     )
-    daily_y_fields = ("paddle_separator_search_ratio", "paddle_separator_safety_px",
-                      "paddle_separator_roi_width_ratio", "separator_y_max_shift_ratio")
+    daily_y_fields, shared_y_fields, automatic_y_fields = partition_refinement_fields(
+        self.SEPARATOR_Y_FIELDS
+    )
     self._add_setting_group(
         separator_y_page, "常用精修参数", daily_y_fields,
         intro="默认搜索半径0.30倍行高、最大位移0.45倍行高。"
-        "自动画线的横向范围100%表示扣除栏边余量后的整栏；手动精修仍核查整栏墨迹。",
+        "主动精修的搜索范围同时受最大位移、行高和页面边界影响；"
+        "词头采样宽度另受行高上限约束，落线仍核查整栏墨迹。",
     )
     self._add_collapsible_settings(
-        separator_y_page, "专家：墨迹平滑、栏边排除和自动白缝核验",
-        tuple(name for name in self.SEPARATOR_Y_FIELDS if name not in daily_y_fields),
+        separator_y_page, "专家：共用墨迹平滑与栏边排除", shared_y_fields,
+    )
+    self._add_collapsible_settings(
+        separator_y_page, "专家：仅自动画线的白缝核验阈值", automatic_y_fields,
     )
     safety_status = tk.StringVar()
     safety_label = ttk.Label(separator_y_page, textvariable=safety_status, justify="left")
@@ -416,13 +421,21 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
     self._bind_responsive_labels(separator_y_page, safety_label, horizontal_padding=12, min_wrap=120)
 
     def refresh_y_status(*_args):
-        safety_status.set(
-            "自动精修及白缝核验已开启；主动精修独立运行。"
-            if self.vars["paddle_refine_separator_y"].get() else
-            "自动精修及白缝核验已关闭；主动精修仍使用共用参数，专家白缝核验值保留。"
-        )
+        try:
+            safety_status.set(refinement_status_text(
+                bool(self.vars["paddle_refine_separator_y"].get()),
+                self.vars["separator_y_max_shift_ratio"].get(),
+                self.vars["paddle_separator_safety_px"].get(),
+                self.vars["paddle_separator_band_radius"].get(),
+            ))
+        except (KeyError, tk.TclError):
+            # An incomplete edit must not mutate settings or break autosave.
+            safety_status.set("当前输入尚未完整；保存时仍按原有规则校验。")
 
-    self.vars["paddle_refine_separator_y"].trace_add("write", refresh_y_status)
+    for name in ("paddle_refine_separator_y", "separator_y_max_shift_ratio",
+                 "paddle_separator_safety_px", "paddle_separator_band_radius"):
+        if name in self.vars:
+            self.vars[name].trace_add("write", refresh_y_status)
     refresh_y_status()
 
     _settings_illustration_ui.build_illustration_settings_tab(self, illustration_tab)

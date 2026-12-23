@@ -138,6 +138,24 @@ LINE_HEIGHT_FIELDS = frozenset({
 })
 
 
+# Source-reviewed branch scope notes. These are not global disabling rules:
+# other paths may read the same saved value (especially the shared paddle_* keys).
+STUDY_SCOPE_NOTES = {
+    "paddle_refine_separator_y": "Controls automatic shared valley and white-gap refinement, not active existing-PDIC ink-top refinement.",
+    "separator_y_max_shift_ratio": "Manual maximum shift rounds by effective line height; zero disables manual movement, not all automatic paths.",
+    "paddle_separator_search_ratio": "Manual observation radius is at least 2px and combined with maximum movement; page bounds also clip.",
+    "paddle_separator_safety_px": "Manual clearance is at least 1px; 0 and 1 are equivalent there, not necessarily in automatic OCR.",
+    "paddle_separator_roi_width_ratio": "Manual anchor width capped by line height and remaining column; final full-column check is separate.",
+    "paddle_separator_band_radius": "Manual only tests positive versus zero for one-row bridging; automatic smoothing has its own radius.",
+    "paddle_separator_column_margin": "Manual exclusion capped at 10% per side; automatic analysis ROI caps at 25% per side before fallback.",
+    **{key: "Automatic shared white-gap check; inactive there when paddle_refine_separator_y is false; not consumed by manual ink-top leaf."
+       for key in ("separator_y_ink_safe_max_fraction", "separator_y_ink_safe_ink_threshold",
+                   "separator_y_ink_safe_existing_ink_ratio", "separator_y_ink_safe_gap_ink_ratio")},
+    **{key: "OCR header_cutoff returns without using this input when paddle_auto_header_rule is false."
+       for key in ("paddle_header_search_height", "paddle_header_rule_ink_ratio", "paddle_header_rule_margin")},
+}
+
+
 def describe_study_parameters():
     """Machine-readable input contract, not a recommendation or UI validator."""
     result = {}
@@ -167,6 +185,8 @@ def describe_study_parameters():
                 row["unit"] = "native_setting"
             if key in UI_PERCENT_TO_SOURCE_PX:
                 row["ui_percent_denominator"] = UI_PERCENT_TO_SOURCE_PX[key]
+        if key in STUDY_SCOPE_NOTES:
+            row["scope_note"] = STUDY_SCOPE_NOTES[key]
         result[key] = row
     return result
 

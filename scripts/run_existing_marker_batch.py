@@ -74,8 +74,14 @@ def _page_metrics(trajectory, baseline):
                else first["y"])
     first_errors = [_distance(y, r["acceptable_y"]) for y, r in zip(first_y, rows)]
     n = len(rows)
+    # Historical reports and fabricated metric-only fixtures lack this evidence.
+    controls_present = all(isinstance(r.get("fixed_geometry_controls"), dict)
+                           for r in [*rows, *base])
+    same_controls = (sum(a["fixed_geometry_controls"] == b["fixed_geometry_controls"]
+                         for a, b in zip(rows, base)) if controls_present else None)
     return {
         "markers": n,
+        "same_fixed_geometry_controls_markers": same_controls,
         "initial_in_range": sum(r["initial_error_px"] == 0 for r in rows),
         "first_in_range": sum(e == 0 for e in first_errors),
         "final_in_range": sum(r["final_error_px"] == 0 for r in rows),
@@ -128,8 +134,13 @@ def _aggregate(reports, names):
             "improved_vs_baseline_final", "worsened_vs_baseline_final",
             "cumulative_shift_sum_px")}
         projects = _project_metrics(pages)
+        same = [p["same_fixed_geometry_controls_markers"] for p in pages]
+        complete_controls = all(v is not None for v in same)
         result.append({
             "name": name, "page_count": len(pages), **counts,
+            "same_fixed_geometry_controls_markers": sum(same) if complete_controls else None,
+            "same_fixed_geometry_controls_pages": sum(
+                v == p["markers"] for v, p in zip(same, pages)) if complete_controls else None,
             "project_count": len(projects),
             **{f"project_equal_{stage}_error_px": sum(
                 p[f"page_equal_{stage}_error_px"] for p in projects)/len(projects)

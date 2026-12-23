@@ -697,3 +697,16 @@ Static candidate review: 16 entries across the three groups before,
 The new regression checks ownership across nine numeric/text parameter groups.
 Full Tk interaction and CI are still required. This is a UI-only
 deduplication, not evidence of algorithm sensitivity or optimal defaults.
+
+
+## Phase 64: refinement control scope and live guidance
+
+The Settings Center refinement tab groups four common controls, two shared
+expert controls, and four automatic-only expert white-gap thresholds.
+All original fields and validation ranges remain. Turning automatic Y
+refinement off does not disable active existing-PDIC refinement. The
+automatic-only values remain editable for later activation. Live status
+explains zero movement, 0/1px manual clearance equivalence and positive
+manual smoothing-radius equivalence. These are exact branch semantics,
+not recommended numerical settings. Page-specific effective geometry and
+automatic algorithm behavior still require separate validation.

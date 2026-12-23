@@ -19,6 +19,7 @@ from evaluate_page_detection_study import digest, nonblank, require, strict_json
 from run_parameter_sensitivity_study import frozen_bytes
 from picture_capture.geometry.layout_transform import LayoutTransform
 from picture_capture.io.formats import parse_pdic_bytes
+from picture_capture.refinement.parameter_effects import manual_effective_controls
 from study_existing_marker_trajectory import _validated_rows, evaluate_trajectory
 
 FIELDS = frozenset({
@@ -135,11 +136,17 @@ def run_frozen(raw, base, *, split="development", selected=None):
         configs = [(name, effective) for name, effective in configs
                    if name in ("baseline", selected)]
         require(len(configs) == 2, "selected variant absent")
+    baseline_settings = SimpleNamespace(**dict(configs)["baseline"])
+    baseline_controls = [manual_effective_controls(row, baseline_settings) for row in rows]
     results = []
     for name, effective in configs:
-        report = evaluate_trajectory(gray, rows, SimpleNamespace(**effective),
+        settings = SimpleNamespace(**effective)
+        report = evaluate_trajectory(gray, rows, settings,
                                      max_steps=plan["max_steps"])
-        for row, result in zip(rows, report["markers"]):
+        for row, result, baseline_control in zip(rows, report["markers"], baseline_controls):
+            controls = manual_effective_controls(row, settings)
+            result["fixed_geometry_controls"] = controls
+            result["same_fixed_geometry_controls_as_baseline"] = controls == baseline_control
             result["pdic_index"] = row["pdic_index"]
             result["initial_source_xy"] = list(row["source_xy"])
             result["final_source_xy"] = list(transform.canonical_to_source_point(
@@ -157,6 +164,7 @@ def run_frozen(raw, base, *, split="development", selected=None):
             "Reviewer provenance is declared, not independently authenticated.",
             "No PDIC or companion writes, no production save guard or automatic selection.",
             "Repeated leaf proposals are hypothetical and need not match a full project refinement.",
+            "Derived fixed-geometry control equality is not empirical sensitivity; every trajectory still runs.",
         ],
     }
 

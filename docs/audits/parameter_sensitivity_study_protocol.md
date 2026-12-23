@@ -606,3 +606,35 @@ regression instances check the live model default types, production
 conversion map, direct pixel assignment and percent/fraction distinction.
 Tests not executed locally; CI required. No inference about empirically
 optimal ranges or native scanned-page sensitivity.
+
+
+## Phase 64: distinguish configured values from effective manual controls
+
+The Settings Center now separates the six common/manual refinement controls
+(four daily, two expert) from the four automatic white-gap expert thresholds.
+All ten remain editable, including inactive thresholds for future use.
+Live notes explain the automatic switch, zero manual movement budget, minimum
+1px manual clearance, and the one-row bridge (all positive radii equivalent
+only in the manual leaf). No settings are rewritten, disabled or removed.
+The study input contract adds fourteen branch-scoped dependency notes, including
+the automatic OCR header cutoff switch. Do not treat a branch condition as
+global proof of an unused parameter.
+
+The existing-marker single-page report also records a derived numeric-control
+dictionary for every marker and comparison to the same marker's baseline.
+It mirrors the current ink-top leaf: rounded movement limit, minimum clearance,
+10% edge exclusion cap, clipped short-anchor width, combined observation
+radius and one-row bridge. Zero movement short-circuits. Equal derived controls
+are a fixed-geometry diagnostic, not an accuracy result; unequal controls do
+not imply different Y. All original experiments still execute. Batch summaries
+count equal-control markers and wholly equal-control pages; absent historical
+evidence is null, never interpreted as zero. Regenerate earlier development
+reports before freeze because aggregate shape changes. Production leaf logic
+and settings defaults are untouched.
+
+Local independent assertions exercised the pure derived-control helper;
+the actual leaf parity and integration regression suite is added for CI,
+not locally executed. Six synthetic parity pairs (16 images, four initial
+positions each) and six further regression instances cover the control
+signature, UI grouping, status, study and batch reports, and scope metadata.
+Native project data and Tk human acceptance remain pending.

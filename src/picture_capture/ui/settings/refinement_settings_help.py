@@ -16,3 +16,41 @@ REFINEMENT_SETTING_HELP = {
 REFINEMENT_CHECK_HELP = {
         "paddle_refine_separator_y": "自动普通画线／OCR 等共用画线路径的 Y 精修和原图白缝墨迹安全检查，统一由这一个开关控制。开启时先进行局部墨迹谷精修，再依据下方四项白缝阈值核验；关闭时两步都不运行。旧项目的 separator_y_ink_safe_gap 字段仅兼容读取，不再独立控制功能。\\n\\n用户主动点击【精修画线】仍独立处理已有 PDIC 横线（包括人工线），优先选择词条字顶上方近白行，没有合适白行时选择可信的墨迹谷底；不重新 OCR、不增删词条。启用自动版面参数时可复用当前页 LayoutRows JSON 的有效物理参数。",
 }
+
+
+# Group presentation only: no change to persisted keys or validation.
+DAILY_REFINEMENT_FIELDS = (
+    "paddle_separator_search_ratio", "paddle_separator_safety_px",
+    "paddle_separator_roi_width_ratio", "separator_y_max_shift_ratio",
+)
+
+
+def partition_refinement_fields(fields):
+    """Keep compatibility extensions visible while separating automatic checks."""
+    daily = tuple(name for name in DAILY_REFINEMENT_FIELDS if name in fields)
+    automatic = tuple(name for name in fields if name.startswith("separator_y_ink_safe_"))
+    shared = tuple(name for name in fields if name not in daily and name not in automatic)
+    return daily, shared, automatic
+
+
+def refinement_status_text(enabled, max_shift, safety, band):
+    """Describe configured values, not page-resolved geometry or predictions."""
+    def number(value):
+        try:
+            return float(value)
+        except (ValueError, TypeError, OverflowError):
+            return None
+
+    shift, gap, radius = map(number, (max_shift, safety, band))
+    notes = [
+        "自动精修及白缝核验已开启；主动精修独立运行。" if enabled else
+        "自动精修及白缝核验已关闭；四项自动白缝阈值保留，主动精修仍独立运行。"
+    ]
+    if shift == 0:
+        notes.append("主动精修最大位移为0：已有横线不会移动。此值不等同于关闭所有自动画线。")
+    if gap in (0, 1):
+        notes.append("主动精修最小留白实际至少1px：0与1等效；自动路径可能不同。")
+    if radius is not None and 0 <= radius <= 200 and radius.is_integer():
+        notes.append("主动精修的1px墨迹断点桥接：" + ("开启。" if radius > 0 else "关闭。") +
+                     "所有正整数等效；自动平滑仍按半径处理。")
+    return "\n".join(notes)
