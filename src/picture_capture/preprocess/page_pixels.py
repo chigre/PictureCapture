@@ -163,6 +163,25 @@ def normalized_rgb_array_snapshot(image, normalize_rgb_fn=normalize_page_rgb, *,
             normalized.close()
 
 
+def _normalize_owned_opaque_indexed_png(opened: Image.Image) -> Image.Image | None:
+    """Convert an exclusively owned opaque indexed PNG without cloning its index plane."""
+    if opened.mode != "P" or getattr(opened, "format", None) != "PNG":
+        return None
+    from PIL.PngImagePlugin import PngImageFile
+
+    if type(opened) is not PngImageFile or getattr(opened, "n_frames", 1) != 1:
+        return None
+    opened.load()
+    if (opened.mode != "P" or opened.palette is None or opened.palette.mode != "RGB"
+            or "transparency" in opened.info
+            or opened.getexif().get(ExifTags.Base.Orientation, 1) != 1):
+        return None
+    # The owned decoder is retired by the adapter. RGB conversion detaches
+    # pixels and copies metadata; the canonical unrotated path otherwise
+    # copies the whole index plane before this conversion.
+    return opened.convert("RGB")
+
+
 def normalize_owned_decoder_rgb(opened: Image.Image, normalize_rgb_fn=normalize_page_rgb) -> Image.Image:
     """Normalize an exclusively owned file decoder and release its pixels.
 
@@ -179,6 +198,8 @@ def normalize_owned_decoder_rgb(opened: Image.Image, normalize_rgb_fn=normalize_
                 normalized = _normalize_binary_transparent_indexed_png(
                     opened, owned_gray_proof=True,
                 )
+                if normalized is None:
+                    normalized = _normalize_owned_opaque_indexed_png(opened)
         if normalized is None:
             normalized = normalize_rgb_fn(opened)
         return normalized
