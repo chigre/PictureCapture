@@ -501,3 +501,26 @@ Because the freeze recomputes aggregates, regenerate old development reports
 under the declared new revision before freezing rather than mixing versions.
 Eight synthetic test instances added; not executed locally. Native data,
 production normalization and real save transaction remain outside this scope.
+
+
+## Phase 59: offline visual reference review
+
+Run `python scripts/render_existing_marker_review.py IMAGE PDIC --project ID
+--page ID --split development --transform identity --output review.html`.
+Open the generated HTML locally. It contains the canonical grayscale image
+at original pixel resolution and the same exact-byte reference template.
+No remote resources, predicted coordinates, automatic labels, or project
+writes. Image and reference are encoded as data; user strings are rendered
+via textContent, not markup. Original and review positions are distinct.
+Zoom, marker navigation, original-line visibility, manual interval picking,
+editable geometry and explicit previous-marker geometry reuse are provided.
+Each row must pass geometry/interval checks and be explicitly confirmed;
+any input edit removes confirmation and clears page attestation. A complete
+export requires all rows confirmed plus reviewer and independent-review
+attestation. Draft export always remains incomplete. No automatic session
+persistence or draft import; reviewers must export before closing.
+Local HTML is sensitive project content; keep it within the authorized
+project environment. Full-resolution embedding may be costly for very
+large scans. Five synthetic renderer tests added; no browser interaction
+or native project acceptance verified yet. No changes to production save,
+parameters, or algorithm.

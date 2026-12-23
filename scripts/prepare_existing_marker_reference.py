@@ -20,11 +20,16 @@ from picture_capture.io.formats import parse_pdic_bytes
 
 
 def template(image_path, pdic_path, *, project, page, split, transform):
+    return template_from_bytes(Path(image_path).read_bytes(), Path(pdic_path),
+                               Path(pdic_path).read_bytes(), project=project,
+                               page=page, split=split, transform=transform)
+
+
+def template_from_bytes(image_raw, pdic_path, pdic_raw, *, project, page, split, transform):
+    """Bind the exact captured input bytes; callers may render those same bytes."""
     require(all(nonblank(v) for v in (project, page)), "project and page required")
     require(split in ("development", "validation"), "invalid split")
     mapping = LayoutTransform(transform)
-    image_raw = Path(image_path).read_bytes()
-    pdic_raw = Path(pdic_path).read_bytes()
     with Image.open(io.BytesIO(image_raw)) as image:
         require(getattr(image, "n_frames", 1) == 1, "single image frame required")
         size = image.size
