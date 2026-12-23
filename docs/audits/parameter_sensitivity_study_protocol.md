@@ -451,3 +451,29 @@ Distinguish marker-weighted and page-equal descriptive means. The latter
 does not account for within-project clustering. No statistical inference,
 automatic selection, or validation split yet. Nine synthetic regression
 instances added; execution requires CI. No production changes or native data.
+
+
+## Phase 57: project-disjoint split design and manual selection freeze
+
+Use `scripts/run_existing_marker_split.py DESIGN development|freeze|validation`
+with `--output` for each action; freeze requires `--report`, `--selected`
+and `--reviewer`; validation requires `--report` and `--freeze`.
+The design format `picture-capture-existing-marker-design-v1` binds both
+batch manifests by path and SHA-256. Both must declare identical revision,
+step cap and configurations. Read frozen child plans for project and image
+digest leakage checks before running either split; no validation images or
+reference labels are evaluated during development. Project identity is
+declared; exact image-byte checks do not detect transformed/reencoded copies.
+
+Require complete development ledger for the exact design, matching ordered
+page identity, plan/input hashes, configurations and recomputed aggregate.
+The freeze binds exact design bytes, development report bytes, validation
+manifest and an explicit nonbaseline selection/reviewer. Validation executes
+only baseline and the selected variant, with actual validation reference
+split checked in each page. Standalone single/batch CLIs remain development
+only. Common configuration equality is type-sensitive via serialized JSON.
+Ten synthetic test instances added; not executed locally. This is a
+content-integrity workflow, not authenticated reviewer approval, proof of
+prospective registration, protection against deliberate editing of all
+artifacts, or verified source checkout. No native results or production
+setting changes.

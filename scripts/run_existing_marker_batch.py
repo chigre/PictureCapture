@@ -11,9 +11,9 @@ import argparse
 import json
 from pathlib import Path
 
-from evaluate_page_detection_study import digest, nonblank, require, sha256, strict_json
+from evaluate_page_detection_study import digest, nonblank, require, sha256, strict_json, validate_overrides
 from run_parameter_sensitivity_study import frozen_bytes
-from run_existing_marker_study import run_frozen
+from run_existing_marker_study import FIELDS, run_frozen
 
 
 def _manifest(raw):
@@ -31,6 +31,12 @@ def _manifest(raw):
     names = [c["name"] for c in configs]
     require(len(set(names)) == len(names) and "baseline" in names,
             "unique configurations and baseline required")
+    for config in configs:
+        overrides = validate_overrides(config["overrides"])
+        require(set(overrides) <= FIELDS and
+                ((config["name"] == "baseline" and not overrides) or
+                 (config["name"] != "baseline" and len(overrides) == 1)),
+                "invalid named one-factor configuration")
     pages = plan.get("pages")
     require(isinstance(pages, list) and len(pages) >= 2,
             "at least two declared pages required")
@@ -117,22 +123,34 @@ def _aggregate(reports, names):
 
 def run(path):
     path = Path(path).resolve()
-    raw = path.read_bytes()
+    return run_frozen_batch(path.read_bytes(), path.parent)
+
+
+def run_frozen_batch(raw, base, *, split="development", selected=None):
+    require((split == "development" and selected is None) or
+            (split == "validation" and nonblank(selected) and selected != "baseline"),
+            "validation requires selected variant")
     plan = _manifest(raw)
+    base = Path(base)
+    names = [c["name"] for c in plan["configurations"]
+             if split == "development" or c["name"] in ("baseline", selected)]
+    require(split == "development" or len(names) == 2, "selected variant absent")
     attempts, reports, images = [], [], set()
     for row in plan["pages"]:
         key = [row["project"], row["page"]]
         try:
             spec = row["plan"]
-            child_raw = frozen_bytes(path.parent, spec)
+            child_raw = frozen_bytes(base, spec)
             child = strict_json(child_raw)
             require(isinstance(child, dict) and
                     child.get("revision") == plan["revision"] and
                     type(child.get("max_steps")) is int and
                     child["max_steps"] == plan["max_steps"] and
-                    child.get("configurations") == plan["configurations"],
+                    json.dumps(child.get("configurations"), sort_keys=True) ==
+                    json.dumps(plan["configurations"], sort_keys=True),
                     "page plan differs from batch contract")
-            report = run_frozen(child_raw, (path.parent/spec["path"]).resolve().parent)
+            report = run_frozen(child_raw, (base/spec["path"]).resolve().parent,
+                                split=split, selected=selected)
             require([report["project"], report["page"]] == key,
                     "page review identity differs from manifest")
             image = report["input_sha256"]["image"]
@@ -148,17 +166,17 @@ def run(path):
     evaluation, evaluation_error = None, None
     if not failed:
         try:
-            evaluation = _aggregate(reports, [c["name"] for c in plan["configurations"]])
+            evaluation = _aggregate(reports, names)
         except Exception as exc:
             evaluation_error = f"{type(exc).__name__}: {exc}"
     return {
         "format": "picture-capture-existing-marker-batch-report-v1",
-        "manifest_sha256": digest(raw), "revision": plan["revision"], "split": "development",
+        "manifest_sha256": digest(raw), "revision": plan["revision"], "split": split,
         "max_steps": plan["max_steps"], "attempted": len(attempts), "failed": failed,
         "complete": failed == 0 and evaluation is not None, "attempts": attempts,
         "evaluation": evaluation, "evaluation_error": evaluation_error,
         "limitations": [
-            "Development only; no automatic configuration selection or independent validation.",
+            "Descriptive comparison only; no automatic configuration selection.",
             "Declared revision, not a verified repository checkout; exact image-byte deduplication only.",
             "Fixed canonical geometry and leaf trajectories, not full production refinement or save.",
             "Page and marker weighted descriptive metrics; not statistical inference.",

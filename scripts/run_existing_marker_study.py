@@ -56,16 +56,16 @@ def _settings_and_configs(raw, configs):
     return output
 
 
-def _bind_reference(raw, *, image_sha, pdic_sha, entries, size, transform):
+def _bind_reference(raw, *, image_sha, pdic_sha, entries, size, transform, split="development"):
     doc = strict_json(raw)
     require(isinstance(doc, dict) and
             doc.get("format") == "picture-capture-existing-marker-reference-v1",
             "invalid existing-marker reference")
-    require(doc.get("split") == "development" and
+    require(doc.get("split") == split and
             doc.get("label_source") == "independent_manual_review" and
             doc.get("complete_page_reviewed") is True and
             all(nonblank(doc.get(k)) for k in ("project", "page", "reviewer")),
-            "complete declared independent development review required")
+            "complete declared independent split review required")
     require(doc.get("image_sha256") == image_sha and doc.get("pdic_sha256") == pdic_sha,
             "reference does not bind exact image and PDIC bytes")
     declared_size = doc.get("source_size")
@@ -95,8 +95,11 @@ def run(plan_path):
     return run_frozen(path.read_bytes(), path.parent)
 
 
-def run_frozen(raw, base):
+def run_frozen(raw, base, *, split="development", selected=None):
     """Evaluate captured plan bytes relative to their original directory."""
+    require((split == "development" and selected is None) or
+            (split == "validation" and nonblank(selected) and selected != "baseline"),
+            "validation requires selected variant")
     plan = strict_json(raw)
     require(isinstance(plan, dict) and
             plan.get("format") == "picture-capture-existing-marker-plan-v1" and
@@ -108,6 +111,10 @@ def run_frozen(raw, base):
               for key in ("image", "pdic", "reference", "effective_settings")}
     hashes = {key: digest(value) for key, value in inputs.items()}
     configs = _settings_and_configs(inputs["effective_settings"], plan.get("configurations"))
+    if split == "validation":
+        configs = [(name, effective) for name, effective in configs
+                   if name in ("baseline", selected)]
+        require(len(configs) == 2, "selected variant absent")
     entries = parse_pdic_bytes(Path(plan["pdic"]["path"]), inputs["pdic"])
     with Image.open(io.BytesIO(inputs["image"])) as source:
         require(getattr(source, "n_frames", 1) == 1, "single image frame required")
@@ -117,7 +124,7 @@ def run_frozen(raw, base):
                 gray = np.array(plane, dtype=np.uint8, copy=True)
     doc, rows = _bind_reference(inputs["reference"], image_sha=hashes["image"],
                                 pdic_sha=hashes["pdic"], entries=entries,
-                                size=size, transform=transform)
+                                size=size, transform=transform, split=split)
     gray.setflags(write=False)
     results = []
     for name, effective in configs:
@@ -132,14 +139,14 @@ def run_frozen(raw, base):
     return {
         "format": "picture-capture-existing-marker-study-v1",
         "plan_sha256": digest(raw), "input_sha256": hashes, "revision": plan["revision"],
-        "project": doc["project"], "page": doc["page"], "split": "development",
+        "project": doc["project"], "page": doc["page"], "split": split,
         "reviewer": doc["reviewer"], "source_size": list(size), "transform": transform.kind,
         "max_steps": plan["max_steps"], "configurations": results,
         "limitations": [
             "Fixed caller-declared canonical geometry and effective leaf settings.",
             "Source transform and grayscale only; not production normalization, LayoutRows or Profile resolution.",
             "Reviewer provenance is declared, not independently authenticated.",
-            "No PDIC or companion writes, no production save guard, no validation or automatic selection.",
+            "No PDIC or companion writes, no production save guard or automatic selection.",
             "Repeated leaf proposals are hypothetical and need not match a full project refinement.",
         ],
     }
