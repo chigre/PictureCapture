@@ -549,3 +549,29 @@ about:blank/set_content and in-browser file input/download, not file://.
 The optional smoke script is provided for reproduction; it is not a new
 mandatory app dependency or CI gate. No automatic saving or native book
 review, no production algorithm/settings/PDIC changes.
+
+
+## Phase 61: review-to-frozen-plan preflight and integration smoke
+
+`python scripts/prepare_existing_marker_plan.py IMAGE PDIC --reference REF
+--effective-settings EFFECTIVE --configurations CONFIGS --revision REV
+--max-steps 5 --output PLAN` accepts a completed reference, six effective
+leaf settings and a JSON array of named baseline/one-factor configurations.
+The generated plan records local absolute paths and exact file hashes.
+Reuse the single-page runner's factored prepare_frozen to validate the
+captured bytes, original identity, grayscale geometry and every review
+interval, without evaluating any refinement, including validation pages.
+Any input changed during preparation is rejected by frozen-byte checks.
+The runner still requires the selected configuration for validation execution.
+Plans are local (recreate or rebase paths if moving inputs); no input writes.
+
+The optional Chromium smoke now renders actual synthetic source image and
+UTF-16 PDIC through the real renderer, exports the reviewed JSON, builds
+the frozen plan and calls the actual trajectory runner for baseline/gap4.
+Assert original file bytes unchanged and expected synthetic interval errors.
+Six new Python regression instances cover preflight without algorithm calls,
+both splits and invalid reviews; new tests and expanded browser smoke
+have not been executed here. This is not native book acceptance. Existing
+repository acceptance documentation explicitly states original full-resolution
+dictionary scans are not in the repository. Real source data and independent
+human labels remain prerequisites. No production settings or algorithm changes.

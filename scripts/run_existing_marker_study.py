@@ -19,7 +19,7 @@ from evaluate_page_detection_study import digest, nonblank, require, strict_json
 from run_parameter_sensitivity_study import frozen_bytes
 from picture_capture.geometry.layout_transform import LayoutTransform
 from picture_capture.io.formats import parse_pdic_bytes
-from study_existing_marker_trajectory import evaluate_trajectory
+from study_existing_marker_trajectory import _validated_rows, evaluate_trajectory
 
 FIELDS = frozenset({
     "separator_y_max_shift_ratio", "paddle_separator_search_ratio",
@@ -95,11 +95,9 @@ def run(plan_path):
     return run_frozen(path.read_bytes(), path.parent)
 
 
-def run_frozen(raw, base, *, split="development", selected=None):
-    """Evaluate captured plan bytes relative to their original directory."""
-    require((split == "development" and selected is None) or
-            (split == "validation" and nonblank(selected) and selected != "baseline"),
-            "validation requires selected variant")
+def prepare_frozen(raw, base, *, split="development"):
+    """Validate frozen inputs and reviewed geometry without running refinement."""
+    require(split in ("development", "validation"), "invalid split")
     plan = strict_json(raw)
     require(isinstance(plan, dict) and
             plan.get("format") == "picture-capture-existing-marker-plan-v1" and
@@ -111,10 +109,6 @@ def run_frozen(raw, base, *, split="development", selected=None):
               for key in ("image", "pdic", "reference", "effective_settings")}
     hashes = {key: digest(value) for key, value in inputs.items()}
     configs = _settings_and_configs(inputs["effective_settings"], plan.get("configurations"))
-    if split == "validation":
-        configs = [(name, effective) for name, effective in configs
-                   if name in ("baseline", selected)]
-        require(len(configs) == 2, "selected variant absent")
     entries = parse_pdic_bytes(Path(plan["pdic"]["path"]), inputs["pdic"])
     with Image.open(io.BytesIO(inputs["image"])) as source:
         require(getattr(source, "n_frames", 1) == 1, "single image frame required")
@@ -125,7 +119,22 @@ def run_frozen(raw, base, *, split="development", selected=None):
     doc, rows = _bind_reference(inputs["reference"], image_sha=hashes["image"],
                                 pdic_sha=hashes["pdic"], entries=entries,
                                 size=size, transform=transform, split=split)
+    _validated_rows(gray, rows)
     gray.setflags(write=False)
+    return plan, hashes, configs, transform, size, gray, doc, rows
+
+
+def run_frozen(raw, base, *, split="development", selected=None):
+    """Evaluate captured plan bytes relative to their original directory."""
+    require((split == "development" and selected is None) or
+            (split == "validation" and nonblank(selected) and selected != "baseline"),
+            "validation requires selected variant")
+    plan, hashes, configs, transform, size, gray, doc, rows = prepare_frozen(
+        raw, base, split=split)
+    if split == "validation":
+        configs = [(name, effective) for name, effective in configs
+                   if name in ("baseline", selected)]
+        require(len(configs) == 2, "selected variant absent")
     results = []
     for name, effective in configs:
         report = evaluate_trajectory(gray, rows, SimpleNamespace(**effective),
