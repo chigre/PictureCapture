@@ -710,3 +710,30 @@ explains zero movement, 0/1px manual clearance equivalence and positive
 manual smoothing-radius equivalence. These are exact branch semantics,
 not recommended numerical settings. Page-specific effective geometry and
 automatic algorithm behavior still require separate validation.
+
+
+## Phase 65: task-oriented groups and explicit display input validation
+
+Ordinary drawing's sixteen advanced fields are partitioned into three groups
+(analysis and ink, white-band search, and column tracking). OCR's sixteen
+advanced fields and ten switches are partitioned into five groups (input,
+candidate evidence, header, Tesseract/matching, batch/cache/display).
+Display's fourteen fields and six switches are partitioned into four groups.
+Original schema registries remain the source of control identity;
+compatibility additions are retained in a fallback group. No fields removed.
+Live configured-status text explains column tracking, scale allowlist with
+source-size/transform/environment caveats, header switch and drawing-specific
+PSM 5 for vertical or 4/6 for horizontal auto mode. Scale labels no longer
+refer exclusively to 50% (75% is also possible). Additional scope notes
+cover nineteen study fields.
+
+Edited display input validation runs before assigning model fields: seven
+fields whose save path already normalizes/clamps values now reject invalid
+new edits rather than silently changing them. Review zoom accepts exactly
+0 (auto) or 20–250%; the spin arrows skip the invalid interval. Preserve
+existing runtime normalization and historical load behavior, including
+unrelated-save normalization; this is not a migration or full transaction
+rewrite. Font minimums follow existing normalization, not arbitrary new
+upper limits. No OCR/drawing algorithm, production default or lock changes.
+Tests include grouping conservation, extension fallback, scope, validation
+and spin values; actual live Tk and full CI pending.

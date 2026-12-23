@@ -141,6 +141,14 @@ LINE_HEIGHT_FIELDS = frozenset({
 # Source-reviewed branch scope notes. These are not global disabling rules:
 # other paths may read the same saved value (especially the shared paddle_* keys).
 STUDY_SCOPE_NOTES = {
+    **{"ordinary_auto_" + field: "Configured per-page adaptation child; master ordinary_auto_layout controls that adaptation path."
+       for field in AUTO_FIELDS},
+    **{"layout_scale_" + field: "Allow this field to use downsampled Layout estimate; actual downsample depends on source size, transform and environment override."
+       for field in AUTO_FIELDS},
+    "layout_scale_enabled": "Project opt-in for size-aware Layout downsample; environment can override, nonidentity transform bypasses.",
+    **{key: "Column tracking controls used on enabled follow-column path; not proof of a change in final geometry."
+       for key in ("column_track_radius", "column_track_block_height", "column_track_max_step")},
+    "analysis_denoise_strength": "Shared analysis denoise requires master enabled and strength other than off; Layout-specific denoise is separate.",
     "paddle_refine_separator_y": "Controls automatic shared valley and white-gap refinement, not active existing-PDIC ink-top refinement.",
     "separator_y_max_shift_ratio": "Manual maximum shift rounds by effective line height; zero disables manual movement, not all automatic paths.",
     "paddle_separator_search_ratio": "Manual observation radius is at least 2px and combined with maximum movement; page bounds also clip.",

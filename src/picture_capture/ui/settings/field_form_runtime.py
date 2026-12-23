@@ -7,6 +7,7 @@ from __future__ import annotations
 from typing import Any, TYPE_CHECKING
 from copy import copy
 from ...io.formats import write_text_atomic
+from .task_parameter_groups import validate_display_edits, review_zoom_steps
 from ...illustration.candidate_size import validate_illustration_edits
 from ...profile.ocr_parameter_contract import (
     validate_refinement_input, OCR_BACKEND_FIELDS, profile_validation_changed,
@@ -59,6 +60,9 @@ def setting_widget(self, parent: ttk.Frame, name: str, deps: dict[str, Any]) -> 
             box, text="浏览…", command=lambda v=var: self._browse_wordslist_setting(v)
         ).grid(row=0, column=1, padx=(5, 0))
         return box
+    if name == "review_zoom_percent":
+        return ttk.Spinbox(parent, textvariable=var, values=review_zoom_steps(),
+                           width=18, justify="left")
     if name in self.SETTING_SPIN:
         lower, upper, increment = self.SETTING_SPIN[name]
         return ttk.Spinbox(
@@ -206,6 +210,7 @@ def save_settings(self, *, close: bool = True, show_errors: bool = True, deps: d
         _settings_lifecycle_ui.validate_compound_and_keyboard_controls(edited_controls)
         _settings_lifecycle_ui.validate_separator_gap_controls(edited_controls)
         _settings_lifecycle_ui.validate_ref_box_controls(edited_controls)
+        validate_display_edits(edited_controls)
         _settings_color_ui.validate_color_controls(edited_controls)
         previous_language = str(getattr(self.parent.settings, "ocr_language", "") or "")
         previous_writing = self.parent.settings.layout_writing_mode

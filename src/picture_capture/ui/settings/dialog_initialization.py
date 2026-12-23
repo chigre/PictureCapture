@@ -8,6 +8,10 @@ from __future__ import annotations
 from typing import Any, TYPE_CHECKING
 from .search import build_parameter_search
 from .refinement_settings_help import partition_refinement_fields, refinement_status_text
+from .task_parameter_groups import (
+    NORMAL_SECTIONS, OCR_SECTIONS, DISPLAY_SECTIONS, partition_sections,
+    ordinary_dependency_notes, ocr_dependency_notes,
+)
 from ...ocr.action_guard import describe_shared_ocr_selection
 if TYPE_CHECKING:
     from PIL import Image
@@ -355,11 +359,25 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
     self._add_collapsible_settings(
         normal, "实验：缩图版面估计（默认关闭）", (), scale_checks,
     )
-    self._add_collapsible_settings(
-        normal,
-        "高级设置（普通画线异常时再展开）",
-        self.NORMAL_ADVANCED_FIELDS,
-    )
+    for title, names, checks in partition_sections(
+            self.NORMAL_ADVANCED_FIELDS, (), NORMAL_SECTIONS):
+        self._add_collapsible_settings(normal, "高级：" + title, names, checks)
+    ordinary_status = tk.StringVar()
+    ordinary_label = ttk.Label(normal, textvariable=ordinary_status, justify="left")
+    ordinary_label.pack(anchor="w", fill="x", pady=(0, 8))
+    self._bind_responsive_labels(normal, ordinary_label, horizontal_padding=12, min_wrap=120)
+
+    def refresh_ordinary_status(*_args):
+        ordinary_status.set(ordinary_dependency_notes(
+            follow=bool(self.vars["follow_column_deformation"].get()),
+            scale=bool(self.vars["layout_scale_enabled"].get()),
+            scale_count=sum(bool(self.vars[key].get()) for _, key in scale_checks
+                            if key != "layout_scale_enabled"),
+        ))
+
+    for key in ("follow_column_deformation", *(key for _, key in scale_checks)):
+        self.vars[key].trace_add("write", refresh_ordinary_status)
+    refresh_ordinary_status()
     denoise_status = tk.StringVar()
     status_label = ttk.Label(normal, textvariable=denoise_status, justify="left")
     status_label.pack(anchor="w", fill="x", pady=(0, 8))
@@ -518,12 +536,31 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
         lens_row,
         lambda: self._show_setting_help("paddle_lens_mode"),
     )
-    self._add_collapsible_settings(
-        ocr_page,
-        "高级设置（漏检/误检有明确模式时再展开）",
-        self.OCR_ADVANCED_FIELDS,
-        self.OCR_ADVANCED_CHECKS,
-    )
+    for title, names, checks in partition_sections(
+            self.OCR_ADVANCED_FIELDS, self.OCR_ADVANCED_CHECKS, OCR_SECTIONS):
+        self._add_collapsible_settings(ocr_page, "高级：" + title, names, checks)
+
+    # Configured drawing-only dependencies; actual engine availability is separate.
+    ocr_dependency = tk.StringVar()
+    ocr_dependency_label = ttk.Label(ocr_page, textvariable=ocr_dependency, justify="left")
+    ocr_dependency_label.pack(anchor="w", fill="x", pady=(0, 8))
+    self._bind_responsive_labels(ocr_page, ocr_dependency_label, horizontal_padding=12, min_wrap=120)
+
+    def refresh_ocr_dependencies(*_args):
+        writing = self.vars.get("layout_writing_mode")
+        mode = writing.get() if writing is not None else parent.settings.layout_writing_mode
+        ocr_dependency.set(ocr_dependency_notes(
+            header=bool(self.vars["paddle_auto_header_rule"].get()),
+            compare=bool(self.vars["paddle_compare_tesseract"].get()),
+            rescue=bool(self.vars["paddle_tesseract_rescue"].get()),
+            auto_psm=bool(self.vars["paddle_tesseract_auto_psm"].get()),
+            vertical=str(mode).startswith("vertical"),
+        ))
+
+    for name in ("paddle_auto_header_rule", "paddle_compare_tesseract",
+                 "paddle_tesseract_rescue", "paddle_tesseract_auto_psm"):
+        self.vars[name].trace_add("write", refresh_ocr_dependencies)
+    refresh_ocr_dependencies()
 
     # A disabled Lens retains its saved mode for later activation.
     channel_status = tk.StringVar()
@@ -574,16 +611,13 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
     self._bind_responsive_labels(
         appearance_group, appearance_help, horizontal_padding=24, min_wrap=160
     )
-    self._add_setting_group(
-        display,
-        "界面与校对",
-        self.DISPLAY_FIELDS,
-    )
-    self._add_check_group(
-        display,
-        "显示行为",
-        self.DISPLAY_STYLE_CHECKS + self.DISPLAY_CHECKS,
-    )
+    for title, names, checks in partition_sections(
+            self.DISPLAY_FIELDS, self.DISPLAY_STYLE_CHECKS + self.DISPLAY_CHECKS,
+            DISPLAY_SECTIONS):
+        if names:
+            self._add_setting_group(display, title, names)
+        if checks:
+            self._add_check_group(display, title + " · 显示行为", checks)
 
     shortcuts = self._scrollable_settings_page(shortcuts_tab)
     self._settings_intro(
@@ -651,6 +685,9 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
         tuple(name for name in self.EXPERT_FIELDS if name.startswith("layout_")),
         intro="优先由项目Profile设置。内部版面变换只读，最终坐标仍为原图坐标。",
     )
+    if "layout_writing_mode" in self.vars:
+        self.vars["layout_writing_mode"].trace_add("write", refresh_ocr_dependencies)
+        refresh_ocr_dependencies()
     self._add_collapsible_settings(
         advanced, "专家：OCR 后端、模型与网络",
         tuple(name for name in self.PROJECT_RUNTIME_FIELDS if name != "batch_interval")
