@@ -10,7 +10,7 @@ from typing import Any
 
 
 def write_settings_json(self: Any, path: Path, *, deps: dict[str, Any]) -> None:
-    """Publish whole settings JSON atomically with same-directory rollback."""
+    """Stage whole settings JSON and verify the same-directory replacement."""
     Path = deps["Path"]
     canonicalize_app_settings_payload = deps["canonicalize_app_settings_payload"]
     _normalize_display_opacity = deps["_normalize_display_opacity"]
@@ -55,10 +55,26 @@ def write_settings_json(self: Any, path: Path, *, deps: dict[str, Any]) -> None:
                 stream.write(serialized)
                 stream.flush()
                 os.fsync(stream.fileno())
+            staged = temporary.read_bytes()
             os.replace(temporary, path)
-        finally:
+            if temporary.exists() or path.read_bytes() != staged:
+                raise RuntimeError(
+                    "Settings publication could not be verified; inspect the target "
+                    "before retrying"
+                )
+        except Exception as publication_error:
             if temporary is not None:
-                temporary.unlink(missing_ok=True)
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError as cleanup_error:
+                    failure = RuntimeError(
+                        "Settings publication and temporary-file cleanup failed; "
+                        "inspect the target and .tmp file"
+                    )
+                    failure.publication_error = publication_error
+                    failure.cleanup_error = cleanup_error
+                    raise failure from publication_error
+            raise
 
 
 def read_settings_json(cls: type[Any], path: Path, *, deps: dict[str, Any], include_profile_presence: bool = False) -> Any:

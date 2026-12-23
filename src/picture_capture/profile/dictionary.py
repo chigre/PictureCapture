@@ -859,8 +859,16 @@ def write_project_profile(
             "grammar": {},
         },
     }
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    # Import at call time: formats depends on models/profile definitions.
+    # A partial Profile write must never truncate the previous configuration.
+    from ..io.formats import native_text_bytes, write_text_atomic
+    serialized = json.dumps(payload, ensure_ascii=False, indent=2)
+    try:
+        if not path.is_symlink() and path.read_bytes() == native_text_bytes(serialized):
+            return
+    except FileNotFoundError:
+        pass
+    write_text_atomic(path, serialized, encoding="utf-8")
 
 
 def starts_with_internal_article_symbol(text: str, profile: DictionaryProfile) -> str:

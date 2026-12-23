@@ -737,3 +737,31 @@ rewrite. Font minimums follow existing normalization, not arbitrary new
 upper limits. No OCR/drawing algorithm, production default or lock changes.
 Tests include grouping conservation, extension fallback, scope, validation
 and spin values; actual live Tk and full CI pending.
+
+
+## Phase 66: settings publication integrity and PDIC record boundaries
+
+AppSettings still stages with its existing lock, same-directory temporary
+file and fsync, then verifies that the stage was consumed and the target
+matches the actual staged bytes. A no-op or foreign replacement must not
+be reported as success. Cleanup errors preserve the original publication
+exception. Profile v3 now uses the existing verified atomic text writer
+and skips byte-identical normal-file updates. Legacy v1/v2 read-only handling
+remains before publication. No new disk schema or profile migration.
+
+The Settings Center no longer normalizes the seven display numeric values
+or five font aliases on unrelated saves. New explicit edits use the prior
+preflight bounds, and font aliases normalize only on edit. Save failure
+after entering the disk publication sequence identifies the failed stage
+and warns that independent files may already be committed. This is NOT a
+cross-file transaction or crash recovery protocol; memory rollback remains
+at the lifecycle owner. No blind disk rollback is attempted.
+
+PDIC serialization rejects empty or delimiter-containing current/neighbor
+page identifiers when records are present. Headword normalization is
+unchanged: existing fullwidth-hash and record-break policy remains, Unicode
+words and safe filename stems preserve their actual content. Do not silently
+rename a page token to make an invalid record. Existing valid PDIC format,
+reader and coordinate semantics remain unchanged. This specifically protects
+the serializer; it does not prove the previously reported native GUI
+special-character failure has been reproduced or fixed.

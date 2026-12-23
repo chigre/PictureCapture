@@ -199,6 +199,8 @@ def save_settings(self, *, close: bool = True, show_errors: bool = True, deps: d
     headword_filter_rules_path = deps["headword_filter_rules_path"]
     HEADWORD_FILTER_RULES_FILENAME = deps["HEADWORD_FILTER_RULES_FILENAME"]
     messagebox = deps["messagebox"]
+    publication_started = False
+    publication_stage = ""
     try:
         if (hasattr(self, "_settings_owner_project")
                 and self._settings_owner_project is not self.parent.project):
@@ -324,31 +326,20 @@ def save_settings(self, *, close: bool = True, show_errors: bool = True, deps: d
         self.parent.settings.paddle_lens_language = str(
             getattr(self.parent.settings, "ocr_language", "") or ""
         )
-        self.parent.settings.main_entry_font_family = normalize_content_font_setting(
-            self.parent.settings.main_entry_font_family
-        )
-        self.parent.settings.illustration_label_font_family = normalize_content_font_setting(
-            self.parent.settings.illustration_label_font_family
-        )
-        self.parent.settings.ref_box_font_family = normalize_content_font_setting(
-            self.parent.settings.ref_box_font_family
-        )
-        self.parent.settings.main_entry_font_size = max(5, int(self.parent.settings.main_entry_font_size))
-        self.parent.settings.main_entry_width_chars = max(4, int(self.parent.settings.main_entry_width_chars))
-        self.parent.settings.main_entry_x_ratio = min(1.25, max(0.0, float(self.parent.settings.main_entry_x_ratio)))
-        self.parent.settings.review_entry_font_family = normalize_content_font_setting(
-            self.parent.settings.review_entry_font_family
-        )
-        self.parent.settings.review_simplified_font_family = normalize_content_font_setting(
-            self.parent.settings.review_simplified_font_family
-        )
-        self.parent.settings.review_entry_font_size = max(6, int(self.parent.settings.review_entry_font_size))
-        self.parent.settings.review_entry_vertical_padding = min(30, max(0, int(self.parent.settings.review_entry_vertical_padding)))
-        self.parent.settings.review_single_cjk_line_height = min(500, max(0, int(self.parent.settings.review_single_cjk_line_height)))
-        review_zoom_percent = float(self.parent.settings.review_zoom_percent)
-        self.parent.settings.review_zoom_percent = (
-            0.0 if review_zoom_percent <= 0 else min(250.0, max(20.0, review_zoom_percent))
-        )
+        # Unrelated edits must not silently normalize historical display values.
+        # New edits were preflighted; normalize font aliases only when edited.
+        for name in ("main_entry_font_family", "illustration_label_font_family",
+                     "ref_box_font_family", "review_entry_font_family",
+                     "review_simplified_font_family"):
+            if name in edited_fields:
+                setattr(self.parent.settings, name, normalize_content_font_setting(
+                    getattr(self.parent.settings, name)
+                ))
+        if "review_zoom_percent" in edited_fields:
+            review_zoom_percent = float(self.parent.settings.review_zoom_percent)
+            self.parent.settings.review_zoom_percent = (
+                0.0 if review_zoom_percent == 0 else review_zoom_percent
+            )
         if not 0 <= int(self.parent.settings.crop_parallel_workers) <= 8:
             raise ValueError("切图并行进程数必须为 0–8；0 表示自动，1 表示串行。")
         if not 1.0 <= float(self.parent.settings.paddle_band_width_ratio) <= 100.0:
@@ -396,9 +387,15 @@ def save_settings(self, *, close: bool = True, show_errors: bool = True, deps: d
                 self.destroy()
             return True
         if crop_changed:
+            if self.parent.project:
+                publication_started = True
+                publication_stage = "切图配置"
             self._save_integrated_crop_settings()
         if self.parent.project:
+            publication_started = True
+            publication_stage = "项目参数"
             self.parent.settings.to_json(settings_path(self.parent.project.root))
+            publication_stage = "项目 Profile"
             write_project_profile(
                 project_profile_path(self.parent.project.root),
                 self.parent.settings,
@@ -408,7 +405,9 @@ def save_settings(self, *, close: bool = True, show_errors: bool = True, deps: d
             rules_path = headword_filter_rules_path(self.parent.project.root, HEADWORD_FILTER_RULES_FILENAME)
             if rules_text != getattr(self, "_rules_saved_text", None) or not rules_path.exists():
                 rules_path.parent.mkdir(parents=True, exist_ok=True)
+                publication_stage = "词头过滤规则"
                 write_text_atomic(rules_path, rules_text.rstrip() + "\n", encoding="utf-8")
+            publication_stage = "界面刷新"
             self.parent._request_wordslist_reload(persist=False, redraw=False)
         self.parent.sync_quick_settings(); self.parent.redraw()
         saved_inputs.update(edited_inputs)
@@ -422,8 +421,16 @@ def save_settings(self, *, close: bool = True, show_errors: bool = True, deps: d
         return True
     except Exception as exc:
         self._last_settings_error = str(exc)
+        if publication_started:
+            # Earlier independent files may already be committed. Never claim
+            # rollback of disk files or overwrite an intervening foreign edit.
+            self._last_settings_error = (
+                f"{publication_stage}保存或刷新未确认：{exc}。"
+                "部分配置文件可能已写入；请核对磁盘配置并重新打开项目后再继续。"
+            )
         if show_errors:
-            messagebox.showerror("参数无效", str(exc), parent=self)
+            messagebox.showerror("参数保存未确认" if publication_started else "参数无效",
+                                 self._last_settings_error, parent=self)
         return False
 
 

@@ -191,6 +191,15 @@ def canonical_pdic_word(word: str) -> str:
 def serialize_pdic_text(entries: list[Entry], image_width: int, pages: tuple[str, str, str]) -> str:
     """Serialize PDIC without touching disk; the caller owns publication."""
     current, previous, following = pages
+    # A page identifier is an exact filename stem, not editable headword text.
+    # Escaping or transliterating it would break the downstream page lookup.
+    # Refuse unrepresentable identifiers before writing any record.
+    if entries:
+        for name, token in zip(("current", "previous", "following"), pages):
+            if not isinstance(token, str) or not token or _PDIC_WORD_UNSAFE.search(token):
+                raise ValueError(
+                    f"PDIC {name} page identifier contains a record delimiter or is empty: {token!r}"
+                )
     records: list[str] = []
     for entry in entries:
         x_percent = round(entry.x / image_width * 100, 2) if image_width else 0
