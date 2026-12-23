@@ -477,3 +477,27 @@ content-integrity workflow, not authenticated reviewer approval, proof of
 prospective registration, protection against deliberate editing of all
 artifacts, or verified source checkout. No native results or production
 setting changes.
+
+
+## Phase 58: independent annotation templates and project-equal metrics
+
+`python scripts/prepare_existing_marker_reference.py IMAGE PDIC --project ID
+--page ID --split development --transform identity --output reference.json`
+reads original bytes using the existing PDIC parser and reversible transform.
+The template binds image/PDIC hashes and every ordered row, including Unicode
+words. All reviewer-supplied lane, geometry and acceptable-Y labels are null,
+reviewer blank, provenance null and completeness false; the original canonical
+point is a review hint, not a label. Review the actual page and fill all fields
+independently before accepting the template as a study reference. Empty,
+duplicate-coordinate and out-of-source PDICs are refused. Output is exclusive
+creation; no input changes. No automatic review or geometry estimation.
+
+Batch reports now also give project-equal mean interval errors and in-range
+fractions at initial, first and final accepted states. Within each project,
+pages are equally weighted, then projects equally weighted. Individual project
+summaries retain page and marker denominators; marker-weighted and page-equal
+metrics remain. This descriptive summary is not cluster-adjusted inference.
+Because the freeze recomputes aggregates, regenerate old development reports
+under the declared new revision before freezing rather than mixing versions.
+Eight synthetic test instances added; not executed locally. Native data,
+production normalization and real save transaction remain outside this scope.

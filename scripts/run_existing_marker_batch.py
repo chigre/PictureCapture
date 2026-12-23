@@ -8,6 +8,7 @@ A failed or duplicate page prevents aggregate comparison.
 from __future__ import annotations
 
 import argparse
+from collections import defaultdict
 import json
 from pathlib import Path
 
@@ -91,6 +92,27 @@ def _page_metrics(trajectory, baseline):
     }
 
 
+def _project_metrics(pages):
+    """Weight projects equally, then pages equally within each project."""
+    groups = defaultdict(list)
+    for page in pages:
+        groups[page["project"]].append(page)
+    output = []
+    for project, members in sorted(groups.items()):
+        n = len(members)
+        output.append({
+            "project": project, "page_count": n,
+            "markers": sum(p["markers"] for p in members),
+            **{f"page_equal_{stage}_error_px": sum(
+                p[f"{stage}_error_sum_px"]/p["markers"] for p in members)/n
+               for stage in ("initial", "first", "final")},
+            **{f"page_equal_{stage}_in_range_fraction": sum(
+                p[f"{stage}_in_range"]/p["markers"] for p in members)/n
+               for stage in ("initial", "first", "final")},
+        })
+    return output
+
+
 def _aggregate(reports, names):
     result = []
     for name in names:
@@ -105,8 +127,17 @@ def _aggregate(reports, names):
             "initial_error_sum_px", "first_error_sum_px", "final_error_sum_px",
             "improved_vs_baseline_final", "worsened_vs_baseline_final",
             "cumulative_shift_sum_px")}
+        projects = _project_metrics(pages)
         result.append({
             "name": name, "page_count": len(pages), **counts,
+            "project_count": len(projects),
+            **{f"project_equal_{stage}_error_px": sum(
+                p[f"page_equal_{stage}_error_px"] for p in projects)/len(projects)
+               for stage in ("initial", "first", "final")},
+            **{f"project_equal_{stage}_in_range_fraction": sum(
+                p[f"page_equal_{stage}_in_range_fraction"] for p in projects)/len(projects)
+               for stage in ("initial", "first", "final")},
+            "projects": projects,
             "marker_weighted_final_error_px": counts["final_error_sum_px"]/total,
             "page_equal_final_error_px": sum(p["final_error_sum_px"]/p["markers"]
                                              for p in pages)/len(pages),
@@ -179,7 +210,7 @@ def run_frozen_batch(raw, base, *, split="development", selected=None):
             "Descriptive comparison only; no automatic configuration selection.",
             "Declared revision, not a verified repository checkout; exact image-byte deduplication only.",
             "Fixed canonical geometry and leaf trajectories, not full production refinement or save.",
-            "Page and marker weighted descriptive metrics; not statistical inference.",
+            "Project, page and marker weighted descriptive metrics; not statistical inference.",
         ],
     }
 
