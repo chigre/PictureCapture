@@ -92,7 +92,11 @@ def _bind_reference(raw, *, image_sha, pdic_sha, entries, size, transform):
 
 def run(plan_path):
     path = Path(plan_path).resolve()
-    raw = path.read_bytes()
+    return run_frozen(path.read_bytes(), path.parent)
+
+
+def run_frozen(raw, base):
+    """Evaluate captured plan bytes relative to their original directory."""
     plan = strict_json(raw)
     require(isinstance(plan, dict) and
             plan.get("format") == "picture-capture-existing-marker-plan-v1" and
@@ -100,7 +104,7 @@ def run(plan_path):
     require(type(plan.get("max_steps")) is int and 1 <= plan["max_steps"] <= 20,
             "max_steps must be integer 1..20")
     transform = LayoutTransform(plan.get("transform"))
-    inputs = {key: frozen_bytes(path.parent, plan.get(key))
+    inputs = {key: frozen_bytes(Path(base), plan.get(key))
               for key in ("image", "pdic", "reference", "effective_settings")}
     hashes = {key: digest(value) for key, value in inputs.items()}
     configs = _settings_and_configs(inputs["effective_settings"], plan.get("configurations"))

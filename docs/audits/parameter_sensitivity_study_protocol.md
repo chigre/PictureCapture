@@ -427,3 +427,27 @@ analysis preparation, Profile/LayoutRows resolver, companion-sidecar
 guard or a project save transaction. Reviewer independence is declared
 and not authenticated; no validation split or parameter selection. No
 real scanned-book data or production parameter changes.
+
+
+## Phase 56: paired multi-page development comparison
+
+`python scripts/run_existing_marker_batch.py batch.json --output report.json`
+uses a `picture-capture-existing-marker-batch-v1` manifest with declared
+revision, step cap, common named configurations and at least two pages.
+Each page declares project/page identity and a path/SHA-256 of its frozen
+single-page plan. Use the captured plan bytes directly (no reopening after
+hash validation). Child plans must match revision, cap and configurations;
+effective baseline settings may differ by page but remain visible.
+Each source image byte digest and declared project/page pair must be unique.
+This is exact-byte deduplication, not visual duplicate detection.
+
+The attempt ledger retains every declared page. An input, runtime or identity
+failure prevents aggregate comparison; no failed page becomes an empty
+prediction. Retain all successful page reports. Report both first accepted
+step and final accepted trajectory interval error (a colliding proposal is
+not accepted), in-range counts, paired final improvements/worsenings against
+baseline, cumulative displacement, termination counts and inversion flags.
+Distinguish marker-weighted and page-equal descriptive means. The latter
+does not account for within-project clustering. No statistical inference,
+automatic selection, or validation split yet. Nine synthetic regression
+instances added; execution requires CI. No production changes or native data.
