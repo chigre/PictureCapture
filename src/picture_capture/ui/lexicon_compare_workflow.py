@@ -79,7 +79,8 @@ def _request_wordslist_reload(
             on_error(ValueError("尚未打开项目"))
         return
 
-    configured = self.settings.wordslist_path
+    source_configured = self.settings.wordslist_path
+    configured = source_configured
     stored_value: str | None = None
     if selected_path is not None:
         selected_path = selected_path.expanduser().resolve()
@@ -98,16 +99,28 @@ def _request_wordslist_reload(
 
     def worker():
         words = read_noncomment_lines(path) if path.exists() else []
-        return words
+        # Materialize both private containers off Tk. A 360k-word hash set
+        # can otherwise consume more than the cooperative delivery budget.
+        prepared_words = list(words)
+        return prepared_words, set(prepared_words)
 
-    def done(words) -> None:
-        if self.project is not project:
+    def still_current():
+        # Same-key generations already protect competing asynchronous
+        # requests. An independent settings edit can also change the path
+        # without replacing this worker, so check the captured configuration.
+        return self.project is project and self.settings.wordslist_path == source_configured
+
+    def done(prepared) -> None:
+        if not still_current():
+            if self.project is project:
+                self.status_var.set("wordslist 路径已变更；旧加载结果已丢弃，请重新加载。")
             return
+        words, membership = prepared
         if stored_value is not None:
             self.settings.wordslist_path = stored_value
             project.settings.wordslist_path = stored_value
-        project.words = list(words)
-        self._project_words = set(words)
+        project.words = words
+        self._project_words = membership
         if persist:
             self.settings.to_json(settings_path(project.root))
         if redraw and self.current_page is not None and self.image is not None:
@@ -119,7 +132,7 @@ def _request_wordslist_reload(
     def failed(exc, detail) -> None:
         if detail:
             print(detail)
-        if self.project is project:
+        if still_current():
             self.status_var.set(f"wordslist 读取失败：{exc}")
             if on_error is not None:
                 on_error(exc)

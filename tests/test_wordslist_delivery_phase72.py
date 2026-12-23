@@ -1,0 +1,133 @@
+"""Reference wordlist worker: private containers and stale-path delivery."""
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+import threading
+
+import pytest
+
+from picture_capture.ui import lexicon_compare_workflow as workflow
+
+
+def fixture(tmp_path, *, existing=True):
+    source = tmp_path / "words.txt"
+    if existing:
+        source.write_text("甲\n乙\n", encoding="utf-8")
+    events = []
+    jobs = []
+    original = ["old"]
+    settings = SimpleNamespace(wordslist_path="words.txt",
+                               to_json=lambda path: events.append(("persist", path)))
+    project = SimpleNamespace(root=tmp_path, words=original, settings=settings)
+    view = SimpleNamespace(
+        project=project, settings=settings, _project_words=set(original),
+        current_page=tmp_path / "page.png", image=object(),
+        status_var=SimpleNamespace(set=lambda message: events.append(("status", message))),
+        redraw=lambda: events.append(("redraw", None)),
+        show_error=lambda *args: events.append(("error", args)),
+        _start_ui_worker=lambda key, worker, done, failed: jobs.append((key, worker, done, failed)),
+    )
+    deps = SimpleNamespace(
+        resolve_wordslist_path=lambda root, configured: root / configured,
+        read_noncomment_lines=lambda path: ["甲", "𠯩", "cafe\u0301", "甲"],
+        settings_path=lambda root: root / "settings.json",
+    )
+    return view, deps, project, events, jobs
+
+
+def test_worker_prepares_private_list_and_membership_before_tk_delivery(tmp_path):
+    view, deps, project, events, jobs = fixture(tmp_path)
+    owner_thread = threading.get_ident()
+    visits = []
+
+    class Source(list):
+        def __iter__(self):
+            visits.append(threading.get_ident())
+            return super().__iter__()
+
+    source = Source(["甲", "𠯩", "cafe\u0301", "甲"])
+    deps.read_noncomment_lines = lambda path: source
+    workflow._request_wordslist_reload(view, deps, persist=False,
+                                     on_done=lambda path, count: events.append(("done", count)))
+    key, worker, done, failed = jobs[0]
+    assert key == "wordslist-reload"
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        prepared = pool.submit(worker).result()
+    assert visits and all(t != owner_thread for t in visits)
+    assert project.words == ["old"] and view._project_words == {"old"}
+    assert prepared[0] is not source
+    done(prepared)
+    assert project.words is prepared[0] and view._project_words is prepared[1]
+    assert project.words == ["甲", "𠯩", "cafe\u0301", "甲"]
+    assert view._project_words == {"甲", "𠯩", "cafe\u0301"}
+    assert ("done", 4) in events and ("redraw", None) in events
+    assert not any(kind == "persist" for kind, _ in events)
+
+
+@pytest.mark.parametrize("selected", [False, True])
+def test_changed_configured_path_disallows_stale_delivery(tmp_path, selected):
+    view, deps, project, events, jobs = fixture(tmp_path)
+    choice = tmp_path / "chosen.txt"
+    choice.write_text("甲", encoding="utf-8")
+    workflow._request_wordslist_reload(
+        view, deps, choice if selected else None,
+        on_done=lambda *_: pytest.fail("stale completion callback"),
+        on_error=lambda *_: pytest.fail("stale error callback"),
+    )
+    _, worker, done, failed = jobs[0]
+    prepared = worker()
+    view.settings.wordslist_path = "newer.txt"
+    done(prepared)
+    failed(OSError("stale"), None)
+    assert view.settings.wordslist_path == "newer.txt"
+    assert project.words == ["old"] and view._project_words == {"old"}
+    assert not any(kind in {"persist", "redraw", "error"} for kind, _ in events)
+    assert "旧加载结果已丢弃" in events[-1][1]
+
+
+def test_project_switch_discards_pending_success_and_failure(tmp_path):
+    view, deps, old, events, jobs = fixture(tmp_path)
+    workflow._request_wordslist_reload(view, deps)
+    _, worker, done, failed = jobs[0]
+    prepared = worker()
+    view.project = SimpleNamespace(root=tmp_path, words=["new"], settings=view.settings)
+    prior = list(events)
+    done(prepared)
+    failed(OSError("stale"), None)
+    assert old.words == ["old"] and view.project.words == ["new"]
+    assert events == prior
+
+
+def test_selected_path_persist_and_redraw_keep_contract(tmp_path):
+    view, deps, project, events, jobs = fixture(tmp_path)
+    choice = tmp_path / "new.txt"
+    choice.write_text("新", encoding="utf-8")
+    workflow._request_wordslist_reload(view, deps, choice)
+    _, worker, done, _ = jobs[0]
+    assert view.settings.wordslist_path == "words.txt"
+    done(worker())
+    assert view.settings.wordslist_path == project.settings.wordslist_path == "new.txt"
+    assert ("persist", tmp_path / "settings.json") in events
+    assert ("redraw", None) in events
+
+
+def test_missing_path_prepares_empty_containers(tmp_path):
+    view, deps, project, events, jobs = fixture(tmp_path, existing=False)
+    workflow._request_wordslist_reload(view, deps, persist=False, redraw=False)
+    _, worker, done, _ = jobs[0]
+    prepared = worker()
+    assert prepared == ([], set())
+    done(prepared)
+    assert project.words == [] and view._project_words == set()
+    assert not any(kind in {"persist", "redraw"} for kind, _ in events)
+
+
+def test_current_worker_failure_retains_previous_list(tmp_path):
+    view, deps, project, events, jobs = fixture(tmp_path)
+    errors = []
+    workflow._request_wordslist_reload(view, deps, on_error=errors.append)
+    _, _, _, failed = jobs[0]
+    error = OSError("read failure")
+    failed(error, None)
+    assert errors == [error]
+    assert project.words == ["old"] and view._project_words == {"old"}
+    assert not any(kind in {"persist", "redraw"} for kind, _ in events)
