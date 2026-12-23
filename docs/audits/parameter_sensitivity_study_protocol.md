@@ -392,3 +392,38 @@ leaf outcomes in selected tests). The original image, settings and
 marker rows are unchanged in the real-leaf test, including Unicode word
 identity. No native book, real PDIC binding, source/canonical mapping,
 simplified companion validation, GUI or save transaction tested here.
+
+
+## Phase 55: frozen source bytes and existing-PDIC identity binding
+
+The single-page development-only CLI is
+`python scripts/run_existing_marker_study.py plan.json --output report.json`.
+The plan format is `picture-capture-existing-marker-plan-v1`, with revision
+declaration, transform, max_steps, four path/SHA-256 specifications (image,
+pdic, reference, effective_settings), and baseline plus one-factor variants.
+The effective settings JSON must contain exactly the six leaf settings,
+using the existing typed study bounds. Duplicate effective configurations
+and variants identical to baseline are rejected. The reference format is
+`picture-capture-existing-marker-reference-v1`: source image and PDIC
+digests, source size, transform, project/page/reviewer, development split,
+declared independent manual review and complete_page_reviewed=true.
+Every row contains zero-based pdic_index, exact source_xy and word, ID,
+lane, line height, canonical column/page bounds and inclusive acceptable_y.
+
+Read and hash the actual captured bytes once; use the production
+parse_pdic_bytes decoder/parser and LayoutTransform point and image
+functions. Bind each reviewed row in original PDIC order; derive canonical
+coordinates from stored source positions rather than trusting supplied
+canonical positions. Run each variant on the same read-only grayscale
+array and original marker list, with explicit effective settings; inverse
+map final positions into source pixels. Output is an exclusively created
+JSON report, never a rewritten PDIC. A failed run does not produce a
+completed report. Nineteen synthetic regression instances cover four
+transforms, two encodings, identity preservation and invalid inputs;
+full CI execution remains required.
+
+This is a fixed-geometry development diagnostic, not the production
+analysis preparation, Profile/LayoutRows resolver, companion-sidecar
+guard or a project save transaction. Reviewer independence is declared
+and not authenticated; no validation split or parameter selection. No
+real scanned-book data or production parameter changes.
