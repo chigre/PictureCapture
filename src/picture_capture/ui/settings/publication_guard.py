@@ -26,3 +26,7 @@ def mark_publication_uncertain(dialog, reason):
     if project is not None:
         parent._settings_uncertain_project = project
         parent._settings_uncertain_message = reason
+
+
+class PrepublicationValidationError(ValueError):
+    """A validation rejection before entering any file publication."""

@@ -8,7 +8,10 @@ from typing import Any, TYPE_CHECKING
 from copy import copy
 from ...io.formats import write_text_atomic
 from .task_parameter_groups import validate_display_edits, review_zoom_steps
-from .publication_guard import mark_publication_uncertain, publication_warning
+from .publication_guard import (
+    PrepublicationValidationError, mark_publication_uncertain, publication_warning,
+)
+from .post_save_refresh import finish_saved_settings
 from ...illustration.candidate_size import validate_illustration_edits
 from ...profile.ocr_parameter_contract import (
     validate_refinement_input, OCR_BACKEND_FIELDS, profile_validation_changed,
@@ -208,6 +211,9 @@ def save_settings(self, *, close: bool = True, show_errors: bool = True, deps: d
         return False
     publication_started = False
     publication_stage = ""
+    reload_wordslist = None
+    if getattr(self, "_settings_wordslist_refresh_pending", False) and self.parent.project:
+        reload_wordslist = lambda: self.parent._request_wordslist_reload(persist=False, redraw=False)
     try:
         if (hasattr(self, "_settings_owner_project")
                 and self._settings_owner_project is not self.parent.project):
@@ -390,6 +396,12 @@ def save_settings(self, *, close: bool = True, show_errors: bool = True, deps: d
                 self.parent.project.root, HEADWORD_FILTER_RULES_FILENAME
             ).exists())
         ):
+            if getattr(self, "_settings_refresh_warning", ""):
+                # Retry UI effects only: the previous draft is already saved.
+                return finish_saved_settings(
+                    self, reload_wordslist=reload_wordslist, close=close,
+                    show_errors=show_errors, messagebox=messagebox,
+                )
             if close:
                 self.destroy()
             return True
@@ -397,7 +409,12 @@ def save_settings(self, *, close: bool = True, show_errors: bool = True, deps: d
             if self.parent.project:
                 publication_started = True
                 publication_stage = "切图配置"
-            self._save_integrated_crop_settings()
+            try:
+                self._save_integrated_crop_settings()
+            except PrepublicationValidationError:
+                # The native crop owner has not entered publication.
+                publication_started = False
+                raise
         if self.parent.project:
             publication_started = True
             publication_stage = "项目参数"
@@ -414,25 +431,26 @@ def save_settings(self, *, close: bool = True, show_errors: bool = True, deps: d
                 rules_path.parent.mkdir(parents=True, exist_ok=True)
                 publication_stage = "词头过滤规则"
                 write_text_atomic(rules_path, rules_text.rstrip() + "\n", encoding="utf-8")
-            publication_stage = "界面刷新"
-            self.parent._request_wordslist_reload(persist=False, redraw=False)
-        self.parent.sync_quick_settings(); self.parent.redraw()
+            # A display/layout-only edit cannot change reference file contents.
+            # Keep explicit path/rule edits, legacy first saves and previously
+            # failed dispatches on the normal background reload path.
+            if (reload_wordslist is not None or rules_changed
+                    or not hasattr(self, "_settings_saved_inputs")
+                    or original_settings.wordslist_path != self.parent.settings.wordslist_path):
+                reload_wordslist = lambda: self.parent._request_wordslist_reload(persist=False, redraw=False)
         saved_inputs.update(edited_inputs)
         geometry_inputs.update({name: value for name, value in edited_inputs.items() if name in geometry_inputs})
         if crop_inputs is not None:
             self._crop_saved_inputs = current_crop_inputs
         self._rules_saved_text = rules_text
         self._profile_selection_changed = False
-        if close:
-            self.destroy()
-        return True
     except Exception as exc:
         self._last_settings_error = str(exc)
         if publication_started:
             # Earlier independent files may already be committed. Never claim
             # rollback of disk files or overwrite an intervening foreign edit.
             self._last_settings_error = (
-                f"{publication_stage}保存或刷新未确认：{exc}。"
+                f"{publication_stage}保存未确认：{exc}。"
                 "部分配置文件可能已写入；请核对磁盘配置并重新打开项目后再继续。"
             )
             mark_publication_uncertain(self, self._last_settings_error)
@@ -440,6 +458,13 @@ def save_settings(self, *, close: bool = True, show_errors: bool = True, deps: d
             messagebox.showerror("参数保存未确认" if publication_started else "参数无效",
                                  self._last_settings_error, parent=self)
         return False
+
+    # All native writers have returned successfully and the form baseline
+    # now reflects those edits. No UI failure may cause memory rollback.
+    return finish_saved_settings(
+        self, reload_wordslist=reload_wordslist, close=close,
+        show_errors=show_errors, messagebox=messagebox,
+    )
 
 
 # Actual SettingsDialog value initialization (percent/pixel and language choices).

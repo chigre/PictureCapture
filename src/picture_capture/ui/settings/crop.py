@@ -18,6 +18,7 @@ from ...crop.settings import (
 )
 from ...persistence.project_storage import qt_root
 from ...io.formats import write_text_atomic
+from .publication_guard import PrepublicationValidationError
 from ...crop.single_line_merge_settings import (
     MERGE_HELP,
     MERGE_LABEL,
@@ -489,7 +490,7 @@ def crop_settings_payload(dialog, *, validate_cross_fields: bool = True) -> dict
     }
 
 
-def save_integrated_crop_settings(dialog) -> None:
+def _prepare_integrated_crop_settings(dialog) -> dict:
     saved_inputs = getattr(dialog, "_crop_saved_inputs", None)
     # Cross-field constraints concern the effective merged pair, not a stale
     # combination of the old form values and a newly edited field.
@@ -509,6 +510,16 @@ def save_integrated_crop_settings(dialog) -> None:
             raise ValueError("一般页切图下边界必须大于上边界，或填0表示页面底部")
         if payload["entry_width_mode"] == "fixed" and payload["entry_fixed_width"] < 1:
             raise ValueError("手动词条宽度必须大于0")
+    return payload
+
+
+def save_integrated_crop_settings(dialog) -> None:
+    # Validation and latest-config merging are read-only. Distinguish a
+    # rejected draft from a failure during the actual publication attempt.
+    try:
+        payload = _prepare_integrated_crop_settings(dialog)
+    except ValueError as exc:
+        raise PrepublicationValidationError(str(exc)) from exc
     if not dialog.parent.project:
         dialog.parent.settings.crop_parallel_workers = int(payload["parallel_workers"])
         return

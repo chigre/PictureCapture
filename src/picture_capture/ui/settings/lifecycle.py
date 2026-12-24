@@ -181,7 +181,7 @@ def run_autosave(dialog: Any) -> None:
     ok = _save_without_partial_settings(dialog, close=False, show_errors=False)
     if hasattr(dialog, "_settings_save_status_var"):
         dialog._settings_save_status_var.set(
-            "✓ 已自动保存"
+            (getattr(dialog, "_settings_refresh_warning", "") or "✓ 已自动保存")
             if ok
             else "⚠ 磁盘配置未确认；自动保存暂停"
             if publication_warning(dialog)
@@ -193,7 +193,7 @@ def validate_settings_now(dialog: Any) -> bool:
     ok = _save_without_partial_settings(dialog, close=False, show_errors=True)
     if hasattr(dialog, "_settings_save_status_var"):
         dialog._settings_save_status_var.set(
-            "✓ 当前设置有效并已保存" if ok else
+            (getattr(dialog, "_settings_refresh_warning", "") or "✓ 当前设置有效并已保存") if ok else
             "⚠ 磁盘配置未确认；请核对并重新加载项目"
             if publication_warning(dialog) else "⚠ 请修正无效设置"
         )
