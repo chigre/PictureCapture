@@ -1,5 +1,4 @@
 """Optional GUI settings writes must not undo committed text or live bookmarks."""
-from pathlib import Path
 from types import SimpleNamespace as NS
 
 import pytest
@@ -24,15 +23,15 @@ def fixture(tmp_path, *, separate=False):
 
 
 @pytest.mark.parametrize("separate", [False, True])
-def test_bookmark_adoption_follows_confirmed_publication(tmp_path, separate):
+def test_bookmark_adoption_follows_confirmed_publication(tmp_path, separate, monkeypatch):
     app, project, target = fixture(tmp_path, separate=separate)
-    original = app.settings.to_json
-    def write(path):
+    original = type(app.settings).to_json
+    def write(proposal, path):
+        assert proposal is not app.settings and proposal is not project.settings
+        assert proposal.page_bookmarks == ["new"]
         assert app.settings.page_bookmarks == project.settings.page_bookmarks == ["old"]
-        original(path)
-        path.write_text("new", encoding="utf-8")
-    # Use the actual copy's bound method for the success case.
-    app.settings.to_json = write
+        original(proposal, path)
+    monkeypatch.setattr(type(app.settings), "to_json", write)
     publish_page_bookmarks(app, project, ["new"], target)
     assert app.settings.page_bookmarks == project.settings.page_bookmarks == ["new"]
     assert target.read_text(encoding="utf-8") == "new"
