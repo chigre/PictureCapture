@@ -76,7 +76,12 @@ def reload_wordslist_reference(
         publish_project_settings(self, project, proposed, settings_path(project.root),
                                  label="wordslist 参数")
     # A successful synchronous adoption supersedes even a same-path worker.
-    invalidate = getattr(self, "_invalidate_ui_worker", None)
+    state = vars(self)
+    # A partial compatibility shell has no worker runtime yet. Do not call
+    # Tk's fallback lookup or a class method that requires missing registries.
+    invalidate = state.get("_invalidate_ui_worker")
+    if invalidate is None and "_ui_worker_generations" in state and "_ui_worker_handlers" in state:
+        invalidate = self._invalidate_ui_worker
     if invalidate is not None:
         invalidate("wordslist-reload")
     if stored is not None:

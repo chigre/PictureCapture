@@ -302,3 +302,40 @@ def test_sync_read_only_under_fence(tmp_path):
     )
     assert project.words == ["甲", "𠯩", "cafe\u0301", "甲"]
     assert not any(kind in {"persist", "redraw"} for kind, _ in events)
+
+
+
+def test_sync_reload_accepts_uninitialized_tk_shell(tmp_path):
+    import tkinter as tk
+    from picture_capture.ui.settings.publication_guard import project_publication_warning
+
+    view, deps, project, events, jobs = fixture(tmp_path)
+
+    class Shell(tk.Tk):
+        def _invalidate_ui_worker(self, key):
+            pytest.fail("worker runtime does not exist yet")
+
+    shell = Shell.__new__(Shell)
+    vars(shell).update(vars(view))
+    assert not project_publication_warning(shell)
+    assert workflow.reload_wordslist_reference(shell, deps, redraw=False) == (tmp_path / "words.txt", 4)
+    assert ("persist", tmp_path / "settings.json") in events
+
+
+def test_sync_reload_invalidates_initialized_class_worker(tmp_path):
+    import tkinter as tk
+
+    view, deps, project, events, jobs = fixture(tmp_path)
+
+    class Shell(tk.Tk):
+        def _invalidate_ui_worker(self, key):
+            self._ui_worker_generations[key] += 1
+            self._ui_worker_handlers.pop((key, 1))
+
+    shell = Shell.__new__(Shell)
+    vars(shell).update(vars(view))
+    shell._ui_worker_generations = {"wordslist-reload": 1}
+    shell._ui_worker_handlers = {("wordslist-reload", 1): object(), ("other", 1): object()}
+    workflow.reload_wordslist_reference(shell, deps, persist=False, redraw=False)
+    assert shell._ui_worker_generations == {"wordslist-reload": 2}
+    assert set(shell._ui_worker_handlers) == {("other", 1)}
