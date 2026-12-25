@@ -1,10 +1,11 @@
 """In-process Settings Center retry fence after an uncertain disk publication.
 
-This does not lock files or recover a transaction. Only cooperating Settings
-Center and wordslist writers honor this in-process fence.
+This does not lock files or recover a transaction. Only cooperating GUI
+writers honor this in-process fence.
 Project identity, not equality, scopes the fence to the loaded project.
 """
 from __future__ import annotations
+from copy import copy
 
 
 def publication_warning(dialog):
@@ -54,6 +55,15 @@ def publish_project_settings(parent, project, proposed, target, *, label="项目
         reason = f"{label}保存未确认：{exc}。请核对磁盘配置并重新加载项目。"
         mark_project_publication_uncertain(parent, project, reason)
         raise RuntimeError(reason) from exc
+
+
+def publish_page_bookmarks(parent, project, bookmarks, target):
+    """Keep both live bookmark lists untouched until disk confirms the edit."""
+    proposed = copy(parent.settings)
+    proposed.page_bookmarks = list(bookmarks)
+    publish_project_settings(parent, project, proposed, target, label="页面书签")
+    parent.settings.page_bookmarks = list(proposed.page_bookmarks)
+    project.settings.page_bookmarks = list(proposed.page_bookmarks)
 
 
 class PrepublicationValidationError(ValueError):

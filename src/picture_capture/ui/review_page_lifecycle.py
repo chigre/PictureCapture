@@ -5,6 +5,7 @@ No import of the heavyweight app module; original Tk callback signatures remain.
 from __future__ import annotations
 
 from .section_draft import ready_for_transition
+from .settings.publication_guard import publish_project_settings
 from ..preprocess.page_pixels import decoder_has_normalized_gray_pixels, normalize_owned_decoder_rgb
 from ..profile.semantics import geometry_analysis_image
 from ..processing import derive_geometry as _canonical_derive_geometry
@@ -23,7 +24,7 @@ from .appearance import normalize_appearance_mode, themed_display_image
 from .overlay_layout_helpers import review_auto_fit_zoom
 from PIL import Image as _PillowImage
 from ..proofreading.save_notices import (
-    EVIDENCE_WARNING, MANUAL_PENDING_WARNING, ReviewEditorTextConflict,
+    EVIDENCE_WARNING, MANUAL_PENDING_WARNING, SETTINGS_WARNING, ReviewEditorTextConflict,
     ReviewSaveSourceChanged, add_review_save_warning,
     manual_selection_pending,
 )
@@ -515,15 +516,29 @@ def save(self, deps: ReviewPageDeps, *, redraw_main: bool = True) -> bool:
                 parent=self,
             )
         return False
-    if self.parent.project:
+    settings_failed = False
+    project = self.parent.project
+    if project:
         try:
-            self.parent.settings.to_json(settings_path(self.parent.project.root))
+            publish_project_settings(self.parent, project, self.parent.settings,
+                                     settings_path(project.root), label="校对显示参数")
         except (OSError, RuntimeError, ValueError):
-            pass
+            # The text transaction already committed. Never turn an
+            # optional settings failure into a request to repeat PDIC save.
+            settings_failed = True
+            add_review_save_warning(self.parent, SETTINGS_WARNING)
     if redraw_main:
         try:
             self.parent.redraw()
         except (RuntimeError, TclError):
+            pass
+    if settings_failed:
+        try:
+            status = self.parent.status_var
+            notice = str(status.get()).strip()
+            if SETTINGS_WARNING not in notice:
+                status.set(f"{notice} {SETTINGS_WARNING}".strip())
+        except (TclError, RuntimeError, AttributeError):
             pass
     return True
 

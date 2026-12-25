@@ -6,6 +6,7 @@ Dependencies bind at each call, without importing heavyweight app.py.
 from __future__ import annotations
 
 from .section_draft import ready_for_transition
+from .settings.publication_guard import publish_page_bookmarks, publish_project_settings
 from .review_initial_priority import review_foreground_crop_pending
 from .page_metadata_timer import schedule_page_metadata_step
 from ..proofreading.main_editor_sync import stage_main_only_editor_draft_for_view
@@ -93,9 +94,11 @@ def _apply_page_list_display_columns(self, deps: PageIndexDeps, *, save: bool = 
         self.settings.page_list_show_illustrations = "illustrations" in columns
         if save and self.project is not None:
             try:
-                self.settings.to_json(settings_path(self.project.root))
+                publish_project_settings(self, self.project, self.settings,
+                                         settings_path(self.project.root), label="页面列表显示参数")
             except Exception:
-                pass
+                # Display choices remain session-local when disk is uncertain.
+                self.status_var.set("页面列表显示参数未确认保存；请核对磁盘配置。")
     self._schedule_page_cell_overlay_refresh()
 
 
@@ -655,9 +658,13 @@ def _page_list_bookmark_click(self, deps: PageIndexDeps, event: tk.Event) -> str
         bookmarks.remove(stem)
     else:
         bookmarks.add(stem)
-    self.settings.page_bookmarks = sorted(bookmarks, key=_natural_text_key)
-    self.project.settings.page_bookmarks = list(self.settings.page_bookmarks)
-    self.settings.to_json(settings_path(self.project.root))
+    project = self.project
+    try:
+        publish_page_bookmarks(self, project, sorted(bookmarks, key=_natural_text_key),
+                               settings_path(project.root))
+    except (OSError, RuntimeError, ValueError):
+        self.status_var.set("页面书签未确认保存；保留原书签，请核对磁盘配置。")
+        return "break"
     self._update_page_row(index)
     return "break"
 

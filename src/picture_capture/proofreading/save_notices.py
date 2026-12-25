@@ -4,6 +4,7 @@ from __future__ import annotations
 AUXILIARY_WARNING = "附属界面或状态未刷新。"
 MAIN_EDITOR_PENDING_WARNING = "本次校对内容已保存；主界面有新输入或同步未确认，请核对后再保存。"
 EVIDENCE_WARNING = "本地校对操作日志写入失败。"
+SETTINGS_WARNING = "本次校对内容已保存；显示参数未确认保存，请核对磁盘配置。"
 MANUAL_PENDING_WARNING = "原词和简体已保存，但人工选择记录未确认；请核对后重试，不要切页。"
 
 
