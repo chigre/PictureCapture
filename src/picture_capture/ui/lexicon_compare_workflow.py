@@ -6,7 +6,12 @@ dependencies. The owner never imports the heavyweight app shell.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from copy import copy
 from typing import TYPE_CHECKING
+
+from .settings.publication_guard import (
+    mark_project_publication_uncertain, project_publication_warning,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -79,6 +84,15 @@ def _request_wordslist_reload(
             on_error(ValueError("尚未打开项目"))
         return
 
+    if persist and (warning := project_publication_warning(self)):
+        self.status_var.set(warning)
+        exc = RuntimeError(warning)
+        if on_error is not None:
+            on_error(exc)
+        else:
+            self.show_error("wordslist 保存未确认", exc)
+        return
+
     source_configured = self.settings.wordslist_path
     configured = source_configured
     stored_value: str | None = None
@@ -116,13 +130,40 @@ def _request_wordslist_reload(
                 self.status_var.set("wordslist 路径已变更；旧加载结果已丢弃，请重新加载。")
             return
         words, membership = prepared
+        if persist:
+            # Another Settings Center publication may have failed while the
+            # reader was running. Do not publish over its uncertain files.
+            if warning := project_publication_warning(self):
+                failed(RuntimeError(warning), None)
+                return
+            try:
+                proposed_settings = copy(self.settings)
+                if stored_value is not None:
+                    proposed_settings.wordslist_path = stored_value
+                target = settings_path(project.root)
+            except Exception as exc:
+                failed(exc, None)
+                return
+            try:
+                proposed_settings.to_json(target)
+            except Exception as exc:
+                # The writer may have replaced the file before raising.
+                # Preserve the last live state and prevent the chooser and
+                # Settings Center from blindly overwriting uncertain disk.
+                reason = (
+                    f"wordslist 参数保存未确认：{exc}。"
+                    "保留原词表；请核对磁盘配置并重新加载项目。"
+                )
+                mark_project_publication_uncertain(self, project, reason)
+                failure = RuntimeError(reason)
+                failure.__cause__ = exc
+                failed(failure, None)
+                return
         if stored_value is not None:
             self.settings.wordslist_path = stored_value
             project.settings.wordslist_path = stored_value
         project.words = words
         self._project_words = membership
-        if persist:
-            self.settings.to_json(settings_path(project.root))
         if redraw and self.current_page is not None and self.image is not None:
             self.redraw()
         self.status_var.set(f"wordslist 已载入：{path.name}｜{len(words)} 条")

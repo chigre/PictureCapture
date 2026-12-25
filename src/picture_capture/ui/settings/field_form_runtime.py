@@ -22,6 +22,18 @@ if TYPE_CHECKING:
     import tkinter.ttk as ttk
 
 
+def _content_font_choices(self, font, auto_font_family):
+    """Reuse the system font inventory within this Settings Center only."""
+    families = getattr(self, "_content_font_family_choices", None)
+    if families is None:
+        families = (
+            auto_font_family,
+            *tuple(sorted((f for f in font.families() if not f.startswith("@")), key=str.casefold)),
+        )
+        self._content_font_family_choices = families
+    return families
+
+
 def setting_widget(self, parent: ttk.Frame, name: str, deps: dict[str, Any]) -> tk.Widget:
     ttk = deps["ttk"]
     font = deps["font"]
@@ -49,10 +61,7 @@ def setting_widget(self, parent: ttk.Frame, name: str, deps: dict[str, Any]) -> 
         widget.bind("<FocusOut>", lambda _e: self._refresh_sort_choices())
         return widget
     if name in {"main_entry_font_family", "review_entry_font_family", "ref_box_font_family"}:
-        families = (
-            AUTO_FONT_FAMILY,
-            *tuple(sorted((f for f in font.families() if not f.startswith("@")), key=str.casefold)),
-        )
+        families = _content_font_choices(self, font, AUTO_FONT_FAMILY)
         return ttk.Combobox(
             parent, textvariable=var, values=families, state="normal", width=26,
         )

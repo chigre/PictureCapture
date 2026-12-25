@@ -131,3 +131,88 @@ def test_current_worker_failure_retains_previous_list(tmp_path):
     assert errors == [error]
     assert project.words == ["old"] and view._project_words == {"old"}
     assert not any(kind in {"persist", "redraw"} for kind, _ in events)
+
+
+def test_explicit_selection_persists_proposal_before_live_adoption(tmp_path):
+    from dataclasses import dataclass
+
+    view, deps, project, events, jobs = fixture(tmp_path)
+    target = tmp_path / "settings.json"
+    choice = tmp_path / "chosen.txt"
+    choice.write_text("新", encoding="utf-8")
+
+    @dataclass
+    class Settings:
+        wordslist_path: str = "words.txt"
+        def to_json(self, path):
+            assert self is not view.settings
+            assert view.settings.wordslist_path == project.settings.wordslist_path == "words.txt"
+            assert project.words == ["old"] and view._project_words == {"old"}
+            path.write_text(self.wordslist_path, encoding="utf-8")
+
+    view.settings = project.settings = Settings()
+    workflow._request_wordslist_reload(view, deps, choice)
+    _, worker, done, _ = jobs[0]
+    done(worker())
+    assert target.read_text(encoding="utf-8") == "chosen.txt"
+    assert view.settings.wordslist_path == project.settings.wordslist_path == "chosen.txt"
+    assert project.words == ["甲", "𠯩", "cafe\u0301", "甲"]
+
+
+@pytest.mark.parametrize("after_write", [False, True])
+def test_failed_selection_preserves_live_state_and_fences_retry(tmp_path, after_write):
+    from picture_capture.ui.settings.publication_guard import publication_warning
+
+    view, deps, project, events, jobs = fixture(tmp_path)
+    choice = tmp_path / "chosen.txt"
+    choice.write_text("新", encoding="utf-8")
+    target = tmp_path / "settings.json"
+    target.write_text("original", encoding="utf-8")
+    errors = []
+
+    def fail(path):
+        if after_write:
+            path.write_text("possibly published", encoding="utf-8")
+        raise OSError("injected writer failure")
+
+    view.settings.to_json = fail
+    workflow._request_wordslist_reload(view, deps, choice, on_error=errors.append)
+    _, worker, done, _ = jobs[0]
+    done(worker())
+    assert len(errors) == 1 and "保存未确认" in str(errors[0])
+    assert view.settings.wordslist_path == project.settings.wordslist_path == "words.txt"
+    assert project.words == ["old"] and view._project_words == {"old"}
+    assert target.read_text(encoding="utf-8") == ("possibly published" if after_write else "original")
+    assert publication_warning(SimpleNamespace(parent=view))
+    workflow._request_wordslist_reload(view, deps, choice, on_error=errors.append)
+    assert len(jobs) == 1 and len(errors) == 2
+    assert not any(kind == "redraw" for kind, _ in events)
+    view.project = SimpleNamespace(root=tmp_path, words=["reloaded"], settings=view.settings)
+    assert not publication_warning(SimpleNamespace(parent=view))
+
+
+def test_fence_created_during_read_blocks_persisted_adoption(tmp_path):
+    from picture_capture.ui.settings.publication_guard import mark_project_publication_uncertain
+
+    view, deps, project, events, jobs = fixture(tmp_path)
+    errors = []
+    workflow._request_wordslist_reload(view, deps, on_error=errors.append)
+    _, worker, done, _ = jobs[0]
+    prepared = worker()
+    mark_project_publication_uncertain(view, project, "prior write uncertain")
+    done(prepared)
+    assert len(errors) == 1 and "prior write uncertain" in str(errors[0])
+    assert project.words == ["old"] and view._project_words == {"old"}
+    assert not any(kind in {"persist", "redraw"} for kind, _ in events)
+
+
+def test_read_only_reload_does_not_publish_under_fence(tmp_path):
+    from picture_capture.ui.settings.publication_guard import mark_project_publication_uncertain
+
+    view, deps, project, events, jobs = fixture(tmp_path)
+    mark_project_publication_uncertain(view, project, "prior write uncertain")
+    workflow._request_wordslist_reload(view, deps, persist=False, redraw=False)
+    _, worker, done, _ = jobs[0]
+    done(worker())
+    assert project.words == ["甲", "𠯩", "cafe\u0301", "甲"]
+    assert not any(kind in {"persist", "redraw"} for kind, _ in events)

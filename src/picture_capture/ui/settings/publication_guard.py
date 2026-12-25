@@ -8,14 +8,26 @@ from __future__ import annotations
 
 def publication_warning(dialog):
     parent = dialog.parent
-    project = getattr(parent, "project", None)
     # The dialog itself remains fenced even if a caller swaps its parent project.
     reason = getattr(dialog, "_settings_publication_warning", "")
     if reason:
         return reason
+    return project_publication_warning(parent)
+
+
+def project_publication_warning(parent):
+    """Return the fence for the currently loaded project, if any."""
+    project = getattr(parent, "project", None)
     if project is not None and getattr(parent, "_settings_uncertain_project", None) is project:
         return getattr(parent, "_settings_uncertain_message", "磁盘配置未确认；请核对并重新加载项目。")
     return ""
+
+
+def mark_project_publication_uncertain(parent, project, reason):
+    """Fence the loaded project without requiring an active Settings dialog."""
+    if project is not None and getattr(parent, "project", None) is project:
+        parent._settings_uncertain_project = project
+        parent._settings_uncertain_message = reason
 
 
 def mark_publication_uncertain(dialog, reason):
@@ -23,9 +35,7 @@ def mark_publication_uncertain(dialog, reason):
     parent = dialog.parent
     project = getattr(parent, "project", None)
     dialog._settings_publication_warning = reason
-    if project is not None:
-        parent._settings_uncertain_project = project
-        parent._settings_uncertain_message = reason
+    mark_project_publication_uncertain(parent, project, reason)
 
 
 class PrepublicationValidationError(ValueError):
