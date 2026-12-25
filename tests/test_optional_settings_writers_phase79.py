@@ -105,3 +105,68 @@ def test_review_settings_failure_does_not_replay_committed_text(tmp_path, monkey
     assert len(calls) == (0 if already_fenced else 1)
     assert SETTINGS_WARNING in messages[-1] and SETTINGS_WARNING in review_save_warning_suffix(app)
     assert project_publication_warning(app)
+
+
+
+@pytest.mark.parametrize("change", ["project", "bookmarks", "batch", "fence", "none"])
+def test_line_difference_bookmark_rechecks_modal_state(tmp_path, monkeypatch, change):
+    from tkinter import messagebox
+    from picture_capture.refinement import line_diff_bookmarks as owner
+
+    app, project, target = fixture(tmp_path)
+    messages, updated = [], []
+    app._batch_active = False
+    app._preprocess_mode_active = lambda: False
+    app.selected_page_indices = lambda: [0]
+    app.status_var = NS(set=messages.append)
+    app._update_page_row = updated.append
+    monkeypatch.setattr(owner, "settings_path", lambda root: target)
+    monkeypatch.setattr(owner, "modified_line_page_stems", lambda root, pages: ({"new"}, 0))
+
+    def confirm(*args, **kwargs):
+        if change == "project":
+            app.project = NS(root=tmp_path / "other", settings=app.settings, images=[])
+        elif change == "bookmarks":
+            app.settings.page_bookmarks = ["newer"]
+        elif change == "batch":
+            app._batch_active = True
+        elif change == "fence":
+            mark_project_publication_uncertain(app, project, "prior write uncertain")
+        return True
+
+    monkeypatch.setattr(messagebox, "askyesno", confirm)
+    owner.bookmark_modified_line_pages(app)
+    if change == "none":
+        assert target.read_text(encoding="utf-8") == "new"
+        assert app.settings.page_bookmarks == ["new"] and updated == [0]
+    else:
+        assert not target.exists() and not updated
+        assert app.settings.page_bookmarks == (["newer"] if change == "bookmarks" else ["old"])
+
+
+@pytest.mark.parametrize("after_write", [False, True])
+def test_line_difference_bookmark_failure_does_not_replace_live_list(tmp_path, monkeypatch, after_write):
+    from tkinter import messagebox
+    from picture_capture.refinement import line_diff_bookmarks as owner
+
+    app, project, target = fixture(tmp_path)
+    app._batch_active = False
+    app._preprocess_mode_active = lambda: False
+    app.selected_page_indices = lambda: [0]
+    app.status_var = NS(set=lambda value: None)
+    app._update_page_row = lambda index: pytest.fail("unconfirmed bookmark rendered")
+    monkeypatch.setattr(owner, "settings_path", lambda root: target)
+    monkeypatch.setattr(owner, "modified_line_page_stems", lambda root, pages: ({"new"}, 0))
+    monkeypatch.setattr(messagebox, "askyesno", lambda *a, **kw: True)
+    target.write_text("old", encoding="utf-8")
+
+    def fail(path):
+        if after_write:
+            path.write_text("possibly published", encoding="utf-8")
+        raise OSError("injected")
+
+    app.settings.to_json = fail
+    owner.bookmark_modified_line_pages(app)
+    assert app.settings.page_bookmarks == project.settings.page_bookmarks == ["old"]
+    assert target.read_text(encoding="utf-8") == ("possibly published" if after_write else "old")
+    assert project_publication_warning(app)
