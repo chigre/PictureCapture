@@ -216,3 +216,89 @@ def test_read_only_reload_does_not_publish_under_fence(tmp_path):
     done(worker())
     assert project.words == ["甲", "𠯩", "cafe\u0301", "甲"]
     assert not any(kind in {"persist", "redraw"} for kind, _ in events)
+
+
+
+@pytest.mark.parametrize("after_write", [False, True])
+def test_sync_reference_failure_retains_live_state_and_fences_async(tmp_path, after_write):
+    from picture_capture.ui.settings.publication_guard import project_publication_warning
+
+    view, deps, project, events, jobs = fixture(tmp_path)
+    choice = tmp_path / "chosen.txt"
+    choice.write_text("新", encoding="utf-8")
+    target = tmp_path / "settings.json"
+    target.write_text("old", encoding="utf-8")
+
+    def fail(path):
+        if after_write:
+            path.write_text("possibly published", encoding="utf-8")
+        raise OSError("writer failure")
+
+    view.settings.to_json = fail
+    with pytest.raises(RuntimeError, match="保存未确认"):
+        workflow.reload_wordslist_reference(view, deps, choice)
+    assert view.settings.wordslist_path == project.settings.wordslist_path == "words.txt"
+    assert project.words == ["old"] and view._project_words == {"old"}
+    assert target.read_text(encoding="utf-8") == ("possibly published" if after_write else "old")
+    assert project_publication_warning(view)
+    errors = []
+    workflow._request_wordslist_reload(view, deps, choice, on_error=errors.append)
+    assert len(errors) == 1 and not jobs
+
+
+def test_sync_read_error_leaves_live_path_and_disk_unmodified(tmp_path):
+    view, deps, project, events, jobs = fixture(tmp_path)
+    choice = tmp_path / "chosen.txt"
+    choice.write_text("新", encoding="utf-8")
+
+    def fail(path):
+        raise OSError("reader failure")
+
+    deps.read_noncomment_lines = fail
+    with pytest.raises(OSError, match="reader failure"):
+        workflow.reload_wordslist_reference(view, deps, choice)
+    assert view.settings.wordslist_path == project.settings.wordslist_path == "words.txt"
+    assert project.words == ["old"] and view._project_words == {"old"}
+    assert not any(kind in {"persist", "redraw"} for kind, _ in events)
+
+
+def test_sync_success_supersedes_same_path_worker(tmp_path):
+    view, deps, project, events, jobs = fixture(tmp_path)
+    workflow._request_wordslist_reload(view, deps, persist=False)
+    view._invalidate_ui_worker = lambda key: events.append(("invalidate", key))
+    path, count = workflow.reload_wordslist_reference(view, deps, persist=False)
+    assert path == tmp_path / "words.txt" and count == 4
+    assert ("invalidate", "wordslist-reload") in events
+    assert project.words == ["甲", "𠯩", "cafe\u0301", "甲"]
+    assert not any(kind == "persist" for kind, _ in events)
+
+
+
+def test_sync_rejects_path_changed_during_read(tmp_path):
+    view, deps, project, events, jobs = fixture(tmp_path)
+
+    def read(path):
+        view.settings.wordslist_path = "newer.txt"
+        return ["stale"]
+
+    deps.read_noncomment_lines = read
+    with pytest.raises(RuntimeError, match="词表路径已变化"):
+        workflow.reload_wordslist_reference(view, deps)
+    assert view.settings.wordslist_path == "newer.txt"
+    assert project.words == ["old"] and view._project_words == {"old"}
+    assert not any(kind in {"persist", "redraw"} for kind, _ in events)
+
+
+def test_sync_read_only_under_fence(tmp_path):
+    from picture_capture.ui.settings.publication_guard import mark_project_publication_uncertain
+
+    view, deps, project, events, jobs = fixture(tmp_path)
+    mark_project_publication_uncertain(view, project, "prior write uncertain")
+    with pytest.raises(RuntimeError, match="prior write uncertain"):
+        workflow.reload_wordslist_reference(view, deps)
+    assert project.words == ["old"]
+    assert workflow.reload_wordslist_reference(view, deps, persist=False, redraw=False) == (
+        tmp_path / "words.txt", 4,
+    )
+    assert project.words == ["甲", "𠯩", "cafe\u0301", "甲"]
+    assert not any(kind in {"persist", "redraw"} for kind, _ in events)

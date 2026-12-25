@@ -1,6 +1,7 @@
 """In-process Settings Center retry fence after an uncertain disk publication.
 
-This does not lock files, recover a transaction or guard other writers.
+This does not lock files or recover a transaction. Only cooperating Settings
+Center and wordslist writers honor this in-process fence.
 Project identity, not equality, scopes the fence to the loaded project.
 """
 from __future__ import annotations
@@ -36,6 +37,20 @@ def mark_publication_uncertain(dialog, reason):
     project = getattr(parent, "project", None)
     dialog._settings_publication_warning = reason
     mark_project_publication_uncertain(parent, project, reason)
+
+
+def publish_project_settings(parent, project, proposed, target, *, label="项目参数"):
+    """Publish a prepared settings value without overwriting a fenced project."""
+    if project is None or getattr(parent, "project", None) is not project:
+        raise RuntimeError("项目已变化；已取消参数保存。")
+    if warning := project_publication_warning(parent):
+        raise RuntimeError(warning)
+    try:
+        proposed.to_json(target)
+    except Exception as exc:
+        reason = f"{label}保存未确认：{exc}。请核对磁盘配置并重新加载项目。"
+        mark_project_publication_uncertain(parent, project, reason)
+        raise RuntimeError(reason) from exc
 
 
 class PrepublicationValidationError(ValueError):

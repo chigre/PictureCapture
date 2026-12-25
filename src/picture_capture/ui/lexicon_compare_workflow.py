@@ -10,7 +10,7 @@ from copy import copy
 from typing import TYPE_CHECKING
 
 from .settings.publication_guard import (
-    mark_project_publication_uncertain, project_publication_warning,
+    project_publication_warning, publish_project_settings,
 )
 
 if TYPE_CHECKING:
@@ -48,24 +48,42 @@ def reload_wordslist_reference(
     resolve_wordslist_path = deps.resolve_wordslist_path
     read_noncomment_lines = deps.read_noncomment_lines
     settings_path = deps.settings_path
-    if not self.project:
+    project = self.project
+    if not project:
         raise ValueError("尚未打开项目")
+    if persist and (warning := project_publication_warning(self)):
+        raise RuntimeError(warning)
+    source_configured = self.settings.wordslist_path
+    configured = source_configured
+    stored = None
     if selected_path is not None:
         selected_path = selected_path.expanduser().resolve()
         if not selected_path.is_file():
             raise FileNotFoundError(selected_path)
         try:
-            stored = selected_path.relative_to(self.project.root.resolve()).as_posix()
+            stored = selected_path.relative_to(project.root.resolve()).as_posix()
         except ValueError:
             stored = str(selected_path)
-        self.settings.wordslist_path = stored
-        self.project.settings.wordslist_path = stored
-    path = resolve_wordslist_path(self.project.root, self.settings.wordslist_path)
+        configured = stored
+    path = resolve_wordslist_path(project.root, configured)
     words = read_noncomment_lines(path) if path.exists() else []
-    self.project.words = words
-    self._project_words = set(words)
+    membership = set(words)
+    if self.project is not project or self.settings.wordslist_path != source_configured:
+        raise RuntimeError("项目或词表路径已变化；已取消词表加载。")
     if persist:
-        self.settings.to_json(settings_path(self.project.root))
+        proposed = copy(self.settings)
+        proposed.wordslist_path = configured
+        publish_project_settings(self, project, proposed, settings_path(project.root),
+                                 label="wordslist 参数")
+    # A successful synchronous adoption supersedes even a same-path worker.
+    invalidate = getattr(self, "_invalidate_ui_worker", None)
+    if invalidate is not None:
+        invalidate("wordslist-reload")
+    if stored is not None:
+        self.settings.wordslist_path = stored
+        project.settings.wordslist_path = stored
+    project.words = words
+    self._project_words = membership
     if redraw and self.current_page is not None and self.image is not None:
         self.redraw()
     return path, len(words)
@@ -145,19 +163,12 @@ def _request_wordslist_reload(
                 failed(exc, None)
                 return
             try:
-                proposed_settings.to_json(target)
+                publish_project_settings(self, project, proposed_settings, target,
+                                         label="wordslist 参数")
             except Exception as exc:
-                # The writer may have replaced the file before raising.
-                # Preserve the last live state and prevent the chooser and
-                # Settings Center from blindly overwriting uncertain disk.
-                reason = (
-                    f"wordslist 参数保存未确认：{exc}。"
-                    "保留原词表；请核对磁盘配置并重新加载项目。"
-                )
-                mark_project_publication_uncertain(self, project, reason)
-                failure = RuntimeError(reason)
-                failure.__cause__ = exc
-                failed(failure, None)
+                # The old live list stays intact; the common writer fences
+                # an uncertain publication before any automatic retry.
+                failed(exc, None)
                 return
         if stored_value is not None:
             self.settings.wordslist_path = stored_value
