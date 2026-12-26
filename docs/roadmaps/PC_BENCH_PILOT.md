@@ -56,7 +56,7 @@ CER may exceed 1. Real data provenance/label declarations require human
 audit; this program cannot independently prove a license or annotation.
 Use anonymized identifiers and labels if reports will be shared. No aggregate
 across evidence classes. Pilot does not yet cover reading
-order, crop quality, human time or actual detector execution.
+order, crop quality or human time. The optional producer below starts actual geometry-only detector evaluation.
 
 ## Paired candidate comparison
 
@@ -75,3 +75,25 @@ effects. No candidate is automatically selected. Use `--page-details` for
 a single run's per-page metrics. Page identifiers must be anonymized before
 sharing either report. Inputs remain read-only, and no text or file path is
 emitted.
+
+## Local prediction producer: ordinary geometry pilot
+
+Run with an explicitly authorized local manifest, using the locked checkout:
+
+`python scripts/pc_bench_detect.py MANIFEST.json --revision FULL_SHA --split development --columns 2 --character-height 26 > NEW_PREDICTIONS.json`
+
+Use a new output file outside the dataset. This invokes the production ordinary
+drawing/Layout detector on exact SHA-256-verified scan bytes, projects each
+Entry's source XY to canonical column/V, and writes a complete prediction
+record to stdout. No project open, saved PDIC, truth read, persistent detector
+cache, SECTION file or OCR model is used. The fixed pilot settings apply to
+all books, page index zero and no page-pair overrides. It is not full Profile
+replay. Configuration digest covers the actual settings; revision is declared
+by the operator, not independently verified. Use a frozen development set to
+select settings, then test without tuning. Geometry-only rows intentionally
+have empty text: report P/R/F1 and coordinate errors, **not** CER or exact
+word accuracy for these predictions. Empty successful pages and explicit
+inference failures are distinct. Provenance faults or invalid adapter output
+abort the run. The generic producer accepts trusted local callbacks; it is
+not a sandbox or a network security boundary. No data are uploaded by this
+pilot. Real OCR and page-specific configuration adapters are future work.

@@ -142,6 +142,91 @@ def _summarize(rows):
     }
 
 
+def _manifest_selection(manifest, split):
+    if split not in {"train", "development", "test"}:
+        raise ValueError("unknown split")
+    if manifest.get("schema") != MANIFEST_SCHEMA:
+        raise ValueError("Unknown PC-Bench schema")
+    _string(manifest.get("version"), "dataset version")
+    if manifest.get("dataset_kind") not in {"synthetic_contract", "human_verified_scan"}:
+        raise ValueError("Unknown dataset evidence class")
+    books, seen_sources, expected = {}, set(), {}
+    for book in _records(manifest.get("dictionaries"), "dictionaries"):
+        bid = _string(book.get("id"), "dictionary id")
+        if bid in books or book.get("split") not in {"train", "development", "test"}:
+            raise ValueError("Duplicate dictionary or invalid split")
+        for field in ("license", "provenance", "language", "layout"):
+            _string(book.get(field), field)
+        books[bid] = book
+        ids = set()
+        pages = _records(book.get("pages"), "pages")
+        if not pages:
+            raise ValueError("Dictionary must contain pages")
+        for page in pages:
+            pid = _string(page.get("id"), "page id")
+            source = _digest(page.get("source_sha256"), "source digest")
+            _digest(page.get("truth_sha256"), "truth digest")
+            if pid in ids or source in seen_sources:
+                raise ValueError("Duplicate page id or source digest across dataset")
+            ids.add(pid)
+            seen_sources.add(source)
+            if book["split"] == split:
+                expected[(bid, pid)] = page
+    if not expected:
+        raise ValueError("Selected split is empty")
+    return books, expected
+
+
+def produce_predictions(manifest_path, *, split, revision, config_sha256, model_sha256, detect):
+    """Run a trusted local detector on exact source bytes, without opening truth.
+
+    The callable receives only immutable scan bytes and book/page identifiers;
+    no truth records, project state or source filesystem path. Source/provenance
+    faults abort the run; inference failures are explicit failed pages. The
+    callable is trusted code, not sandboxed or prevented from network access.
+    Return a prediction document without writing anything to disk.
+    """
+    if not isinstance(revision, str) or _REVISION.fullmatch(revision) is None:
+        raise ValueError("Predictions require an exact revision")
+    _digest(config_sha256, "config digest")
+    _digest(model_sha256, "model digest")
+    path = Path(manifest_path).resolve()
+    manifest_data = path.read_bytes()
+    manifest = _load_json(manifest_data)
+    _, expected = _manifest_selection(manifest, split)
+    # Verify every selected source before any detector invocation. Each scan
+    # is rechecked against the same digest when reading its actual input.
+    for page in expected.values():
+        if _file_digest(_local_file(path.parent, page.get("source_file"))) != page["source_sha256"]:
+            raise ValueError("Source digest mismatch")
+    pages = []
+    for (bid, pid), page in expected.items():
+        source = page["source_sha256"]
+        data = _local_file(path.parent, page.get("source_file")).read_bytes()
+        if sha256(data).hexdigest() != source:
+            raise ValueError("Source digest mismatch")
+        try:
+            entries = detect(data, bid, pid)
+        except Exception:
+            # Do not include exception text, which can contain OCR text or paths.
+            status, entries = "failed", []
+        else:
+            # Bad adapter output is a contract error, not a legitimate failed page.
+            entries = [dict(column=col, v=v, text=text) for col, v, text in _entry_rows(entries)]
+            status = "ok"
+        finally:
+            del data
+        if _file_digest(_local_file(path.parent, page.get("source_file"))) != source:
+            raise ValueError("Source changed during prediction")
+        pages.append(dict(dictionary_id=bid, page_id=pid, source_sha256=source,
+                          coordinate_space="canonical_column_v", status=status, entries=entries))
+    if path.read_bytes() != manifest_data:
+        raise ValueError("Manifest changed during prediction")
+    return dict(schema=PREDICTION_SCHEMA, manifest_sha256=sha256(manifest_data).hexdigest(),
+                revision=revision, config_sha256=config_sha256, model_sha256=model_sha256,
+                pages=pages)
+
+
 def evaluate(manifest_path, predictions_path, *, split="test", tolerance=12, page_details=False):
     """Verify source/truth hashes, complete split coverage, then score each book.
 
@@ -169,30 +254,7 @@ def evaluate(manifest_path, predictions_path, *, split="test", tolerance=12, pag
         raise ValueError("Predictions require an exact revision")
     config = _digest(run.get("config_sha256"), "config digest")
     model = _digest(run.get("model_sha256"), "model digest")
-    books, seen_sources, expected = {}, set(), {}
-    for book in _records(manifest.get("dictionaries"), "dictionaries"):
-        bid = _string(book.get("id"), "dictionary id")
-        if bid in books or book.get("split") not in {"train", "development", "test"}:
-            raise ValueError("Duplicate dictionary or invalid split")
-        for field in ("license", "provenance", "language", "layout"):
-            _string(book.get(field), field)
-        books[bid] = book
-        ids = set()
-        pages = _records(book.get("pages"), "pages")
-        if not pages:
-            raise ValueError("Dictionary must contain pages")
-        for page in pages:
-            pid = _string(page.get("id"), "page id")
-            source = _digest(page.get("source_sha256"), "source digest")
-            _digest(page.get("truth_sha256"), "truth digest")
-            if pid in ids or source in seen_sources:
-                raise ValueError("Duplicate page id or source digest across dataset")
-            ids.add(pid)
-            seen_sources.add(source)
-            if book["split"] == split:
-                expected[(bid, pid)] = page
-    if not expected:
-        raise ValueError("Selected split is empty")
+    books, expected = _manifest_selection(manifest, split)
     supplied = {}
     for page in _records(run.get("pages"), "prediction pages"):
         key = (_string(page.get("dictionary_id"), "dictionary id"), _string(page.get("page_id"), "page id"))
