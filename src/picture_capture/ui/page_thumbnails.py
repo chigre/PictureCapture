@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from collections.abc import Iterator, Mapping
 from contextlib import closing, nullcontext
+from copy import copy
 import os
 from pathlib import Path
 import tempfile
@@ -24,6 +25,9 @@ from picture_capture.persistence.project_storage import settings_path
 from picture_capture.thumbnail.cache import DeferredThumbnailNames
 from picture_capture.thumbnail.tasks import ThumbnailResult, ThumbnailTasks, release_collected_thumbnail
 from .review_initial_priority import review_foreground_crop_pending
+from .settings.publication_guard import (
+    mark_project_publication_uncertain, project_publication_warning,
+)
 
 
 DEFAULT_THUMBNAIL_WIDTH = 80
@@ -234,29 +238,52 @@ class PageThumbnailController:
 
     def _save(self, key: str, value: object) -> bool:
         settings = self.app.settings
-        previous = getattr(settings, key)
-        setattr(settings, key, value)
-        project = getattr(self.app, "project", None)
-        if project is not None:
+        project = vars(self.app).get("project")
+        if project is None:
+            setattr(settings, key, value)
+            return True
+        if warning := project_publication_warning(self.app):
+            status = vars(self.app).get("status_var")
+            if status is not None:
+                status.set(warning)
+            return False
+        replacing = False
+        try:
+            proposed = copy(settings)
+            setattr(proposed, key, value)
+            destination = settings_path(project.root)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            descriptor, temp_name = tempfile.mkstemp(
+                prefix=".thumbnail-settings-", suffix=".tmp",
+                dir=str(destination.parent),
+            )
             try:
-                destination = settings_path(project.root)
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                descriptor, temp_name = tempfile.mkstemp(
-                    prefix=".thumbnail-settings-", suffix=".tmp",
-                    dir=str(destination.parent),
-                )
                 os.close(descriptor)
+                proposed.to_json(Path(temp_name))
+                if (vars(self.app).get("project") is not project
+                        or self.app.settings is not settings):
+                    raise RuntimeError("项目已变化；已取消缩略图设置保存。")
+                if warning := project_publication_warning(self.app):
+                    raise RuntimeError(warning)
+                replacing = True
+                os.replace(temp_name, destination)
+            finally:
                 try:
-                    settings.to_json(Path(temp_name))
-                    os.replace(temp_name, destination)
-                finally:
                     Path(temp_name).unlink(missing_ok=True)
-            except (OSError, ValueError, TypeError) as exc:
-                setattr(settings, key, previous)
-                status = getattr(self.app, "status_var", None)
-                if status is not None:
-                    status.set(f"缩略图设置保存失败，已恢复原设置：{exc}")
-                return False
+                except OSError:
+                    # Temp cleanup must not reverse a confirmed publication.
+                    pass
+        except (OSError, ValueError, TypeError, RuntimeError) as exc:
+            if replacing:
+                reason = "缩略图设置保存未确认；请核对磁盘配置并重新加载项目。"
+                mark_project_publication_uncertain(self.app, project, reason)
+            else:
+                reason = f"缩略图设置未保存，保留原设置：{exc}"
+            status = vars(self.app).get("status_var")
+            if status is not None:
+                status.set(reason)
+            return False
+        setattr(settings, key, value)
         return True
 
     def _toggle(self) -> None:

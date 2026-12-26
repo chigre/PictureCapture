@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from .settings.publication_guard import publish_project_settings, project_publication_warning
 from ..preprocess.persistence import open_analysis_image
 from ..preprocess.canvas import validate_unified_canvas_size
 from ..preprocess.storage import (
@@ -179,6 +180,7 @@ def _preprocess_export_config(
 
 def _preprocess_export_settings_changed(self, deps: PreprocessUiDeps, _event=None) -> None:
     settings_path = deps.settings_path
+    settings_failed = False
     (
         enabled, mode, width, height,
         margin_top, margin_bottom, margin_left, margin_right,
@@ -200,6 +202,8 @@ def _preprocess_export_settings_changed(self, deps: PreprocessUiDeps, _event=Non
     if (all(getattr(self.settings, name, None) == value for name, value in values.items())
             and (self.project is None or all(
                 getattr(self.project.settings, name, None) == value for name, value in values.items()))):
+        if project_publication_warning(self):
+            self.status_var.set("预处理参数仅在本次会话生效，磁盘配置未确认；请核对后重新加载项目。")
         return
     self.settings.preprocess_export_canvas_enabled = enabled
     self.settings.preprocess_export_canvas_mode = mode
@@ -223,17 +227,21 @@ def _preprocess_export_settings_changed(self, deps: PreprocessUiDeps, _event=Non
         self.project.settings.preprocess_export_align_x = align_x
         self.project.settings.preprocess_export_align_y = align_y
         try:
-            self.settings.to_json(settings_path(self.project.root))
-        except OSError:
-            pass
+            publish_project_settings(self, self.project, self.settings,
+                                     settings_path(self.project.root), label="预处理参数")
+        except (OSError, RuntimeError, ValueError):
+            settings_failed = True
     if self._preprocess_mode_active():
         self._set_current_preprocess_status(
             self._preprocess_result_for_page(self.current_index)
         )
+    if settings_failed:
+        self.status_var.set("预处理参数仅在本次会话生效，磁盘配置未确认；请核对后重新加载项目。")
 
 
 def _preprocess_settings_changed(self, deps: PreprocessUiDeps, _event=None) -> None:
     settings_path = deps.settings_path
+    settings_failed = False
     safety, auto_deskew, geometry_mode = self._preprocess_config()
     self.preprocess_safety_var.set(str(safety))
     values = {"preprocess_safety_margin_px": safety, "preprocess_auto_deskew": auto_deskew,
@@ -241,6 +249,8 @@ def _preprocess_settings_changed(self, deps: PreprocessUiDeps, _event=None) -> N
     if (all(getattr(self.settings, name, None) == value for name, value in values.items())
             and (self.project is None or all(
                 getattr(self.project.settings, name, None) == value for name, value in values.items()))):
+        if project_publication_warning(self):
+            self.status_var.set("预处理参数仅在本次会话生效，磁盘配置未确认；请核对后重新加载项目。")
         return
     self.settings.preprocess_safety_margin_px = safety
     self.settings.preprocess_auto_deskew = auto_deskew
@@ -250,14 +260,17 @@ def _preprocess_settings_changed(self, deps: PreprocessUiDeps, _event=None) -> N
         self.project.settings.preprocess_auto_deskew = auto_deskew
         self.project.settings.preprocess_geometry_mode = geometry_mode
         try:
-            self.settings.to_json(settings_path(self.project.root))
-        except OSError:
-            pass
+            publish_project_settings(self, self.project, self.settings,
+                                     settings_path(self.project.root), label="预处理参数")
+        except (OSError, RuntimeError, ValueError):
+            settings_failed = True
     self._preprocess_photo = None
     self._preprocess_photo_cache_key = None
     if self._preprocess_mode_active() and self.project and self.current_page:
         self.preprocess_status_var.set("预处理参数已改变；当前页结果需要重新分析。")
         self.analyze_preprocess_current(silent=True)
+    if settings_failed:
+        self.status_var.set("预处理参数仅在本次会话生效，磁盘配置未确认；请核对后重新加载项目。")
 
 
 def _set_workspace_preprocess_locked(self, deps: PreprocessUiDeps, locked: bool) -> None:
