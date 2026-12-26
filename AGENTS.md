@@ -3,6 +3,7 @@
 This file applies to every bug fix, feature, refactor, and AI-assisted change.
 
 ## Before editing
+0. Read the owner-approved [long-term product strategy](docs/roadmaps/PRODUCT_ENGINEERING_STRATEGY.md) and [live development priorities](docs/roadmaps/CORE_QUALITY_RESUME.md) at the active revision. Every new session must select a measurable outcome from the strategy and verify the live PR/CI before editing.
 1. Read `docs/refactor/REFACTOR_STATUS.md`, `docs/architecture/CHANGE_POLICY.md`, and the existing callers/tests.
 2. Identify a **single source of truth** for the affected state and its owning module. Trace UI → controller/service → domain logic → persistence before changing behavior.
 3. Preserve PDIC/schema, stored settings, page sections, and public compatibility paths unless an explicit migration is part of the task.
