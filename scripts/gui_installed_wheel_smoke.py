@@ -821,6 +821,118 @@ def _attest_cpu_ocr_job(*args):
     return os.getpid(), cpu_batch_ocr_page_job(*args)
 
 
+def _linux_process_tree_rss(proc_root, root_pid, page_size):
+    """Best-effort simultaneous RSS sample of root and reachable descendants.
+
+    /proc is not an atomic snapshot: transient/exited or unreadable processes
+    may be missed and shared resident pages can be counted multiple times.
+    Parse stat after the final ')' because process names can contain spaces
+    and parentheses. Scan all processes to include children of worker threads.
+    """
+    records = {}
+    try:
+        for directory in proc_root.iterdir():
+            if not directory.name.isdecimal():
+                continue
+            try:
+                raw = (directory / "stat").read_text(encoding="ascii", errors="replace")
+                _, separator, fields = raw.rpartition(")")
+                if not separator:
+                    continue
+                values = fields.split()
+                parent, pages = int(values[1]), int(values[21])
+                if pages >= 0:
+                    records[int(directory.name)] = (parent, pages * page_size)
+            except (OSError, ValueError, IndexError):
+                continue
+    except OSError:
+        return None
+    if root_pid not in records or records[root_pid][1] <= 0:
+        return None
+    children = {}
+    for pid, (parent, _) in records.items():
+        children.setdefault(parent, []).append(pid)
+    seen = {root_pid}
+    pending = [root_pid]
+    while pending:
+        for pid in children.get(pending.pop(), ()):
+            if pid not in seen:
+                seen.add(pid)
+                pending.append(pid)
+    root_rss = records[root_pid][1]
+    descendants = sum(records[pid][1] for pid in seen if pid != root_pid)
+    return root_rss, descendants, len(seen) - 1
+
+
+class _BatchTreeRssSampler:
+    """Linux-only diagnostic; never used for production memory admission."""
+
+    def __init__(self, *, enabled=True, interval=0.1):
+        self.enabled = enabled
+        self.interval = interval
+        self.samples = 0
+        self.missing_samples = 0
+        self.descendant_samples = 0
+        self.peak_root = self.peak_descendants = self.peak_tree = self.max_descendants = 0
+        self.thread = None
+        self.status = "not_requested" if not enabled else "unsupported_platform"
+
+    def _sample(self):
+        result = _linux_process_tree_rss(Path("/proc"), os.getpid(), self.page_size)
+        if result is None:
+            self.missing_samples += 1
+            return
+        root, descendants, count = result
+        self.samples += 1
+        self.descendant_samples += int(descendants > 0)
+        self.peak_root = max(self.peak_root, root)
+        self.peak_descendants = max(self.peak_descendants, descendants)
+        self.peak_tree = max(self.peak_tree, root + descendants)
+        self.max_descendants = max(self.max_descendants, count)
+
+    def __enter__(self):
+        if not self.enabled or not sys.platform.startswith("linux"):
+            return self
+        from threading import Event, Thread
+
+        self.status = "unavailable"
+        try:
+            self.page_size = os.sysconf("SC_PAGE_SIZE")
+            if self.page_size <= 0:
+                return self
+        except (OSError, ValueError):
+            return self
+        self.stop = Event()
+        self._sample()
+        def sample_until_stopped():
+            while not self.stop.wait(self.interval):
+                self._sample()
+        self.thread = Thread(target=sample_until_stopped, name="batch-rss-diagnostic", daemon=True)
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_):
+        if self.thread is not None:
+            self.stop.set()
+            self.thread.join()
+            self._sample()
+            if self.samples:
+                self.status = "sampled" if self.descendant_samples else "no_descendant_observed"
+
+    def report(self):
+        return {
+            "status": self.status, "interval_seconds": self.interval,
+            "samples": self.samples, "missing_samples": self.missing_samples,
+            "descendant_samples": self.descendant_samples,
+            "sampled_peak_root_rss_bytes": self.peak_root if self.samples else None,
+            "sampled_peak_descendant_rss_bytes": self.peak_descendants if self.descendant_samples else None,
+            "sampled_peak_tree_rss_bytes": self.peak_tree if self.descendant_samples else None,
+            "max_observed_descendants": self.max_descendants if self.samples else None,
+            "scope": "Linux sampled root plus reachable descendants; RSS sums double-count shared pages; "
+                     "short-lived/exited processes can be missed; not a hard cap or true peak",
+        }
+
+
 def _native_ocr_comparison(serial: dict, parallel: dict) -> dict:
     """Summarize measured, equal-workload acceptance without a speed gate."""
     import math
@@ -836,6 +948,7 @@ def _native_ocr_comparison(serial: dict, parallel: dict) -> dict:
         "wall_time_reduction_percent": round(100 * (1 - second / first), 2),
         "source_and_sidecar_byte_parity": True,
         "memory_scope": "GUI process only; excludes child worker RSS",
+        "process_tree_memory_scope": "Separate sampled Linux RSS diagnostic in each run; no hard cap",
         "timing_scope": "one installed-wheel synthetic workload per mode; controlled two-worker admission",
     }
 
@@ -948,17 +1061,18 @@ def _exercise_batch_native_ocr(app, pump, directory: Path, module, *, parallel=F
             stack.enter_context(patch.object(resource_budget, "effective_cpu_count", return_value=4))
             assert resource_budget.tesseract_batch_workers(count) == 2
             stack.enter_context(patch.object(app, "_start_parallel_batch_task", side_effect=observe_parallel))
-        start = time.perf_counter()
-        app.batch_ocr()
-        assert app._batch_active and app._batch_foreground_pages, app.status_var.get()
-        assert app._batch_parallel == parallel, "requested native OCR mode was not dispatched"
-        deadline = time.monotonic() + 180
-        while app._batch_active:
-            previous = app.batch_progress_var.get()
-            pump(lambda: not app._batch_active or app.batch_progress_var.get() > previous,
-                 "native batch OCR progress")
-            assert time.monotonic() < deadline, "native batch OCR exceeded liveness bound"
-        elapsed = time.perf_counter() - start
+        with _BatchTreeRssSampler(enabled=cycle_id is None) as tree_memory:
+            start = time.perf_counter()
+            app.batch_ocr()
+            assert app._batch_active and app._batch_foreground_pages, app.status_var.get()
+            assert app._batch_parallel == parallel, "requested native OCR mode was not dispatched"
+            deadline = time.monotonic() + 180
+            while app._batch_active:
+                previous = app.batch_progress_var.get()
+                pump(lambda: not app._batch_active or app.batch_progress_var.get() > previous,
+                     "native batch OCR progress")
+                assert time.monotonic() < deadline, "native batch OCR exceeded liveness bound"
+            elapsed = time.perf_counter() - start
     if parallel:
         assert len(worker_pids) == 2, worker_pids
     assert not app._batch_finishing
@@ -995,6 +1109,7 @@ def _exercise_batch_native_ocr(app, pump, directory: Path, module, *, parallel=F
         "seconds": round(elapsed, 4),
         "entries_per_second": round(count * len(markers) / elapsed, 2),
         "rss_bytes": current, "peak_rss_bytes": peak,
+        "process_tree_rss": tree_memory.report(),
         "all_sources_unchanged": True,
     }
 

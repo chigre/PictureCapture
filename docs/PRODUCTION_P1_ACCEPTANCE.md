@@ -155,6 +155,19 @@ memory, exact PDIC/OCRed bytes, and pause/stop/manual-edit behavior. Include
 Windows spawn and real scan acceptance. The experimental switch and a
 standalone native OCR benchmark are not end-to-end acceptance evidence.
 
+The installed-wheel serial/two-worker comparison now records a separate
+Linux `process_tree_rss` diagnostic at approximately 100 ms intervals, with
+root, descendant and combined sampled peaks, sample counts and missing
+observations. It includes native OCR subprocesses and other reachable
+descendants, not just Python pool workers. It runs for both comparison
+arms, not for the endurance loop, and adds some sampling overhead.
+These are non-atomic RSS sums (shared pages can be double counted and
+short-lived processes missed), not PSS, exact peaks or hard memory limits.
+If no descendant is observed, combined and descendant peaks are null.
+Other platforms explicitly report unsupported rather than zero memory.
+The existing main-process RSS/peak, parity checks and endurance gate are
+unchanged. Actual per-platform memory acceptance remains outstanding.
+
 ## NVIDIA GPU actual inference
 
 On a real NVIDIA GPU machine, choose the existing locked CUDA profile
