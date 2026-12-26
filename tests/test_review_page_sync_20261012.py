@@ -4,6 +4,8 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from picture_capture.ui.review_page_sync import (
     save_review_before_page_change, refresh_review_after_page_change,
 )
@@ -168,3 +170,70 @@ def test_double_page_selection_only_commits_final_new_page():
     controller = PageController(app)
     assert controller.change_page(1, async_allowed=False)
     assert selected == [1]
+
+
+@pytest.mark.parametrize("stage", ["prior", "after"])
+@pytest.mark.parametrize("fault", ["running", "pending", "uncertain", "launch"])
+def test_post_navigation_refresh_preserves_unsettled_focused_rows(stage, fault):
+    app = make_app()
+    review = app.review_window
+    review._filter_rows_active = True
+    app.status_var = SimpleNamespace(set=lambda value: review.events.append(("status", value)))
+    old_crops = review._review_display_crops
+    old_size = review._active_crop_fixed_size
+    name, value = {
+        "running": ("_filter_save_running", True),
+        "pending": ("_filter_pending_changes", {0: {(1, 2): "human"}}),
+        "uncertain": ("_filter_save_uncertain_pages", {0}),
+        "launch": ("_filter_save_launch_failed", True),
+    }[fault]
+
+    def flush():
+        review.calls.append(("filter-flush",))
+        if stage == "after":
+            setattr(review, name, value)
+
+    review._flush_focused_changes_now = flush
+    if stage == "prior":
+        setattr(review, name, value)
+    app.current_page = Path("002.png")
+    refresh_review_after_page_change(app)
+    assert review.calls == ([] if stage == "prior" else [("filter-flush",)])
+    assert review._filter_rows_active and review.active_index == 7
+    assert review._review_display_crops is old_crops
+    assert review._active_crop_fixed_size == old_size
+    assert review._active_crop_page_stem == "001"
+    assert getattr(review, name) == value
+    assert len(review.events) == 1
+    assert review.events[0][0] == "status" and "未确认" in review.events[0][1]
+
+
+@pytest.mark.parametrize("change", [None, "width", "word", "late_width", "late_project"])
+def test_prefetched_auto_crop_requires_same_width_rows_and_owner(change):
+    app = make_app()
+    review = app.review_window
+    app.project = object()
+    app.settings = SimpleNamespace(review_zoom_percent=0.0)
+    app.entries = [SimpleNamespace(x=1, y=2, word="fresh")]
+    app._ordered_entries_reading_order = lambda: app.entries
+    review.review_zoom_auto = True
+    review._review_image_area_width = lambda: 119 if change == "width" else 120
+
+    def on_zoom_label(_value):
+        if change == "late_width":
+            review._review_image_area_width = lambda: 110
+        elif change == "late_project":
+            app.project = object()
+
+    review.review_zoom_var = SimpleNamespace(set=on_zoom_label)
+    payload = dict(review_key=("fresh",), review_crops=["crop"],
+                   review_auto_crop_witness=(120, 1.2, ((1, 2, "fresh"),)))
+    if change == "word":
+        app.entries[0].word = "manual update"
+    refresh_review_after_page_change(app, payload)
+    if change is None:
+        assert ("prefetched", ["crop"]) in review.calls
+        assert review.review_zoom == 1.2
+    else:
+        assert (("render", 0, True) in review.calls) == (change != "late_project")
+        assert ("prefetched", ["crop"]) not in review.calls

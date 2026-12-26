@@ -30,10 +30,17 @@ def test_real_crop_and_profile_production_calls_in_synthetic_tk_smoke():
     assert "mock_split_whole_entries" not in source
 
 
-def test_six_matrix_invocations_preserved_and_manual_gate_remains_open():
+def test_three_os_matrix_invocations_and_manual_gate_remains_open():
     workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-    assert workflow.count("scripts/gui_project_roundtrip_smoke.py") == 4
-    assert workflow.count("Managed project PDIC/PPP Tk save-reopen") == 4
+    # Standard CPython 3.13 is the sole supported runtime. Both OS routes
+    # must still execute the real smoke in the classified full matrix.
+    assert workflow.count("scripts/gui_project_roundtrip_smoke.py") == 2
+    assert workflow.count("Managed project PDIC/PPP Tk save-reopen") == 2
+    assert "matrix: ${{ fromJSON(needs.classify.outputs.os313) }}" in workflow
+    assert "runs-on: ${{ matrix.os }}" in workflow
+    assert "if: runner.os == 'Linux'\n        run: xvfb-run -a uv run --locked python scripts/gui_project_roundtrip_smoke.py" in workflow
+    assert "if: runner.os != 'Linux'\n        run: uv run --locked python scripts/gui_project_roundtrip_smoke.py" in workflow
+    assert "python310-compat" not in workflow
     doc = (
         ROOT / "docs/architecture/REAL_SCAN_ACCEPTANCE_GATE_20261025.md"
     ).read_text(encoding="utf-8")

@@ -72,6 +72,7 @@ def test_paddle_engine_lazy_creation_reuse_and_runtime_hooks(monkeypatch):
     assert events == ["clear_layout", "dlls", "initialized"]
     assert first.kwargs["enable_mkldnn"] is False
     assert first.kwargs["lang"] == "en"
+    assert first.kwargs["cpu_threads"] >= 1
     assert len(core._ENGINE_CACHE) == 1
 
 
@@ -88,3 +89,33 @@ def test_raw_ocr_prediction_keeps_coordinates_and_score_gate():
     band = Image.new("RGB", (1400, 2800), "white")
     got = core.run_paddle_band(band, AppSettings(paddle_max_input_side=1400), Engine())
     assert got == [core.OCRRecord("word", .9, (200, 400, 600, 800))]
+
+
+
+def test_legacy_cpu_ocr_cache_tracks_actual_constructor_threads(monkeypatch):
+    from picture_capture.quality import inference_performance as policy
+    from picture_capture.layout import detection
+    from picture_capture.runtime import windows_gpu
+
+    calls = []
+    fake = ModuleType("paddleocr")
+    class FakePaddleOCR:
+        def __init__(self, **kwargs):
+            calls.append(kwargs)
+    fake.PaddleOCR = FakePaddleOCR
+    monkeypatch.setitem(sys.modules, "paddleocr", fake)
+    monkeypatch.setattr(core, "resolve_paddle_device", lambda: "cpu")
+    monkeypatch.setattr(core, "_paddle_language", lambda _: "en")
+    monkeypatch.setattr(core, "_ENGINE_CACHE", {})
+    monkeypatch.setattr(policy, "effective_cpu_count", lambda: 8)
+    monkeypatch.setattr(detection, "clear_text_detection_cache", lambda: None)
+    monkeypatch.setattr(windows_gpu, "configure_windows_nvidia_dlls", lambda: None)
+    monkeypatch.setenv("PICTURE_CAPTURE_PADDLE_CPU_THREADS", "2")
+    settings = AppSettings()
+    first = core.get_paddle_engine(settings)
+    assert core.get_paddle_engine(settings) is first
+    monkeypatch.setenv("PICTURE_CAPTURE_PADDLE_CPU_THREADS", "4")
+    second = core.get_paddle_engine(settings)
+    assert second is not first and core.get_paddle_engine(settings) is second
+    assert [row["cpu_threads"] for row in calls] == [2, 4]
+    assert len(core._ENGINE_CACHE) == 1

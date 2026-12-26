@@ -10,6 +10,9 @@ from tkinter import ttk
 from typing import Any
 
 from .compact_ordinary_evidence_menu import build_ordinary_visual_evidence
+from .compact_profile_persistence import profile_changes_allowed
+from .widgets.event_aliases import bind_event_aliases
+from .layout_visualization_ui_v3 import denoise_strength_label_var, _DENOISE_LABEL_TO_VALUE
 
 from picture_capture.profile.indent_ui import (
     INDENT_TYPE_CHOICES, apply_indent_type_label, indent_type_label,
@@ -55,6 +58,11 @@ PROFILE_PERCENT_FIELDS = (
 )
 
 
+def _profile_percent_text(value: float) -> str:
+    """Round-trip the stored Profile percentage without display quantization."""
+    return str(float(value)).removesuffix(".0")
+
+
 def _divider(panel: ttk.Frame) -> None:
     ttk.Separator(panel, orient="horizontal").pack(fill="x", pady=(6, 5))
 
@@ -62,6 +70,7 @@ def _divider(panel: ttk.Frame) -> None:
 def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
     panel = ttk.Frame(parent, padding=(4, 3, 4, 6))
     profile_vars: dict[str, tk.StringVar] = {}
+    displayed_inputs: dict[str, str] = {}
     profile_buttons: dict[str, ttk.Widget] = {}
     auto_buttons: list[ttk.Checkbutton] = []
     ui_syncing = False
@@ -84,13 +93,20 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
         profile_vars[name] = variable
         entry = ttk.Entry(frame, textvariable=variable)
         entry.pack(side="left", fill="x", expand=True, padx=0, pady=0)
-        entry.bind("<Return>", lambda _e, key=name: save_field(key))
-        entry.bind("<FocusOut>", lambda _e, key=name: save_field(key))
+        bind_event_aliases(entry, ("<Return>", "<FocusOut>"),
+                           lambda _e, key=name: save_field(key))
 
     def save_field(name: str) -> None:
         if ui_syncing:
             return
+        if not profile_changes_allowed(app):
+            refresh()
+            return
         raw = profile_vars[name].get().strip()
+        # Compare against the value actually displayed, not just live storage.
+        # A stale unchanged entry must never overwrite a newer external edit.
+        if raw == displayed_inputs.get(name):
+            return
         if name in {field for _title, field, _limit in PROFILE_PERCENT_FIELDS}:
             try:
                 val = float(raw)
@@ -101,22 +117,26 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
             if not 0 <= val <= limit:
                 app.status_var.set(f"{name}：需要在 0–{limit:g}% 范围")
                 return
+            # Focus-out without an edit must not publish a new template or
+            # promote its setup version. Preserve the exact stored percentage.
+            if val == float(getattr(app.settings, name)):
+                return
             setattr(app.settings, name, val)
         elif name == "layout_reading_label":
             selected = next(
                 (key for key, label in READING_LABELS.items() if label == raw), None
             )
-            if selected is None:
+            if selected is None or selected == reading_choice_from_settings(app.settings):
                 return
             apply_reading_choice(app.settings, selected)
         elif name == "profile_indent_label":
-            if raw not in INDENT_TYPE_CHOICES:
+            if raw not in INDENT_TYPE_CHOICES or raw == indent_type_label(app.settings):
                 return
             apply_indent_type_label(app.settings, raw)
         elif name in {"profile_header_mode", "profile_footer_mode", "profile_side_content_mode"}:
             labels = next(mapping for _, field, mapping in PROFILE_TEMPLATE_FIELDS if field == name)
             selected = labels.get(raw)
-            if selected is None:
+            if selected is None or selected == getattr(app.settings, name):
                 return
             setattr(app.settings, name, selected)
             if name == "profile_side_content_mode":
@@ -124,12 +144,18 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
                     "alternate" if selected in {"outer", "inner"} else "same"
                 )
         elif name == "profile_first_page_variant":
-            if raw not in {"A", "B"}:
+            if raw not in {"A", "B"} or raw == app.settings.profile_first_page_variant:
                 return
             app.settings.profile_first_page_variant = raw
         else:
+            if raw == str(getattr(app.settings, name, "")):
+                return
             setattr(app.settings, name, raw)
 
+        # Geometry and body-page selection affect representative-page evidence;
+        # descriptive dictionary metadata alone does not.
+        if name not in {"dictionary_full_name", "dictionary_abbreviation", "dictionary_isbn"}:
+            app.settings.profile_last_validated_pages = []
         if name not in {"dictionary_full_name", "dictionary_abbreviation",
                         "dictionary_isbn", "dictionary_body_page_range"}:
             app.settings.profile_setup_version = max(
@@ -137,6 +163,7 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
             )
         if app.project is not None:
             app.save_settings()
+        displayed_inputs[name] = raw
         if name in {
             "layout_reading_label", "profile_indent_label",
             "profile_header_mode", "profile_header_percent",
@@ -161,9 +188,25 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
         combo.bind("<<ComboboxSelected>>", lambda _e, key=name: save_field(key))
         profile_buttons[name] = combo
 
-    # Project metadata: all four fields are the original Profile setting keys.
+    # Keep low-frequency metadata accessible without consuming the primary
+    # layout controls' vertical space. These are the original Profile keys.
+    metadata_group = ttk.Frame(panel)
+    metadata_group.pack(fill="x", pady=(0, 3))
+    metadata_body = ttk.Frame(metadata_group)
+    metadata_open = tk.BooleanVar(value=False)
+    def toggle_metadata():
+        if metadata_open.get():
+            metadata_body.pack(fill="x")
+        else:
+            metadata_body.pack_forget()
+    ttk.Checkbutton(
+        metadata_group, text="词典资料（展开编辑）",
+        variable=metadata_open, command=toggle_metadata,
+    ).pack(anchor="w")
+    layout_container = metadata_body
     for title, key in PROFILE_TEXT_FIELDS:
         text_field(key, title)
+    layout_container = panel
     # Independent family selector. Ordinary settings are preserved but hidden
     # for spatial pages; mixed mode uses exact filename overrides.
     from .illustrated_profile_menu import (
@@ -222,8 +265,22 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
             first.configure(state="readonly" if app.settings.profile_page_pair_mode == "alternate"
                             else "disabled")
 
-    # Shared, persisted Layout controls appear immediately above the
-    # per-page automatic geometry master switch.
+    # Keep experimental analysis controls in an optional group. The normal
+    # per-page geometry controls remain visible and unchanged.
+    analysis_group = ttk.Frame(ordinary_host)
+    analysis_group.pack(fill="x", pady=(0, 3))
+    analysis_body = ttk.Frame(analysis_group)
+    analysis_open = tk.BooleanVar(value=False)
+    def toggle_analysis():
+        if analysis_open.get():
+            analysis_body.pack(fill="x")
+        else:
+            analysis_body.pack_forget()
+    ttk.Checkbutton(
+        analysis_group, text="分析图与缩图（高级）",
+        variable=analysis_open, command=toggle_analysis,
+    ).pack(anchor="w")
+    layout_container = analysis_body
     denoise_row = row()
     for label, name in (
         ("共享分析图去噪", "analysis_denoise_enabled"),
@@ -237,6 +294,19 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
             denoise_row, text=label, variable=variable,
             command=app._quick_parameter_changed,
         ).pack(side="left", padx=(0, 9))
+    strength_row = row()
+    caption(strength_row, "共享去噪强度：")
+    strength = ttk.Combobox(
+        strength_row, textvariable=denoise_strength_label_var(app),
+        values=tuple(_DENOISE_LABEL_TO_VALUE), state="readonly", width=7,
+    )
+    strength.pack(side="left")
+    denoise_master = app.quick_bool_vars["analysis_denoise_enabled"]
+    def refresh_strength(*_args):
+        strength.configure(state="readonly" if denoise_master.get() else "disabled")
+    denoise_master.trace_add("write", refresh_strength)
+    refresh_strength()
+    app._attach_tooltip(strength, "项目级共享分析图强度；关闭总开关时保留选择但不生效。Layout专用去噪独立。")
     scale_row = row()
     for label, name in (
         ("按图片大小缩图(实验)", "layout_scale_enabled"),
@@ -280,6 +350,7 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
             widget.configure(state=state)
     scale_master.trace_add("write", refresh_scale_widgets)
     refresh_scale_widgets()
+    layout_container = ordinary_host
 
     auto_row = row()
     ttk.Checkbutton(
@@ -299,7 +370,9 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
         "按页面列表所选范围检测并填充：正文栏数、正文起始Y、首栏X、单栏宽、"
         "栏间空、典型单行字高、典型行间空白。多页取稳健中位数；"
         "正文缩进/微调判据仅在原先随字高自动计算时联动更新，"
-        "不写入页底Y或修改Profile的页眉/页尾模板。",
+        "不写入页底Y或修改Profile的页眉/页尾模板。此按钮更新项目基准值；"
+        "左侧自动复选项只允许逐页检测临时替换指定字段，不保存到下一页。"
+        "横排固定页眉的实际正文起始Y仍由页眉比例决定。",
     )
 
     for title, name, auto_name in LAYOUT_ROWS:
@@ -352,8 +425,8 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
             profile_vars[percent_name] = percent_var
             widget = ttk.Entry(percent_row, textvariable=percent_var, width=8)
             widget.pack(side="left", padx=0, pady=0)
-            widget.bind("<Return>", lambda _e, n=percent_name: save_field(n))
-            widget.bind("<FocusOut>", lambda _e, n=percent_name: save_field(n))
+            bind_event_aliases(widget, ("<Return>", "<FocusOut>"),
+                               lambda _e, n=percent_name: save_field(n))
             profile_buttons[percent_name] = widget
 
     for title, name, _maxval in PROFILE_PERCENT_FIELDS[2:]:
@@ -363,8 +436,8 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
         profile_vars[name] = variable
         widget = ttk.Entry(frame, textvariable=variable, width=8)
         widget.pack(side="left", padx=0, pady=0)
-        widget.bind("<Return>", lambda _e, n=name: save_field(n))
-        widget.bind("<FocusOut>", lambda _e, n=name: save_field(n))
+        bind_event_aliases(widget, ("<Return>", "<FocusOut>"),
+                           lambda _e, n=name: save_field(n))
         profile_buttons[name] = widget
     choice("profile_first_page_variant", "A/B起始页", ("A", "B"))
 
@@ -394,7 +467,7 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
                     next(iter(labels)),
                 ))
             for _title, name, _bound in PROFILE_PERCENT_FIELDS:
-                profile_vars[name].set(f"{float(getattr(app.settings, name)):.2f}".rstrip("0").rstrip("."))
+                profile_vars[name].set(_profile_percent_text(getattr(app.settings, name)))
             profile_vars["profile_first_page_variant"].set(
                 str(getattr(app.settings, "profile_first_page_variant", "A")),
             )
@@ -402,6 +475,8 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
                 if auto_name is not None:
                     app.quick_bool_vars[auto_name].set(bool(getattr(app.settings, auto_name)))
             master.set(bool(app.settings.ordinary_auto_layout))
+            displayed_inputs.update({name: str(var.get()).strip()
+                                     for name, var in profile_vars.items()})
         finally:
             app._quick_syncing = previous_quick_sync
             ui_syncing = False

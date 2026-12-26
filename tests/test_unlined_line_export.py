@@ -298,7 +298,9 @@ def test_unlined_ui_is_explicit_and_reuses_parallel_crop_setting():
     assert "UNLINED_FILTER_ENABLED_KEY" in crop_schema
     assert "UNLINED_FILTER_BLANK_KEY" in crop_schema
     assert "UNLINED_LEFT_WHITE_PERCENT_KEY" in crop_schema
-    assert "save_unlined_filter_settings(" in crop_ui
+    assert "save_unlined_filter_settings(" not in crop_ui
+    assert "filter_master.configure(command=sync_unlined_filter_state)" in crop_ui
+    assert "write_text_atomic(" in crop_ui
     assert "filter_threshold_spin" in crop_ui
 
 

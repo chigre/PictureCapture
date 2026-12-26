@@ -56,11 +56,13 @@ def test_settings_crop_extraction_keeps_dialog_wrappers_and_save_boundary() -> N
     ):
         assert f'"{field}"' in helper
     assert "SINGLE_LINE_MERGE_KEY" in helper
-    assert "save_merge_by_page(project_root, enabled)" in helper
+    assert "save_merge_by_page(project_root, enabled)" not in helper
     assert "UNLINED_FILTER_ENABLED_KEY" in helper
     assert "UNLINED_FILTER_BLANK_KEY" in helper
     assert "UNLINED_LEFT_WHITE_PERCENT_KEY" in helper
-    assert "save_unlined_filter_settings(" in helper
+    assert "save_unlined_filter_settings(" not in helper
+    assert 'filter_master.configure(command=sync_unlined_filter_state)' in helper
+    assert 'write_text_atomic(' in helper
 
     dialog_init = (ROOT / "src/picture_capture/ui/settings/dialog_initialization.py").read_text(encoding="utf-8")
     assert "_settings_dialog_initialization.initialize_settings_dialog(" in settings
@@ -83,8 +85,8 @@ class _Var:
         return self.value
 
 
-def test_integrated_crop_payload_owns_single_line_merge_flag() -> None:
-    dialog = SimpleNamespace(
+def _crop_dialog():
+    return SimpleNamespace(
         crop_vars={
             "general_top_y": _Var("10"),
             "general_bottom_y": _Var("100"),
@@ -101,6 +103,8 @@ def test_integrated_crop_payload_owns_single_line_merge_flag() -> None:
         _crop_specials={},
     )
 
+def test_integrated_crop_payload_owns_single_line_merge_flag() -> None:
+    dialog = _crop_dialog()
     payload = settings_crop.crop_settings_payload(dialog)
 
     assert payload[SINGLE_LINE_MERGE_KEY] is True
@@ -108,3 +112,80 @@ def test_integrated_crop_payload_owns_single_line_merge_flag() -> None:
     assert payload[UNLINED_FILTER_BLANK_KEY] is True
     assert payload[UNLINED_LEFT_WHITE_PERCENT_KEY] == 62.5
     assert payload["parallel_workers"] == 2
+
+
+def test_invalid_crop_threshold_does_not_write_default(tmp_path, monkeypatch):
+    import pytest
+    from picture_capture.models import AppSettings
+
+    dialog = _crop_dialog()
+    dialog.parent = SimpleNamespace(settings=AppSettings(), project=SimpleNamespace(root=tmp_path))
+    writes = []
+    monkeypatch.setattr(settings_crop, "write_text_atomic", lambda *a, **kw: writes.append(a))
+    for bad in ("", "bad", "nan", "inf", "-1", "101"):
+        dialog.crop_vars[UNLINED_LEFT_WHITE_PERCENT_KEY].value = bad
+        with pytest.raises(ValueError, match="左侧连续白宽占比阈值"):
+            settings_crop.save_integrated_crop_settings(dialog)
+    assert writes == []
+
+
+def test_crop_save_merges_only_edited_fields_and_preserves_section(tmp_path, monkeypatch):
+    import json
+    from picture_capture.models import AppSettings
+
+    dialog = _crop_dialog()
+    dialog._crop_saved_inputs = {k: str(v.get()) for k, v in dialog.crop_vars.items()}
+    latest = settings_crop.crop_settings_payload(dialog)
+    latest["entry_left_padding_x"] = 17
+    latest["special_pages"] = {"page.png": {"top": 15, "bottom": 90}}
+    dialog.parent = SimpleNamespace(
+        settings=AppSettings(), project=SimpleNamespace(root=tmp_path),
+        _load_crop_settings=lambda: latest,
+    )
+    dialog.crop_vars[SINGLE_LINE_MERGE_KEY].value = False
+    writes = []
+    monkeypatch.setattr(settings_crop, "qt_root", lambda root: root)
+    monkeypatch.setattr(settings_crop, "write_text_atomic", lambda path, data, **kw: writes.append(json.loads(data)))
+    settings_crop.save_integrated_crop_settings(dialog)
+    assert len(writes) == 1
+    assert writes[0][SINGLE_LINE_MERGE_KEY] is False
+    assert writes[0]["entry_left_padding_x"] == 17
+    assert writes[0]["special_pages"] == latest["special_pages"]
+
+
+def test_crop_cross_field_validation_uses_latest_effective_bounds(tmp_path, monkeypatch):
+    import json
+    import pytest
+    from picture_capture.models import AppSettings
+    dialog = _crop_dialog()
+    dialog._crop_saved_inputs = {k: str(v.get()) for k, v in dialog.crop_vars.items()}
+    latest = settings_crop.crop_settings_payload(dialog)
+    latest["general_bottom_y"] = 200
+    dialog.parent = SimpleNamespace(settings=AppSettings(), project=SimpleNamespace(root=tmp_path),
+                                    _load_crop_settings=lambda: latest)
+    dialog.crop_vars["general_top_y"].value = "150"
+    writes = []
+    monkeypatch.setattr(settings_crop, "qt_root", lambda root: root)
+    monkeypatch.setattr(settings_crop, "write_text_atomic", lambda path, data, **kw: writes.append(json.loads(data)))
+    settings_crop.save_integrated_crop_settings(dialog)
+    assert writes[-1]["general_top_y"] == 150
+    assert writes[-1]["general_bottom_y"] == 200
+    latest["general_bottom_y"] = 140
+    with pytest.raises(ValueError, match="下边界"):
+        settings_crop.save_integrated_crop_settings(dialog)
+    assert len(writes) == 1
+
+
+def test_failed_crop_publication_does_not_change_worker_count(tmp_path, monkeypatch):
+    import pytest
+    from picture_capture.models import AppSettings
+    dialog = _crop_dialog()
+    dialog.parent = SimpleNamespace(settings=AppSettings(crop_parallel_workers=1),
+                                    project=SimpleNamespace(root=tmp_path))
+    monkeypatch.setattr(settings_crop, "qt_root", lambda root: root)
+    def fail(*args, **kwargs):
+        raise OSError("publication failed")
+    monkeypatch.setattr(settings_crop, "write_text_atomic", fail)
+    with pytest.raises(OSError):
+        settings_crop.save_integrated_crop_settings(dialog)
+    assert dialog.parent.settings.crop_parallel_workers == 1

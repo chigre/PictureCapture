@@ -8,6 +8,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from .review_widget_options import configure_review_options
+
 if TYPE_CHECKING:
     import tkinter as tk
 
@@ -64,7 +66,8 @@ def _refresh_editor_ocr_compare(self, deps: ReviewOcrDeps, index: int | None = N
         normal_bg = str(frame.cget("bg"))
         border = "#d32f2f" if mismatch else normal_bg
         try:
-            frame.configure(
+            configure_review_options(
+                frame,
                 highlightthickness=(2 if mismatch else 1),
                 highlightbackground=border,
                 highlightcolor=border,
@@ -79,8 +82,6 @@ def _show_ocr_options(self, deps: ReviewOcrDeps, candidate: dict | None) -> None
     _candidate_choice_rows = deps._candidate_choice_rows
     _review_similarity_color = deps._review_similarity_color
     _review_text_similarity = deps._review_text_similarity
-    for child in self.ocr_options.winfo_children():
-        child.destroy()
     self.ocr_result_buttons = []
     self.active_candidate = candidate
 
@@ -94,6 +95,32 @@ def _show_ocr_options(self, deps: ReviewOcrDeps, candidate: dict | None) -> None
                 values[engine] = word
 
     slots = (("P", "paddle"), ("T", "tesseract"), ("L", "lens"), ("融", "fusion"))
+    empty_options = dict(
+        state="disabled", anchor="w", justify="left", relief="flat",
+        borderwidth=0, padx=5, pady=2, background="#f1f2f4",
+        activebackground="#f1f2f4", disabledforeground="#777777",
+        highlightthickness=1, highlightbackground="#e1e4e8",
+    )
+    children = self.ocr_options.winfo_children()
+    # The empty four-slot row has no callbacks or candidate ownership.
+    # Reuse it only when the actual native options still match the desired
+    # placeholders (including after theming). Never reuse an enabled choice
+    # or a stale command across candidates.
+    if not any(values.values()) and len(children) == len(slots):
+        try:
+            if all(
+                isinstance(button, tk.Button)
+                and all(str(button.cget(option)) == str(value)
+                        for option, value in empty_options.items())
+                and str(button.cget("text")) == f"{short_label}: -"
+                and not str(button.cget("command"))
+                for button, (short_label, _key) in zip(children, slots)
+            ):
+                return
+        except tk.TclError:
+            pass
+    for child in children:
+        child.destroy()
     for slot_index, (short_label, key) in enumerate(slots):
         word = values.get(key, "")
         if word:
@@ -109,11 +136,7 @@ def _show_ocr_options(self, deps: ReviewOcrDeps, candidate: dict | None) -> None
             self.ocr_result_buttons.append((button, word))
         else:
             button = tk.Button(
-                self.ocr_options, text=f"{short_label}: -", state="disabled",
-                anchor="w", justify="left", relief="flat", bd=0, padx=5, pady=2,
-                bg="#f1f2f4", activebackground="#f1f2f4",
-                disabledforeground="#777777", highlightthickness=1,
-                highlightbackground="#e1e4e8",
+                self.ocr_options, text=f"{short_label}: -", **empty_options,
             )
             button.grid(row=0, column=slot_index, sticky="ew", padx=((0 if slot_index == 0 else 3), 0))
         self.ocr_options.columnconfigure(slot_index, weight=1)
@@ -130,7 +153,7 @@ def _refresh_ocr_similarity_colors(self, deps: ReviewOcrDeps) -> None:
     for button, candidate_word in self.ocr_result_buttons:
         color = _review_similarity_color(_review_text_similarity(current_word, candidate_word))
         try:
-            button.configure(bg=color, activebackground=color)
+            configure_review_options(button, bg=color, activebackground=color)
         except tk.TclError:
             pass
 

@@ -11,6 +11,7 @@ from typing import Any, Callable
 
 from .compact_layout_profile_menu import LAYOUT_ROWS, build_layout_profile_menu
 from .crop_width_equivalence import CropWidthEquivalence
+from .widgets.event_aliases import bind_event_aliases
 from ..refinement.line_diff_bookmarks import bookmark_modified_line_pages
 
 def _row(panel: ttk.Frame) -> ttk.Frame:
@@ -44,8 +45,7 @@ def _entry(row: ttk.Frame, variable: tk.Variable, width: int = 5,
     widget = ttk.Entry(row, textvariable=variable, width=width, justify="center")
     widget.pack(side="left", padx=(0, 4), pady=0)
     if change is not None:
-        widget.bind("<Return>", change)
-        widget.bind("<FocusOut>", change)
+        bind_event_aliases(widget, ("<Return>", "<FocusOut>"), change)
     return widget
 
 
@@ -104,17 +104,18 @@ def build_preprocess_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
     row = _row(panel)
     _check(row, "统一页面大小", app.preprocess_export_canvas_var,
            app._preprocess_export_settings_changed)
-    _select(row, app.preprocess_export_canvas_mode_var,
+    canvas_mode_control = _select(row, app.preprocess_export_canvas_mode_var,
             ("本批最大裁剪尺寸", "自定义尺寸"),
             command=app._preprocess_export_settings_changed, width=14)
 
     row = _row(panel)
     _label(row, "页面宽×高px:")
-    _entry(row, app.preprocess_export_canvas_width_var, 6,
-           app._preprocess_export_settings_changed)
+    dimension_controls = [_entry(row, app.preprocess_export_canvas_width_var, 6,
+                                 app._preprocess_export_settings_changed)]
     _label(row, "×")
-    _entry(row, app.preprocess_export_canvas_height_var, 6,
-           app._preprocess_export_settings_changed)
+    dimension_controls.append(_entry(row, app.preprocess_export_canvas_height_var, 6,
+                                     app._preprocess_export_settings_changed))
+    margin_controls = []
     _label(_row(panel), "页边空px:")
     margins = (
         (("上", app.preprocess_export_margin_top_var),
@@ -126,22 +127,43 @@ def build_preprocess_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
         row = _row(panel)
         for caption, variable in pair:
             _label(row, caption, width=4)
-            _entry(row, variable, 4, app._preprocess_export_settings_changed)
+            margin_controls.append(_entry(row, variable, 4, app._preprocess_export_settings_changed))
     _separator(panel)
 
     _label(_row(panel), "内容框排版:")
     row = _row(panel)
     _label(row, "水平X:", width=12)
-    _select(row, app.preprocess_export_align_x_var,
+    align_x_control = _select(row, app.preprocess_export_align_x_var,
             ("左对齐", "居中", "右对齐"),
             width=10, command=app._preprocess_export_settings_changed)
     row = _row(panel)
     _label(row, "垂直Y:", width=12)
-    _select(row, app.preprocess_export_align_y_var,
+    align_y_control = _select(row, app.preprocess_export_align_y_var,
             ("顶端对齐", "居中", "底部对齐"),
             width=10, command=app._preprocess_export_settings_changed)
-    ttk.Label(panel, text="内容框在版心内排版；不足部分填白",
-              wraplength=250).pack(anchor="w", pady=(1, 2))
+    canvas_status = tk.StringVar()
+    ttk.Label(panel, textvariable=canvas_status, wraplength=250,
+              justify="left").pack(anchor="w", pady=(1, 2))
+
+    def refresh_canvas_controls(*_args):
+        enabled = bool(app.preprocess_export_canvas_var.get())
+        custom = enabled and app.preprocess_export_canvas_mode_var.get() == "自定义尺寸"
+        canvas_mode_control.configure(state="readonly" if enabled else "disabled")
+        for widget in dimension_controls:
+            widget.configure(state="normal" if custom else "disabled")
+        for widget in margin_controls:
+            widget.configure(state="normal" if enabled else "disabled")
+        for widget in (align_x_control, align_y_control):
+            widget.configure(state="readonly" if enabled else "disabled")
+        canvas_status.set(
+            "关闭：仅导出原分辨率裁剪内容；保留已设置的统一页面参数。" if not enabled else
+            "自定义尺寸不足时自动扩展，原文不缩放；超出画布安全预算时停止导出。" if custom else
+            "本批最大裁剪尺寸加页边留白；原文不缩放，超出画布安全预算时停止导出。"
+        )
+
+    for variable in (app.preprocess_export_canvas_var, app.preprocess_export_canvas_mode_var):
+        variable.trace_add("write", refresh_canvas_controls)
+    refresh_canvas_controls()
 
     _button(_row(panel), "导出检查小图", app.export_preprocess_previews)
     _button(_row(panel), "导出预处理图片", app.export_preprocess_images)
@@ -239,7 +261,7 @@ def build_ocr_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
     _label(row, "识别带宽%")
     _entry(row, app.quick_vars["paddle_band_width_ratio"], 5,
            app._quick_parameter_changed)
-    _label(row, "左缘容差")
+    _label(row, "左缘容差px")
     _entry(row, app.quick_vars["paddle_left_tolerance"], 4,
            app._quick_parameter_changed)
 
@@ -449,7 +471,7 @@ def build_postproduction_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
     )
     app._attach_tooltip(
         width_entry,
-        "按当前栏宽百分比控制画线/未画线单行切图；与向右比例%独立。",
+        "按当前栏宽百分比控制画线/未画线单行切图；与横线显示长度%独立。",
     )
     app._crop_width_equivalence = CropWidthEquivalence(app)
     # The shared popup is 280px wide: keep the full label and editable value

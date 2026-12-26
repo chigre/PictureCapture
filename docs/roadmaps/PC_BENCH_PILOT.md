@@ -1,0 +1,77 @@
+# PC-Bench pilot (local, opt-in)
+
+This implements the initial evidence contract of
+[the product strategy](PRODUCT_ENGINEERING_STRATEGY.md). No real scan or
+annotation is bundled. Synthetic tests establish evaluator correctness only.
+Existing detection benchmark and ordered marker matching remain the canonical
+detector and geometry contracts; this evaluator adds strict input provenance,
+split coverage and text metrics without running an OCR engine.
+
+Use `python scripts/pc_bench.py MANIFEST.json PREDICTIONS.json --split test --tolerance 12`
+from the locked environment. It reads inputs only and writes JSON to stdout.
+Redirect to a new file if desired. No source paths or entry text in the report.
+The revision/config/model digests are producer declarations, not signatures.
+Do not use privately supplied scans in CI. For the initial real pilot, obtain
+permission and independent annotation before reporting performance.
+
+Manifest: schema `pc-bench-manifest-v1`, nonempty version, dataset_kind
+`synthetic_contract` or `human_verified_scan`, dictionaries array. Each book
+has id, split (train/development/test), license, provenance, language, layout,
+pages. Each page has id, source_file, source_sha256, truth_file, truth_sha256.
+Files are relative to the manifest directory, cannot escape via symlink,
+and actual selected-split bytes must match declared hashes. Duplicate book
+IDs, page IDs within books and source hashes across all books are rejected.
+Same-content duplicates are not allowed, even within one split.
+Near-duplicates/reprints still require manual provenance review.
+
+Truth JSON: schema `pc-bench-page-truth-v1`, source_sha256,
+annotation_status (`human_verified` for scans, `synthetic_contract` for
+fixtures), coordinate_space `canonical_column_v`, entries array of
+{column: nonnegative integer, v: nonnegative integer, text: Unicode string}.
+An empty verified page is represented by an explicit empty array.
+Annotators must review all missed/spurious entries and geometry independently;
+a saved automatic PDIC is not human verification.
+
+Predictions JSON: schema `pc-bench-predictions-v1`, manifest_sha256 of exact
+manifest bytes, full revision, config_sha256 and model_sha256 (document hash of
+an explicit no-model descriptor for non-model modes), pages array, one record
+per selected book/page with dictionary_id, page_id, source_sha256,
+coordinate_space as above, status ok/failed, entries as above. Explicit
+failed records must have empty entries, count all reference words as missed
+and are separately tallied. Missing, extra or duplicate records fail.
+No outcome-based filtering; freeze manifest before model comparison.
+
+Geometry alignment uses the established same-column, monotone,
+maximum-cardinality/minimum-displacement matcher; text cannot influence
+matches. Report micro P/R/F1 and counts per book and pooled. Exact word
+rate is reported among matched pairs, all reference entries and all predictions.
+Also report micro counts/metrics by declared language and layout, and conditional
+matched-position median and nearest-rank P95 absolute canonical V error. A zero
+matched count produces null positional summaries. CER is
+Unicode code-point Levenshtein, without normalization, both matched-only and
+end-to-end (all missed reference characters as deletions, extra predicted
+characters as insertions). Undefined denominators are null; inherited
+empty/empty detection conventions remain explicit through TP/FP/FN.
+CER may exceed 1. Real data provenance/label declarations require human
+audit; this program cannot independently prove a license or annotation.
+Use anonymized identifiers and labels if reports will be shared. No aggregate
+across evidence classes. Pilot does not yet cover reading
+order, crop quality, human time or actual detector execution.
+
+## Paired candidate comparison
+
+`python scripts/pc_bench.py MANIFEST.json CANDIDATE.json --baseline BASELINE.json --split test --tolerance 12`
+
+Both complete runs are independently validated against the same manifest,
+source and truth digests. Report includes both run identities, pooled and
+stratified candidate-minus-baseline deltas, page-level deltas, newly failed
+and recovered pages, and explicit regression signals (increased missed or
+spurious entries, edit count, failed status, or decreased exact texts).
+Undefined rates remain null. A pooled improvement does not erase a
+regressed page. Regression signals are descriptive, not a statistical test,
+a release threshold or a measure of individual-entry transitions. Model and
+configuration differences remain visible; they may confound revision
+effects. No candidate is automatically selected. Use `--page-details` for
+a single run's per-page metrics. Page identifiers must be anonymized before
+sharing either report. Inputs remain read-only, and no text or file path is
+emitted.

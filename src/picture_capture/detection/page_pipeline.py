@@ -98,6 +98,14 @@ def detect_entries_impl(
             and list(getattr(understanding.layout, "columns", []) or [])
         ):
             geometry = _geometry_from_page_understanding(understanding)
+            from ..ordinary.compound_heads import compound_head_mode_enabled
+            strategy = getattr(understanding, "ordinary_strategy", {})
+            compound_mode = (strategy.get("selected") == "compound_attributes"
+                             if strategy else compound_head_mode_enabled(
+                                 understanding.layout, effective, cjk=uses_cjk_role_model(effective),
+                             ))
+            if debug_trace is not None and strategy:
+                debug_trace["ordinary_strategy"] = dict(strategy)
             y_refine_diagnostics = [] if replay_trace is not None else None
             entries = _ordinary_entries_from_layout_roles(
                 understanding,
@@ -173,7 +181,8 @@ def detect_entries_impl(
                     rationale="先纠正穿过大字的初始线，供后续【】匹配去重",
                 )
             if (
-                uses_cjk_script(effective)
+                not compound_mode
+                and uses_cjk_script(effective)
                 and bool(getattr(effective, "profile_cjk_allow_bracketed_headword", True))
             ):
                 from ..ordinary.bracket_pair import recover_bracketed_ordinary_entries
@@ -206,10 +215,11 @@ def detect_entries_impl(
             elif replay_trace is not None:
                 replay_trace.add_note(
                     "bracketed_headword_not_run", "【】词头恢复：本页未执行",
-                    "实际普通画线流程跳过了此步骤：当前页面不是 CJK 脚本，"
+                    "实际普通画线流程跳过了此步骤：复合大字头专用版式、非 CJK 脚本，"
                     "或 Profile 的【】词头恢复开关未开启。"
                     "这不代表检测到候选后被拒绝。",
                     details={
+                        "compound_attributes": compound_mode,
                         "cjk_script": bool(uses_cjk_script(effective)),
                         "profile_cjk_allow_bracketed_headword": bool(
                             getattr(effective, "profile_cjk_allow_bracketed_headword", True)
@@ -298,6 +308,18 @@ def detect_entries_impl(
                 debug_trace, "final_reading_order", sorted_entries,
             )
             _mark("inner_sort")
+            if debug_trace is not None or replay_trace is not None:
+                from ..ordinary.compound_heads import audit_compound_output
+                review = audit_compound_output(understanding, sorted_entries)
+                if review:
+                    if debug_trace is not None:
+                        debug_trace["compound_output_review"] = review
+                    if replay_trace is not None:
+                        replay_trace.add_note(
+                            "compound_output_review", "复合大字头最终画线复核",
+                            "核对已证实的字形范围与最终线；只提示漏画、排除或切入，不绕过页面排除规则。",
+                            details=review,
+                        )
             if _timing:
                 from ..quality.draw_performance_profile import record_page
                 record_page("<substage>", profile_page_index, _nested,

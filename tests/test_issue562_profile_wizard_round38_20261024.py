@@ -132,3 +132,9 @@ def test_round38_headword_help_cjk_and_tail_structure_remain_visible():
     assert "self.headword_structure_summary_var.set(" in owner
     assert "self.cjk_specificity_frame.grid_remove()" in owner
     assert "self.symbol_inventory_frame.grid_remove()" in owner
+
+
+def test_reading_choices_wrap_as_two_rows():
+    source = (ROOT / "wizard_reading_controls.py").read_text(encoding="utf-8")
+    assert 'row=index // 2, column=index % 2' in source
+    assert 'self.body_page_range_entry.grid(\n        row=3, column=1' in source

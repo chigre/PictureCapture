@@ -2,6 +2,7 @@ from __future__ import annotations
 
 """Pure review text, range, and OCR-candidate presentation helpers."""
 
+from bisect import bisect_left, bisect_right
 import difflib
 import re
 import unicodedata
@@ -96,14 +97,56 @@ def _focused_review_is_single_character(value: object) -> bool:
     return len([char for char in text if not char.isspace()]) == 1
 
 
+def candidate_source_xy(candidate, *, default_x=0, default_y=0):
+    """Decode optional coordinates without treating corrupt values as positions."""
+    if not isinstance(candidate, dict):
+        return None
+    try:
+        return int(candidate.get("source_x", default_x)), int(candidate.get("source_y", default_y))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+_NATIVE_CANDIDATE_SOURCE_XY = candidate_source_xy
+
+
+def candidate_y_index(candidates):
+    """Build a render-local index only for unambiguous native coordinates.
+
+    Missing coordinates historically default to each queried Entry. Alternate
+    mappings, coordinate types or decoders keep the original full scan.
+    """
+    if (candidate_source_xy is not _NATIVE_CANDIDATE_SOURCE_XY
+            or type(candidates) is not list or len(candidates) < 64):
+        return None
+    rows = []
+    for ordinal, candidate in enumerate(candidates):
+        if (type(candidate) is not dict
+                or type(candidate.get("source_x")) is not int
+                or type(candidate.get("source_y")) is not int):
+            return None
+        rows.append((candidate["source_y"], ordinal, candidate))
+    rows.sort(key=lambda row: (row[0], row[1]))
+    return tuple(row[0] for row in rows), rows
+
+
+def candidates_in_y_range(index, y, tolerance):
+    """Preserve original list order, including exact score ties."""
+    levels, rows = index
+    start = bisect_left(levels, y - tolerance)
+    stop = bisect_right(levels, y + tolerance)
+    selected = sorted(rows[start:stop], key=lambda row: row[1])
+    return (row[2] for row in selected)
+
+
 def _candidate_for_entry_from_list(
     entry: WordEntry, candidates: list[dict], *, y_tolerance: int,
 ) -> dict | None:
     """Match one PDIC row to OCR metadata using original-image X/Y."""
     if entry.candidate_id:
         for candidate in candidates:
-            if str(candidate.get("candidate_id", "")) == entry.candidate_id:
-                return candidate
+            if isinstance(candidate, dict) and str(candidate.get("candidate_id", "")) == entry.candidate_id:
+                return candidate if candidate_source_xy(candidate, default_x=entry.x, default_y=entry.y) is not None else None
     nearby: list[tuple[float, dict]] = []
     tolerance = max(4, int(y_tolerance))
     for candidate in candidates:
@@ -111,11 +154,10 @@ def _candidate_for_entry_from_list(
             continue
         if str(candidate.get("position_variant") or "refined") == "original":
             continue
-        try:
-            dx = abs(int(candidate.get("source_x", entry.x)) - int(entry.x))
-            dy = abs(int(candidate.get("source_y", entry.y)) - int(entry.y))
-        except (TypeError, ValueError):
+        xy = candidate_source_xy(candidate, default_x=entry.x, default_y=entry.y)
+        if xy is None:
             continue
+        dx, dy = abs(xy[0] - int(entry.x)), abs(xy[1] - int(entry.y))
         if dx <= 20 and dy <= tolerance:
             nearby.append((dy + dx * 0.1, candidate))
     return min(nearby, key=lambda item: item[0])[1] if nearby else None
@@ -180,18 +222,20 @@ def _candidate_choice_rows(candidate: dict | None) -> list[tuple[str, str, str, 
     retained even when they recognize the same lemma: seeing agreement between
     PaddleOCR, Tesseract and Lens is useful context when editing on the page.
     """
-    if not candidate:
+    if not isinstance(candidate, dict) or not candidate:
         return []
     rows: list[tuple[str, str, str, float | None, bool]] = []
     for engine, label in (("paddle", "PaddleOCR"), ("tesseract", "Tesseract"), ("lens", "Google Lens")):
         side = candidate.get(engine, {}) or {}
+        if not isinstance(side, dict):
+            continue
         word = str(side.get("lemma") or "").strip()
         if not word:
             continue
         confidence = side.get("confidence")
         try:
             confidence_value = float(confidence) if confidence is not None else None
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             confidence_value = None
         rows.append((engine, label, word, confidence_value, False))
     final_word = str(candidate.get("word") or "").strip()

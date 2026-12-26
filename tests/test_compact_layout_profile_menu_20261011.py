@@ -117,7 +117,7 @@ def test_crop_width_lives_in_postproduction_and_reuses_live_float_setting():
     display = Path(compact_display_menu.__file__).read_text(encoding="utf-8")
     assert 'caption(ratio_row, "向右比例%", 15)' not in source
     assert 'textvariable=app.quick_vars["right_ratio"]' not in source
-    assert 'value(row, "向右比例%", "right_ratio", 4)' in display
+    assert 'value(row, "横线显示长度%", "right_ratio", 4)' in display
     assert post.index('_label(width_row, "切图宽度(%)")') < post.index(
         'for group in POSTPRODUCTION_ACTIONS:'
     )
@@ -185,3 +185,63 @@ def test_layout_autodetect_button_reuses_seven_field_range_detector():
         "columns", "start_y", "manual_x", "column_width", "gutter",
         "character_height", "row_padding",
     )
+
+
+def test_profile_percent_text_preserves_fractional_template_values():
+    from picture_capture.profile.semantics import effective_page_settings
+
+    original = AppSettings(
+        profile_header_mode="present", profile_footer_mode="present",
+        profile_header_percent=6.123456, profile_footer_percent=5.987654,
+        profile_side_percent=8.000001, profile_side_percent_a=7.123456,
+        profile_side_percent_b=9.987654,
+    )
+    reopened = AppSettings(
+        profile_header_mode="present", profile_footer_mode="present",
+    )
+    for _, name, _ in compact_layout_profile_menu.PROFILE_PERCENT_FIELDS:
+        value = getattr(original, name)
+        text = compact_layout_profile_menu._profile_percent_text(value)
+        assert float(text) == value
+        setattr(reopened, name, float(text))
+    for height in (1001, 12000, 80001):
+        left = effective_page_settings(original, (1000, height))
+        right = effective_page_settings(reopened, (1000, height))
+        assert (left.start_y, left.bottom_y) == (right.start_y, right.bottom_y)
+    assert compact_layout_profile_menu._profile_percent_text(8.0) == "8"
+    source = Path(compact_layout_profile_menu.__file__).read_text(encoding="utf-8")
+    assert 'if val == float(getattr(app.settings, name)):' in source
+    assert 'profile_vars[name].set(_profile_percent_text(getattr(app.settings, name)))' in source
+
+
+def test_compact_profile_low_frequency_groups_keep_original_owners():
+    source = Path(compact_layout_profile_menu.__file__).read_text(encoding="utf-8")
+    assert 'metadata_open = tk.BooleanVar(value=False)' in source
+    assert 'analysis_open = tk.BooleanVar(value=False)' in source
+    assert 'layout_container = metadata_body' in source
+    assert 'layout_container = analysis_body' in source
+    assert 'layout_container = ordinary_host\n\n    auto_row = row()' in source
+
+
+def test_compact_profile_noop_and_batch_protection():
+    source = Path(compact_layout_profile_menu.__file__).read_text(encoding="utf-8")
+    assert "if not profile_changes_allowed(app):" in source
+    assert 'if raw == str(getattr(app.settings, name, "")):' in source
+    assert "selected == reading_choice_from_settings(app.settings)" in source
+    assert "raw == indent_type_label(app.settings)" in source
+
+
+def test_delayed_marker_callback_cannot_write_to_a_different_project():
+    from types import SimpleNamespace
+    from picture_capture.ui.compact_profile_persistence import profile_callback_project_current
+    messages = []
+    owner = object()
+    app = SimpleNamespace(project=owner, status_var=SimpleNamespace(set=messages.append),
+                          _batch_active=False)
+    assert profile_callback_project_current(app, owner)
+    app.project = object()
+    assert not profile_callback_project_current(app, owner)
+    assert "项目已切换" in messages[-1]
+    app.project = owner
+    app._batch_active = True
+    assert not profile_callback_project_current(app, owner)

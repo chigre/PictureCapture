@@ -43,10 +43,17 @@ def test_synthetic_smoke_uses_real_section_tk_callbacks_and_production_sidecars(
     assert "monkeypatch" not in script
 
 
-def test_section_smoke_retains_six_platform_matrix_and_unmet_manual_gate():
+def test_section_smoke_retains_three_os_matrix_and_unmet_manual_gate():
     yaml = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-    assert yaml.count("scripts/gui_project_roundtrip_smoke.py") == 4
-    assert yaml.count("Managed project PDIC/PPP Tk save-reopen") == 4
+    # Standard CPython 3.13 is the sole supported runtime. Both OS routes
+    # must still execute the real smoke in the classified full matrix.
+    assert yaml.count("scripts/gui_project_roundtrip_smoke.py") == 2
+    assert yaml.count("Managed project PDIC/PPP Tk save-reopen") == 2
+    assert "matrix: ${{ fromJSON(needs.classify.outputs.os313) }}" in yaml
+    assert "runs-on: ${{ matrix.os }}" in yaml
+    assert "if: runner.os == 'Linux'\n        run: xvfb-run -a uv run --locked python scripts/gui_project_roundtrip_smoke.py" in yaml
+    assert "if: runner.os != 'Linux'\n        run: uv run --locked python scripts/gui_project_roundtrip_smoke.py" in yaml
+    assert "python310-compat" not in yaml
     manual = (
         ROOT / "docs/architecture/REAL_SCAN_ACCEPTANCE_GATE_20261025.md"
     ).read_text(encoding="utf-8")

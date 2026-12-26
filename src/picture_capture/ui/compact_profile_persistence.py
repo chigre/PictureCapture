@@ -18,6 +18,14 @@ def profile_changes_allowed(app: Any) -> bool:
     return True
 
 
+def profile_callback_project_current(app: Any, owner: Any) -> bool:
+    """Delayed sample callbacks must only publish into their original project."""
+    if getattr(app, "project", None) is not owner:
+        app.status_var.set("项目已切换，拒绝保存原项目的视觉样本；请重新打开样本窗口。")
+        return False
+    return profile_changes_allowed(app)
+
+
 def persist_profile_changes(app: Any) -> None:
     """Save the existing settings and Profile format without changing versions."""
     settings = app.settings

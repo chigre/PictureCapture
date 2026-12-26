@@ -2,6 +2,7 @@
 from dataclasses import replace
 
 import numpy as np
+import pytest
 
 from picture_capture.refinement.top_edge import refine_existing_marker_to_ink_top
 from picture_capture.models import AppSettings
@@ -192,3 +193,140 @@ def test_flat_whole_column_ink_without_valley_keeps_saved_y():
     result, details = _refine(image, 34)
     assert result == 34
     assert details["reason"] == "no_whole_column_blank_y"
+
+
+def test_manual_refine_margin_is_capped_at_one_tenth_per_side():
+    page = _page(40)
+    _, no_margin = _refine(page, 38, _settings(paddle_separator_column_margin=0))
+    _, capped = _refine(page, 38, _settings(paddle_separator_column_margin=200))
+    assert (no_margin["full_roi_x0"], no_margin["full_roi_x1"]) == (10, 110)
+    assert (capped["full_roi_x0"], capped["full_roi_x1"]) == (20, 100)
+    assert (no_margin["anchor_roi_x0"], no_margin["anchor_roi_x1"]) == (
+        capped["anchor_roi_x0"], capped["anchor_roi_x1"])
+
+
+def test_manual_refine_anchor_width_does_not_change_full_column_roi():
+    page = _page(40)
+    _, narrow = _refine(page, 38, _settings(paddle_separator_roi_width_ratio=10))
+    _, wide = _refine(page, 38, _settings(paddle_separator_roi_width_ratio=100))
+    assert (narrow["anchor_roi_x0"], narrow["anchor_roi_x1"]) == (15, 27)
+    assert (wide["anchor_roi_x0"], wide["anchor_roi_x1"]) == (15, 80)
+    assert (narrow["full_roi_x0"], narrow["full_roi_x1"]) == (
+        wide["full_roi_x0"], wide["full_roi_x1"]) == (10, 110)
+
+
+def test_manual_refine_search_window_uses_larger_of_radius_and_shift():
+    page = _page(40)
+    _, small = _refine(page, 38, _settings(paddle_separator_search_ratio=.05))
+    _, medium = _refine(page, 38, _settings(paddle_separator_search_ratio=.30))
+    _, large = _refine(page, 38, _settings(paddle_separator_search_ratio=.80))
+    assert (small["scan_y0"], small["scan_y1"]) == (18, 76)
+    assert (medium["scan_y0"], medium["scan_y1"]) == (18, 76)
+    assert (large["scan_y0"], large["scan_y1"]) == (9, 85)
+
+
+def test_manual_refine_positive_band_radius_only_bridges_one_row():
+    page = np.full((170, 130), 255, dtype=np.uint8)
+    page[40:43, 15:85] = 0
+    page[44:48, 15:85] = 0
+    unchanged, no_bridge = _refine(page, 35, _settings(paddle_separator_band_radius=0))
+    assert unchanged == 35
+    assert no_bridge["reason"] == "no_whole_column_blank_y"
+    bridged = [_refine(page, 35, _settings(paddle_separator_band_radius=r))
+               for r in (1, 2, 50)]
+    assert bridged[0][0] == 38
+    assert bridged[0][1]["reason"] == "verified_whole_column_blank"
+    assert bridged[0] == bridged[1] == bridged[2]
+
+
+def test_manual_refine_candidate_respects_hard_shift_and_page_lower_bound():
+    page = _page(40)
+    moved, detail = _refine(page, 32, _settings(separator_y_max_shift_ratio=.15))
+    assert moved == 36
+    assert detail["shift"] == 4
+    unchanged, detail = refine_existing_marker_to_ink_top(
+        page, 40, 26, _settings(), anchor_x=15, column_left=10,
+        column_right=110, lower_bound=39, upper_bound=60)
+    assert unchanged == 40
+    assert detail["reason"] == "no_whole_column_blank_y"
+
+
+@pytest.mark.parametrize("start,proposal,threshold,reverse_threshold",
+                         [(20, 16, 150, 105), (16, 20, 105, 150)])
+def test_reciprocal_refinement_keeps_original_y(start, proposal, threshold,
+                                                reverse_threshold):
+    gray = np.full((170, 130), 255, dtype=np.uint8)
+    gray[65:74, 91:110] = 150
+    gray[36:59, 46:113] = 150
+    gray[40:67, 77:109] = 0
+    settings = _settings(paddle_separator_search_ratio=.8,
+                         separator_y_max_shift_ratio=.15,
+                         paddle_separator_safety_px=20,
+                         paddle_separator_roi_width_ratio=10,
+                         paddle_separator_column_margin=12,
+                         paddle_separator_band_radius=1)
+    bounds = dict(anchor_x=106, column_left=17, column_right=116,
+                  lower_bound=4, upper_bound=131)
+    y = start
+    for _ in range(4):
+        y, detail = refine_existing_marker_to_ink_top(gray, y, 30, settings, **bounds)
+        assert y == start
+        assert detail["reason"] == "reciprocal_move_rejected"
+        assert detail["shift"] == 0
+        assert detail["proposed_y"] == proposal
+        assert detail["proposed_details"]["threshold"] == threshold
+        assert detail["reverse_details"]["threshold"] == reverse_threshold
+        assert detail["proposed_details"]["shift"] == proposal-start
+        assert detail["reverse_details"]["shift"] == start-proposal
+
+
+@pytest.mark.parametrize("start,expected", [(32, 38), (42, 38), (38, 38)])
+def test_reciprocal_guard_retains_normal_move_or_noop(start, expected):
+    page = _page(40, prior=(6, 25))
+    assert _refine(page, start)[0] == expected
+    assert _refine(page, expected)[0] == expected
+
+
+def test_reciprocal_guard_does_not_block_bounded_forward_progress():
+    page = _page(40)
+    settings = _settings(separator_y_max_shift_ratio=.15)
+    assert _refine(page, 32, settings)[0] == 36
+    assert _refine(page, 36, settings)[0] == 38
+
+
+def test_reciprocal_guard_skips_second_scan_for_noop(monkeypatch):
+    from picture_capture.refinement import top_edge
+    actual = top_edge._refine_existing_marker_once
+    calls = []
+
+    def record(*args, **kwargs):
+        calls.append(args[1])
+        return actual(*args, **kwargs)
+
+    monkeypatch.setattr(top_edge, "_refine_existing_marker_once", record)
+    page = np.full((170, 130), 255, dtype=np.uint8)
+    assert _refine(page, 35)[0] == 35
+    assert calls == [35]
+
+
+def test_white_gate_checks_each_row_not_total_score():
+    page = _page(40)
+    page[37:40, 96] = 0
+    y, detail = _refine(page, 36)
+    assert y == 38
+    assert detail['full_width_ink_tolerance'] == 1
+    assert detail['whole_column_ink_score'] == 3
+    assert detail['reason'] == 'verified_whole_column_blank'
+    page[38, 97] = 0
+    y, detail = _refine(page, 36)
+    assert y == 36
+    assert detail['whole_column_ink_score'] == 1
+
+
+@pytest.mark.parametrize('upper,reason', [(41, 'scan_interval_too_short'), (42, 'no_whole_column_blank_y'), (60, 'verified_whole_column_blank')])
+def test_candidate_scan_boundary_preserves_complete_three_row_window(upper, reason):
+    y, detail = refine_existing_marker_to_ink_top(
+        _page(40), 38, 26, _settings(), anchor_x=15,
+        column_left=10, column_right=110, lower_bound=36, upper_bound=upper)
+    assert y == 38
+    assert detail['reason'] == reason

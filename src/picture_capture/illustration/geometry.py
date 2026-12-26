@@ -5,7 +5,6 @@ with immutable before/after page snapshots, including stable object IDs.
 """
 from __future__ import annotations
 from dataclasses import replace
-from math import hypot
 from typing import Iterable
 from uuid import uuid4
 from .entries import IllustratedEntry
@@ -51,8 +50,11 @@ def snap_position(x:int,y:int,rect:tuple[int,int,int,int], *,
                 diff=nearest-current
                 if abs(diff)<=margin:choices.append((abs(diff),2,idx,diff))
         return int(round(value+min(choices)[-1])) if choices else value
-    xs=[v for b in other_boxes for v in (b.x,b.x+b.w/2,b.x+b.w)]
-    ys=[v for b in other_boxes for v in (b.y,b.y+b.h/2,b.y+b.h)]
+    # All callers (including create) share visibility semantics. Materialize
+    # once so a one-shot iterable supplies the same targets to both axes.
+    visible = [b for b in other_boxes if not b.hidden] if snap_objects else []
+    xs=[v for b in visible for v in (b.x,b.x+b.w/2,b.x+b.w)]
+    ys=[v for b in visible for v in (b.y,b.y+b.h/2,b.y+b.h)]
     return axis(x,w,grid[0],origin[0],vertical_guides,xs),axis(y,h,grid[1],origin[1],horizontal_guides,ys)
 
 def transform_selection(entries:list[IllustratedEntry],ids:set[str],operation:str,

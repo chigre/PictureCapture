@@ -9,7 +9,9 @@ The cache is disposable, never a modification to original scans.
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
+from contextlib import closing, nullcontext
+from copy import copy
 import os
 from pathlib import Path
 import tempfile
@@ -20,8 +22,12 @@ from typing import Any
 from PIL import Image, ImageTk
 
 from picture_capture.persistence.project_storage import settings_path
-from picture_capture.thumbnail.cache import thumbnail_name_map
-from picture_capture.thumbnail.tasks import ThumbnailTasks
+from picture_capture.thumbnail.cache import DeferredThumbnailNames
+from picture_capture.thumbnail.tasks import ThumbnailResult, ThumbnailTasks, release_collected_thumbnail
+from .review_initial_priority import review_foreground_crop_pending
+from .settings.publication_guard import (
+    mark_project_publication_uncertain, project_publication_warning,
+)
 
 
 DEFAULT_THUMBNAIL_WIDTH = 80
@@ -29,6 +35,8 @@ MIN_THUMBNAIL_WIDTH = 40
 MAX_THUMBNAIL_WIDTH = 120
 THUMBNAIL_STEP = 10
 PHOTO_CACHE_LIMIT = 96
+_WARM_PROBE_BUDGET = 32
+_NATIVE_THUMBNAIL_PHOTO = ImageTk.PhotoImage
 
 
 def normalized_thumbnail_width(value: object) -> int:
@@ -48,30 +56,47 @@ def preview_bounds(width: int) -> tuple[int, int]:
 
 
 def visible_page_iids(tree: ttk.Treeview) -> list[str]:
-    """Report the rows ACTUALLY on screen, including after far-away scrolls.
+    """Sample visible rows, skipping only confirmed interior row pixels.
 
-    The old next/bbox walker stopped at the first empty bbox. Tk/ttk returns
-    empty bboxes for rows it has not laid out after scrolling or resizing,
-    so the old walk could remain fixed to the first visible batch. Sampling
-    actual widget coordinates avoids that early-stop failure after scrolling,
-    reordering, or row-height changes. Cost depends on viewport height, not
-    on the total number of pages in the project.
+    Preserve the original 8-pixel grid and final-pixel probe. An unavailable,
+    invalid or unlaid-out bbox must not terminate discovery after scrolling.
+    Work remains bounded by viewport height, not the number of project pages.
     """
     try:
         height = max(1, int(tree.winfo_height()))
-        # 8 pixels is below the smallest supported ttk row height. Probe the
-        # final pixel too to include a partially visible bottom row.
         seen: set[str] = set()
         visible: list[str] = []
-        for y in list(range(0, height, 8)) + [height - 1]:
+        y = 0
+        bbox = getattr(tree, "bbox", None)
+        while y < height:
             iid = str(tree.identify_row(y) or "")
+            next_y = y + 8
             if iid and iid not in seen:
                 seen.add(iid)
                 visible.append(iid)
+                if bbox is not None:
+                    try:
+                        bounds = bbox(iid)
+                        if bounds:
+                            top, row_height = int(bounds[1]), int(bounds[3])
+                            bottom = top + row_height
+                            if top <= y < bottom:
+                                next_y = max(next_y, ((bottom + 7) // 8) * 8)
+                    except (tk.TclError, AttributeError, IndexError, TypeError, ValueError):
+                        pass
+            elif not iid and visible and isinstance(tree, ttk.Treeview):
+                # A native list at its end has no rows after the blank tail.
+                # Keep the final-pixel probe below and the generic scan for
+                # unlaid-out, non-native and not-at-end views.
+                if tree.yview()[1] >= 1.0:
+                    break
+            y = next_y
+        iid = str(tree.identify_row(height - 1) or "")
+        if iid and iid not in seen:
+            visible.append(iid)
         return visible
     except (tk.TclError, ValueError, TypeError):
         return []
-
 
 
 def prioritized_page_indices(
@@ -99,6 +124,61 @@ def prioritized_page_indices(
     return ordered[pivot:] + ordered[:pivot]
 
 
+def _pending_priority_indices(count, current_index, displayed_iids, completed):
+    """Build only unfinished indices, preserving the historical rotated order.
+
+    A byte per page replaces the temporary full-page membership set. The
+    pivot is observed even when that page has completed; omitted/invalid
+    Treeview rows still fall back to project order before rotation.
+    """
+    if (type(count) is not int or count < 0 or type(current_index) is not int
+            or type(completed) is not set):
+        return [index for index in prioritized_page_indices(count, current_index, displayed_iids)
+                if index not in completed]
+    seen = bytearray(count)
+    before, after = [], []
+    destination = before
+    remaining = count
+    for raw in displayed_iids:
+        try:
+            index = int(raw)
+        except (TypeError, ValueError):
+            continue
+        if not 0 <= index < count or seen[index]:
+            continue
+        seen[index] = 1
+        remaining -= 1
+        if index == current_index:
+            destination = after
+        if index not in completed:
+            destination.append(index)
+    if remaining:
+        for index in range(count):
+            if seen[index]:
+                continue
+            if index == current_index:
+                destination = after
+            if index not in completed:
+                destination.append(index)
+    if destination is before:
+        return before
+    after.extend(before)
+    return after
+
+
+def _thumbnail_photo(result, width, tree):
+    """Upload private native pixels directly; preserve borrowed resize inputs."""
+    image = result.image
+    private = (type(result) is ThumbnailResult and result.owns_image
+               and type(image) is Image.Image
+               and ImageTk.PhotoImage is _NATIVE_THUMBNAIL_PHOTO)
+    # The collected-result owner closes private pixels on every terminal path.
+    # For an alternate decoder/result or photo factory, resize a private copy.
+    with (nullcontext(image) if private else closing(image.copy())) as display:
+        display.thumbnail(preview_bounds(width), Image.Resampling.LANCZOS)
+        return ImageTk.PhotoImage(display, master=tree)
+
+
 class PageThumbnailController:
     """Small Tk-only presentation controller; never modifies page content."""
 
@@ -115,6 +195,7 @@ class PageThumbnailController:
         self._worker_pending: dict[int, tuple[int, tuple]] = {}
         self._worker_failures: dict[int, tuple] = {}
         self._poll_job: str | None = None
+        self._poll_background = False
         self._visible_order: list[str] = []
         self._warm_job: str | None = None
         self._warm_cursor = 0
@@ -123,7 +204,7 @@ class PageThumbnailController:
         self._warm_order: list[int] = []
         self._warm_done: set[int] = set()
         self._cache_project_key: tuple | None = None
-        self._cache_names: dict[str, str] = {}
+        self._cache_names: Mapping[str, str] = {}
         self._empty_view_retries = 0
         self.row = ttk.Frame(host, style="PC.Sidebar.TFrame")
         self.row.pack(fill="x", pady=(2, 3))
@@ -157,29 +238,52 @@ class PageThumbnailController:
 
     def _save(self, key: str, value: object) -> bool:
         settings = self.app.settings
-        previous = getattr(settings, key)
-        setattr(settings, key, value)
-        project = getattr(self.app, "project", None)
-        if project is not None:
+        project = vars(self.app).get("project")
+        if project is None:
+            setattr(settings, key, value)
+            return True
+        if warning := project_publication_warning(self.app):
+            status = vars(self.app).get("status_var")
+            if status is not None:
+                status.set(warning)
+            return False
+        replacing = False
+        try:
+            proposed = copy(settings)
+            setattr(proposed, key, value)
+            destination = settings_path(project.root)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            descriptor, temp_name = tempfile.mkstemp(
+                prefix=".thumbnail-settings-", suffix=".tmp",
+                dir=str(destination.parent),
+            )
             try:
-                destination = settings_path(project.root)
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                descriptor, temp_name = tempfile.mkstemp(
-                    prefix=".thumbnail-settings-", suffix=".tmp",
-                    dir=str(destination.parent),
-                )
                 os.close(descriptor)
+                proposed.to_json(Path(temp_name))
+                if (vars(self.app).get("project") is not project
+                        or self.app.settings is not settings):
+                    raise RuntimeError("项目已变化；已取消缩略图设置保存。")
+                if warning := project_publication_warning(self.app):
+                    raise RuntimeError(warning)
+                replacing = True
+                os.replace(temp_name, destination)
+            finally:
                 try:
-                    settings.to_json(Path(temp_name))
-                    os.replace(temp_name, destination)
-                finally:
                     Path(temp_name).unlink(missing_ok=True)
-            except (OSError, ValueError, TypeError) as exc:
-                setattr(settings, key, previous)
-                status = getattr(self.app, "status_var", None)
-                if status is not None:
-                    status.set(f"缩略图设置保存失败，已恢复原设置：{exc}")
-                return False
+                except OSError:
+                    # Temp cleanup must not reverse a confirmed publication.
+                    pass
+        except (OSError, ValueError, TypeError, RuntimeError) as exc:
+            if replacing:
+                reason = "缩略图设置保存未确认；请核对磁盘配置并重新加载项目。"
+                mark_project_publication_uncertain(self.app, project, reason)
+            else:
+                reason = f"缩略图设置未保存，保留原设置：{exc}"
+            status = vars(self.app).get("status_var")
+            if status is not None:
+                status.set(reason)
+            return False
+        setattr(settings, key, value)
         return True
 
     def _toggle(self) -> None:
@@ -211,8 +315,7 @@ class PageThumbnailController:
         self._warm_priority_key = None
         self._warm_order = []
         self._warm_done = set()
-        self._cache_project_key = None
-        self._cache_names = {}
+        self._retire_cache_names()
         settings = self.app.settings
         self.enabled_var.set(bool(getattr(settings, "page_list_show_thumbnails", False)))
         self.width = normalized_thumbnail_width(
@@ -259,10 +362,11 @@ class PageThumbnailController:
 
     def close(self) -> None:
         """Stop scheduling work without waiting for large scan decoding."""
-        self._clear_images()
+        self._retire_cache_names()
+        self._clear_images(drain_retired=False)
         self._tasks.shutdown()
 
-    def _clear_images(self) -> None:
+    def _clear_images(self, *, drain_retired: bool = True) -> None:
         """Invalidate Tk-only images and ignore obsolete async completions."""
         self._generation += 1
         self._empty_view_retries = 0
@@ -270,13 +374,7 @@ class PageThumbnailController:
         self._worker_pending.clear()
         self._worker_failures.clear()
         for name in ("_refresh_job", "_poll_job"):
-            job = getattr(self, name, None)
-            if job is not None:
-                try:
-                    self.app.after_cancel(job)
-                except tk.TclError:
-                    pass
-                setattr(self, name, None)
+            self._retire_timer(name)
         for iid in tuple(self._attached):
             try:
                 if self.tree.exists(iid):
@@ -286,6 +384,11 @@ class PageThumbnailController:
         self._attached.clear()
         self._photos.clear()
         self._visible_order = []
+        # A disabled thumbnail pane still owns up to two running/queued
+        # results. Drain their private pixels without starting new work.
+        # Destruction instead transfers cleanup to task shutdown.
+        if drain_retired and self._tasks.active:
+            self._schedule_poll()
 
     @staticmethod
     def _source_token(path: Path) -> tuple:
@@ -296,14 +399,23 @@ class PageThumbnailController:
             int(stat.st_size), int(stat.st_mtime_ns), int(stat.st_ctime_ns),
         )
 
-    def _cache_names_for_project(self) -> dict[str, str]:
+    def _retire_cache_names(self) -> None:
+        names = self._cache_names
+        if isinstance(names, DeferredThumbnailNames):
+            names.cancel()
+        self._cache_project_key = None
+        self._cache_names = {}
+
+    def _cache_names_for_project(self) -> Mapping[str, str]:
         """Collision-safe filenames computed once per image-set identity."""
         project = getattr(self.app, "project", None)
         if project is None:
-            return {}
-        key = (str(project.root), id(project), len(project.images))
+            self._retire_cache_names()
+            return self._cache_names
+        key = (str(project.root), id(project), id(project.images), len(project.images))
         if key != self._cache_project_key:
-            self._cache_names = thumbnail_name_map(project.images)
+            self._retire_cache_names()
+            self._cache_names = DeferredThumbnailNames(project.images)
             self._cache_project_key = key
         return self._cache_names
 
@@ -322,14 +434,66 @@ class PageThumbnailController:
         except (OSError, TypeError, ValueError):
             return None
 
+    def _retire_timer(self, name: str) -> None:
+        """Revoke dispatch authority before asking Tcl to cancel a timer."""
+        job = getattr(self, name, None)
+        setattr(self, name, None)
+        setattr(self, name + "_owner", None)
+        if job is not None:
+            try:
+                self.app.after_cancel(job)
+            except tk.TclError:
+                pass
+
+    def _register_timer(self, name, callback, delay=None) -> bool:
+        """Publish a replacement only after registration succeeds.
+
+        An already queued callback or a reused Tcl handle cannot retire
+        the new timer. A refused replacement leaves the old observer live.
+        """
+        old = getattr(self, name, None)
+        owner = object()
+        owner_name = name + "_owner"
+        job = None
+
+        def run():
+            if (getattr(self, owner_name, None) is not owner
+                    or job is None or getattr(self, name, None) != job):
+                return
+            setattr(self, name, None)
+            setattr(self, owner_name, None)
+            callback()
+
+        try:
+            job = (self.app.after_idle(run) if delay is None
+                   else self.app.after(delay, run))
+        except tk.TclError:
+            return False
+        setattr(self, name, job)
+        setattr(self, owner_name, owner)
+        if old is not None and old != job:
+            try:
+                self.app.after_cancel(old)
+            except tk.TclError:
+                pass
+        return True
+
     def request_visible(self) -> None:
         """Coalesce scrolling; only cheap stat/Tk operations on main thread."""
         if not self._visible_enabled() or self._refresh_job is not None:
             return
-        try:
-            self._refresh_job = self.app.after_idle(self._render_visible)
-        except tk.TclError:
-            self._refresh_job = None
+        self._register_timer("_refresh_job", self._render_visible)
+
+    def _trim_photo_cache(self) -> None:
+        """Keep attached images alive; bound the remainder by the cache limit."""
+        if len(self._photos) <= PHOTO_CACHE_LIMIT:
+            return
+        attached = set(self._attached.values())
+        for key in tuple(self._photos):
+            if len(self._photos) <= PHOTO_CACHE_LIMIT:
+                break
+            if key not in attached:
+                del self._photos[key]
 
     def _render_visible(self) -> None:
         """Attach already-decoded PhotoImages; enqueue misses without blocking."""
@@ -341,12 +505,10 @@ class PageThumbnailController:
             rows = [str(iid) for iid in self.app._visible_page_list_iids()]
             if not rows and self.tree.get_children("") and self._empty_view_retries < 12:
                 self._empty_view_retries += 1
-                self._refresh_job = self.app.after(100, self._render_visible)
+                self._register_timer("_refresh_job", self._render_visible, 100)
                 return
             self._empty_view_retries = 0
-            if rows != self._visible_order:
-                self._warm_priority_key = None
-            self._visible_order = rows
+            self._update_visible_order(rows)
             visible = set(rows)
             for iid in set(self._attached) - visible:
                 if self.tree.exists(iid):
@@ -372,11 +534,27 @@ class PageThumbnailController:
                     self._attached[iid] = key
                 else:
                     if self.tree.exists(iid):
-                        self.tree.item(iid, image="", text="…")
+                        self.tree.item(iid, image="", text=("×" if self._worker_failures.get(index) == key else "…"))
                     self._attached.pop(iid, None)
+            self._trim_photo_cache()
             self._dispatch_jobs()
         except tk.TclError:
             return
+
+    def _update_visible_order(self, rows: list[str]) -> None:
+        # Native row order belongs to the page index: scrolling only changes
+        # viewport priority, not the background order. Other tree adapters
+        # may reorder without notifying us; retain their conservative path.
+        managed = (type(self.tree) is ttk.Treeview
+                   and getattr(self.app, "_page_thumbnails", None) is self
+                   and getattr(self.app, "page_list", None) is self.tree)
+        if rows != self._visible_order and not managed:
+            self._warm_priority_key = None
+        self._visible_order = rows
+
+    def rows_reordered(self) -> None:
+        """Invalidate background priorities only after an actual row reorder."""
+        self._warm_priority_key = None
 
     def _warm_priority(self, project: Any) -> tuple:
         try:
@@ -399,8 +577,9 @@ class PageThumbnailController:
             displayed = self.tree.get_children("")
         except (AttributeError, tk.TclError):
             displayed = tuple(str(i) for i in range(len(project.images)))
-        ordered = prioritized_page_indices(len(project.images), priority[0], displayed)
-        self._warm_order = [index for index in ordered if index not in self._warm_done]
+        self._warm_order = _pending_priority_indices(
+            len(project.images), priority[0], displayed, self._warm_done,
+        )
         self._warm_cursor = 0
         self._warm_priority_key = priority
 
@@ -411,7 +590,6 @@ class PageThumbnailController:
 
     def _candidate_indices(self, project: Any) -> Iterator[int]:
         """Yield viewport priorities, then unfinished work without copying the queue."""
-        self._rebuild_warm_order(project)
         visible = list(self._visible_order)
         current_index = self._warm_priority(project)[0]
         current = str(current_index)
@@ -432,6 +610,13 @@ class PageThumbnailController:
         # whose source identity may have changed. Background-only completed
         # pages do not need to be stat'ed again on each two-worker dispatch.
         yield from top
+        # Only enumerate the full Treeview after viewport priorities are
+        # exhausted. Scrolling usually fills both worker slots before that.
+        # _warm_done contains only indices of the current project; after all
+        # pages have warmed there is no background order left to rebuild.
+        if len(self._warm_done) == len(project.images):
+            return
+        self._rebuild_warm_order(project)
         seen = set(top)
         order = self._warm_order
         while self._warm_cursor < len(order) and order[self._warm_cursor] in self._warm_done:
@@ -441,9 +626,33 @@ class PageThumbnailController:
             if index not in seen and index not in self._warm_done:
                 yield index
 
+    def _foreground_page_work_pending(self) -> bool:
+        """Let the first actionable Main/Review render own new decode capacity."""
+        if getattr(self.app, "_project_switch_committing", False):
+            return True
+        active = getattr(self.app, "_ui_worker_key_active", None)
+        if not callable(active):
+            return False
+        if active("project-load") or active("page-load"):
+            return True
+        review = getattr(self.app, "review_window", None)
+        return review_foreground_crop_pending(review, active)
+
     def _dispatch_jobs(self) -> None:
         project = getattr(self.app, "project", None)
         if project is None or not self._visible_enabled():
+            return
+        if self._foreground_page_work_pending():
+            # Existing worker results still drain and visible cache hits
+            # still attach. Defer only new optional decodes, then revisit
+            # the real viewport through the normal coalesced refresh.
+            if self._refresh_job is None:
+                # Initial project publication also settles the native
+                # workspace fit. Give that first drawable viewport a
+                # slightly longer quiet interval than ordinary navigation.
+                delay = 120 if getattr(self.app, "_project_switch_committing", False) else 48
+                self._register_timer("_refresh_job", self._render_visible, delay)
+            self._schedule_poll()
             return
         project_id = self._current_project_id()
         if project_id != self._warm_project_key:
@@ -454,17 +663,33 @@ class PageThumbnailController:
             self._schedule_poll()
             return
         names = self._cache_names_for_project()
-        for index in self._candidate_indices(project):
-            if self._tasks.active >= 2:
+        candidates = iter(self._candidate_indices(project))
+        submitted_visible = False
+        # Reserve a complete viewport pass, plus bounded background probes.
+        # Missing/unreadable scans never occupy a worker slot, so capacity
+        # alone would otherwise allow a single Tk callback to stat thousands.
+        budget = len(self._visible_order) + 1 + _WARM_PROBE_BUDGET
+        probes = 0
+        exhausted = False
+        # Check capacity before advancing the generator: its next candidate
+        # may require enumerating and rebuilding the entire warm queue.
+        while self._tasks.active < 2 and probes < budget:
+            try:
+                index = next(candidates)
+            except StopIteration:
+                exhausted = True
                 break
+            probes += 1
+            # Pending terminals revalidate their source before publication.
+            # No second filesystem probe is needed merely to skip the ticket.
+            if index in self._worker_pending:
+                continue
             key = self._view_key(index)
             if key is None:
                 self._warm_done.add(index)
                 continue
             iid = str(index)
             if self._attached.get(iid) == key and index in self._warm_done:
-                continue
-            if index in self._worker_pending:
                 continue
             if self._worker_failures.get(index) == key:
                 continue
@@ -483,64 +708,106 @@ class PageThumbnailController:
                 index, token, Path(project.root),
                 Path(project.images[index]), names,
             )
-            if ticket is not None:
-                self._worker_pending[index] = (ticket, token)
-        self._schedule_poll()
+            if ticket is None:
+                # A refusing task owner cannot acquire another candidate.
+                # Let a live terminal or a later explicit refresh retry.
+                exhausted = True
+                break
+            self._worker_pending[index] = (ticket, token)
+            submitted_visible |= iid in self._visible_order
+        if (not exhausted and probes >= budget and self._tasks.active < 2
+                and len(self._warm_done) < len(project.images)
+                and self._refresh_job is None):
+            self._register_timer("_refresh_job", self._render_visible, 12)
+        self._schedule_poll(first_visible=submitted_visible)
 
-    def _schedule_poll(self) -> None:
-        if self._poll_job is not None or not self._tasks.active:
+    def _schedule_poll(self, *, first_visible: bool = False) -> None:
+        if not self._tasks.active:
             return
-        # A visible miss is latency-sensitive; cache-only work can retain the
-        # slower polling cadence. Workers still never call Tk, and only one
-        # callback and two outstanding jobs are allowed.
         visible_pending = any(
             str(index) in self._visible_order for index in self._worker_pending
         )
-        delay = 20 if visible_pending else 50
-        try:
-            self._poll_job = self.app.after(delay, self._collect_results)
-        except tk.TclError:
-            self._poll_job = None
+        if self._poll_job is not None:
+            if not visible_pending or not self._poll_background:
+                return
+            # Scrolling can make in-flight background work visible. Keep
+            # the accepted slow observer until a faster one is registered.
+            first_visible = True
+
+        # Warm hits often finish before the first regular poll. Probe once
+        # soon after a visible submission; a slow worker falls back to 20 ms.
+        # Background work retains its original cadence and no worker calls Tk.
+        delay = (4 if first_visible else 20) if visible_pending else 50
+        if self._register_timer("_poll_job", self._collect_results, delay):
+            self._poll_background = not visible_pending
 
     def _collect_results(self) -> None:
         """Only Tk event loop touches Treeview and ImageTk.PhotoImage."""
         self._poll_job = None
-        for result in self._tasks.collect():
-            pending = self._worker_pending.get(result.page_index)
-            if pending is not None and pending[0] == result.ticket:
+        results = self._tasks.collect()
+        try:
+            for result in results:
+                pending = self._worker_pending.get(result.page_index)
+                # A completion must own the currently registered ticket, not
+                # merely match the source and generation. A duplicate or retired
+                # result cannot publish pixels or mark a newer job as failed.
+                if pending is None or pending[0] != result.ticket:
+                    continue
                 del self._worker_pending[result.page_index]
-            generation, key = result.identity
-            if (generation != self._generation or
-                not self._visible_enabled() or
-                self._view_key(result.page_index) != key):
-                continue
-            if result.error:
-                # Failed scans remain failed until source identity changes,
-                # resize/reopen, or the user explicitly re-enables thumbnails.
-                self._worker_failures[result.page_index] = key
+                if pending[1] != result.identity:
+                    continue
+                generation, key = result.identity
+                if (result.cancelled or generation != self._generation or
+                    not self._visible_enabled() or
+                    self._view_key(result.page_index) != key):
+                    continue
+                if result.error is not None or result.image is None:
+                    # Failed scans remain failed until source identity changes,
+                    # resize/reopen, or the user explicitly re-enables thumbnails.
+                    self._worker_failures[result.page_index] = key
+                    self._warm_done.add(result.page_index)
+                    iid = str(result.page_index)
+                    try:
+                        if iid in self._visible_order and self.tree.exists(iid):
+                            self.tree.item(iid, image="", text="×")
+                    except tk.TclError:
+                        pass  # A vanished row must not discard other completions.
+                    continue
                 self._warm_done.add(result.page_index)
                 iid = str(result.page_index)
-                if iid in self._visible_order and self.tree.exists(iid):
-                    self.tree.item(iid, image="", text="×")
-                continue
-            self._warm_done.add(result.page_index)
-            iid = str(result.page_index)
-            if iid not in self._visible_order or not self.tree.exists(iid):
-                continue
-            try:
-                image = result.image.copy()
-                image.thumbnail(preview_bounds(self.width), Image.Resampling.LANCZOS)
-                photo = ImageTk.PhotoImage(image, master=self.tree)
-                self._photos[key] = photo
-                self._photos.move_to_end(key)
-                self.tree.item(iid, image=photo, text="")
-                self._attached[iid] = key
-                while len(self._photos) > PHOTO_CACHE_LIMIT:
-                    self._photos.popitem(last=False)
-            except (OSError, ValueError, tk.TclError):
-                continue
+                try:
+                    if iid not in self._visible_order or not self.tree.exists(iid):
+                        continue
+                    photo = _thumbnail_photo(result, self.width, self.tree)
+                    # Publish before caching: a rejected row update is not a cache hit.
+                    self.tree.item(iid, image=photo, text="")
+                    self._photos[key] = photo
+                    self._photos.move_to_end(key)
+                    self._attached[iid] = key
+                    self._trim_photo_cache()
+                except (OSError, ValueError, tk.TclError):
+                    # Do not decode the same source repeatedly if publication
+                    # fails. A changed identity or explicit refresh can retry.
+                    self._worker_failures[result.page_index] = key
+                    try:
+                        if self.tree.exists(iid):
+                            self.tree.item(iid, image="", text="×")
+                        self._attached.pop(iid, None)
+                    except tk.TclError:
+                        pass
+                    continue
+        finally:
+            # Native worker images are private, including stale/offscreen
+            # completions and failures. Tk retains its independently uploaded
+            # pixels. Alternate result producers keep their borrowed images.
+            for result in results:
+                release_collected_thumbnail(result)
         if self._visible_enabled():
             self._dispatch_jobs()
+        elif getattr(self._tasks, "active", 0):
+            # A worker may finish after an earlier empty poll. Continue only
+            # the bounded drain; disabled views cannot enqueue new decodes.
+            self._schedule_poll()
 
     def project_rows_ready(self) -> None:
         self._empty_view_retries = 0

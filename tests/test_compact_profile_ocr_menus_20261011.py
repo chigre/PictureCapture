@@ -59,7 +59,7 @@ def test_ocr_profile_fields_have_single_settings_backend():
     assert all(hasattr(settings, name) for name in fields)
     src = Path(ocr.__file__).read_text(encoding="utf-8")
     for caption in (
-        "词头结构", "词后结构", "词头专属性（当前结构的视觉证据）",
+        "词头结构", "词后结构", "词头专属性与视觉阈值（高级）",
         "CJK单字/括号词附加条件", "使用同栏 marker lane",
         "按OCR语言排除不兼容", "独立入口标记", "括号词头起始",
     ):
@@ -139,3 +139,16 @@ def test_legacy_profile_alias_uses_same_selection_as_wizard():
     assert 'if name == "cjk_visual":' in source
     assert "serialize_visual_marker_samples(samples)" in source
     assert 'settings.paddle_allow_strong_edge_visual_rescue = bool(' in source
+
+
+def test_profile_specificity_zero_and_large_column_round_trip():
+    from picture_capture.models import AppSettings
+    from picture_capture.ui import compact_headword_profile_menu as ocr
+
+    settings = AppSettings(column_width=80001, paddle_left_tolerance=0)
+    assert ocr.read_profile_numeric(settings, "paddle_left_tolerance") == 0.0
+    assert ocr.parse_profile_numeric(settings, "paddle_left_tolerance", "0") == 0
+    for pixels in (1, 123, 54321):
+        settings.paddle_left_tolerance = pixels
+        shown = ocr.read_profile_numeric(settings, "paddle_left_tolerance")
+        assert ocr.parse_profile_numeric(settings, "paddle_left_tolerance", str(shown)) == pixels

@@ -137,7 +137,7 @@ def test_parallel_batch_manual_claim_prevents_submitting_or_overwriting_pending_
     assert not fake._batch_thread.is_alive()
     assert set(executed) == {0, 1}
     assert fake._batch_page_states == {
-        0: "done", 1: "done", 2: "manual_locked",
+        0: "committed", 1: "committed", 2: "manual_locked",
     }
     assert fake._batch_skipped_count == 1
     events = list(fake._batch_queue.queue)
@@ -156,10 +156,9 @@ def test_parallel_progress_events_carry_page_identity_for_safe_foreground_reload
     end = owner.index("def _finish_batch_task(", start)
     block = owner[start:end]
     assert 'self._batch_page_states[item_index] = "processing"' in block
-    assert 'self._batch_page_states[item_index] = "done"' in block
+    assert 'self._batch_page_states[item_index] = "committed"' in block
     assert 'if state == "manual_locked":' in block
     assert '"skipped", completed, total, label, item_index' in block
     assert "len(futures) < workers" in block  # never pre-queue whole project
     assert "and not self._batch_stop_event.is_set()" in block
-    assert 'and self._foreground_batch_state(item_index) == "done"' in block
-    assert "self.load_page(item_index)" in block
+    assert "_acknowledge_foreground_result(self, item_index)" in block

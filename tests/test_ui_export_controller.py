@@ -36,6 +36,9 @@ class _App:
         self.calls.append(("guard",))
         return self.guard_result
 
+    def save_pdic(self, silent=False):
+        self.calls.append(("save_pdic", silent))
+
     def _ordered_entries_reading_order(self):
         self.calls.append(("ordered",))
         return self.ordered
@@ -60,8 +63,33 @@ def test_export_text_preserves_guard_path_reading_order_and_status(monkeypatch) 
     ExportController(app).export_text()
 
     assert captured == [(Path("/normalized/QT/page001.OCRed"), ["second", "first"])]
-    assert app.calls == [("guard",), ("ordered",)]
+    assert app.calls == [("guard",), ("save_pdic", True), ("ordered",)]
     assert app.status_var.values == ["当前文本已导出"]
+
+
+def test_export_text_commits_latest_editor_before_export(monkeypatch) -> None:
+    app = _App()
+    captured = []
+    def save(silent=False):
+        assert silent
+        app.ordered[0].word = "live editor"
+    app.save_pdic = save
+    monkeypatch.setattr(export_module, "qt_root", lambda root: Path("/normalized/QT"))
+    monkeypatch.setattr(export_module, "export_ocred", lambda path, texts: captured.extend(texts))
+    ExportController(app).export_text()
+    assert captured == ["live editor", "first"]
+
+
+def test_export_text_does_not_publish_after_failed_save(monkeypatch) -> None:
+    app = _App()
+    failure = OSError("save failed")
+    def save(silent=False):
+        raise failure
+    app.save_pdic = save
+    monkeypatch.setattr(export_module, "export_ocred", lambda *a: pytest.fail("stale export"))
+    ExportController(app).export_text()
+    assert app.errors == [("当前文本导出失败", failure)]
+    assert app.status_var.values == []
 
 
 def test_export_text_guard_false_is_noop(monkeypatch) -> None:

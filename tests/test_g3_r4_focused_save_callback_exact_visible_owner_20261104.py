@@ -194,3 +194,45 @@ def test_nonintegral_or_noninteger_main_page_index_cannot_alias_saved_page(index
     assert main.word == "main-old"
     assert main.manually_selected is False
     assert case.review._filter_pending_changes == {}
+
+def test_focused_main_editor_index_preserves_binding_order_and_independent_input():
+    from picture_capture.proofreading import main_editor_sync
+
+    class Editor:
+        def __init__(self, text):
+            self.text = text
+
+        def get(self):
+            return self.text
+
+        def delete(self, *_args):
+            self.text = ""
+
+        def insert(self, _index, text):
+            self.text = text
+
+    first = SimpleNamespace(x=3, y=4, word="old")
+    second = SimpleNamespace(x=5, y=6, word="old")
+    third = SimpleNamespace(x=7, y=8, word="old")
+    twin = SimpleNamespace(**vars(first))  # Equal values, distinct Entry object.
+    a, b, c, d, foreign = [Editor("old") for _ in range(5)]
+    app = SimpleNamespace(
+        current_index=0, entries=[first, second, third],
+        entry_editor_bindings=[(a, first), (c, second), (foreign, twin),
+                               (b, first), (d, third)],
+    )
+    before = main_editor_sync.capture_focused_main_canvas_snapshot(app)
+    assert before[1][(3, 4)][2] == ((a, "old"), (b, "old"))
+    # Reorder a duplicate binding, independently edit a different word, and
+    # leave the final row unchanged. Only the final row is eligible to update.
+    app.entry_editor_bindings.reverse()
+    c.text = "current human"
+    conflicts = main_editor_sync.reconcile_focused_save_to_main(
+        app, [(0, 3, 4, "new"), (0, 5, 6, "new"), (0, 7, 8, "new")],
+        canvas_before=before,
+    )
+    assert conflicts == [(3, 4), (5, 6)]
+    assert (first.word, second.word, third.word) == ("old", "old", "new")
+    assert (a.text, b.text, c.text, d.text, foreign.text) == (
+        "old", "old", "current human", "new", "old",
+    )

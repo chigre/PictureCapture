@@ -25,13 +25,18 @@ def _raw_projection_runs(
     *,
     debug: dict[str, Any] | None = None,
 ) -> tuple[list[tuple[int, int]], np.ndarray, float]:
-    from ..ordinary.visual import _runs
-
     if ink.ndim != 2 or ink.size == 0:
         return [], np.zeros(0, dtype=float), 0.0
-
     width = max(1, int(ink.shape[1]))
     row_ink = np.asarray(ink, dtype=np.uint8).sum(axis=1).astype(np.float64)
+    return _raw_projection_runs_from_counts(row_ink, width, scale, debug=debug)
+
+
+def _raw_projection_runs_from_counts(row_ink, width, scale, *, debug=None):
+    from ..ordinary.visual import _runs
+
+    if not row_ink.size or width <= 0:
+        return [], np.zeros(0, dtype=float), 0.0
     threshold = max(2.0, float(width) * 0.003)
     active = row_ink >= threshold
     if debug is not None:
@@ -40,19 +45,19 @@ def _raw_projection_runs(
         ]
         debug["threshold"] = float(threshold)
         debug["strip_width"] = int(width)
-        debug["strip_height"] = int(ink.shape[0])
+        debug["strip_height"] = int(row_ink.size)
         debug["bridged_gaps"] = []
 
     max_gap = max(0, min(2, int(round(max(6.0, float(scale)) * 0.035))))
     if max_gap > 0:
         indices = np.flatnonzero(active)
         if indices.size >= 2:
-            for left, right in zip(indices, indices[1:]):
-                gap = int(right - left - 1)
-                if 0 < gap <= max_gap:
-                    if debug is not None:
-                        debug["bridged_gaps"].append((int(left + 1), int(right)))
-                    active[left:right + 1] = True
+            gaps = np.diff(indices) - 1
+            for i in np.flatnonzero((gaps > 0) & (gaps <= max_gap)):
+                left, right = int(indices[i]), int(indices[i + 1])
+                if debug is not None:
+                    debug["bridged_gaps"].append((left + 1, right))
+                active[left:right + 1] = True
 
     runs = [(int(a), int(b)) for a, b in _runs(active)]
     if debug is not None:
@@ -173,7 +178,22 @@ def projection_line_runs(
     Debug is an optional, pure-numeric record of the same computation;
     no extra projection or second image pass is performed.
     """
-    raw, row_ink, threshold = _raw_projection_runs(ink, scale, debug=debug)
+    from .physical_snapshot import reuse_projection_observation
+
+    if ink.ndim != 2 or ink.size == 0:
+        row_ink, width = np.zeros(0, dtype=float), 0
+    else:
+        row_ink = np.asarray(ink, dtype=np.uint8).sum(axis=1).astype(np.float64)
+        width = int(ink.shape[1])
+    return reuse_projection_observation(
+        _projection_line_runs_from_counts, row_ink, width, scale, debug=debug,
+    )
+
+
+def _projection_line_runs_from_counts(row_ink, width, scale, *, debug=None):
+    raw, row_ink, threshold = _raw_projection_runs_from_counts(
+        row_ink, width, scale, debug=debug,
+    )
     if debug is not None:
         debug["reference_height"] = float(scale)
         debug["valley_splits"] = []

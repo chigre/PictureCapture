@@ -98,3 +98,33 @@ def test_snapshot_none_with_stale_simplified_invalidates_history(tmp_path, monke
     assert history.undo_stack == []
     assert history.redo_stack == []
     assert simplified.read_bytes() == b"new foreign simplified edit"
+
+
+@pytest.mark.parametrize("redo", [False, True])
+@pytest.mark.parametrize("mode", ["raises", "unchanged", "changed"])
+def test_snapshot_none_reads_current_page_only_inside_guard(tmp_path, monkeypatch, redo, mode):
+    page, pdic, simplified, snap, history, review = _history(tmp_path, monkeypatch)
+    if redo:
+        history.redo_stack[:] = history.undo_stack
+        history.undo_stack.clear()
+
+    class Parent:
+        reads = 0
+
+        @property
+        def current_page(self):
+            self.reads += 1
+            if mode == "raises":
+                raise RuntimeError("injected unavailable binding")
+            return page if mode == "unchanged" else tmp_path / "foreign.png"
+
+    review.parent = Parent()
+    action = history.redo if redo else history.undo
+    assert action(review) is False
+    assert review.parent.reads == 1
+    stack = history.redo_stack if redo else history.undo_stack
+    other = history.undo_stack if redo else history.redo_stack
+    assert len(stack) == (1 if mode == "unchanged" else 0)
+    assert other == []
+    assert pdic.read_bytes() == snap.pdic_bytes
+    assert simplified.read_bytes() == snap.simplified_bytes

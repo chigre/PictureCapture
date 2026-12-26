@@ -91,7 +91,7 @@ def specificity_defaults_for_profile(self, key: str, *, deps) -> tuple[int, floa
             setattr(temp, name, value)
     column_width = max(1, int(getattr(temp, "column_width", 700) or 700))
     left_percent = (
-        float(getattr(temp, "paddle_left_tolerance", 34) or 34)
+        float(getattr(temp, "paddle_left_tolerance", 34))
         * 100.0 / column_width
     )
     return (
@@ -116,6 +116,7 @@ def headword_changed(self, *, deps) -> None:
     _normalize_cjk_visual_symbol_roles = deps["_normalize_cjk_visual_symbol_roles"]
     # Selecting a structure preset seeds human-readable parser checkboxes;
     # users may then customize them without opening advanced parameters.
+    self._headword_preset_reset_pending = True
     self.headword_tuning_level_var.set(0)
     key = self._current_profile_key()
     self._set_structure_defaults_for_profile(key)
@@ -157,6 +158,8 @@ def headword_specificity_changed(self) -> None:
     self._mark_validation_stale()
     self._refresh_headword_tuning_status()
     self._refresh_symbol_template_summary()
+    self._refresh_headword_structure_summary()
+    self._refresh_headword_specificity_visibility()
     self._refresh_summary()
 
 

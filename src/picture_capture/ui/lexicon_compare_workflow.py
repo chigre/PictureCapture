@@ -6,10 +6,14 @@ dependencies. The owner never imports the heavyweight app shell.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from copy import copy
 from typing import TYPE_CHECKING
 
+from .settings.publication_guard import (
+    project_publication_warning, publish_project_settings,
+)
+
 if TYPE_CHECKING:
-    import tkinter as tk
     from pathlib import Path
 
 @dataclass(frozen=True)
@@ -44,24 +48,47 @@ def reload_wordslist_reference(
     resolve_wordslist_path = deps.resolve_wordslist_path
     read_noncomment_lines = deps.read_noncomment_lines
     settings_path = deps.settings_path
-    if not self.project:
+    project = self.project
+    if not project:
         raise ValueError("尚未打开项目")
+    if persist and (warning := project_publication_warning(self)):
+        raise RuntimeError(warning)
+    source_configured = self.settings.wordslist_path
+    configured = source_configured
+    stored = None
     if selected_path is not None:
         selected_path = selected_path.expanduser().resolve()
         if not selected_path.is_file():
             raise FileNotFoundError(selected_path)
         try:
-            stored = selected_path.relative_to(self.project.root.resolve()).as_posix()
+            stored = selected_path.relative_to(project.root.resolve()).as_posix()
         except ValueError:
             stored = str(selected_path)
-        self.settings.wordslist_path = stored
-        self.project.settings.wordslist_path = stored
-    path = resolve_wordslist_path(self.project.root, self.settings.wordslist_path)
+        configured = stored
+    path = resolve_wordslist_path(project.root, configured)
     words = read_noncomment_lines(path) if path.exists() else []
-    self.project.words = words
-    self._project_words = set(words)
+    membership = set(words)
+    if self.project is not project or self.settings.wordslist_path != source_configured:
+        raise RuntimeError("项目或词表路径已变化；已取消词表加载。")
     if persist:
-        self.settings.to_json(settings_path(self.project.root))
+        proposed = copy(self.settings)
+        proposed.wordslist_path = configured
+        publish_project_settings(self, project, proposed, settings_path(project.root),
+                                 label="wordslist 参数")
+    # A successful synchronous adoption supersedes even a same-path worker.
+    state = vars(self)
+    # A partial compatibility shell has no worker runtime yet. Do not call
+    # Tk's fallback lookup or a class method that requires missing registries.
+    invalidate = state.get("_invalidate_ui_worker")
+    if invalidate is None and "_ui_worker_generations" in state and "_ui_worker_handlers" in state:
+        invalidate = self._invalidate_ui_worker
+    if invalidate is not None:
+        invalidate("wordslist-reload")
+    if stored is not None:
+        self.settings.wordslist_path = stored
+        project.settings.wordslist_path = stored
+    project.words = words
+    self._project_words = membership
     if redraw and self.current_page is not None and self.image is not None:
         self.redraw()
     return path, len(words)
@@ -80,7 +107,17 @@ def _request_wordslist_reload(
             on_error(ValueError("尚未打开项目"))
         return
 
-    configured = self.settings.wordslist_path
+    if persist and (warning := project_publication_warning(self)):
+        self.status_var.set(warning)
+        exc = RuntimeError(warning)
+        if on_error is not None:
+            on_error(exc)
+        else:
+            self.show_error("wordslist 保存未确认", exc)
+        return
+
+    source_configured = self.settings.wordslist_path
+    configured = source_configured
     stored_value: str | None = None
     if selected_path is not None:
         selected_path = selected_path.expanduser().resolve()
@@ -99,18 +136,50 @@ def _request_wordslist_reload(
 
     def worker():
         words = read_noncomment_lines(path) if path.exists() else []
-        return words
+        # Materialize both private containers off Tk. A 360k-word hash set
+        # can otherwise consume more than the cooperative delivery budget.
+        prepared_words = list(words)
+        return prepared_words, set(prepared_words)
 
-    def done(words) -> None:
-        if self.project is not project:
+    def still_current():
+        # Same-key generations already protect competing asynchronous
+        # requests. An independent settings edit can also change the path
+        # without replacing this worker, so check the captured configuration.
+        return self.project is project and self.settings.wordslist_path == source_configured
+
+    def done(prepared) -> None:
+        if not still_current():
+            if self.project is project:
+                self.status_var.set("wordslist 路径已变更；旧加载结果已丢弃，请重新加载。")
             return
+        words, membership = prepared
+        if persist:
+            # Another Settings Center publication may have failed while the
+            # reader was running. Do not publish over its uncertain files.
+            if warning := project_publication_warning(self):
+                failed(RuntimeError(warning), None)
+                return
+            try:
+                proposed_settings = copy(self.settings)
+                if stored_value is not None:
+                    proposed_settings.wordslist_path = stored_value
+                target = settings_path(project.root)
+            except Exception as exc:
+                failed(exc, None)
+                return
+            try:
+                publish_project_settings(self, project, proposed_settings, target,
+                                         label="wordslist 参数")
+            except Exception as exc:
+                # The old live list stays intact; the common writer fences
+                # an uncertain publication before any automatic retry.
+                failed(exc, None)
+                return
         if stored_value is not None:
             self.settings.wordslist_path = stored_value
             project.settings.wordslist_path = stored_value
-        project.words = list(words)
-        self._project_words = set(words)
-        if persist:
-            self.settings.to_json(settings_path(project.root))
+        project.words = words
+        self._project_words = membership
         if redraw and self.current_page is not None and self.image is not None:
             self.redraw()
         self.status_var.set(f"wordslist 已载入：{path.name}｜{len(words)} 条")
@@ -120,7 +189,7 @@ def _request_wordslist_reload(
     def failed(exc, detail) -> None:
         if detail:
             print(detail)
-        if self.project is project:
+        if still_current():
             self.status_var.set(f"wordslist 读取失败：{exc}")
             if on_error is not None:
                 on_error(exc)
@@ -188,7 +257,10 @@ def import_legacy_words(self, deps: LexiconCompareDeps) -> bool:
         else:
             holder["words"] = [line.split("#", 1)[0].strip() for line in lines]
 
+    uncertain_write_index = None
+
     def worker(item, _position: int, _total: int):
+        nonlocal uncertain_write_index
         ensure_parsed()
         if item == "__parse__":
             return {"parsed": len(holder["lines"] or [])}
@@ -199,9 +271,21 @@ def import_legacy_words(self, deps: LexiconCompareDeps) -> bool:
             groups = holder["groups"] if isinstance(holder["groups"], dict) else {}
             rows = list(groups.get(page.stem, []))
             if rows:
+                target = pdic_path(page)
+                # Rich imports preserve original row text, so they bypass the
+                # ordinary PDIC writer. Honor the same pending R3 ownership.
+                marker = target.with_name(f".{target.name}.r3-inflight.json")
+                try:
+                    marker.lstat()
+                except FileNotFoundError:
+                    pass
+                else:
+                    raise RuntimeError("Unresolved R3 transaction; refusing PDIC write")
+                uncertain_write_index = index
                 write_text_atomic(
-                    pdic_path(page), "\n".join(rows) + "\n", encoding="utf-8",
+                    target, "\n".join(rows) + "\n", encoding="utf-8",
                 )
+                uncertain_write_index = None
                 changed = True
         else:
             words = holder["words"] if isinstance(holder["words"], list) else []
@@ -216,21 +300,34 @@ def import_legacy_words(self, deps: LexiconCompareDeps) -> bool:
             if entries:
                 with Image.open(page) as opened:
                     width = int(opened.width)
+                uncertain_write_index = index
                 write_pdic(pdic_path(page), entries, width, pages_meta[index])
+                uncertain_write_index = None
                 changed = True
         return {"index": index, "changed": changed}
 
     def done(_completed, _total, stopped, results, error):
-        if error is not None:
+        if self.project is not project:
             return
         changed_indices = {
             int(row["index"]) for row in results
             if isinstance(row, dict) and row.get("changed") and "index" in row
         }
-        if self.project is project and self.current_index in changed_indices:
-            self._request_page_load(
-                self.current_index, current_already_saved=True, force=True,
-            )
+        if self.current_index in changed_indices or (
+            error is not None and uncertain_write_index == self.current_index
+        ):
+            # A later failure must not leave stale editor data eligible to
+            # overwrite a confirmed or possibly published PDIC.
+            self._batch_reload_required_page = self.current_page
+            if self.load_page(self.current_index, skip_current_save=True) is False:
+                return
+        if error is not None:
+            if changed_indices or uncertain_write_index is not None:
+                self.status_var.set(
+                    f"旧版数据导入发生错误：已确认写入 {len(changed_indices)} 页；"
+                    "请核对未确认页面，已确认结果已保留。"
+                )
+            return
         count = len(holder["lines"] or [])
         suffix = "（提前停止）" if stopped else ""
         self.status_var.set(f"已导入旧版数据：{count} 条{suffix}")

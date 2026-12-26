@@ -29,7 +29,6 @@ def line_box(
 ) -> tuple[int, int, int, int]:
     _entry_u, entry_v = geometry.source_to_canonical(entry.x, entry.y)
     idx = column_fn(entry.x, geometry, entry.y)
-    canonical_width = geometry.transform.canonical_size(image.size)[0]
     row_padding = source_px_fn(settings.row_padding)
     character_height = source_px_fn(settings.character_height)
     vertical_pad = abs(row_padding)

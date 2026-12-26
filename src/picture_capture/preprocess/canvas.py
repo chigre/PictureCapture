@@ -4,6 +4,24 @@ from __future__ import annotations
 
 from .models import OutputCanvasInfo, PreprocessAnalysis
 
+# Pillow's default decompression-bomb warning budget (roughly 89.5 MP).
+# Bound artificial unified-canvas allocation at the same conservative scale.
+# This is not a recommended scan resolution or a cap on unpadded source crops.
+MAX_UNIFIED_CANVAS_PIXELS = (1024 ** 3) // 4 // 3
+
+
+def validate_unified_canvas_size(width: int, height: int) -> None:
+    """Reject a pathological padded canvas before any output is allocated."""
+    width, height = int(width), int(height)
+    if width <= 0 or height <= 0:
+        raise ValueError("统一页面宽度和高度必须大于0 px。")
+    if width * height > MAX_UNIFIED_CANVAS_PIXELS:
+        raise ValueError(
+            f"统一页面 {width}×{height} px 超过单页画布安全预算"
+            f"（{MAX_UNIFIED_CANVAS_PIXELS / 1_000_000:.1f} 百万像素）。"
+            "请减少页边留白或自定义尺寸，或关闭统一页面大小；不会自动缩放原文。"
+        )
+
 
 def _normalize_canvas_alignment(value: str, *, axis: str) -> str:
     value = str(value or "").strip().lower()

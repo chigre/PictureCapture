@@ -12,7 +12,7 @@ import json
 from pathlib import Path
 from typing import Any, Iterable
 
-from ..io.formats import read_pdic, write_text_atomic
+from ..io.formats import canonical_pdic_word, read_pdic, write_text_atomic
 
 
 def final_decisions_path(cache_path: Path) -> Path:
@@ -21,7 +21,7 @@ def final_decisions_path(cache_path: Path) -> Path:
 
 def pdic_snapshot(entries: Iterable[Any]) -> list[list[Any]]:
     """Ordered, literal PDIC fields; absence of OCR metadata is intentional."""
-    return [[str(e.word).replace("#", "＃").replace("\r", " ").replace("\n", " ").strip(),
+    return [[canonical_pdic_word(str(e.word)),
              int(e.x), int(e.y)] for e in entries]
 
 
@@ -60,7 +60,7 @@ def build_final_decisions(
         options = [
             (j, e) for j, e in enumerate(detected) if j not in used
             and int(e.x) == int(stored.x) and int(e.y) == int(stored.y)
-            and str(e.word).replace("#", "＃").strip() == str(stored.word).strip()
+            and canonical_pdic_word(str(e.word)) == str(stored.word).strip()
         ]
         if len(options) == 1:
             j, e = options[0]

@@ -6,7 +6,6 @@ thread/queue callbacks, and OCR runtime helpers are injected per invocation.
 from __future__ import annotations
 from typing import Any, TYPE_CHECKING
 if TYPE_CHECKING:
-    import tkinter as tk
     from ..models import AppSettings
 
 

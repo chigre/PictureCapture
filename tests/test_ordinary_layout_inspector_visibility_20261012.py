@@ -199,16 +199,12 @@ def test_actual_compact_palette_contains_inspector_button():
     assert "add_unified_layout_inspector_controls(app, section)" in overlay
 
 
-def test_real_inspector_window_renders_table_when_tk_is_available(monkeypatch):
+def test_real_inspector_window_renders_table_when_tk_is_available(monkeypatch, create_native_tk):
     """Integration check: an actual Treeview is visible in a real Toplevel."""
     import tkinter as tk
     from tkinter import ttk
-    import pytest
 
-    try:
-        root = tk.Tk()
-    except tk.TclError:
-        pytest.skip("no graphical Tk display in this pytest runner")
+    root = create_native_tk()
     root.withdraw()
     try:
         import picture_capture.ui.large_head_visualization as ui

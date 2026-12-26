@@ -144,7 +144,7 @@ def test_failed_rollback_retains_original_and_blocks_reopen(tmp_path, monkeypatc
     assert not stage.exists() and not working.exists()
 
 
-@pytest.mark.parametrize("point", ["move", "publish", "archive", "committed"])
+@pytest.mark.parametrize("point", ["preparing", "partial_copy", "pending", "move", "publish", "archive", "committed"])
 def test_process_exit_promotion_recovers_before_page_discovery(tmp_path, point):
     import subprocess
     import sys
@@ -164,6 +164,7 @@ def test_process_exit_promotion_recovers_before_page_discovery(tmp_path, point):
     after = first_export.read_bytes(), second_export.read_bytes()
     child = subprocess.run([sys.executable, "-c", """
 import os
+import shutil
 import sys
 from pathlib import Path
 from picture_capture.models import ProjectState
@@ -180,17 +181,30 @@ def interrupt(source, target):
         (point == "move" and target.parent.name == ".__preprocess_before__.staging" and target.name == "002.bmp")
         or (point == "publish" and source.parent.name == ".__preprocess_working__.staging")
         or (point == "archive" and target.parent.name == "__before__")
-        or (point == "committed" and target.name == ".__preprocess_promotion__.json"
-            and '"state": "committed"' in target.read_text(encoding="utf-8"))
+        or (point in {"preparing", "pending", "committed"}
+            and target.name == ".__preprocess_promotion__.json"
+            and f'"state": "{point}"' in target.read_text(encoding="utf-8"))
     ):
         os._exit(79)
     return result
 
+def interrupt_copy(source, target):
+    assert target.name == "001.bmp"
+    target.write_bytes(Path(source).read_bytes()[:64])
+    os._exit(79)
+
 Path.replace = interrupt
+if point == "partial_copy":
+    shutil.copy2 = interrupt_copy
 promote_processed_pages(root, project.images)
 """, str(tmp_path), point], capture_output=True, text=True, timeout=60)
     assert child.returncode == 79, child.stderr
-    assert (tmp_path / ".__preprocess_promotion__.json").is_file()
+    if point == "partial_copy":
+        staged = tmp_path / ".__preprocess_working__.staging" / first.name
+        assert staged.read_bytes() == after[0][:64]
+        assert (first.read_bytes(), second.read_bytes()) == before
+    else:
+        assert (tmp_path / ".__preprocess_promotion__.json").is_file()
     for _ in range(2):
         reopened = ProjectState.open(tmp_path)
         assert set(reopened.images) == {first, second}
@@ -203,3 +217,120 @@ promote_processed_pages(root, project.images)
             assert ((backup / first.name).read_bytes(), (backup / second.name).read_bytes()) == before
         else:
             assert list(backup.iterdir()) == [existing]
+    if point == "partial_copy":
+        retried_backup, _ = promote_processed_pages(tmp_path, reopened.images)
+        assert retried_backup == backup
+        assert (first.read_bytes(), second.read_bytes()) == after
+        assert ((backup / first.name).read_bytes(), (backup / second.name).read_bytes()) == before
+
+
+@pytest.mark.parametrize("unexpected", ["unowned", "unknown_entry", "moved_original", "missing_original"])
+def test_preparation_recovery_preserves_ambiguous_files(tmp_path, unexpected):
+    from picture_capture.models import ProjectState
+    from picture_capture.preprocess.promotion_recovery import (
+        JOURNAL, ORIGINAL_STAGE, WORKING_STAGE, write_promotion_journal,
+    )
+
+    first, _, _ = _page_pair(tmp_path, "001.bmp")
+    original = first.read_bytes()
+    working = tmp_path / WORKING_STAGE
+    working.mkdir()
+    partial = working / first.name
+    partial.write_bytes(b"partial copy")
+    foreign = working / "notes.txt"
+    source = first
+    if unexpected != "unowned":
+        write_promotion_journal(tmp_path, {
+            "version": 1, "state": "preparing", "backup": "__before__",
+            "backup_preexisted": False, "pages": [{"name": first.name}],
+        })
+    if unexpected == "unknown_entry":
+        foreign.write_bytes(b"keep notes")
+    elif unexpected == "moved_original":
+        originals = tmp_path / ORIGINAL_STAGE
+        originals.mkdir()
+        source = first.replace(originals / first.name)
+    elif unexpected == "missing_original":
+        source = first.replace(tmp_path / "kept-original")
+
+    with pytest.raises(RuntimeError, match="未完成的预处理切换"):
+        ProjectState.open(tmp_path)
+
+    assert source.read_bytes() == original
+    assert partial.read_bytes() == b"partial copy"
+    assert (tmp_path / JOURNAL).exists() == (unexpected != "unowned")
+    if unexpected == "unknown_entry":
+        assert foreign.read_bytes() == b"keep notes"
+
+
+@pytest.mark.parametrize("blocked_path", [
+    ".__preprocess_promotion__.json", ".__preprocess_before__.staging",
+    ".__preprocess_working__.staging",
+])
+def test_committed_promotion_cleanup_does_not_misreport_save_or_block_open(tmp_path, monkeypatch, blocked_path):
+    from picture_capture.models import ProjectState
+    from picture_capture.preprocess.promotion_recovery import JOURNAL
+
+    with Image.new("RGB", (40, 50), "red") as image:
+        image.save(tmp_path / "001.bmp")
+    ProjectState.open(tmp_path)  # establish managed output paths before exporting
+    first, output, _ = _page_pair(tmp_path, "001.bmp")
+    second, second_output, _ = _page_pair(tmp_path, "002.bmp")
+    first_source, second_source = first.read_bytes(), second.read_bytes()
+    processed, second_processed = output.read_bytes(), second_output.read_bytes()
+    unlink, rmdir = Path.unlink, Path.rmdir
+    marker = tmp_path / JOURNAL
+
+    def block_unlink(path, *args, **kwargs):
+        if path == tmp_path / blocked_path:
+            raise PermissionError("synthetic committed cleanup denial")
+        return unlink(path, *args, **kwargs)
+
+    def block_rmdir(path, *args, **kwargs):
+        if path == tmp_path / blocked_path:
+            raise PermissionError("synthetic committed cleanup denial")
+        return rmdir(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", block_unlink)
+        patch.setattr(Path, "rmdir", block_rmdir)
+        backup, changed = promote_processed_pages(tmp_path, [first])
+        assert changed == (first,)
+        assert first.read_bytes() == processed
+        assert (backup / first.name).read_bytes() == first_source
+        assert set(ProjectState.open(tmp_path).images) == {first, second}
+        assert json.loads(marker.read_text())["state"] == "committed"
+        with pytest.raises(RuntimeError, match="清理尚未完成"):
+            promote_processed_pages(tmp_path, [second])
+        assert second.read_bytes() == second_source
+        assert not (backup / second.name).exists()
+
+    assert set(ProjectState.open(tmp_path).images) == {first, second}
+    assert not marker.exists()
+    promote_processed_pages(tmp_path, [second])
+    assert first.read_bytes() == processed and second.read_bytes() == second_processed
+    assert (backup / first.name).read_bytes() == first_source
+    assert (backup / second.name).read_bytes() == second_source
+
+
+def test_committed_promotion_with_changed_original_backup_is_not_treated_as_cleanup(tmp_path, monkeypatch):
+    from picture_capture.models import ProjectState
+    from picture_capture.preprocess.promotion_recovery import JOURNAL
+
+    first, output, _ = _page_pair(tmp_path, "001.bmp")
+    marker = tmp_path / JOURNAL
+    unlink = Path.unlink
+
+    def retain_marker(path, *args, **kwargs):
+        if path == marker:
+            raise PermissionError("synthetic committed cleanup denial")
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", retain_marker)
+    backup, _ = promote_processed_pages(tmp_path, [first])
+    (backup / first.name).write_bytes(b"unverified original")
+    with pytest.raises(RuntimeError, match="Committed promotion contents changed"):
+        ProjectState.open(tmp_path)
+    assert marker.is_file()
+    assert first.read_bytes() == output.read_bytes()
+    assert (backup / first.name).read_bytes() == b"unverified original"

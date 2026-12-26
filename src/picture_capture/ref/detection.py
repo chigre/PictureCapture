@@ -5,7 +5,6 @@ No scan, sample, template, or OCR content is sent over the network.
 """
 from __future__ import annotations
 
-from dataclasses import replace
 import json
 from pathlib import Path
 import uuid

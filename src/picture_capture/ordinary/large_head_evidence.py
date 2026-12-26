@@ -410,6 +410,18 @@ def observed_body_line_reference(layout: Any) -> float:
 
     values = np.asarray(samples, dtype=float)
     center = float(np.median(values))
+    # In an explicitly no-indent layout, the physical "body" role also
+    # includes not-yet-recognized display heads and category titles. A
+    # bimodal mixture must not inflate the ordinary type-size reference.
+    # Retain the historical upward recovery when there is no independently
+    # repeated near-baseline cluster (e.g. a genuinely underestimated scale).
+    if getattr(layout, "indent_type", None) == "none" and center >= baseline * 1.20:
+        ordinary = values[(values >= baseline * 0.85) & (values <= baseline * 1.15)]
+        tall = values[values >= baseline * 1.45]
+        if (ordinary.size >= max(6, round(values.size * 0.30))
+                and tall.size >= max(4, round(values.size * 0.20))
+                and ordinary.size + tall.size >= values.size * 0.80):
+            return float(max(baseline, np.median(ordinary)))
     deviation = np.abs(values - center)
     mad = float(np.median(deviation)) if deviation.size else 0.0
     if mad > 0:

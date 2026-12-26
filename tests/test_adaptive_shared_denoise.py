@@ -66,3 +66,53 @@ def test_build_analysis_image_keeps_coordinates_and_removes_sparse_dirt(monkeypa
     profile = cleaned.info.get("analysis_denoise_profile")
     assert isinstance(profile, dict)
     assert profile.get("requested") == "strong"
+
+
+def test_denoise_project_switch_and_strength_override_environment(monkeypatch):
+    from picture_capture.models import AppSettings
+    from picture_capture.preprocess.adaptive_denoise import DENOISE_ENV, resolve_denoise_strength
+    monkeypatch.setenv(DENOISE_ENV, "strong")
+    assert resolve_denoise_strength() == "strong"
+    settings = AppSettings(analysis_denoise_enabled=True, analysis_denoise_strength="weak")
+    assert resolve_denoise_strength(settings) == "weak"
+    settings.analysis_denoise_enabled = False
+    assert resolve_denoise_strength(settings) == "off"
+    assert settings.analysis_denoise_strength == "weak"
+    settings.analysis_denoise_enabled = True
+    assert resolve_denoise_strength(settings) == "weak"
+    settings.analysis_denoise_strength = "off"
+    assert resolve_denoise_strength(settings) == "off"
+
+
+def test_denoise_localized_quick_view_tracks_project_code_without_environment_write(monkeypatch):
+    from types import SimpleNamespace
+    import os
+    from picture_capture.preprocess.adaptive_denoise import DENOISE_ENV
+    from picture_capture.ui.layout_visualization_ui_v3 import denoise_strength_label_var
+
+    class Var:
+        def __init__(self, value):
+            self.value = value
+            self.callbacks = []
+        def get(self):
+            return self.value
+        def set(self, value):
+            self.value = value
+            for callback in self.callbacks:
+                callback()
+        def trace_add(self, _mode, callback):
+            self.callbacks.append(callback)
+
+    monkeypatch.setenv(DENOISE_ENV, "strong")
+    code, label = Var("weak"), Var("自动")
+    app = SimpleNamespace(quick_vars={"analysis_denoise_strength": code},
+                          _analysis_denoise_strength_var=label)
+    assert denoise_strength_label_var(app) is label
+    assert label.get() == "弱"
+    label.set("关闭")
+    assert code.get() == "off"
+    code.set("auto")
+    assert label.get() == "自动"
+    assert denoise_strength_label_var(app) is label
+    assert len(code.callbacks) == len(label.callbacks) == 1
+    assert os.environ[DENOISE_ENV] == "strong"

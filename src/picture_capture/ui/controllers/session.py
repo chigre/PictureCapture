@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import stat
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -22,24 +24,28 @@ class SessionController:
 
     def read_state(self) -> dict:
         app = self.app
-        candidates = (
-            app._session_path,
-            *legacy_user_config_files(SESSION_STATE_FILENAME),
-        )
-        for candidate in candidates:
+        def read_candidate(candidate):
             try:
-                if candidate.exists():
-                    raw = json.loads(candidate.read_text(encoding="utf-8"))
-                    if isinstance(raw, dict):
-                        return raw
+                raw = json.loads(candidate.read_text(encoding="utf-8"))
+                return raw if isinstance(raw, dict) else None
             except (OSError, ValueError, TypeError):
-                continue
+                return None
+
+        # The current session is the overwhelmingly common launch path.
+        # Do not discover historical configuration directories unless needed,
+        # or issue a separate exists() probe before the authoritative read.
+        current = read_candidate(app._session_path)
+        if current is not None:
+            return current
+        for candidate in legacy_user_config_files(SESSION_STATE_FILENAME):
+            state = read_candidate(candidate)
+            if state is not None:
+                return state
         return {}
 
     def save_state(self) -> None:
         app = self.app
         try:
-            app._session_path.parent.mkdir(parents=True, exist_ok=True)
             state = {
                 "last_project": str(app.project.root) if app.project else "",
                 "last_page": app.current_page.name if app.current_page else "",
@@ -60,12 +66,39 @@ class SessionController:
                 "workspace_mode": getattr(app, "workspace_mode", "最大"),
                 "section_expanded": dict(app.section_expanded),
             }
-            tmp = app._session_path.with_suffix(".tmp")
-            tmp.write_text(
-                json.dumps(state, ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
-            tmp.replace(app._session_path)
+            rendered = json.dumps(state, ensure_ascii=False, indent=2)
+            # Project open and layout restoration can request the same save
+            # twice. Only skip publication if the actual current file agrees;
+            # an external replacement, deletion or legacy restore must heal.
+            if getattr(app, "_last_session", None) == state:
+                try:
+                    # Only inspect regular files. A symlink or special file
+                    # must not turn a convenience save into an unbounded read.
+                    if stat.S_ISREG(app._session_path.lstat().st_mode):
+                        with app._session_path.open("r", encoding="utf-8") as stream:
+                            if stream.read(len(rendered) + 1) == rendered:
+                                return
+                except (OSError, UnicodeError):
+                    pass
+            app._session_path.parent.mkdir(parents=True, exist_ok=True)
+            # Each publisher owns its staging file. Never truncate another
+            # instance's pending save or follow a leftover fixed-name link.
+            tmp: Path | None = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    "w", encoding="utf-8", dir=app._session_path.parent,
+                    prefix=f".{app._session_path.name}.", suffix=".tmp",
+                    delete=False,
+                ) as handle:
+                    tmp = Path(handle.name)
+                    handle.write(rendered)
+                tmp.replace(app._session_path)
+            finally:
+                if tmp is not None:
+                    try:
+                        tmp.unlink(missing_ok=True)
+                    except OSError:
+                        pass
             app._last_session = state
         except OSError:
             # Session restoration is a convenience feature; never block editing
@@ -74,6 +107,16 @@ class SessionController:
 
     def restore_last_session(self) -> None:
         app = self.app
+        # Startup restoration is a convenience, not a new navigation intent.
+        # A delayed idle callback must not replace a manually selected project
+        # or touch a session whose Tk owner is closing.
+        active = getattr(app, "_ui_worker_key_active", None)
+        if (getattr(app, "project", None) is not None
+                or getattr(app, "_project_switch_committing", False)
+                or getattr(app, "_ui_close_requested", False)
+                or getattr(app, "_ui_worker_shutdown", False)
+                or (callable(active) and active("project-load"))):
+            return
         state = app._last_session or {}
         root_text = str(state.get("last_project") or "").strip()
         if not root_text:

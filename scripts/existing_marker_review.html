@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Picture Capture · 独立词条审核</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:15px system-ui,sans-serif;color:#19243a;background:#f3f5f8}
+header{padding:14px 22px;background:#fff;border-bottom:1px solid #dbe1eb}
+h1{font-size:20px;margin:0 0 6px}p{margin:5px 0;line-height:1.55}
+main{display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:12px;padding:12px}
+.panel{background:#fff;border:1px solid #dbe1eb;border-radius:8px;padding:12px;min-width:0}
+.toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
+button,input,select{font:inherit;padding:7px;border:1px solid #b7c2d4;border-radius:5px;background:#fff}
+button{cursor:pointer}button:disabled{opacity:.5;cursor:default}.primary{background:#185abd;color:white;border-color:#185abd}
+#viewport{height:73vh;overflow:auto;background:#e4e8ef}svg{display:block;max-width:none;cursor:crosshair}
+.fields{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0}
+label{display:block;font-size:13px}label input:not([type=checkbox]){display:block;width:100%;margin-top:3px}
+#word{overflow-wrap:anywhere;font-size:20px;font-weight:700}#status{min-height:38px;color:#354c72}
+.note{font-size:13px;color:#53647c}.danger{color:#a52222}
+@media(max-width:800px){main{grid-template-columns:1fr}#viewport{height:55vh}}
+</style>
+</head>
+<body>
+<header><h1>Picture Capture · 已有词条独立审核</h1><p id="identity"></p><p class="note">蓝色为原始标记，不是参考答案。只审核实际图像；本工具不会运行精修预测。</p></header>
+<main>
+<section class="panel">
+<div class="toolbar"><button id="prev">上一词条</button><select id="jump" aria-label="选择词条"></select><button id="next">下一词条</button>
+<label>缩放 <input id="zoom" type="range" min="20" max="200" value="100"></label>
+<button id="locate">定位当前词条</button><label><input type="checkbox" id="showOriginal" checked>显示原始坐标</label></div>
+<div id="viewport"><svg id="canvas" xmlns="http://www.w3.org/2000/svg" aria-label="规范方向扫描图像"><image id="scan" x="0" y="0"/><g id="overlay" pointer-events="none"></g></svg></div>
+<p class="note">选择右侧“取上界/下界”后点击图像，按原始像素记录 Y；区间为闭区间。栏及页面范围为半开区间。</p>
+</section>
+<aside class="panel">
+<p id="progress"></p><div id="word"></div><p id="coords" class="note"></p>
+<div class="fields" id="fields"></div>
+<div class="toolbar"><button id="pickMin">取区间上界</button><button id="pickMax">取区间下界</button><button id="reuse">复制上一词条几何</button></div>
+<p id="status" role="status"></p>
+<button id="confirm" class="primary">确认当前词条</button>
+<hr>
+<label>审核人<input id="reviewer" autocomplete="off"></label>
+<p><label><input type="checkbox" id="attest">我已独立审核全部原始词条，未使用待评估算法结果作为标签。</label></p>
+<div class="toolbar"><button id="draft">导出未完成草稿</button><button id="finish" class="primary" disabled>导出完整参考</button></div>
+<label>恢复同页审核草稿<input id="restore" type="file" accept=".json,application/json"></label>
+<p class="note">只下载参考 JSON，不覆盖原 PDIC。关闭页面前请导出草稿；恢复时核对原始文件及词条身份，须重新确认整页声明。</p>
+</aside>
+</main>
+<script id="review-data" type="application/octet-stream">__PAYLOAD__</script>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const payload=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob($("review-data").textContent.trim()),c=>c.charCodeAt(0))));
+const doc=payload.reference, rows=doc.markers, W=payload.width,H=payload.height;
+const svg=$("canvas"), scan=$("scan"), overlay=$("overlay"), confirmed=new Set();
+let index=0,pick=null;
+const defs=[["lane","栏 ID"],["line_height","行高 px"],["column_left","栏左边界"],["column_right","栏右边界"],["lower_bound","页面上界"],["upper_bound","页面下界"],["min","认可 Y 上界"],["max","认可 Y 下界"]];
+const inputs={};
+function say(message){$("status").textContent=message}
+for(const [key,label] of defs){
+ const wrap=document.createElement("label");wrap.textContent=label;
+ const input=document.createElement("input");input.type=key==="lane"?"text":"number";
+ if(key!=="lane"){input.step="1";input.min="0"}
+ input.addEventListener("input",()=>{store();confirmed.delete(index);$("attest").checked=false;update();draw()});
+ wrap.append(input);$("fields").append(wrap);inputs[key]=input;
+}
+function integer(s){return /^\d+$/.test(s)&&Number.isSafeInteger(Number(s))?Number(s):null}
+function store(){
+ const r=rows[index];
+ r.lane=inputs.lane.value.trim()||null;
+ for(const [key] of defs.slice(1,6))r[key]=integer(inputs[key].value);
+ r.acceptable_y=[integer(inputs.min.value),integer(inputs.max.value)];
+}
+function valid(r){
+ const [x,y]=r.canonical_xy_for_review, a=r.acceptable_y;
+ return typeof r.lane==="string"&&r.lane.length>0&&
+ ["line_height","column_left","column_right","lower_bound","upper_bound"].every(k=>Number.isSafeInteger(r[k]))&&
+ r.line_height>=2&&0<=r.column_left&&r.column_left<=x&&x<r.column_right&&r.column_right<=W&&
+ 0<=r.lower_bound&&r.lower_bound<=y&&y<r.upper_bound&&r.upper_bound<=H&&
+ Array.isArray(a)&&a.length===2&&a.every(Number.isSafeInteger)&&r.lower_bound<=a[0]&&a[0]<=a[1]&&a[1]<r.upper_bound;
+}
+function shape(tag,attrs){
+ const el=document.createElementNS("http://www.w3.org/2000/svg",tag);
+ for(const [k,v] of Object.entries(attrs))el.setAttribute(k,String(v));
+ overlay.append(el);
+}
+function draw(){
+ overlay.replaceChildren();
+ const r=rows[index],[x,y]=r.canonical_xy_for_review,a=r.acceptable_y;
+ const left=Number.isInteger(r.column_left)?Math.max(0,Math.min(W,r.column_left)):0;
+ const right=Number.isInteger(r.column_right)?Math.max(0,Math.min(W,r.column_right)):W;
+ if(Array.isArray(a)&&a.every(Number.isSafeInteger)&&0<=a[0]&&a[0]<=a[1]&&a[1]<H&&right>left){
+  shape("rect",{x:left,y:a[0],width:right-left,height:Math.max(1,a[1]-a[0]+1),fill:"#12a66a","fill-opacity":".25"});
+  for(const v of a)shape("line",{x1:left,y1:v,x2:right,y2:v,stroke:"#087d50","stroke-width":2,"vector-effect":"non-scaling-stroke"});
+ }
+ if($("showOriginal").checked){
+  shape("line",{x1:0,y1:y,x2:W,y2:y,stroke:"#1269dc","stroke-width":2,"vector-effect":"non-scaling-stroke","stroke-dasharray":"6 4"});
+  shape("circle",{cx:x,cy:y,r:5,fill:"#1269dc"});
+ }
+}
+function update(){
+ $("progress").textContent="已确认 "+confirmed.size+" / "+rows.length+"；当前 "+(index+1);
+ $("prev").disabled=index===0;$("next").disabled=index===rows.length-1;
+ $("reuse").disabled=index===0||!confirmed.has(index-1);
+ $("finish").disabled=confirmed.size!==rows.length||!rows.every(valid)||!$("reviewer").value.trim()||!$("attest").checked;
+ $("confirm").textContent=confirmed.has(index)?"已确认（可重新确认）":"确认当前词条";
+}
+function load(i){
+ index=i;pick=null;const r=rows[i];
+ $("jump").value=String(i);$("word").textContent=r.word||"（空词条）";
+ $("coords").textContent="原始坐标："+r.source_xy.join(", ")+"；规范坐标："+r.canonical_xy_for_review.join(", ");
+ for(const [key] of defs){
+  const v=key==="min"?r.acceptable_y?.[0]:key==="max"?r.acceptable_y?.[1]:r[key];
+  inputs[key].value=v??"";
+ }
+ say("");update();draw();locate();
+}
+function locate(){
+ const [x,y]=rows[index].canonical_xy_for_review, box=$("viewport"),scale=Number($("zoom").value)/100;
+ box.scrollLeft=x*scale-box.clientWidth/2;box.scrollTop=y*scale-box.clientHeight/2;
+}
+function zoom(){const scale=Number($("zoom").value)/100;svg.style.width=W*scale+"px";svg.style.height=H*scale+"px";locate()}
+svg.setAttribute("viewBox","0 0 "+W+" "+H);scan.setAttribute("width",W);scan.setAttribute("height",H);
+scan.setAttribute("href",payload.image);
+$("identity").textContent=doc.project+" / "+doc.page+" · "+doc.split+" · "+doc.transform;
+rows.forEach((r,i)=>{const opt=document.createElement("option");opt.value=String(i);opt.textContent=(i+1)+" · "+r.word;$("jump").append(opt)});
+$("jump").addEventListener("change",()=>load(Number($("jump").value)));
+$("prev").onclick=()=>load(index-1);$("next").onclick=()=>load(index+1);
+$("zoom").oninput=zoom;$("locate").onclick=locate;$("showOriginal").onchange=draw;
+$("pickMin").onclick=()=>{pick="min";say("请点击图像选择认可 Y 上界")};
+$("pickMax").onclick=()=>{pick="max";say("请点击图像选择认可 Y 下界")};
+svg.addEventListener("click",event=>{
+ if(!pick)return;
+ const matrix=svg.getScreenCTM();if(!matrix)return;
+ const point=new DOMPoint(event.clientX,event.clientY).matrixTransform(matrix.inverse());
+ if(point.x<0||point.x>=W||point.y<0||point.y>=H)return;
+ inputs[pick].value=String(Math.floor(point.y));pick=null;
+ store();confirmed.delete(index);$("attest").checked=false;update();draw();say("坐标已录入，请核对并确认");
+});
+$("reuse").onclick=()=>{
+ if(index===0||!confirmed.has(index-1))return;
+ const r=rows[index-1];
+ for(const [key] of defs.slice(0,6))inputs[key].value=r[key]??"";
+ store();confirmed.delete(index);$("attest").checked=false;update();draw();say("仅复制上一词条几何，请核对；认可区间未复制");
+};
+$("confirm").onclick=()=>{store();if(!valid(rows[index])){confirmed.delete(index);update();say("请填写有效栏、行高、页面范围和认可 Y 区间");return}confirmed.add(index);update();say("当前词条已确认")};
+$("reviewer").oninput=()=>{$("attest").checked=false;update()};$("attest").onchange=update;
+function restoreDraft(draft){
+ const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+ const fail=()=>{throw new Error("草稿与原始页面不匹配，或数据格式无效")};
+ if(!draft||draft.complete_page_reviewed!==false||draft.label_source!==null||
+    typeof draft.reviewer!=="string"||!Array.isArray(draft.markers)||draft.markers.length!==rows.length)fail();
+ for(const key of ["format","project","page","split","image_sha256","pdic_sha256","source_size","transform"]){
+  if(!same(draft[key],doc[key]))fail();
+ }
+ const state=draft.review_session;
+ if(!state||state.version!==1||!Array.isArray(state.confirmed)||
+    !Number.isSafeInteger(state.index)||state.index<0||state.index>=rows.length)fail();
+ const restored=new Set(state.confirmed);
+ if(restored.size!==state.confirmed.length||state.confirmed.some(i=>!Number.isSafeInteger(i)||i<0||i>=rows.length))fail();
+ const nullableInt=v=>v===null||(Number.isSafeInteger(v)&&v>=0);
+ const proposed=rows.map((r,i)=>{
+  const incoming=draft.markers[i];if(!incoming)fail();
+  for(const key of ["pdic_index","id","word","source_xy","canonical_xy_for_review"]){
+   if(!same(incoming[key],r[key]))fail();
+  }
+  const next={...r};
+  if(incoming.lane!==null&&(typeof incoming.lane!=="string"||!incoming.lane.trim()||incoming.lane!==incoming.lane.trim()))fail();
+  next.lane=incoming.lane;
+  for(const [key] of defs.slice(1,6)){
+   if(!nullableInt(incoming[key]))fail();next[key]=incoming[key];
+  }
+  const a=incoming.acceptable_y;
+  if(a!==null&&(!Array.isArray(a)||a.length!==2||!a.every(nullableInt)))fail();
+  next.acceptable_y=a===null?null:[...a];
+  if(restored.has(i)&&!valid(next))fail();
+  return next;
+ });
+ // Commit only after every row and all immutable fields have passed.
+ proposed.forEach((r,i)=>Object.assign(rows[i],r));
+ confirmed.clear();restored.forEach(i=>confirmed.add(i));
+ $("reviewer").value=draft.reviewer;$("attest").checked=false;
+ load(state.index);say("草稿已恢复；请重新确认整页审核声明");
+}
+$("restore").onchange=async()=>{
+ const input=$("restore"),file=input.files[0];if(!file)return;
+ input.disabled=true;
+ try{
+  const draft=JSON.parse(await file.text());
+  if(window.confirm("恢复草稿将替换本页当前未导出的审核状态，是否继续？"))restoreDraft(draft);
+ }catch(error){say("恢复失败："+error.message)}
+ finally{input.value="";input.disabled=false}
+};
+function exportDoc(complete){
+ if(complete&&(confirmed.size!==rows.length||!rows.every(valid)||!$("reviewer").value.trim()||!$("attest").checked))return;
+ const out={...doc,reviewer:$("reviewer").value.trim(),label_source:complete?"independent_manual_review":null,complete_page_reviewed:complete};
+ if(!complete)out.review_session={version:1,confirmed:[...confirmed].sort((a,b)=>a-b),index};
+ const url=URL.createObjectURL(new Blob([JSON.stringify(out,null,2)+"\n"],{type:"application/json"}));
+ const link=document.createElement("a");link.href=url;link.download=complete?"reference.json":"reference-draft.json";link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+$("draft").onclick=()=>exportDoc(false);$("finish").onclick=()=>exportDoc(true);
+load(0);zoom();
+</script>
+</body>
+</html>

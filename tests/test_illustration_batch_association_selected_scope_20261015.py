@@ -359,3 +359,83 @@ def test_previous_pdic_change_during_association_refuses_overwrite(tmp_path, mon
     assert result["status"] == "failed"
     assert "previous PDIC changed concurrently" in result["error"]
     assert source.read_bytes() == before
+
+
+@pytest.mark.parametrize("alias", [False, True])
+@pytest.mark.parametrize("fault", [None, "geometry", "sections"])
+def test_batch_association_releases_owned_pixels(tmp_path, monkeypatch, alias, fault):
+    page = setup_page(tmp_path, "080301")
+    ppp = ppp_read_path_for_image(page)
+    pdic = page.with_suffix(".pdic")
+    original_ppp = ppp.read_bytes()
+    original_pdic = pdic.read_bytes()
+    original_image = page.read_bytes()
+    owned = []
+    real_normalize = service.normalize_page_rgb
+    real_template = service.page_template_analysis_image
+    real_sections = service.read_page_sections
+
+    def normalize(opened):
+        image = real_normalize(opened)
+        owned.append(image)
+        return image
+
+    def template(image, *args):
+        if alias:
+            return image
+        display = real_template(image, *args)
+        assert display is not image
+        owned.append(display)
+        return display
+
+    def derive(display, *args):
+        assert display.getpixel((0, 0)) == (255, 255, 255)
+        if fault == "geometry":
+            raise RuntimeError("geometry")
+        return geometry()
+
+    def assert_closed():
+        assert len(owned) == (1 if alias else 2)
+        for image in owned:
+            with pytest.raises(ValueError):
+                image.getpixel((0, 0))
+
+    def sections(path):
+        assert_closed()
+        if fault == "sections":
+            raise RuntimeError("sections")
+        return real_sections(path)
+
+    monkeypatch.setattr(service, "normalize_page_rgb", normalize)
+    monkeypatch.setattr(service, "page_template_analysis_image", template)
+    monkeypatch.setattr(service, "derive_geometry", derive)
+    monkeypatch.setattr(service, "read_page_sections", sections)
+    try:
+        if fault:
+            with pytest.raises(RuntimeError, match=fault):
+                associate_existing_ppp_page(page, AppSettings(), 0)
+            assert ppp.read_bytes() == original_ppp
+        else:
+            result = associate_existing_ppp_page(page, AppSettings(), 0)
+            assert result["status"] == "changed"
+            assert read_ppp(ppp)[0].label == "P_01|080301|001"
+        assert_closed()
+        assert pdic.read_bytes() == original_pdic
+        assert page.read_bytes() == original_image
+    finally:
+        for image in owned:
+            image.close()
+
+@pytest.mark.parametrize("size", [0, 1048575, 1048576, 1048577])
+def test_ppp_ticket_streams_full_content(tmp_path, monkeypatch, size):
+    from hashlib import sha256
+    path = tmp_path / "source.ppp"
+    raw = (b"abc123" * ((size + 5) // 6))[:size]
+    path.write_bytes(raw)
+    stat = path.stat()
+    def forbidden(*args, **kwargs):
+        raise AssertionError("ticket must not read whole file")
+    monkeypatch.setattr(Path, "read_bytes", forbidden)
+    assert service._file_ticket(path) == (stat.st_size, stat.st_mtime_ns, sha256(raw).hexdigest())
+    with pytest.raises(FileNotFoundError):
+        service._file_ticket(tmp_path / "missing.ppp")

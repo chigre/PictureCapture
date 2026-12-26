@@ -53,3 +53,79 @@ def test_no_old_ocr_module_imports_in_python_sources_tests_or_scripts():
                         raise AssertionError((path, node.lineno, target))
                     if target in ("", "picture_capture"):
                         assert not any(alias.name in MOVED for alias in node.names), (path, node.lineno)
+
+
+
+def test_native_tesseract_releases_encoder_and_normalized_crop_before_inference():
+    import io
+    import subprocess
+    from types import SimpleNamespace
+
+    import pytest
+    from PIL import Image
+    from picture_capture.ocr.tesseract_subprocess import run_tesseract_impl
+
+    source = Image.new("RGB", (80, 40), "white")
+    expected = io.BytesIO()
+    source.save(expected, format="PNG")
+    expected_bytes = expected.getvalue()
+    expected.close()
+
+    try:
+        for outcome in ("success", "failure", "timeout", "encode-error", "identity"):
+            buffers, images, calls = [], [], []
+
+            def encoder():
+                value = io.BytesIO()
+                buffers.append(value)
+                return value
+
+            def normalize(image):
+                result = image if outcome == "identity" else image.copy()
+                images.append(result)
+                if outcome == "encode-error":
+                    def fail(*args, **kwargs):
+                        raise OSError("synthetic encoder failure")
+                    result.save = fail
+                return result
+
+            def run(command, **kwargs):
+                calls.append(command)
+                assert buffers[0].closed
+                if outcome != "identity":
+                    with pytest.raises(ValueError):
+                        images[0].getpixel((0, 0))
+                assert kwargs["input"] == expected_bytes
+                assert kwargs["timeout"] == 120
+                if outcome == "timeout":
+                    raise subprocess.TimeoutExpired(command, 120)
+                return SimpleNamespace(
+                    returncode=1 if outcome == "failure" else 0,
+                    stdout=b"word", stderr=b"synthetic error",
+                )
+
+            deps = {
+                "find_tesseract": lambda _: "native-tesseract",
+                "BytesIO": encoder,
+                "normalize_page_rgb": normalize,
+                "subprocess": SimpleNamespace(
+                    run=run, PIPE=subprocess.PIPE,
+                    TimeoutExpired=subprocess.TimeoutExpired,
+                ),
+            }
+            if outcome == "encode-error":
+                with pytest.raises(OSError, match="synthetic encoder failure"):
+                    run_tesseract_impl(source, "eng", deps=deps)
+                assert not calls
+            elif outcome in {"failure", "timeout"}:
+                with pytest.raises(RuntimeError):
+                    run_tesseract_impl(source, "eng", deps=deps)
+            else:
+                assert run_tesseract_impl(source, "eng", deps=deps) == "word"
+            assert buffers[0].closed
+            if outcome != "identity":
+                with pytest.raises(ValueError):
+                    images[0].getpixel((0, 0))
+            assert source.getpixel((0, 0)) == (255, 255, 255)
+    finally:
+        source.close()

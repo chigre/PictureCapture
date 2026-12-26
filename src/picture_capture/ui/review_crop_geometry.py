@@ -6,9 +6,20 @@ No Tk or OCR engine is initialized here.
 from __future__ import annotations
 from typing import Any, TYPE_CHECKING
 
+from ..profile.semantics import geometry_analysis_image, excluded_source_side
+from ..processing import derive_geometry as _canonical_derive_geometry
+
 if TYPE_CHECKING:
     from PIL import Image
     from ..models import AppSettings, Entry as WordEntry
+
+def compact_seed_geometry_allowed(settings, page_index):
+    """Straight unmasked native layout depends on dimensions, not pixel mode."""
+    return (not getattr(settings, "follow_column_deformation", True)
+            and str(getattr(settings, "profile_header_mode", "auto") or "auto") != "present"
+            and str(getattr(settings, "profile_footer_mode", "auto") or "auto") != "present"
+            and excluded_source_side(settings, page_index) is None)
+
 
 def _review_crop_settings(image: Image.Image, settings: AppSettings, viewer_width: int, *, deps: dict[str, Any]) -> AppSettings:
     replace = deps["replace"]
@@ -28,11 +39,20 @@ def _review_crop_context(
     derive_geometry = deps["derive_geometry"]
     """Return review crop settings plus the same per-page Profile geometry as detection."""
     effective = effective_page_settings(settings, image.size, page_index)
-    analysis_image = page_template_analysis_image(image, effective, page_index)
-    return (
-        _review_crop_settings(image, effective, viewer_width),
-        derive_geometry(analysis_image, effective),
+    analysis_image = geometry_analysis_image(
+        image, effective, page_index, prepare=page_template_analysis_image,
+        allow_borrow=derive_geometry is _canonical_derive_geometry,
     )
+    try:
+        return (
+            _review_crop_settings(image, effective, viewer_width),
+            derive_geometry(analysis_image, effective),
+        )
+    finally:
+        if analysis_image is not image:
+            close = getattr(analysis_image, "close", None)
+            if callable(close):
+                close()
 
 def _is_cjk_review_index(settings: AppSettings, *, deps: dict[str, Any]) -> bool:
     """Return whether the active index/profile is Chinese-oriented."""

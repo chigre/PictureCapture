@@ -61,12 +61,10 @@ SYMBOLS = {
 
 
 @pytest.mark.parametrize("filename", list(GROUPS))
-def test_exact_physical_owner_and_unchanged_tk_delegate(filename):
+def test_exact_physical_owner_and_unchanged_tk_delegate(filename, review_window_adapter_ast):
     owner_tree = ast.parse((SOURCE / "ui" / filename).read_text(encoding="utf-8"))
-    root = ast.parse((SOURCE / "app.py").read_text(encoding="utf-8"))
-    clazz = next(n for n in root.body if isinstance(n, ast.ClassDef) and n.name == "ReviewWindow")
     owner = {n.name: n for n in owner_tree.body if isinstance(n, ast.FunctionDef)}
-    shell_methods = {n.name: n for n in clazz.body if isinstance(n, ast.FunctionDef)}
+    shell_methods = review_window_adapter_ast
     symbol, factory = SYMBOLS[filename]
     for name in GROUPS[filename]:
         assert name in owner and name in shell_methods, name
@@ -195,8 +193,78 @@ def test_saved_before_page_switch_and_delete_evidence_markers_maintained():
     source = (SOURCE / "ui/review_page_lifecycle.py").read_text(encoding="utf-8")
     deleted = (SOURCE / "ui/review_entry_actions.py").read_text(encoding="utf-8")
     for marker in ("current_already_saved=True", "async_allowed=False", "_prefetch_closed",
-                   "capture_review_before", "record_review_after", "protect_review_pdic_commit"):
+                   "_commit_current_review(self)", "direct_save_review(self)"):
         assert marker in source
     for marker in ("candidate_id_unique", "capture_saved_review_deletion",
-                   "simplified_entry_key(entry.x, entry.y)", "record_review_after"):
+                   "direct_save_review(self, delete_entry=entry)", "invalidate_review_history"):
         assert marker in deleted
+
+
+
+@pytest.mark.parametrize("photo_error", [False, True])
+def test_pinned_preview_releases_private_pixel_buffers_and_keeps_source(photo_error, monkeypatch):
+    from PIL import Image
+    import tkinter as tk
+
+    source = Image.new("RGB", (80, 100), "white")
+    ordinary = source.crop((4, 80, 64, 94))
+    captures = []
+    real_crop = Image.Image.crop
+    real_resize = Image.Image.resize
+    real_new = Image.new
+
+    def record_crop(image, box):
+        result = real_crop(image, box)
+        captures.append(result)
+        return result
+    def record_resize(image, size, *args, **kwargs):
+        result = real_resize(image, size, *args, **kwargs)
+        captures.append(result)
+        return result
+    def record_new(*args, **kwargs):
+        result = real_new(*args, **kwargs)
+        captures.append(result)
+        return result
+    def theme(image, mode):
+        result = image.copy()
+        captures.append(result)
+        return result
+    def photo(image):
+        assert image.size == (60, 35)
+        assert image.getpixel((0, 0)) == (255, 255, 255)
+        if photo_error:
+            raise tk.TclError("synthetic photo failure")
+        return object()
+
+    monkeypatch.setattr(Image.Image, "crop", record_crop)
+    monkeypatch.setattr(Image.Image, "resize", record_resize)
+    monkeypatch.setattr(Image, "new", record_new)
+    view = SimpleNamespace(
+        _review_display_crops=[ordinary], _bound_row_entries=lambda: [object()],
+        parent=SimpleNamespace(image=source, settings=SimpleNamespace(),
+                               canvas=SimpleNamespace(winfo_width=lambda: 800),
+                               current_index=0, appearance_mode="dark"),
+        vars=[SimpleNamespace(get=lambda: "word")], review_zoom=1.0,
+        _active_crop_fixed_size=None,
+        active_crop_label=SimpleNamespace(configure=lambda **kw: None),
+        active_crop_host=SimpleNamespace(configure=lambda **kw: None),
+    )
+    deps = SimpleNamespace(
+        tk=tk, Image=Image, ImageTk=SimpleNamespace(PhotoImage=photo),
+        _review_crop_context=lambda *a: (object(), object()),
+        _review_line_box=lambda *a, **kw: (4, 80, 64, 94),
+        parse_review_crop_multiplier=float,
+        extended_review_crop_box=lambda *_: (4, 80, 64, 100),
+        themed_display_image=theme,
+    )
+    try:
+        crop._update_active_crop_preview(view, deps, 0)
+        assert len(captures) >= 4
+        for image in captures:
+            with pytest.raises(ValueError):
+                image.getpixel((0, 0))
+        assert ordinary.getpixel((0, 0)) == (255, 255, 255)
+        assert source.getpixel((0, 0)) == (255, 255, 255)
+    finally:
+        ordinary.close()
+        source.close()

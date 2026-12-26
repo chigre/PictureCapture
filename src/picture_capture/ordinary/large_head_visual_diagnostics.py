@@ -9,6 +9,7 @@ not a claim that one detector alone caused the line.
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +17,7 @@ from PIL import Image
 
 from ..preprocess.analysis_image import build_analysis_image
 from ..models import AppSettings
-from ..layout.core_understanding import understand_layout_core
+from ..layout.core_understanding import understand_layout_core, reuse_traced_layout
 from ..profile.semantics import effective_page_settings
 
 
@@ -54,6 +55,9 @@ def _diagnostic_settings(effective: AppSettings) -> dict[str, Any]:
     names = (
         "detection_method", "ocr_language", "paddle_language",
         "dictionary_profile_id", "character_height", "row_padding",
+        "ordinary_compound_head_enabled", "ordinary_compound_head_auto_enabled",
+        "ordinary_compound_head_min_height_ratio",
+        "ordinary_compound_head_lane_width_ratio",
         "layout_columns_policy", "ordinary_auto_columns",
         "ordinary_auto_start_y", "ordinary_auto_manual_x",
         "ordinary_auto_column_width", "ordinary_auto_gutter",
@@ -193,6 +197,8 @@ def build_large_head_diagnostics(
                     **({"source_image_path": saved_ppp_source}
                        if saved_ppp_source is not None else {}),
                 )
+                if getattr(_stats, "reuse_skipped_reason", ""):
+                    result["illustration_reuse_skipped_reason"] = _stats.reuse_skipped_reason
             try:
                 trace: list[dict[str, Any]] = []
                 fusion_context: dict[str, Any] = {}
@@ -208,6 +214,7 @@ def build_large_head_diagnostics(
 
             result["effective_settings"] = _diagnostic_settings(effective)
             result["layout_snapshot"] = _diagnostic_layout(understanding.layout)
+            result["ordinary_strategy"] = fusion_context.get("ordinary_strategy", {})
             result["layout_role_transitions"] = fusion_context.get("role_transitions", [])
             result["layout_role_stage_counts"] = fusion_context.get("role_counts", {})
             result["fusion_promotion_counts"] = fusion_context.get("promotion_counts", {})
@@ -222,14 +229,24 @@ def build_large_head_diagnostics(
                 # Only an in-memory computation of automatic candidates. Unlike
                 # the user's saved PDIC lines this is the actual pipeline output.
                 pipeline_trace: dict[str, Any] = {}
-                final_entries, _geometry = processing.detect_entries(
-                    image, settings, profile_page_index=int(page_index),
-                    page_sections=page_sections,
-                    debug_trace=pipeline_trace,
-                    **({"source_image_path": saved_ppp_source}
-                       if saved_ppp_source is not None else {}),
-                )
+                # The unmasked ordinary pipeline receives the exact same
+                # analysis pixels and effective settings. Reuse only on a
+                # content-key match; masked paths retain independent evaluation
+                # and their historical saved-PPP/error handling.
+                reuse = (reuse_traced_layout(analysis, effective, page_index, understanding)
+                         if not getattr(effective, "layout_mask_illustrations", False)
+                         else nullcontext())
+                with reuse:
+                    final_entries, _geometry = processing.detect_entries(
+                        image, settings, profile_page_index=int(page_index),
+                        page_sections=page_sections,
+                        debug_trace=pipeline_trace,
+                        **({"source_image_path": saved_ppp_source}
+                           if saved_ppp_source is not None else {}),
+                    )
                 result["ordinary_pipeline_stages"] = pipeline_trace.get("stages", [])
+                if pipeline_trace.get("compound_output_review"):
+                    result["compound_output_review"] = pipeline_trace["compound_output_review"]
             result["final_lines"] = [{
                 "x": int(entry.x), "y": int(entry.y),
                 "source": str(getattr(entry, "ocr_source", "") or ""),

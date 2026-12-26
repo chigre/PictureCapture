@@ -13,6 +13,8 @@ PictureCaptureApp method is patched at GUI startup.
 
 from typing import Any
 
+from .channel_policy import normalized_lens_mode
+
 
 LENS_MODE_LABELS = {
     "off": "① 关闭",
@@ -60,14 +62,14 @@ def _ineffective_lens_only_selection(
         getattr(getattr(app, "settings", None), "paddle_tesseract_rescue", False)
     )
     lens_checked = _quick_bool(app, "paddle_enable_lens", False)
-    lens_active = lens_checked and _quick_lens_mode(app, app_module) != "off"
-    return bool(lens_checked and not lens_active and not paddle and not tesseract)
+    lens_mode = normalized_lens_mode(_quick_lens_mode(app, app_module))
+    return bool(lens_checked and lens_mode in {"off", "diagnostic"} and not paddle and not tesseract)
 
 
 def _show_invalid_lens_selection(app: Any) -> None:
     message = (
-        "当前只勾选了 Google Lens，但 Lens 运行模式仍为“关闭”。\n\n"
-        "请把 Lens 模式改为 diagnostic / conflict / full，或者重新启用 PaddleOCR / Tesseract。"
+        "当前仅选择 Google Lens，但运行模式为关闭或仅诊断，没有可参与文字决策的引擎。\n\n"
+        "请把 Lens 模式改为 conflict / full，或者重新启用 PaddleOCR / Tesseract。"
         "本次 OCR 操作没有启动，避免实际运行的 OCR 与界面选择不一致。"
     )
     try:
@@ -102,3 +104,26 @@ __all__ = [
     "guard_ocr_action_selection",
     "install_ocr_action_guard",
 ]
+
+
+def describe_shared_ocr_selection(*, paddle, compare, rescue, lens, mode):
+    """Explain configured engines, not installed-engine availability."""
+    mode = normalized_lens_mode(mode)
+    engines = []
+    if paddle:
+        engines.append("PaddleOCR")
+    if compare or rescue:
+        engines.append("Tesseract（补漏开启）" if rescue and not compare else "Tesseract")
+    voters = bool(engines)
+    if lens and mode != "off":
+        engines.append("Lens（仅诊断，不投票）" if mode == "diagnostic" else
+                       "Lens（按需）" if mode == "conflict" else "Lens（全量）")
+        voters = voters or mode != "diagnostic"
+    description = "共享通道：" + (" / ".join(engines) if engines else "未明确选择引擎")
+    if not voters:
+        description += "；OCR操作前请启用可参与文字决策的引擎。"
+    elif lens and mode == "off":
+        description += "；Lens已勾选但模式关闭。"
+    elif not lens and mode != "off":
+        description += "；Lens模式已保存，勾选后才生效。"
+    return description

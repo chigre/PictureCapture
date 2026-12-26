@@ -1,6 +1,7 @@
 """Explicit Profile wizard save, step transitions and close behavior; no schema changes."""
 from __future__ import annotations
 from typing import TYPE_CHECKING
+from .ocr_parameter_contract import profile_validation_changed
 if TYPE_CHECKING:
     from ..models import AppSettings
 
@@ -16,6 +17,8 @@ def persist_current_profile(
     write_project_profile = deps["write_project_profile"]
     project_profile_path = deps["project_profile_path"]
     """Write current Wizard fields so navigation/closing cannot lose work."""
+    if self.parent.project is not self.project:
+        raise ValueError("项目已经切换，拒绝保存旧 Profile。")
     settings = self._settings_from_ui()
     if not finalize:
         # A partial Wizard save is a recoverable draft, not proof that a
@@ -26,6 +29,10 @@ def persist_current_profile(
     settings.profile_last_validated_pages = list(
         getattr(self.working, "profile_last_validated_pages", []) or []
     )
+    # Catch effective input changes even if a Tk after-idle change callback
+    # has not run yet (for example Return followed immediately by Save).
+    if profile_validation_changed(self.working, settings):
+        settings.profile_last_validated_pages = []
     copy_settings(self.parent.settings, settings)
     self.parent.settings.to_json(settings_path(self.project.root))
     write_project_profile(
@@ -35,6 +42,7 @@ def persist_current_profile(
         force=True,
     )
     self.working = replace(settings)
+    self._headword_preset_reset_pending = False
     self.parent.sync_quick_settings()
     if apply_runtime:
         self.parent.redraw()

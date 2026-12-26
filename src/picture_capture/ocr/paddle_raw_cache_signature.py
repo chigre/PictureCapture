@@ -7,16 +7,18 @@ from PIL import Image
 from ..models import AppSettings
 
 
-def cache_signature(image: Image.Image, geometry: Any, settings: AppSettings, *, image_fingerprint: Any, paddle_language: Any, raw_threshold: float) -> str:
+def cache_signature(image: Image.Image, geometry: Any, settings: AppSettings, *, image_fingerprint: Any, paddle_language: Any, raw_threshold: float, resolved_device: str | None) -> str:
     # Only OCR-input-affecting settings belong here. Candidate rules are
     # intentionally omitted so users can tune regex/weights and reuse cached
     # raw OCR without re-running the model.
     data = {
-        "version": 4,
+        "version": 5,
         "image_size": list(image.size),
         "image_fingerprint": image_fingerprint(image),
         "layout_transform": geometry.transform.kind,
         "paths": [path.points for path in geometry.column_paths],
+        # Rotated crops and paths missing a column use these starts directly.
+        "column_starts": [int(value) for value in getattr(geometry, "column_starts", [])],
         "geometry_top": int(geometry.top),
         "geometry_bottom": int(geometry.bottom),
         "column_widths": [int(value) for value in getattr(geometry, "column_widths", [])],
@@ -25,7 +27,7 @@ def cache_signature(image: Image.Image, geometry: Any, settings: AppSettings, *,
         "band_width_ratio": max(1.0, min(100.0, float(getattr(settings, "paddle_band_width_ratio", 100.0)))),
         "band_left_margin": settings.paddle_band_left_margin,
         "language": paddle_language(settings),
-        "device": settings.paddle_device,
+        "device": resolved_device,
         "ocr_version": settings.paddle_ocr_version,
         "preprocessing": str(getattr(settings, "paddle_preprocessing", "original")),
         "max_input_side": int(getattr(settings, "paddle_max_input_side", 2800)),

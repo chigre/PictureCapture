@@ -1,0 +1,59 @@
+name: Production endurance
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review, labeled]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # A new security/quality revision must not discard an older two-hour run.
+  # Each revision has independent acceptance evidence and retains its logs.
+  group: production-endurance-revision-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  linux-production-120-minutes:
+    # Draft development uses regular CI. Explicit milestone requests use a
+    # label event, not a persistent label that retriggers on every push.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' &&
+       ((github.event.action == 'labeled' && github.event.label.name == 'production-endurance') ||
+        (github.event.action != 'labeled' && !github.event.pull_request.draft)))
+    runs-on: ubuntu-latest
+    timeout-minutes: 165
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          download-from-astral-mirror: "false"
+          require-checksums: "true"
+          prune-cache: "true"
+          version: "0.13.5"
+          python-version: "3.13"
+          enable-cache: true
+      - name: Bind installation build dependencies to locked setuptools
+        run: uv run --no-project --python 3.13 python scripts/build_locked_wheel.py --github-env
+      - run: uv sync --locked --group dev
+      - run: uv run --locked --no-sync python scripts/build_locked_wheel.py
+      - name: Install native OCR and Tk display fixtures
+        run: python scripts/ci_install_ubuntu_packages.py tesseract-ocr tesseract-ocr-eng fonts-dejavu-core xvfb
+      - name: Continuous installed-wheel production workload (120 minutes)
+        shell: bash
+        run: |
+          set -o pipefail
+          xvfb-run -a uv run --locked python -u scripts/gui_installed_wheel_smoke.py --endurance-minutes 120 2>&1 | tee production-endurance.log
+      - name: Preserve cycle metrics and failures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          archive: true
+          name: production-endurance-linux
+          path: production-endurance.log
+          if-no-files-found: warn

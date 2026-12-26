@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from typing import Any, Iterable
 
 import numpy as np
+
+from ..preprocess.gray_histogram import gray_histogram
 from PIL import Image, ImageFilter, ImageOps
 
 from ..models import AppSettings
@@ -606,7 +608,7 @@ def _smooth_1d(values: np.ndarray, window: int) -> np.ndarray:
 
 
 def _otsu_threshold(gray: np.ndarray) -> int:
-    hist = np.bincount(gray.ravel(), minlength=256).astype(float)
+    hist = gray_histogram(gray)
     total = hist.sum()
     if total <= 0:
         return 200
@@ -664,7 +666,45 @@ def _projection_layout_estimate(source: Image.Image, settings: AppSettings) -> L
         )
     else:
         work = source
-    gray = np.asarray(ImageOps.grayscale(work), dtype=np.uint8)
+    try:
+        with ImageOps.grayscale(work) as plane:
+            gray = np.asarray(plane, dtype=np.uint8)
+    finally:
+        if work is not source:
+            work.close()
+    # The projection fallback consumes precisely these settings (including
+    # the threshold helper's inputs), not the full Project/Profile record.
+    # Keep deliberate helper replacements on their original execution path.
+    live = (_analysis_ink_mask, _otsu_threshold, _smooth_1d, _runs,
+            _persistent_vertical_whitespace, _detect_persistent_vertical_rule,
+            _gutter_before_next_start, LayoutEstimate)
+    if type(settings) is AppSettings and all(
+        a is b for a, b in zip(live, _PROJECTION_ESTIMATE_OWNERS)
+    ):
+        from .physical_snapshot import reuse_projection_estimate
+        parameters = (
+            getattr(settings, "analysis_threshold_mode", "auto"),
+            getattr(settings, "darkness_threshold", 600),
+            settings.layout_columns_policy, settings.columns,
+            settings.layout_column_separator_mode,
+        )
+        return reuse_projection_estimate(
+            _projection_layout_from_gray, gray, settings, (original_w, original_h),
+            resize_scale, parameters=tuple((type(v), repr(v)) for v in parameters),
+        )
+    return _projection_layout_from_gray(gray, settings, (original_w, original_h), resize_scale)
+
+
+_PROJECTION_ESTIMATE_OWNERS = (
+    _analysis_ink_mask, _otsu_threshold, _smooth_1d, _runs,
+    _persistent_vertical_whitespace, _detect_persistent_vertical_rule,
+    _gutter_before_next_start, LayoutEstimate,
+)
+
+
+def _projection_layout_from_gray(gray, settings, source_size, resize_scale) -> LayoutEstimate:
+    """The original numeric projection calculation on a private gray snapshot."""
+    original_w, original_h = source_size
     h, w = gray.shape
     ink = _analysis_ink_mask(gray, settings)
 

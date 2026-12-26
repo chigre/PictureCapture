@@ -151,9 +151,17 @@ def test_preprocessing_size_guard_normalizes_crlf_and_still_rejects_growth(tmp_p
     canonical = source_path.read_text(encoding="utf-8").encode("utf-8")
     windows = tmp_path / "preprocess/pipeline.py"
     windows.parent.mkdir(parents=True, exist_ok=True)
+    # Construct a boundary fixture independently of how much the actual facade
+    # has shrunk. Preserve its real content and test the unchanged ceiling.
+    limit = guard.MAX_PREPROCESS_FACADE_BYTES
+    assert len(canonical) <= limit
+    remaining = limit - len(canonical)
+    if remaining:
+        canonical += b"\n" * remaining
+    assert len(canonical) == limit
     windows.write_bytes(canonical.replace(b"\n", b"\r\n"))
-    assert windows.stat().st_size > guard.MAX_PREPROCESS_FACADE_BYTES
-    assert guard._normalized_source_size(windows) == len(canonical) <= guard.MAX_PREPROCESS_FACADE_BYTES
+    assert windows.stat().st_size > limit
+    assert guard._normalized_source_size(windows) == limit
     original = guard._normalized_source_size
     reads = []
 
@@ -166,9 +174,8 @@ def test_preprocessing_size_guard_normalizes_crlf_and_still_rejects_growth(tmp_p
     monkeypatch.setattr(guard, "_normalized_source_size", normalized)
     assert guard.collect_violations() == []
     assert len(reads) >= 2  # Oversized baseline and the new extraction ratchet.
-    # The moved pipeline is shorter, so fixed-size synthetic growth can stay
-    # below the unchanged limit. Always cross the actual byte ceiling.
-    growth = b"# actual source growth"
-    extra = (guard.MAX_PREPROCESS_FACADE_BYTES - len(canonical)) // len(growth) + 2
-    windows.write_bytes(canonical + growth * extra)
-    assert any("preprocessing facade regressed beyond extracted owners" in v for v in guard.collect_violations())
+    # Exactly one normalized byte of real growth must fail, even on CRLF.
+    for ending in (b"\n", b"\r\n", b"\r"):
+        windows.write_bytes((canonical + b"\n").replace(b"\n", ending))
+        assert guard._normalized_source_size(windows) == limit + 1
+        assert any("preprocessing facade regressed beyond extracted owners" in v for v in guard.collect_violations())

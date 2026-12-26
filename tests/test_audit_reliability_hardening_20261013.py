@@ -108,7 +108,15 @@ def test_auto_width_uses_natural_not_previously_padded_width(tmp_path):
     folder = tmp_path / "QT" / "PWW"
     short = folder / "a_WW_001(1).png"
     long = folder / "b_WW_001(1).png"
-    _png(short, 15)
+    # Simulate a genuine previously padded output: five pixels of ink,
+    # followed by white filler, not fifteen pixels of actual black content.
+    short.parent.mkdir(parents=True, exist_ok=True)
+    image = Image.new("RGB", (15, 4), "white")
+    try:
+        image.paste("black", (0, 0, 5, 4))
+        image.save(short)
+    finally:
+        image.close()
     _png(long, 12)
     (folder / "a.PWWWidths.json").write_text(
         json.dumps({short.name: 5}), encoding="utf-8",
@@ -120,6 +128,8 @@ def test_auto_width_uses_natural_not_previously_padded_width(tmp_path):
     assert stats["target_width"] == 12
     with Image.open(short) as image:
         assert image.width == 12
+        assert image.getpixel((4, 0)) == (0, 0, 0)
+        assert image.getpixel((11, 0)) == (255, 255, 255)
 
 
 def test_alpha_change_works_without_width_change(tmp_path):

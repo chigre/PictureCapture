@@ -587,6 +587,19 @@ class AppSettings(metaclass=_AppSettingsMeta):
     )
     paddle_special_symbol_regex: str = r"^\s*[•◆◇►▶*†‡§¶]"
 
+    # Explicit ordinary drawing strategy for one large CJK glyph followed by
+    # two right-hand attribute rows. Append fields to preserve existing order.
+    ordinary_compound_head_enabled: bool = False
+    ordinary_compound_head_min_height_ratio: float = 1.10
+    ordinary_compound_head_lane_width_ratio: float = 1.80
+    # Auto routing is gated by independent repeated page evidence; the older
+    # enabled bit remains an explicit manual override.
+    ordinary_compound_head_auto_enabled: bool = True
+    # Display-only project preferences. Never used as recognition thresholds.
+    keyboard_scroll_main_mode: str = "both"
+    keyboard_scroll_review_mode: str = "both"
+    keyboard_scroll_units: int = 3
+
     # Native public aliases backed by historical storage slots. Keeping the
     # storage fields avoids changing dataclass order, pickle shape or old project
     # compatibility while removing bootstrap-time class mutation.
@@ -631,3 +644,21 @@ class AppSettings(metaclass=_AppSettingsMeta):
             "migrate_app_settings_payload": _models.migrate_app_settings_payload,
         })
 
+
+_NATIVE_SETTINGS_FROM_JSON = AppSettings.from_json.__func__
+
+
+def read_project_settings_snapshot(cls, path: Path):
+    """Native project open gets settings and persisted Profile presence together.
+
+    Do not bypass an alternate AppSettings class or a patched public loader.
+    A None result tells the caller to retain the historical compatibility path.
+    """
+    if cls is not AppSettings or getattr(cls.from_json, "__func__", None) is not _NATIVE_SETTINGS_FROM_JSON:
+        return None
+    from .. import models as _models
+    return _settings_storage_io.read_settings_json(cls, path, deps={
+        "json": _models.json,
+        "_normalize_display_opacity": _models._normalize_display_opacity,
+        "migrate_app_settings_payload": _models.migrate_app_settings_payload,
+    }, include_profile_presence=True)

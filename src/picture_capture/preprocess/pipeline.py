@@ -529,25 +529,7 @@ def analyze_preprocess_page(
     orthogonal_pixel_angle_sample_count = orthogonal_run.orthogonal_pixel_angle_sample_count
     orthogonal_pixel_angle_used_count = orthogonal_run.orthogonal_pixel_angle_used_count
     orthogonal_pixel_angle_confidence = orthogonal_run.orthogonal_pixel_angle_confidence
-    orthogonal_pixel_row_sample_count = orthogonal_run.orthogonal_pixel_row_sample_count
-    orthogonal_before_pixel_row_p90_px = orthogonal_run.orthogonal_before_pixel_row_p90_px
-    orthogonal_after_pixel_row_p90_px = orthogonal_run.orthogonal_after_pixel_row_p90_px
-    orthogonal_before_pixel_row_worst_px = orthogonal_run.orthogonal_before_pixel_row_worst_px
-    orthogonal_after_pixel_row_worst_px = orthogonal_run.orthogonal_after_pixel_row_worst_px
-    orthogonal_pixel_row_verdict = orthogonal_run.orthogonal_pixel_row_verdict
-    orthogonal_bottom_tail_sample_count = orthogonal_run.orthogonal_bottom_tail_sample_count
-    orthogonal_before_bottom_tail_p90_px = orthogonal_run.orthogonal_before_bottom_tail_p90_px
-    orthogonal_after_bottom_tail_p90_px = orthogonal_run.orthogonal_after_bottom_tail_p90_px
-    orthogonal_before_bottom_tail_worst_px = orthogonal_run.orthogonal_before_bottom_tail_worst_px
-    orthogonal_after_bottom_tail_worst_px = orthogonal_run.orthogonal_after_bottom_tail_worst_px
-    orthogonal_bottom_tail_verdict = orthogonal_run.orthogonal_bottom_tail_verdict
     orthogonal_safe_gain_cap = orthogonal_run.orthogonal_safe_gain_cap
-    orthogonal_initial_pixel_row_p90_px = orthogonal_run.orthogonal_initial_pixel_row_p90_px
-    orthogonal_initial_pixel_row_worst_px = orthogonal_run.orthogonal_initial_pixel_row_worst_px
-    orthogonal_initial_pixel_row_available = orthogonal_run.orthogonal_initial_pixel_row_available
-    orthogonal_initial_bottom_tail_p90_px = orthogonal_run.orthogonal_initial_bottom_tail_p90_px
-    orthogonal_initial_bottom_tail_worst_px = orthogonal_run.orthogonal_initial_bottom_tail_worst_px
-    orthogonal_initial_bottom_tail_available = orthogonal_run.orthogonal_initial_bottom_tail_available
     orthogonal_confidence = orthogonal_run.orthogonal_confidence
     orthogonal_column_spread_deg = orthogonal_run.orthogonal_column_spread_deg
     orthogonal_max_row_angle_deg = orthogonal_run.orthogonal_max_row_angle_deg
@@ -560,7 +542,6 @@ def analyze_preprocess_page(
     orthogonal_before_separator_span_px = orthogonal_run.orthogonal_before_separator_span_px
     orthogonal_after_separator_span_px = orthogonal_run.orthogonal_after_separator_span_px
     orthogonal_vertical_verdict = orthogonal_run.orthogonal_vertical_verdict
-    orthogonal_alignment_verdict = orthogonal_run.orthogonal_alignment_verdict
 
     finalization = _finalization.finalize_preprocess_page(
         working, settings,

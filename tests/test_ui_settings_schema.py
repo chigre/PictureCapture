@@ -69,3 +69,32 @@ def test_settings_dialog_keeps_metadata_compatibility_aliases_in_app() -> None:
     assert "from .ui.settings import schema as _settings_schema" in app_source
     for name in SCHEMA_NAMES:
         assert f"    {name} = _settings_schema.{name}" in app_source
+
+
+def test_task_navigation_keeps_all_tab_keys_and_single_ocr_size_owner():
+    from picture_capture.ui.settings import schema
+    source = (Path(schema.__file__).parent / "dialog_initialization.py").read_text(encoding="utf-8")
+    for group in ("项目与版面", "识别与标注", "校对与输出", "诊断与高级"):
+        assert group in source
+    assert 'common, "逐页版面适配", shared_layout_checks' in source
+    assert 'if item not in shared_layout_checks' in source
+    assert "paddle_max_input_side" in schema.OCR_ADVANCED_FIELDS
+    assert "paddle_max_input_side" not in schema.PROJECT_RUNTIME_FIELDS
+
+
+def test_shared_geometry_and_ocr_language_have_single_settings_center_owner():
+    from picture_capture.ui.settings import schema
+
+    groups = (schema.COMMON_FIELDS, schema.NORMAL_COMMON_FIELDS,
+              schema.NORMAL_ADVANCED_FIELDS, schema.OCR_COMMON_FIELDS,
+              schema.OCR_ADVANCED_FIELDS, schema.SEPARATOR_Y_FIELDS,
+              schema.DISPLAY_FIELDS, schema.PROJECT_RUNTIME_FIELDS, schema.EXPERT_FIELDS)
+    for name in ("character_height", "row_padding", "ocr_language"):
+        assert name in schema.COMMON_FIELDS
+        assert sum(group.count(name) for group in groups) == 1
+        assert sum(field == name for _, field, _ in schema.FIELDS) == 1
+    assert {"body_indent", "horizontal_tolerance"} <= set(schema.NORMAL_COMMON_FIELDS)
+    assert {"paddle_preprocessing", "paddle_band_width_ratio", "paddle_left_tolerance"} <= set(schema.OCR_COMMON_FIELDS)
+    source = (Path(schema.__file__).parent / "dialog_initialization.py").read_text(encoding="utf-8")
+    assert "典型行高与行间空白统一在【常用 → 常用版面参数】调整" in source
+    assert "OCR 语言统一在【常用 → 常用版面参数】调整" in source

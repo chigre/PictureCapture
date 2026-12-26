@@ -45,7 +45,7 @@ def test_display_controls_are_in_requested_order_and_share_existing_variables():
         "栏左垂线", "词头横线", "词头标签",
         "插图形状:线", "插图标签:线", "显示OCR内容选择器",
         "显示OCR对比底色结果", "显示单行画线候选框",
-        "颜色模式", "显示模式", "向右比例%", "切图预览标签:",
+        "颜色模式", "显示模式", "横线显示长度%", "切图预览标签:",
         "显示Layout",
     )
     starts = [source.index('"' + caption + '"') for caption in captions]
@@ -59,7 +59,7 @@ def test_display_controls_are_in_requested_order_and_share_existing_variables():
     assert 'width=chars + 2' in source
     assert 'value(row, "宽", "guide_width", 2)' in source
     assert 'value(row, "宽:", "guide_width", 2)' not in source
-    assert 'value(row, "向右比例%", "right_ratio", 4)' in source
+    assert 'value(row, "横线显示长度%", "right_ratio", 4)' in source
     assert '"crop_width_percent"' not in source
     assert 'SWATCH_VERTICAL_PADDING_FRACTION = 0.25' in source
     assert "relheight=1 - 2 * SWATCH_VERTICAL_PADDING_FRACTION" in source
@@ -119,7 +119,7 @@ def test_all_compact_task_menus_share_regular_row_spacing_and_label_alignment():
     assert 'def _label(row: ttk.Frame, text: str, width: int | None = None)' in task
     assert '_label(row, "OCR语言")' in task
     assert '_label(row, "识别带宽%")' in task
-    assert '_label(row, "左缘容差")' in task
+    assert '_label(row, "左缘容差px")' in task
     assert '_label(row, "横线与文字安全距离px")' in task
     assert '_label(row, "几何纠正模式", width=12)' in task
     assert 'for pair in margins:' in task
@@ -142,17 +142,57 @@ def test_postproduction_is_rebuilt_as_compact_menu_and_legacy_reflow_removed():
     assert "app._pc_unlined_export_button = button" in task
 
 
-def test_display_integer_field_casts_and_loaded_value_formatting():
+def test_display_field_casts_and_loaded_value_formatting():
     from picture_capture.ui.quick_state import QUICK_FIELD_TYPES, _initial_field_text
     from picture_capture.models import AppSettings
 
-    assert QUICK_FIELD_TYPES["batch_interval"] is int
+    assert QUICK_FIELD_TYPES["batch_interval"] is float
     assert QUICK_FIELD_TYPES["right_ratio"] is float
     assert QUICK_FIELD_TYPES["crop_width_percent"] is float
-    assert QUICK_FIELD_TYPES["main_entry_x_ratio"] is int
-    assert QUICK_FIELD_TYPES["guide_opacity"] is int
+    assert QUICK_FIELD_TYPES["main_entry_x_ratio"] is float
+    assert QUICK_FIELD_TYPES["guide_opacity"] is float
+    assert QUICK_FIELD_TYPES["headword_marker_opacity"] is float
+    assert QUICK_FIELD_TYPES["illustration_fill_opacity"] is float
     assert _initial_field_text(AppSettings(main_entry_x_ratio=0.43),
                                "main_entry_x_ratio") == "43"
     assert _initial_field_text(AppSettings(batch_interval=12.5),
-                               "batch_interval") == "12"
+                               "batch_interval") == "12.5"
+    assert float(_initial_field_text(AppSettings(guide_opacity=61.5),
+                                     "guide_opacity")) == 61.5
 
+
+
+def test_display_font_inventory_is_scoped_to_one_menu_build():
+    import ast
+    tree = ast.parse((ROOT / "ui/compact_display_menu.py").read_text(encoding="utf-8"))
+    build = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
+                 and node.name == "build_compact_display_menu")
+    inventory = [node for node in ast.walk(build)
+                 if isinstance(node, ast.Call) and ast.unparse(node.func) == "font.families"]
+    assert len(inventory) == 1
+    families = next(node for node in build.body if isinstance(node, ast.Assign)
+                    and any(isinstance(target, ast.Name) and target.id == "families"
+                            for target in node.targets))
+    assert inventory[0] in list(ast.walk(families))
+    family = next(node for node in build.body if isinstance(node, ast.FunctionDef)
+                  and node.name == "family")
+    assert any(isinstance(node, ast.keyword) and node.arg == "values"
+               and isinstance(node.value, ast.Name) and node.value.id == "families"
+               for node in ast.walk(family))
+
+
+def test_compact_form_aliases_preserve_distinct_field_capture():
+    import ast
+    for filename, count in (("compact_task_menus.py", 1),
+                            ("compact_headword_profile_menu.py", 2),
+                            ("compact_layout_profile_menu.py", 3)):
+        tree = ast.parse((ROOT / "ui" / filename).read_text(encoding="utf-8"))
+        aliases = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
+                   and isinstance(node.func, ast.Name) and node.func.id == "bind_event_aliases"]
+        assert len(aliases) == count
+        assert all(ast.literal_eval(node.args[1]) == ("<Return>", "<FocusOut>")
+                   for node in aliases)
+        for node in aliases:
+            callback = node.args[2]
+            if isinstance(callback, ast.Lambda):
+                assert len(callback.args.defaults) == 1

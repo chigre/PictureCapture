@@ -90,15 +90,11 @@ def test_copy_all_uses_actual_visible_report_text():
     assert widget.copied == "Layout AUTO\n详细参数=原始文字"
 
 
-def test_real_copyable_toplevel_and_clipboard_if_tk_available(monkeypatch):
+def test_real_copyable_toplevel_and_clipboard_if_tk_available(monkeypatch, create_native_tk):
     import tkinter as tk
     from tkinter import ttk
-    import pytest
 
-    try:
-        root = tk.Tk()
-    except tk.TclError:
-        pytest.skip("no graphical Tk display")
+    root = create_native_tk()
     root.withdraw()
     try:
         monkeypatch.setattr(

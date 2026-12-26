@@ -58,6 +58,13 @@ def add_check_group(
             )
         check = ttk.Checkbutton(group, text=label, variable=self.vars[name])
         check.grid(row=row, column=0, sticky="w", pady=4)
+        if name.startswith("layout_scale_") and name != "layout_scale_enabled":
+            scale_master = self.vars.get("layout_scale_enabled")
+            if scale_master is not None:
+                def sync_scale_state(*_ignored, master=scale_master, child=check):
+                    child.configure(state="normal" if master.get() else "disabled")
+                scale_master.trace_add("write", sync_scale_state)
+                sync_scale_state()
         if name == "layout_mask_illustrations_use_existing":
             parent_mask = self.vars.get("layout_mask_illustrations")
             if parent_mask is not None:
@@ -83,6 +90,8 @@ def add_check_group(
                 row=row, column=0, columnspan=2,
                 sticky="w", padx=(22, 0), pady=(0, 4),
             )
+            master = self.vars[name]
+            children = []
             for index, (child_label, child_name) in enumerate(auto_children):
                 if child_name not in self.vars:
                     self.vars[child_name] = tk.BooleanVar(
@@ -104,6 +113,15 @@ def add_check_group(
                     self._show_check_help(l, n)
                 )
                 self._bind_help_widget(child, child_callback)
+                children.append(child)
+
+            def sync_auto_children(*_ignored, master=master, children=children):
+                state = "normal" if master.get() else "disabled"
+                for child in children:
+                    child.configure(state=state)
+
+            master.trace_add("write", sync_auto_children)
+            sync_auto_children()
             row += 1
     return group
 
@@ -273,6 +291,11 @@ def _add_collapsible_settings(
             body.pack(fill="x", pady=(6, 0))
 
     ttk.Button(shell, textvariable=title_var, command=toggle).pack(fill="x")
+    if hasattr(self, "_settings_search_expanders"):
+        def reveal():
+            if not expanded.get():
+                toggle()
+        self._settings_search_expanders[str(body)] = reveal
     if names:
         self._add_setting_group(body, "参数", names)
     if checks:

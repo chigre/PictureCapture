@@ -10,6 +10,8 @@ reuse exactly the same final role assignment.
 """
 
 from collections import OrderedDict
+from contextlib import contextmanager
+from contextvars import ContextVar
 import hashlib
 import weakref
 import math
@@ -28,6 +30,9 @@ from .physical_indent import (
 )
 from ..models import AppSettings, Entry
 from ..ordinary.evidence_fusion import promote_evidence_to_layout_roles
+from ..ordinary.compound_heads import (
+    CompoundPageProbe, apply_compound_head_roles, select_compound_head_strategy,
+)
 from ..ordinary.large_head_evidence import detect_ordinary_large_head_entries
 from ..ordinary.symbol_evidence import detect_ordinary_symbol_entries
 from .page_understanding import (
@@ -103,6 +108,24 @@ def _settings_fingerprint(settings: AppSettings) -> str:
     # over-invalidates: changing an unrelated setting may miss the cache, but it
     # can never make stale Layout geometry look valid.
     return repr(settings)
+
+
+# One diagnostic invocation may consume its own freshly traced Layout once.
+# This is not a shared cache entry and is never published as a LayoutRows sidecar.
+_DIAGNOSTIC_REUSE: ContextVar[list[Any] | None] = ContextVar(
+    "picture_capture_diagnostic_layout_reuse", default=None,
+)
+
+
+@contextmanager
+def reuse_traced_layout(image: Image.Image, settings: AppSettings,
+                        page_index: int, result: PageUnderstanding):
+    key = (_image_fingerprint(image), _settings_fingerprint(settings), int(page_index))
+    token = _DIAGNOSTIC_REUSE.set([key, result])
+    try:
+        yield
+    finally:
+        _DIAGNOSTIC_REUSE.reset(token)
 
 
 def clear_layout_understanding_cache() -> None:
@@ -416,10 +439,12 @@ def _apply_universal_ordinary_evidence(
     large_head_diagnostics: list[dict[str, Any]] | None = None,
     large_head_debug_context: dict[str, Any] | None = None,
     trace: LayoutStepTrace | None = None,
+    compound_mode: bool = False,
+    compound_probe: CompoundPageProbe | None = None,
 ) -> tuple[int, int]:
-    """OR-promote sampled-symbol and oversized-head evidence onto Layout rows."""
-    symbol_entries = detect_ordinary_symbol_entries(image, understanding, settings)
-    large_entries = detect_ordinary_large_head_entries(
+    """Apply ordinary evidence, or the explicitly selected compound-head structure."""
+    symbol_entries = [] if compound_mode else detect_ordinary_symbol_entries(image, understanding, settings)
+    large_entries = [] if compound_mode else detect_ordinary_large_head_entries(
         image, understanding, settings, diagnostics=large_head_diagnostics,
     )
     prior = (
@@ -443,13 +468,19 @@ def _apply_universal_ordinary_evidence(
         _debug_layout_role_snapshot(understanding.layout)
         if prior is not None else None
     )
-    large_promoted = promote_evidence_to_layout_roles(understanding, large_entries)
+    large_promoted = (
+        apply_compound_head_roles(image, understanding.layout, settings,
+                                  diagnostics=large_head_diagnostics, probe=compound_probe)
+        if compound_mode else promote_evidence_to_layout_roles(understanding, large_entries)
+    )
     if trace is not None:
         trace.add_layout("large_head_evidence", "大字头证据融合",
                          "实际大字头检测结果参与行角色调整；未达到条件的候选不会自动提升。",
                          understanding.layout,
-                         details={"candidates": len(large_entries),
-                                  "promoted": int(large_promoted)},
+                         details={"candidates": int(large_promoted) if compound_mode else len(large_entries),
+                                  "promoted": int(large_promoted),
+                                  "compound_attributes": compound_mode,
+                                  "ordinary_strategy": getattr(understanding, "ordinary_strategy", {})},
                          candidates=[{
                              "status": str(item.get("status", "unknown")),
                              "source_box": list(item.get("source_box", ())),
@@ -464,8 +495,9 @@ def _apply_universal_ordinary_evidence(
     # current large-head evidence itself.  The latter closes the gap where the
     # newer detector sees a 2-3-row display glyph but layout.display_heads does
     # not cover its full vertical extent.
-    _suppress_display_head_duplicate_entries(understanding.layout)
-    _suppress_large_evidence_duplicate_entries(understanding.layout, large_entries)
+    if not compound_mode:
+        _suppress_display_head_duplicate_entries(understanding.layout)
+        _suppress_large_evidence_duplicate_entries(understanding.layout, large_entries)
     if trace is not None:
         trace.add_layout("duplicate_suppression", "大字碎片去重",
                          "防止大字内部的碎片行变成重复词条起点。", understanding.layout)
@@ -545,6 +577,14 @@ def understand_layout_core(
             _settings_fingerprint(settings),
             int(page_index),
         )
+        prepared = _DIAGNOSTIC_REUSE.get()
+        if prepared is not None and prepared[0] == key:
+            result = prepared[1]
+            # Consume once; do not publish or seed the normal shared cache.
+            prepared[0] = prepared[1] = None
+            _mark("layout_core_cache_lookup")
+            _finish("diagnostic_reuse")
+            return result
         cached = _LAYOUT_CACHE.get(key)
         if cached is not None:
             _LAYOUT_CACHE.move_to_end(key)
@@ -647,6 +687,13 @@ def understand_layout_core(
     )
 
     _mark("layout_core_role_metadata")
+    compound_probe = select_compound_head_strategy(image, layout, page_settings, cjk=cjk)
+    result.ordinary_strategy = compound_probe.diagnostic()
+    compound_mode = compound_probe.selected
+    # The routing observation belongs to the actual large-head evidence stage.
+    # Do not insert a fictitious semantic step between physical rows and symbol evidence.
+    if large_head_debug_context is not None:
+        large_head_debug_context["ordinary_strategy"] = result.ordinary_strategy
     symbol_promoted, large_promoted = _apply_universal_ordinary_evidence(
         image,
         result,
@@ -654,6 +701,8 @@ def understand_layout_core(
         large_head_diagnostics=large_head_diagnostics,
         large_head_debug_context=large_head_debug_context,
         trace=trace,
+        compound_mode=compound_mode,
+        compound_probe=compound_probe,
     )
     _mark("layout_core_symbol_large_head_evidence")
     from .verified_oversized_heads import recover_verified_oversized_heads
@@ -661,7 +710,7 @@ def understand_layout_core(
         recover_verified_oversized_heads(
             image, layout, visual_role_check["repaired_indices"],
         )
-        if bool(getattr(page_settings, "profile_cjk_allow_single_headword", True))
+        if not compound_mode and bool(getattr(page_settings, "profile_cjk_allow_single_headword", True))
         else {"verified_glyphs": 0, "promoted_heads": 0, "demoted_fragments": 0}
     )
     if trace is not None:
@@ -675,7 +724,7 @@ def understand_layout_core(
     from .oversized_ink_continuation import suppress_oversized_ink_continuation
     ink_continuation = (
         suppress_oversized_ink_continuation(image, layout)
-        if cjk else {"candidate_pairs": 0, "demoted_fragments": 0}
+        if cjk and not compound_mode else {"candidate_pairs": 0, "demoted_fragments": 0}
     )
     if trace is not None:
         trace.add_layout(
@@ -684,6 +733,38 @@ def understand_layout_core(
             layout, details=dict(ink_continuation),
         )
     _mark("layout_core_oversized_ink_continuation")
+    if compound_probe.supplemental_columns:
+        before_supplement = (_debug_layout_role_snapshot(layout)
+                             if large_head_debug_context is not None else None)
+        recovered = apply_compound_head_roles(
+            image, layout, page_settings, diagnostics=large_head_diagnostics,
+            probe=compound_probe, supplemental=True,
+        )
+        result.ordinary_strategy["supplemental_promoted"] = int(recovered)
+        large_promoted += recovered
+        if trace is not None:
+            trace.add_layout("compound_supplemental", "复合字头局部补漏",
+                             "全页策略保持不变；仅补充局部重复结构支持且不与已有词头冲突的行。",
+                             layout, details=dict(result.ordinary_strategy))
+        if large_head_debug_context is not None:
+            after_supplement = _debug_layout_role_snapshot(layout)
+            large_head_debug_context["role_transitions"].extend(_debug_role_changes(
+                before_supplement or {}, after_supplement, "compound_supplemental",
+            ))
+            large_head_debug_context["promotion_counts"]["large_head_promoted"] = int(large_promoted)
+            large_head_debug_context["promotion_counts"]["compound_supplemental_promoted"] = int(recovered)
+            large_head_debug_context["role_counts"]["after_compound_supplemental"] = {
+                role: sum(row["role"] == role for row in after_supplement.values())
+                for role in ("entry", "body", "unknown")
+            }
+    if compound_probe.accepted_envelopes:
+        result.ordinary_strategy["accepted_envelopes"] = [
+            list(envelope) for envelope in compound_probe.accepted_envelopes
+        ]
+    if compound_probe.protected_stroke_anchors:
+        result.ordinary_strategy["protected_stroke_anchors"] = [
+            list(anchor) for anchor in compound_probe.protected_stroke_anchors
+        ]
     # Keep a separate immutable record of why each final Layout role became an
     # entry. Future confidence gates must be validated against real scans
     # before changing this canonical ordinary-mode output.
@@ -697,7 +778,8 @@ def understand_layout_core(
         f" indent_semantics={layout.indent_type}"
         f" ordinary_symbol_promoted={int(symbol_promoted)}"
         f" ordinary_large_head_promoted={int(large_promoted)}"
-        f" recovered_indent_columns={int(restored_indents['rescued_columns'])}"
+        + (f" compound_attributes=1 compound_strategy={compound_probe.reason}" if compound_mode else "")
+        + f" recovered_indent_columns={int(restored_indents['rescued_columns'])}"
         f" recovered_indent_rows={int(restored_indents['rescued_rows'])}"
         f" visual_body_lane_repaired={int(visual_role_check['repaired_columns'])}"
         f" visual_body_lane_demoted={int(visual_role_check['demoted_rows'])}"

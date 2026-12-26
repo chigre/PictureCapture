@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import inspect
+import pytest
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -97,3 +98,54 @@ def test_review_image_width_accounts_for_live_sequence_gutter():
     with patch("picture_capture.ui.review_crop_sequence.review_sequence_gutter",return_value=35):
         assert app.ReviewWindow._review_image_area_width(stub) == 173
         assert app.ReviewWindow._review_image_area_width(stub,100) == 53
+
+
+@pytest.mark.parametrize("pending", [
+    "_filter_pending_changes", "_filter_save_running",
+    "_filter_save_uncertain_pages", "_filter_save_launch_failed",
+])
+def test_auto_zoom_does_not_revalidate_or_replace_unconfirmed_focused_editor(pending):
+    calls = []
+    view = SimpleNamespace(
+        review_zoom_auto=True, _filter_rows_active=True,
+        _review_auto_zoom_job="resize",
+        _request_filter_batch_render=lambda: calls.append("focused"),
+    )
+    setattr(view, pending, True)
+    app.ReviewWindow._apply_auto_review_zoom_resize(view)
+    assert not calls and view._review_auto_zoom_job is None
+    setattr(view, pending, False)
+    app.ReviewWindow._apply_auto_review_zoom_resize(view)
+    assert calls == ["focused"]
+
+
+def test_auto_zoom_still_requests_ordinary_review_at_current_row():
+    calls = []
+    view = SimpleNamespace(
+        review_zoom_auto=True, _filter_rows_active=False, active_index=3,
+        _review_auto_zoom_job="resize",
+        _request_render_rows=lambda **kwargs: calls.append(kwargs),
+    )
+    app.ReviewWindow._apply_auto_review_zoom_resize(view)
+    assert calls == [{"focus_index": 3}] and view._review_auto_zoom_job is None
+
+
+@pytest.mark.parametrize("case", ["same", "different", "cancelled", "retired", "existing_rows"])
+def test_resize_timer_does_not_restart_matching_initial_crop(case):
+    from threading import Event
+    calls = []
+    cancel = Event()
+    if case == "cancelled":
+        cancel.set()
+    view = SimpleNamespace(
+        review_zoom_auto=True, _filter_rows_active=False, active_index=0,
+        _review_auto_zoom_job="resize",
+        _review_render_cancel=cancel if case != "retired" else Event(),
+        _review_render_width_owner=(cancel, 640),
+        _review_image_area_width=lambda: 641 if case == "different" else 640,
+        vars=[object()] if case == "existing_rows" else [],
+        _request_render_rows=lambda **kwargs: calls.append(kwargs),
+    )
+    app.ReviewWindow._apply_auto_review_zoom_resize(view)
+    assert calls == ([] if case == "same" else [{"focus_index": 0}])
+    assert view._review_auto_zoom_job is None

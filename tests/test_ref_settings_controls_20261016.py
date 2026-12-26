@@ -166,11 +166,8 @@ def test_universal_picker_covers_all_settings_color_fields():
     assert "colorchooser.askcolor(" not in ref  # no feature-local picker
 
 
-def test_native_tk_swatch_updates_when_manual_hex_changes():
-    try:
-        root = tk.Tk()
-    except tk.TclError:
-        pytest.skip("No display server for native Tk widget test")
+def test_native_tk_swatch_updates_when_manual_hex_changes(create_native_tk):
+    root = create_native_tk()
     root.withdraw()
     try:
         var = tk.StringVar(master=root, value="#ffe0b2")
@@ -214,6 +211,24 @@ def test_color_validation_is_before_settings_mutation():
     target = (Path(__file__).resolve().parents[1] /
               "src/picture_capture/ui/settings/field_form_runtime.py").read_text(encoding="utf-8")
     target = target[target.index("def save_settings("):]
-    assert target.index("_settings_color_ui.validate_color_controls(self.vars)") < (
+    assert target.index("_settings_lifecycle_ui.edited_control_variables(self.vars, saved_inputs)") < (
+        target.index("_settings_color_ui.validate_color_controls(edited_controls)")
+    )
+    assert target.index("_settings_color_ui.validate_color_controls(edited_controls)") < (
         target.index("for name, var in self.vars.items():")
     )
+
+@pytest.mark.parametrize("position", REF_ACTION_POSITIONS)
+@pytest.mark.parametrize("size", [(1, 1), (2, 2), (2, 8), (8, 2), (3, 3)])
+def test_tiny_ref_action_buttons_fit_or_abstain(position, size):
+    width, height = size
+    buttons = ref_action_buttons(RefBox(1, 0, 0, width, height, None),
+                                 size, .08, position)
+    capacity = height if position == "right_side" else width
+    assert len(buttons) == (2 if capacity >= 2 else 0)
+    for _, x0, y0, x1, y1 in buttons:
+        assert 0 <= x0 < x1 <= width
+        assert 0 <= y0 < y1 <= height
+    if len(buttons) == 2:
+        a, b = buttons
+        assert a[3] <= b[1] or a[4] <= b[2]

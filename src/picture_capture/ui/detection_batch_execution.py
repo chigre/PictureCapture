@@ -56,12 +56,9 @@ def detect_pages(self, indices: list[int], *, method: str, force_refresh: bool, 
     if missing_ppp:
         names = "、".join(page.name for page in missing_ppp[:4])
         suffix = f" 等 {len(missing_ppp)} 页" if len(missing_ppp) > 4 else ""
-        message = (f"这些页面缺少已保存的 PPP 插图数据：{names}{suffix}。\n"
-                   "请先运行插图识别，或在设置中心→插图关闭‘使用已有的插图数据’。\n"
-                   "本次画线未开始，其他页面的 PDIC 不会被部分覆盖。")
+        message = (f"这些页面缺少已保存的 PPP 插图数据：{names}{suffix}。"
+                   "仅缺失页跳过白化，继续批量画线；不重新识别插图。")
         self.status_var.set(message)
-        messagebox.showerror("Layout 插图复用检查失败", message, parent=self)
-        return
     import time
     batch_started_at = time.time()
     self.save_pdic(silent=True)

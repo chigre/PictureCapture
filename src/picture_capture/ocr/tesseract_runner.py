@@ -7,6 +7,7 @@ from PIL import Image
 from ..preprocess.analysis_image import normalize_page_rgb
 from ..models import AppSettings, resolved_tesseract_language
 from .headword_models import OCRRecord
+from .tesseract_subprocess import encode_tesseract_png
 
 
 def run_tesseract_band_records_impl(
@@ -24,15 +25,16 @@ def run_tesseract_band_records_impl(
     resolved = resolve_fn(settings.ocr_executable)
     if not resolved:
         raise RuntimeError("未找到 Tesseract OCR；请在环境中心选择 Tesseract 可执行程序或查看安装帮助。")
-    payload = BytesIO()
-    normalize_page_rgb(band).save(payload, format="PNG")
+    encoded = encode_tesseract_png(
+        band, normalize_rgb=normalize_page_rgb, buffer_factory=BytesIO,
+    )
     command = [
         resolved, "stdin", "stdout", "-l", resolved_tesseract_language(settings),
         "--psm", str(max(3, int(psm_override if psm_override is not None else settings.paddle_tesseract_psm))), "tsv",
     ]
     try:
         proc = subprocess.run(
-            command, input=payload.getvalue(), stdout=subprocess.PIPE,
+            command, input=encoded, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, check=False, timeout=120,
         )
     except subprocess.TimeoutExpired as exc:

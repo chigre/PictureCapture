@@ -168,6 +168,17 @@ def build_ref_box_settings_tab(dialog, tab: ttk.Frame) -> None:
         page, "REF 文本标签显示", REF_TEXT_LABEL_CHECKS,
         intro="只隐藏或调整识别文本标签，不清空已保存文本，也不隐藏原图定位框。",
     )
+    visibility = tk.StringVar()
+    ttk.Label(page, textvariable=visibility, justify="left", wraplength=520).pack(anchor="w", fill="x")
+
+    def refresh_visibility(*_args):
+        frame = "显示" if dialog.vars["ref_box_show"].get() else "隐藏（编辑模式仍显示）"
+        text = "显示" if dialog.vars["ref_box_show_text"].get() else "隐藏（保留已保存文字）"
+        visibility.set(f"实际显示配置：原图REF框 {frame}；OCR文字标签 {text}。")
+
+    for name in ("ref_box_show", "ref_box_show_text"):
+        dialog.vars[name].trace_add("write", refresh_visibility)
+    refresh_visibility()
     dialog._add_setting_group(
         page, "OCR REF 文本提取正则", REF_OCR_EXTRACTION_FIELDS,
         intro="直接编辑 Python 正则表达式；优先取参与匹配的第一个捕获组，"              "无捕获组则取完整匹配。未匹配或留空保留 OCR 原文。"

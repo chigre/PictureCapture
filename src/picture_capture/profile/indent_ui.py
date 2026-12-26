@@ -102,6 +102,18 @@ def build_project_profile_wizard(base_class: type[Any]) -> type[Any]:
                 for _label, field in AUTO_LAYOUT_FIELDS
             }
             self._layout_auto_widgets: list[ttk.Checkbutton] = []
+            self.compound_head_auto_var = tk.BooleanVar(
+                value=self.working.ordinary_compound_head_auto_enabled,
+            )
+            self.compound_head_enabled_var = tk.BooleanVar(
+                value=self.working.ordinary_compound_head_enabled,
+            )
+            self.compound_head_height_var = tk.StringVar(
+                value=f"{self.working.ordinary_compound_head_min_height_ratio:.2f}",
+            )
+            self.compound_head_lane_var = tk.StringVar(
+                value=f"{self.working.ordinary_compound_head_lane_width_ratio:.2f}",
+            )
 
         def _build_template_tab(self, tab: ttk.Frame) -> None:
             super()._build_template_tab(tab)
@@ -187,6 +199,36 @@ def build_project_profile_wizard(base_class: type[Any]) -> type[Any]:
                 except (tk.TclError, AttributeError):
                     continue
 
+            ttk.Checkbutton(
+                frame, text="手动强制：栏首大字＋右侧双行属性（覆盖自动选择）",
+                variable=self.compound_head_enabled_var,
+                command=self._headword_specificity_changed,
+            ).grid(row=5, column=0, columnspan=3, sticky="w", pady=(6, 2))
+            controls = ttk.Frame(frame)
+            controls.grid(row=6, column=0, columnspan=3, sticky="w")
+            for column, label, variable, values in (
+                (0, "最低墨迹高度比", self.compound_head_height_var,
+                 ("0.90", "1.00", "1.10", "1.20", "1.30", "1.40", "1.50", "1.60")),
+                (2, "栏首检测宽度比", self.compound_head_lane_var,
+                 ("1.30", "1.40", "1.50", "1.60", "1.70", "1.80", "1.90", "2.00", "2.10", "2.20")),
+            ):
+                ttk.Label(controls, text=label).grid(row=0, column=column, padx=(0, 4))
+                combo = ttk.Combobox(controls, textvariable=variable, values=values,
+                                     state="readonly", width=6)
+                combo.grid(row=0, column=column + 1, padx=(0, 10))
+                combo.bind("<<ComboboxSelected>>", lambda _event: self._headword_specificity_changed())
+            ttk.Label(
+                frame, text="比值相对于普通行高。仅在横排左→右 CJK、无明显缩进、允许大字单字时生效。"
+                "自动选择仅在重复版式证据充分、无竞争词头结构时启用；手动强制不适合混合词头版式。",
+                foreground="#666666", wraplength=max(180, getattr(self, "_wizard_content_width", 520) - 30),
+                justify="left",
+            ).grid(row=7, column=0, columnspan=3, sticky="w", pady=(3, 0))
+            ttk.Checkbutton(
+                frame, text="普通画线：自动识别复合大字头版式（推荐）",
+                variable=self.compound_head_auto_var,
+                command=self._headword_specificity_changed,
+            ).grid(row=8, column=0, columnspan=3, sticky="w", pady=(6, 2))
+
         def _refresh_layout_policy_controls(self) -> None:
             enabled = bool(self.layout_auto_var.get())
             for widget in getattr(self, "_layout_auto_widgets", []):
@@ -233,6 +275,11 @@ def build_project_profile_wizard(base_class: type[Any]) -> type[Any]:
                         field,
                         bool(self.layout_auto_field_vars[field].get()),
                     )
+            if hasattr(self, "compound_head_enabled_var"):
+                settings.ordinary_compound_head_enabled = bool(self.compound_head_enabled_var.get())
+                settings.ordinary_compound_head_auto_enabled = bool(self.compound_head_auto_var.get())
+                settings.ordinary_compound_head_min_height_ratio = float(self.compound_head_height_var.get())
+                settings.ordinary_compound_head_lane_width_ratio = float(self.compound_head_lane_var.get())
             return settings
 
     ProjectProfileWizard.__name__ = "ProjectProfileWizard"

@@ -152,7 +152,6 @@ def filter_headword_records(
     # OCR engines may resize internally, but OCR boxes are mapped back to this
     # full-resolution band before candidate filtering.
     pixel_scale = max(0.01, float(pixel_scale)) if pixel_scale is not None else 1.0
-    runtime_width = max(1, band.width)
     row_padding = int(settings.row_padding)
     character_height = int(settings.character_height)
     row_height = max(1, character_height + row_padding)
@@ -733,7 +732,7 @@ def filter_headword_records(
             reject_reason = "cjk_single_not_visually_prominent"
         elif tail_controls_active and tail_required and not tail_requirement_ok:
             reject_reason = "missing_selected_tail_structure"
-        elif settings.paddle_require_pos_or_symbol and not structural_cue:
+        elif not tail_controls_active and settings.paddle_require_pos_or_symbol and not structural_cue:
             reject_reason = "missing_pos_inflection_descriptor_or_symbol"
         elif score < settings.paddle_min_candidate_score:
             reject_reason = "score_below_threshold"

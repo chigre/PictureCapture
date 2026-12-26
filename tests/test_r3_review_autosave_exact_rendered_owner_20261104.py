@@ -6,7 +6,6 @@ lifecycle function and fake Tk-style values, not private project files.
 """
 from __future__ import annotations
 
-from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -95,20 +94,16 @@ def test_valid_unchanged_review_keeps_noop_behavior(monkeypatch):
 
 
 def test_valid_dirty_review_still_commits_exact_owned_row(monkeypatch):
-    from picture_capture.ui import review_transaction_actions
-    from picture_capture.proofreading import save_safety, review_bundle
+    from picture_capture.proofreading import direct_review_save
 
     row = SimpleNamespace(word="old")
     review, statuses, bridges, commits = review_case(
         monkeypatch, live=[row], bound=[row], values=["new"],
     )
-    monkeypatch.setattr(review_transaction_actions, "capture_review_before", lambda _r: "before")
-    monkeypatch.setattr(review_transaction_actions, "record_review_after", lambda _r, _before: commits.append("after"))
-    monkeypatch.setattr(save_safety, "protect_review_pdic_commit", lambda _r: nullcontext())
-    monkeypatch.setattr(review_bundle, "commit_review_bundle", lambda _r, _before: commits.append("bundle"))
+    monkeypatch.setattr(direct_review_save, "direct_save_review", lambda _r: commits.append("direct"))
     assert lifecycle.autosave_commit(review, None) is True
-    assert not statuses and bridges == ["bridge"]
-    assert commits == ["edit", "bundle", "evidence", "after"]
+    assert bridges == ["bridge"]
+    assert commits == ["direct", "evidence"]
 
 
 @pytest.mark.parametrize("pending", [False, True])

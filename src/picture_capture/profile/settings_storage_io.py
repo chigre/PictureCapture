@@ -10,7 +10,7 @@ from typing import Any
 
 
 def write_settings_json(self: Any, path: Path, *, deps: dict[str, Any]) -> None:
-    """Publish whole settings JSON atomically with same-directory rollback."""
+    """Stage whole settings JSON and verify the same-directory replacement."""
     Path = deps["Path"]
     canonicalize_app_settings_payload = deps["canonicalize_app_settings_payload"]
     _normalize_display_opacity = deps["_normalize_display_opacity"]
@@ -30,6 +30,17 @@ def write_settings_json(self: Any, path: Path, *, deps: dict[str, Any]) -> None:
     # truncate an existing project configuration. A unique same-directory
     # temporary file also prevents parallel saves sharing a fixed .tmp.
     with _APP_SETTINGS_SAVE_LOCK:
+        # Match the bytes produced by the existing text-mode publisher,
+        # including Windows line endings. Never skip replacing a symlink.
+        expected = serialized.replace("\n", os.linesep).encode("utf-8")
+        try:
+            if not path.is_symlink() and path.is_file():
+                with path.open("rb") as stream:
+                    if stream.read(len(expected) + 1) == expected:
+                        return
+        except OSError:
+            # A failed optional comparison must not prevent publication.
+            pass
         temporary: Path | None = None
         try:
             with tempfile.NamedTemporaryFile(
@@ -44,18 +55,37 @@ def write_settings_json(self: Any, path: Path, *, deps: dict[str, Any]) -> None:
                 stream.write(serialized)
                 stream.flush()
                 os.fsync(stream.fileno())
+            staged = temporary.read_bytes()
             os.replace(temporary, path)
-        finally:
+            if temporary.exists() or path.read_bytes() != staged:
+                raise RuntimeError(
+                    "Settings publication could not be verified; inspect the target "
+                    "before retrying"
+                )
+        except Exception as publication_error:
             if temporary is not None:
-                temporary.unlink(missing_ok=True)
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError as cleanup_error:
+                    failure = RuntimeError(
+                        "Settings publication and temporary-file cleanup failed; "
+                        "inspect the target and .tmp file"
+                    )
+                    failure.publication_error = publication_error
+                    failure.cleanup_error = cleanup_error
+                    raise failure from publication_error
+            raise
 
 
-def read_settings_json(cls: type[Any], path: Path, *, deps: dict[str, Any]) -> Any:
+def read_settings_json(cls: type[Any], path: Path, *, deps: dict[str, Any], include_profile_presence: bool = False) -> Any:
     """Migrate legacy configuration and preserve persisted defaults."""
     json = deps["json"]
     _normalize_display_opacity = deps["_normalize_display_opacity"]
     migrate_app_settings_payload = deps["migrate_app_settings_payload"]
     raw = json.loads(path.read_text(encoding="utf-8"))
+    # Capture persisted presence before defaults or migrations alter the payload.
+    has_profile = (bool(isinstance(raw, dict) and str(raw.get("dictionary_profile_id") or "").strip())
+                   if include_profile_presence else False)
     # Existing project configs created before the 100%-width default
     # retain the historical 60% when this field was absent.
     raw.setdefault("paddle_separator_roi_width_ratio", 60.0)
@@ -64,4 +94,5 @@ def read_settings_json(cls: type[Any], path: Path, *, deps: dict[str, Any]) -> A
     raw = migrate_app_settings_payload(raw, cls)
 
     known = cls.__dataclass_fields__
-    return cls(**{key: value for key, value in raw.items() if key in known})
+    settings = cls(**{key: value for key, value in raw.items() if key in known})
+    return (settings, has_profile) if include_profile_presence else settings

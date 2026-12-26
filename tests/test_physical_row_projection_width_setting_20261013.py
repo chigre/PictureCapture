@@ -123,3 +123,9 @@ def test_settings_dialog_rejects_bad_input_without_mutating_existing_project():
         )
         assert SettingsDialog.save(fake, close=False, show_errors=False) is False
         assert settings.physical_row_projection_width_percent == 42.0
+
+def test_projection_strip_never_exceeds_narrow_column():
+    for width in (0, 1, 8, 16, 23, 24, 95):
+        for percent in (10, 42, 100):
+            assert _leading_width(width, 40, percent) == width
+    assert _leading_width(600, 20, 42) == 252

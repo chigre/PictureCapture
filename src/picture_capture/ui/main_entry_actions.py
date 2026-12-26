@@ -1,5 +1,7 @@
 """Physical owner of main-canvas entry editing, OCR menus and aligned deletion."""
 from __future__ import annotations
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
@@ -103,13 +105,15 @@ def _update_entry_overlays_local(self, deps: MainEntryActionsDeps, *, removed: l
     overlay_scale = self.view_scale / parameter_scale(image, self.settings)
     ordered = self._ordered_entries_reading_order()
     index_by_id = {id(entry): index for index, entry in enumerate(ordered)}
-    for entry in added:
-        if id(entry) in self._entry_visuals:
-            continue
-        self._draw_entry_overlay(
-            entry, index_by_id.get(id(entry), 0), geometry, size, overlay_scale,
-            processing_readonly=False,
-        )
+    from .compat import font_inventory_scope
+    with font_inventory_scope(), wordlist_render_scope(), candidate_render_scope():
+        for entry in added:
+            if id(entry) in self._entry_visuals:
+                continue
+            self._draw_entry_overlay(
+                entry, index_by_id.get(id(entry), 0), geometry, size, overlay_scale,
+                processing_readonly=False,
+            )
     self._refresh_entry_index_labels()
     self._apply_current_appearance(self.canvas)
     if self.cursor_canvas_xy is not None:
@@ -173,6 +177,19 @@ def _style_entry_editor(self, deps: MainEntryActionsDeps, widget: tk.Entry | Ver
         except tk.TclError:
             pass
 
+_wordlist_render_state = ContextVar("wordlist_render_state", default=None)
+
+
+@contextmanager
+def wordlist_render_scope():
+    """One synchronous entry render only; never retain a filesystem cache."""
+    token = _wordlist_render_state.set({})
+    try:
+        yield
+    finally:
+        _wordlist_render_state.reset(token)
+
+
 def _entry_overlay_style(self, deps: MainEntryActionsDeps, entry: WordEntry, displayed_word: str | None = None,
 ) -> tuple[str, str, int]:
     """Return the shared editor background and membership border."""
@@ -187,12 +204,21 @@ def _entry_overlay_style(self, deps: MainEntryActionsDeps, entry: WordEntry, dis
     project = getattr(self, "project", None)
     wordslist_exists = bool(getattr(self, "_project_words", set())) if project is None else False
     if project is not None:
-        try:
-            wordslist_exists = resolve_wordslist_path(
-                project.root, self.settings.wordslist_path
-            ).is_file()
-        except OSError:
-            wordslist_exists = False
+        state = _wordlist_render_state.get()
+        key = (id(self), project.root, self.settings.wordslist_path)
+        if state is not None and key in state:
+            wordslist_exists = state[key]
+        else:
+            try:
+                wordslist_exists = resolve_wordslist_path(
+                    project.root, self.settings.wordslist_path
+                ).is_file()
+            except OSError:
+                # Do not cache transient failures within the render.
+                wordslist_exists = False
+            else:
+                if state is not None:
+                    state[key] = wordslist_exists
     if not wordslist_exists:
         border = "#c7c7c7"
         thickness = 1
@@ -204,23 +230,71 @@ def _entry_overlay_style(self, deps: MainEntryActionsDeps, entry: WordEntry, dis
         thickness = 2
     return bg, border, thickness
 
+_candidate_render_indexes = ContextVar("candidate_render_indexes", default=None)
+
+
+@contextmanager
+def candidate_render_scope():
+    """Index candidate IDs for one synchronous render, never across edits/pages."""
+    token = _candidate_render_indexes.set({})
+    try:
+        yield
+    finally:
+        _candidate_render_indexes.reset(token)
+
+
 def _candidate_for_entry(self, deps: MainEntryActionsDeps, entry: WordEntry) -> dict | None:
     """Find the OCR review candidate corresponding to a visible headword row."""
+    from ..proofreading.text_helpers import (
+        candidate_source_xy, candidate_y_index, candidates_in_y_range,
+    )
+    candidates = self.ocr_review_candidates
+    state = _candidate_render_indexes.get()
     if entry.candidate_id:
-        for candidate in self.ocr_review_candidates:
-            if str(candidate.get("candidate_id", "")) == entry.candidate_id:
-                return candidate
+        if state is None or not isinstance(candidates, list):
+            index = None
+        else:
+            key = id(candidates)
+            if key not in state:
+                # Preserve the first exact match even for duplicate IDs.
+                # Unexpected records retain the historical lookup path.
+                index = {}
+                for candidate in candidates:
+                    if not isinstance(candidate, dict):
+                        index = None
+                        break
+                    index.setdefault(str(candidate.get("candidate_id", "")), candidate)
+                state[key] = (candidates, index)
+            index = state[key][1]
+        if index is not None:
+            match = index.get(entry.candidate_id)
+            if match is not None:
+                return match if candidate_source_xy(match, default_x=entry.x, default_y=entry.y) is not None else None
+        else:
+            for candidate in candidates:
+                if isinstance(candidate, dict) and str(candidate.get("candidate_id", "")) == entry.candidate_id:
+                    return candidate if candidate_source_xy(candidate, default_x=entry.x, default_y=entry.y) is not None else None
     tolerance = max(6, round(self._quick_geometry_value("character_height") * 0.55))
-    nearby: list[tuple[float, dict]] = []
-    for candidate in self.ocr_review_candidates:
-        try:
-            dx = abs(int(candidate.get("source_x", entry.x)) - entry.x)
-            dy = abs(int(candidate.get("source_y", entry.y)) - entry.y)
-        except (TypeError, ValueError):
+    nearby = candidates
+    if state is not None and type(entry.y) is int and type(entry.x) is int:
+        key = ("nearby", id(candidates))
+        if key not in state:
+            state[key] = (candidates, candidate_y_index(candidates))
+        index = state[key][1]
+        if index is not None:
+            nearby = candidates_in_y_range(index, entry.y, tolerance)
+    best = None
+    best_score = float("inf")
+    for candidate in nearby:
+        xy = candidate_source_xy(candidate, default_x=entry.x, default_y=entry.y)
+        if xy is None:
             continue
+        dx, dy = abs(xy[0] - entry.x), abs(xy[1] - entry.y)
         if dx <= 20 and dy <= tolerance:
-            nearby.append((dy + dx * 0.1, candidate))
-    return min(nearby, key=lambda item: item[0])[1] if nearby else None
+            score = dy + dx * 0.1
+            if best is None or score < best_score:
+                best, best_score = candidate, score
+    return best
 
 def _short_ocr_menu_word(deps: MainEntryActionsDeps, word: str, limit: int = 12) -> str:
     word = str(word).strip()
@@ -303,7 +377,15 @@ def _create_main_ocr_menu(self, deps: MainEntryActionsDeps, entry: WordEntry, ed
 def update_entry(self, deps: MainEntryActionsDeps, entry: WordEntry, widget: tk.Entry | VerticalWordText) -> None:
     tk = deps.tk
     new_word = widget.get().strip()
-    if new_word != entry.word:
+    staged_revert = False
+    if new_word == entry.word and getattr(widget, "_pc_main_stage_token", None) is not None:
+        from ..proofreading.main_editor_sync import has_staged_main_word
+        try:
+            staged_revert = has_staged_main_word(self, widget, entry)
+        except (tk.TclError, RuntimeError):
+            self.status_var.set("校对窗口文字暂不可读取；两边的输入仍保留。")
+            return
+    if new_word != entry.word or staged_revert:
         if not self._claim_page_for_manual_edit():
             try:
                 widget.configure(state="normal")
@@ -323,8 +405,9 @@ def update_entry(self, deps: MainEntryActionsDeps, entry: WordEntry, widget: tk.
         if review is not None:
             try:
                 active_review = bool(review.winfo_exists())
-            except (AttributeError, tk.TclError):
-                active_review = False
+            except (AttributeError, tk.TclError, RuntimeError):
+                self.status_var.set("校对窗口状态暂不可确认；主窗口文字仍保留，请重试保存。")
+                return
         if active_review and getattr(review, "_filter_rows_active", False):
             if (
                 getattr(review, "_filter_save_running", False)
@@ -354,7 +437,10 @@ def update_entry(self, deps: MainEntryActionsDeps, entry: WordEntry, widget: tk.
                 self.status_var.set(
                     "主窗口修改已暂存至校对窗口，尚未写入磁盘；请点击保存或等待自动保存。"
                 )
-                return
+            # A zero staged count can mean a stale Review preview was ignored,
+            # not that the main editor has permission to change the model.
+            # The ordinary ReviewWindow remains the sole paired save owner.
+            return
         entry.word = new_word
         # Manual text edits invalidate the OCR confidence for the word itself.
         entry.confidence = None
@@ -391,6 +477,11 @@ def _delete_aligned_simplified_entry(self, deps: MainEntryActionsDeps, entry: Wo
         return
     stem = self.current_page.stem
     key = simplified_entry_key(entry.x, entry.y)
+    # This key still belongs to a live marker, even when the two Entry
+    # instances compare equal. Neither cache nor disk can separate them.
+    if any(other is not entry and simplified_entry_key(other.x, other.y) == key
+           for other in vars(self).get("entries", ())):
+        return
     review = getattr(self, "review_window", None)
     if review is not None and getattr(review, "_rendered_page_stem", "") == stem:
         records = review._simplified_page_records(stem)
@@ -422,14 +513,77 @@ def _delete_aligned_simplified_entry(self, deps: MainEntryActionsDeps, entry: Wo
             writer=write_simplified_records,
         )
 
+def _delete_through_current_review(self, deps: MainEntryActionsDeps, entry: WordEntry) -> bool:
+    """Route a visible same-page row to the active paired-save owner."""
+    review = getattr(self, "review_window", None)
+    page = getattr(self, "current_page", None)
+    exists = getattr(review, "winfo_exists", None)
+    if (page is None or not callable(exists)
+            or getattr(review, "_filter_rows_active", False)
+            or getattr(review, "_rendered_page_stem", "") not in ("", page.stem)):
+        return False
+
+    from ..proofreading.direct_review_save import current_review_rows, has_current_simplified_edit
+    from ..proofreading.main_editor_sync import _editor_destroyed, _verified_preview
+
+    try:
+        if not exists():
+            return False
+        if review.parent is not self:
+            raise RuntimeError("Review belongs to a different page owner")
+        rows = current_review_rows(review)
+        index = next((i for i, row in enumerate(rows) if row is entry), None)
+        if index is None:
+            raise RuntimeError("Review rows have not rebound to the live page")
+        word = str(entry.word).strip()
+        baseline = str(review._review_render_original_words.get(id(entry), entry.word))
+        original = str(review.vars[index].get()).strip()
+        dirty = word != baseline.strip() or original != word
+        for editor, bound in getattr(self, "entry_editor_bindings", ()):
+            if bound is not entry or _editor_destroyed(editor):
+                continue
+            shown = str(editor.get()).strip()
+            preview = _verified_preview(review, editor, entry, baseline)
+            dirty |= shown != word and (preview is None or shown != preview.strip())
+        dirty |= has_current_simplified_edit(
+            review, entry, original, str(review.simplified_vars[index].get()).strip(),
+            review.simplified_actual_values[index], review.simplified_manual_flags[index],
+        )
+        if not dirty and page.stem in review._simplified_dirty_pages:
+            key = deps.simplified_entry_key(entry.x, entry.y)
+            staged = review._simplified_page_cache.get(page.stem, {}).get(key)
+            if isinstance(staged, dict) and staged.get("manual"):
+                saved = deps.read_simplified_records(deps.simplified_review_path_for_image(page))
+                dirty = staged != saved.get(key)
+    except (AttributeError, IndexError, deps.tk.TclError, OSError, TypeError, ValueError, RuntimeError):
+        self.status_var.set("校对词条尚未确认；未删除，请等校对窗口刷新后重试。")
+        return True
+    if dirty:
+        self.status_var.set("该词条有未保存的文字；未删除，请先保存文字后再删除。")
+        return True
+    # The existing Review transaction merges surviving editor drafts, writes
+    # PDIC + simplified together, then hands the committed rows to both views.
+    review.delete_review_entry(index)
+    return True
+
+
 def delete_entry(self, deps: MainEntryActionsDeps, entry: WordEntry) -> str:
     tk = deps.tk
+    if not any(other is entry for other in self.entries):
+        return "break"
+    if _delete_through_current_review(self, deps, entry):
+        return "break"
     if not self._claim_page_for_manual_edit():
         return "break"
     self._sync_entry_editor_texts()
-    self._delete_aligned_simplified_entry(entry)
-    if entry in self.entries:
-        self.entries.remove(entry)
+    for index, other in enumerate(self.entries):
+        if other is entry:
+            self._delete_aligned_simplified_entry(entry)
+            del self.entries[index]
+            break
+    else:
+        # A queued callback no longer owns a marker in the visible page.
+        return "break"
     self.redraw()
     review = getattr(self, "review_window", None)
     if review is not None and getattr(review, "_rendered_page_stem", "") == (self.current_page.stem if self.current_page else ""):

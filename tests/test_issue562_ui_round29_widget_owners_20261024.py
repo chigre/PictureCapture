@@ -77,3 +77,56 @@ def test_workspace_and_help_geometry_conventions_are_preserved():
     assert "textvariable=self._settings_help_body_var" in panels
     assert 'child_row = 0 if index < 3 else 1' in panels
     assert 'child_col = index if index < 3 else index - 3' in panels
+
+
+
+def test_auto_layout_children_follow_master_without_losing_choices():
+    from types import SimpleNamespace
+    from picture_capture.ui.settings import interactive_panels
+
+    class Var:
+        def __init__(self, value=False):
+            self.value = value
+            self.callbacks = []
+        def get(self):
+            return self.value
+        def set(self, value):
+            self.value = value
+            for callback in self.callbacks:
+                callback()
+        def trace_add(self, _mode, callback):
+            self.callbacks.append(callback)
+
+    class Widget:
+        def __init__(self, *args, **kwargs):
+            self.variable = kwargs.get("variable")
+            self.state = "normal"
+        def pack(self, **kwargs): pass
+        def grid(self, **kwargs): pass
+        def columnconfigure(self, *args, **kwargs): pass
+        def bind(self, *args, **kwargs): pass
+        def configure(self, **kwargs):
+            self.state = kwargs.get("state", self.state)
+
+    buttons = []
+    def checkbox(*args, **kwargs):
+        widget = Widget(*args, **kwargs)
+        buttons.append(widget)
+        return widget
+    ttk = SimpleNamespace(LabelFrame=Widget, Frame=Widget, Label=Widget, Checkbutton=checkbox)
+    master = Var(False)
+    child = Var(True)
+    dialog = SimpleNamespace(
+        vars={"ordinary_auto_layout": master, "ordinary_auto_columns": child},
+        _bind_help_widget=lambda *_args: None,
+    )
+    interactive_panels.add_check_group(
+        dialog, None, "auto",
+        [("master", "ordinary_auto_layout"), ("columns", "ordinary_auto_columns")],
+        deps={"ttk": ttk, "tk": SimpleNamespace(BooleanVar=Var)},
+    )
+    assert buttons[1].state == "disabled" and child.get()
+    master.set(True)
+    assert buttons[1].state == "normal" and child.get()
+    master.set(False)
+    assert buttons[1].state == "disabled" and child.get()

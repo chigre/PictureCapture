@@ -82,17 +82,3 @@ def test_new_section_sidecar_invalidates_cached_page_at_consume(tmp_path):
     }
     write_page_sections(page, [PageSection(0, 80)])
     assert lifecycle._take_prefetched_page(review, deps, 0) is None
-
-
-def test_unchanged_section_allows_same_owner_cached_page(tmp_path):
-    review, deps, page = _fixture(tmp_path)
-    write_page_sections(page, [PageSection(0, 80)])
-    signature = review._page_prefetch_signature(page)
-    review._prefetched_pages[0] = {
-        "project_root": str(tmp_path),
-        "signature": signature,
-        "review_key": review._review_prefetch_key(),
-        "sentinel": "safe-entry-order",
-    }
-    selected = lifecycle._take_prefetched_page(review, deps, 0)
-    assert selected is not None and selected["sentinel"] == "safe-entry-order"

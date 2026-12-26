@@ -1,5 +1,6 @@
 """Regression checks for renamed compact mode and directly accessible zoom."""
 from pathlib import Path
+import pytest
 
 from picture_capture.ui import workspace_tools
 
@@ -173,3 +174,60 @@ def test_all_three_window_presets_fill_usable_height_after_mode_switch(monkeypat
         assert window.geometry_calls[-1][2:] == (0, 0)
         assert window.geometry_calls[-1][0] <= 1920
     assert any(call[1] == 1000 for call in window.geometry_calls)
+
+
+@pytest.mark.parametrize("case", ["already-zoomed", "x11-same-width", "real-transition", "x11-new-width"])
+def test_maximized_preset_avoids_restarting_a_settled_width_transition(monkeypatch, case):
+    import tkinter as tk
+    from types import SimpleNamespace
+    from picture_capture.ui import workspace_tools as tools
+
+    calls = []
+    class Window:
+        def __init__(self):
+            self.workspace_mode = "正常" if case == "real-transition" else "最大"
+            self.image = SimpleNamespace(width=3240)
+            self.width = 1200 if case == "x11-new-width" else 1392
+            self.window_state = "zoomed" if case == "already-zoomed" else "normal"
+            self.tk = SimpleNamespace(call=lambda *_: "win32" if case == "already-zoomed" else "x11")
+
+        def state(self, mode=None):
+            if mode is None:
+                return self.window_state
+            calls.append(("state", mode))
+            if mode == "zoomed" and case != "already-zoomed":
+                raise tk.TclError("X11 uses geometry fallback")
+            self.window_state = mode
+
+        def geometry(self, value):
+            calls.append(("geometry", value))
+
+        def winfo_width(self):
+            return self.width
+
+        def fit_page_width(self):
+            calls.append(("fit",))
+
+        def after_idle(self, callback):
+            calls.append(("idle", callback))
+            return "idle-job"
+
+        def after(self, delay, callback):
+            calls.append(("timer", delay, callback))
+            return "timer-job"
+
+    for name in ("_refresh_window_mode_buttons", "_apply_preset_page_index", "_apply_preset_rail_controls"):
+        monkeypatch.setattr(tools, name, lambda *_: None)
+    monkeypatch.setattr(tools, "_preset_work_geometry", lambda _: (24, 33, 1392, 934))
+    app = Window()
+    assert tools.set_sidebar_mode(app, "最大") == "break"
+    if case == "already-zoomed":
+        assert calls == [("idle", app.fit_page_width)]
+        assert app._workspace_width_fit_job == "idle-job"
+    elif case == "x11-same-width":
+        assert calls == [("geometry", "1392x934+24+33"), ("idle", app.fit_page_width)]
+        assert app._workspace_width_fit_job == "idle-job"
+    else:
+        assert calls == [("state", "normal"), ("geometry", "+0+0"), ("state", "zoomed"),
+                         ("geometry", "1392x934+24+33"), ("timer", 120, app.fit_page_width)]
+        assert app._workspace_width_fit_job == "timer-job"

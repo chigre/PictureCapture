@@ -1078,6 +1078,8 @@ def collect_violations() -> list[str]:
             violations.append(f"canonical project owner missing: {canonical}")
 
     # Issue #562: bounded proofreading domain owners, no former-root shims.
+    if (PACKAGE_ROOT / "proofreading/review_bundle.py").exists():
+        violations.append("retired historical review bundle returned")
     moved_proofreading = {
         "simplified_review": "proofreading/simplified_review.py",
         "pdic_text_cleanup": "proofreading/pdic_text_cleanup.py",
@@ -1090,7 +1092,7 @@ def collect_violations() -> list[str]:
         "proofreading_events": "proofreading/events.py",
         "proofreading_evidence": "proofreading/evidence.py",
         "proofreading_quality_export": "proofreading/quality_export.py",
-        "proofreading_review_bundle": "proofreading/review_bundle.py",
+        "proofreading_review_bundle": "proofreading/direct_review_save.py",
         "proofreading_save_safety": "proofreading/save_safety.py",
         "proofreading_transactions": "proofreading/transactions.py",
         "proofreading_verification": "proofreading/verification.py",

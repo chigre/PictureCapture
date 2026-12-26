@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from picture_capture.ui.environment_center import (
     _apt_language_package,
     ocr_installer_path,
@@ -140,3 +142,38 @@ def test_deferred_performance_reports_imports_quality_owner(tmp_path, monkeypatc
 
     assert (tmp_path / "reports").is_dir()
     assert launched
+
+
+@pytest.mark.parametrize(
+    "system,manager,language,expected",
+    [
+        ("Darwin", "brew", "spa+eng", "brew install tesseract-lang"),
+        ("Linux", "apt", "chi_sim+eng+eng", "sudo apt install tesseract-ocr-chi-sim tesseract-ocr-eng"),
+        ("Linux", "dnf", "spa", None),
+        ("Windows", "winget", "eng", None),
+    ],
+)
+def test_language_help_does_not_build_unused_install_plan(monkeypatch, system, manager, language, expected):
+    from types import SimpleNamespace
+    from picture_capture.ui import environment_center as env
+
+    copied, opened, dialogs = [], [], []
+
+    def unexpected(*args):
+        raise AssertionError("language help must not build an unused installation plan")
+
+    monkeypatch.setattr(env, "tesseract_install_plan", unexpected)
+    monkeypatch.setattr(env, "resolved_tesseract_language", lambda _: language)
+    monkeypatch.setattr(env.platform, "system", lambda: system)
+    monkeypatch.setattr(env.shutil, "which", lambda name: name if name == manager else None)
+    monkeypatch.setattr(env.messagebox, "askyesno", lambda *args, **kwargs: dialogs.append(args) or True)
+    monkeypatch.setattr(env.webbrowser, "open", opened.append)
+    window = SimpleNamespace(app=SimpleNamespace(settings=object()), _copy=copied.append)
+
+    env.EnvironmentCenterWindow._show_tesseract_language_help(window)
+
+    assert copied == ([expected] if expected else [])
+    assert len(dialogs) == 1
+    assert opened == [env.TESSDATA_FAST_URL]
+    if expected is None:
+        assert language + ".traineddata" in dialogs[0][1]

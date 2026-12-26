@@ -19,10 +19,10 @@ def detection_mask_source_path(page: Path, settings: Any, *, ordinary: bool) -> 
 
 
 def missing_saved_illustrations(pages: Iterable[Path], settings: Any) -> list[Path]:
-    """Check *all* pages before a drawing batch rewrites any PDIC.
+    """List pages lacking optional saved polygons, for advisory status only.
 
-    Missing PPP in reuse mode is an error, never permission to auto-detect or
-    silently fabricate an empty polygon set.
+    Missing PPP permits unmasked analysis, never automatic redetection or
+    fabrication of an empty polygon set on disk.
     """
     if not (bool(getattr(settings, "layout_mask_illustrations", False))
             and bool(getattr(settings, "layout_mask_illustrations_use_existing", False))):

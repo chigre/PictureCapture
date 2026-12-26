@@ -6,7 +6,6 @@ import json
 from typing import Callable
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
-from urllib.request import Request, urlopen
 
 from .reference_index import contains_cjk
 from .cc_cedict import DOWNLOAD_PAGE_URL as CC_CEDICT_DOWNLOAD_PAGE_URL, lookup as lookup_cc_cedict
@@ -41,9 +40,24 @@ class LexicalLookupResult:
         return None
 
 
+def _http_dependency(name):
+    """Resolve HTTP machinery only when lexical network evidence is requested."""
+    if name not in {"Request", "urlopen"}:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    if name not in globals():
+        from urllib import request
+        globals().setdefault(name, getattr(request, name))
+    return globals()[name]
+
+
+def __getattr__(name):
+    # Preserve direct imports and injected Request/urlopen providers.
+    return _http_dependency(name)
+
+
 def _read_json(url: str, timeout: float) -> object:
-    request = Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
-    with urlopen(request, timeout=max(1.0, float(timeout))) as response:
+    request = _http_dependency("Request")(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
+    with _http_dependency("urlopen")(request, timeout=max(1.0, float(timeout))) as response:
         payload = response.read(MAX_JSON_RESPONSE_BYTES + 1)
         if len(payload) > MAX_JSON_RESPONSE_BYTES:
             raise ValueError("Network dictionary response exceeds 1 MiB limit")

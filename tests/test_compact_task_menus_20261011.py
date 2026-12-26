@@ -99,7 +99,7 @@ def test_ocr_and_drawing_panels_keep_existing_handlers_in_requested_order():
     assert 'title = "三之一、OCR画线设置"' in ocr
     expected = [
         '"识别策略"', '"OCR引擎:"', '"PaddleOCR"', '"Tesseract"',
-        '"Google Lens"', '"OCR语言"', '"识别带宽%"', '"左缘容差"',
+        '"Google Lens"', '"OCR语言"', '"识别带宽%"', '"左缘容差px"',
         '"横线与文字安全距离px"', '"OCR图像预处理"',
         '"环境中心"', '"OCR画线设置..."',
     ]
@@ -188,4 +188,157 @@ def test_ocr_preprocessing_uses_existing_quick_autosave_pipeline():
     assert "_quick_settings_apply.apply_quick_settings(" in app
     assert "for name, var in self.quick_vars.items():" in quick_owner
     assert 'self.quick_field_casts[name](var.get())' in quick_owner
-    assert 'self.settings.paddle_lens_mode = LENS_MODE_VALUES.get(' in quick_owner
+    assert 'stage("paddle_lens_mode", LENS_MODE_VALUES.get(' in quick_owner
+
+
+def _quick_apply_fixture():
+    import re
+    from types import SimpleNamespace
+    from picture_capture.models import AppSettings
+    from picture_capture.ui.quick_settings_apply import apply_quick_settings
+
+    def var(value):
+        return SimpleNamespace(get=lambda: value)
+
+    settings = AppSettings()
+    calls = []
+    errors = []
+    app = SimpleNamespace(
+        settings=settings, project=SimpleNamespace(settings=settings), image=None,
+        quick_vars={"columns": var("3"), "right_ratio": var("101")},
+        quick_field_casts={"columns": int, "right_ratio": float},
+        quick_bool_vars={}, quick_color_vars={}, _quick_geometry_edit_source={},
+        lens_mode_var=var("off"), hide_var=var(False), polygon_var=var(False),
+        autosave_var=var(False),
+        save_settings=lambda: calls.append("save"),
+        sync_quick_settings=lambda: calls.append("sync"),
+        redraw=lambda: calls.append("redraw"),
+        status_var=SimpleNamespace(set=lambda _message: None),
+        show_error=lambda _title, exc: errors.append(str(exc)),
+    )
+    deps = {
+        "LAYOUT_PERCENT_AXES": {}, "_layout_percent_to_pixels": None,
+        "normalize_content_font_setting": lambda value: value,
+        "language_effective_settings": lambda *_args: {},
+        "LENS_MODE_VALUES": {"off": "off"}, "re": re,
+    }
+    return app, settings, calls, errors, var, lambda: apply_quick_settings(app, persist=True, deps=deps)
+
+
+def test_quick_apply_validates_all_fields_before_publishing():
+    from dataclasses import asdict
+    app, settings, calls, errors, var, apply = _quick_apply_fixture()
+    before = asdict(settings)
+    assert not apply()
+    assert asdict(settings) == before
+    assert not calls and errors
+
+    app.quick_vars["right_ratio"] = var("80")
+    app.quick_bool_vars = {name: var(False) for name in (
+        "paddle_use_paddleocr", "paddle_compare_tesseract", "paddle_enable_lens",
+    )}
+    assert not apply()
+    assert asdict(settings) == before
+    assert not calls
+
+    app.quick_bool_vars["paddle_use_paddleocr"] = var(True)
+    app.quick_color_vars["guide_color"] = var("not-a-color")
+    assert not apply()
+    assert asdict(settings) == before
+    assert not calls
+
+    app.quick_color_vars["guide_color"] = var("#112233")
+    assert apply()
+    assert app.settings is settings is app.project.settings
+    assert settings.columns == 3
+    assert settings.right_ratio == 80.0
+    assert settings.guide_color == "#112233"
+    assert settings.paddle_use_paddleocr
+    assert calls == ["save", "sync", "redraw"]
+
+
+def test_unedited_quick_geometry_does_not_round_or_overwrite_project_baseline():
+    from types import SimpleNamespace
+    from picture_capture.geometry.layout_percent_helpers import _layout_percent_to_pixels
+
+    app, settings, calls, errors, var, _ = _quick_apply_fixture()
+    from picture_capture.ui.quick_settings_apply import apply_quick_settings
+    import re
+    settings.column_width = 2347
+    settings.start_y = 123
+    settings.profile_header_mode = "present"
+    settings.profile_header_percent = 6.123456
+    app.image = SimpleNamespace(width=30000, height=20000)
+    app._quick_trace_ready = True
+    app.quick_vars = {"column_width": var("7.82"), "start_y": var("6.12")}
+    app.quick_pixel_vars = {"column_width": var("2345"), "start_y": var("1225")}
+    app.quick_field_casts = {"column_width": float, "start_y": float}
+    app._quick_geometry_value = lambda name: (
+        round(app.image.height * settings.profile_header_percent / 100)
+        if name == "start_y" else settings.column_width
+    )
+    deps = {
+        "LAYOUT_PERCENT_AXES": {"column_width": "width", "start_y": "height"},
+        "_layout_percent_to_pixels": _layout_percent_to_pixels,
+        "normalize_content_font_setting": lambda value: value,
+        "language_effective_settings": lambda *_: {},
+        "LENS_MODE_VALUES": {"off": "off"}, "re": re,
+    }
+    assert apply_quick_settings(app, persist=True, deps=deps)
+    assert settings.column_width == 2347
+    assert settings.start_y == 123
+    assert settings.profile_header_percent == 6.123456
+    app.quick_pixel_vars["column_width"] = var("2351")
+    app._quick_geometry_edit_source["column_width"] = "pixel"
+    assert apply_quick_settings(app, persist=True, deps=deps)
+    assert settings.column_width == 2351
+    assert settings.profile_header_percent == 6.123456
+
+
+def test_quick_entry_offset_retains_fractional_ratio():
+    from picture_capture.ui.quick_state import QUICK_FIELD_TYPES, _initial_field_text
+    from picture_capture.ui.settings.ratio_text import ratio_to_percent_text, percent_text_to_ratio
+    app, settings, calls, errors, var, apply = _quick_apply_fixture()
+    assert QUICK_FIELD_TYPES["main_entry_x_ratio"] is float
+    for ratio in (0.0, 0.66, 0.6612345678901234, 0.9999999999999999, 1.25):
+        settings.main_entry_x_ratio = ratio
+        assert percent_text_to_ratio(ratio_to_percent_text(ratio)) == ratio
+        app.quick_vars = {"main_entry_x_ratio": var(_initial_field_text(settings, "main_entry_x_ratio")),
+                          "right_ratio": var("85")}
+        app.quick_field_casts = {"main_entry_x_ratio": float, "right_ratio": float}
+        assert apply()
+        assert settings.main_entry_x_ratio == ratio
+    app.quick_vars["main_entry_x_ratio"] = var("67.125")
+    assert apply()
+    assert settings.main_entry_x_ratio == 0.67125
+
+
+def test_quick_safety_limit_preserves_legacy_until_explicit_correction():
+    app, settings, calls, errors, var, apply = _quick_apply_fixture()
+    settings.paddle_separator_safety_px = 80
+    settings.profile_last_validated_pages = ["sample.png"]
+    app.quick_vars = {"paddle_separator_safety_px": var("80"), "right_ratio": var("90")}
+    app.quick_field_casts = {"paddle_separator_safety_px": int, "right_ratio": float}
+    assert apply()
+    assert settings.paddle_separator_safety_px == 80
+    assert settings.profile_last_validated_pages == ["sample.png"]
+    app.quick_vars["paddle_separator_safety_px"] = var("51")
+    assert not apply()
+    assert settings.paddle_separator_safety_px == 80
+    app.quick_vars["paddle_separator_safety_px"] = var("4")
+    assert apply()
+    assert settings.paddle_separator_safety_px == 4
+    assert settings.profile_last_validated_pages == []
+
+
+def test_quick_apply_accepts_tesseract_rescue_as_shared_engine():
+    app, settings, calls, errors, var, apply = _quick_apply_fixture()
+    settings.paddle_tesseract_rescue = True
+    app.quick_vars["right_ratio"] = var("80")
+    app.quick_bool_vars = {name: var(False) for name in (
+        "paddle_use_paddleocr", "paddle_compare_tesseract", "paddle_enable_lens",
+    )}
+    assert apply()
+    assert settings.paddle_tesseract_rescue
+    assert not settings.paddle_use_paddleocr
+    assert not errors

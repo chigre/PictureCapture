@@ -3,10 +3,12 @@
 This file applies to every bug fix, feature, refactor, and AI-assisted change.
 
 ## Before editing
+0. Read the owner-approved [long-term product strategy](docs/roadmaps/PRODUCT_ENGINEERING_STRATEGY.md) and [live development priorities](docs/roadmaps/CORE_QUALITY_RESUME.md) at the active revision. Every new session must select a measurable outcome from the strategy and verify the live PR/CI before editing.
 1. Read `docs/refactor/REFACTOR_STATUS.md`, `docs/architecture/CHANGE_POLICY.md`, and the existing callers/tests.
 2. Identify a **single source of truth** for the affected state and its owning module. Trace UI → controller/service → domain logic → persistence before changing behavior.
 3. Preserve PDIC/schema, stored settings, page sections, and public compatibility paths unless an explicit migration is part of the task.
 4. Prefer a small, reviewable PR. Do not mix unrelated feature work into a bug fix.
+5. Before removing unused imports or locals, search the full tracked test suite and architecture guards at the candidate revision for the symbol, containing import statement, and source-expression assertions. Preserve runtime calls, validation, compatibility exports and model identity. If a text assertion is obsolete, update it to enforce the actual contract and run the affected tests before delivery; do not merely delete the assertion. If full local verification is unavailable, isolate the change and report the limitation.
 
 ## Architecture rules
 - `app.py` is a composition and compatibility boundary, **not** a destination for new feature logic or full widget builders. Keep additions thinner than removals; extract logic to an explicitly named module.

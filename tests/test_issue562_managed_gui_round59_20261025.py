@@ -11,9 +11,9 @@ def test_synthetic_smoke_runs_in_both_real_tk_ci_python_matrices():
     script = "scripts/gui_project_roundtrip_smoke.py"
     assert yaml.count("run: xvfb-run -a uv run --locked python " + script) == 1
     assert yaml.count("run: uv run --locked python " + script) == 1
-    assert yaml.count("run: xvfb-run -a uv run --locked --python 3.10 python " + script) == 1
-    assert yaml.count("run: uv run --locked --python 3.10 python " + script) == 1
-    assert yaml.count("scripts/gui_smoke.py") == 4
+    assert "--python 3.10" not in yaml
+    assert yaml.count("scripts/gui_smoke.py") == 2
+    assert "fromJSON(needs.classify.outputs.os313)" in yaml
     assert "scripts/gui_proofreading_evidence_smoke.py" in yaml
     assert "scripts/gui_r3_candidate_delete_smoke.py" in yaml
 

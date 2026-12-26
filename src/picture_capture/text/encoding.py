@@ -1,9 +1,14 @@
 from __future__ import annotations
 
 import codecs
+from contextlib import contextmanager
+from io import TextIOWrapper
 from pathlib import Path
 
-from charset_normalizer import from_bytes
+def from_bytes(data: bytes):
+    """Load the optional detector only when Unicode/legacy decoding needs it."""
+    from charset_normalizer import from_bytes as detect
+    return detect(data)
 
 
 _COMMON_CJK = frozenset(
@@ -18,9 +23,16 @@ _COMMON_CJK = frozenset(
 
 
 def _cjk_likelihood(text: str) -> int:
-    common = sum(char in _COMMON_CJK for char in text)
-    cjk = sum("\u3400" <= char <= "\u9fff" for char in text)
-    hangul = sum("\uac00" <= char <= "\ud7af" for char in text)
+    # The score is additive. Count all three categories in one traversal;
+    # common-character membership remains independent of Unicode ranges.
+    common = cjk = hangul = 0
+    for char in text:
+        if char in _COMMON_CJK:
+            common += 1
+        if "\u3400" <= char <= "\u9fff":
+            cjk += 1
+        elif "\uac00" <= char <= "\ud7af":
+            hangul += 1
     return common * 5 + cjk - hangul * 8
 
 
@@ -28,13 +40,14 @@ def decode_text_bytes(data: bytes) -> tuple[str, str]:
     """Decode imported text using BOMs, Unicode validity, and legacy fallbacks."""
     if data.startswith(codecs.BOM_UTF8):
         return data.decode("utf-8-sig"), "utf-8-sig"
-    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
-        return data.decode("utf-16"), "utf-16"
+    # UTF-32 LE starts with the UTF-16 LE BOM; match the longer BOM first.
     if data.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
         return data.decode("utf-32"), "utf-32"
-    if data:
-        even_nulls = data[0::2].count(0) / max(1, len(data[0::2]))
-        odd_nulls = data[1::2].count(0) / max(1, len(data[1::2]))
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return data.decode("utf-16"), "utf-16"
+    if b"\x00" in data:
+        even_nulls = data[0::2].count(0) / max(1, (len(data) + 1) // 2)
+        odd_nulls = data[1::2].count(0) / max(1, len(data) // 2)
         if max(even_nulls, odd_nulls) > 0.35:
             encoding = "utf-16-be" if even_nulls > odd_nulls else "utf-16-le"
             return data.decode(encoding), encoding
@@ -75,16 +88,21 @@ def detect_text_file_encoding(
     path = Path(path)
     with path.open("rb") as handle:
         data = handle.read(max(4096, int(sample_size)))
+    return _detect_text_sample(data)
 
+
+def _detect_text_sample(data: bytes) -> str:
+    """Use the same bounded-prefix policy for path and open-stream readers."""
     if data.startswith(codecs.BOM_UTF8):
         return "utf-8-sig"
-    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
-        return "utf-16"
+    # UTF-32 LE starts with the UTF-16 LE BOM; match the longer BOM first.
     if data.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
         return "utf-32"
-    if data:
-        even_nulls = data[0::2].count(0) / max(1, len(data[0::2]))
-        odd_nulls = data[1::2].count(0) / max(1, len(data[1::2]))
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return "utf-16"
+    if b"\x00" in data:
+        even_nulls = data[0::2].count(0) / max(1, (len(data) + 1) // 2)
+        odd_nulls = data[1::2].count(0) / max(1, len(data) // 2)
         if max(even_nulls, odd_nulls) > 0.35:
             return "utf-16-be" if even_nulls > odd_nulls else "utf-16-le"
 
@@ -114,9 +132,69 @@ def detect_text_file_encoding(
     return "cp1252"
 
 
-def iter_text_lines_detected(path: str | Path):
-    """Yield decoded lines without materializing the entire file in memory."""
+_NATIVE_DETECT_TEXT_FILE_ENCODING = detect_text_file_encoding
+
+
+@contextmanager
+def _open_detected_text(path: str | Path):
+    """Share the encoding detection and universal-newline stream owner."""
     path = Path(path)
-    encoding = detect_text_file_encoding(path)
-    with path.open("r", encoding=encoding, newline=None) as handle:
+    if detect_text_file_encoding is not _NATIVE_DETECT_TEXT_FILE_ENCODING:
+        encoding = detect_text_file_encoding(path)
+        with path.open("r", encoding=encoding, newline=None) as handle:
+            yield handle
+        return
+    # Reopening a large wordlist repeats filesystem work and can select a
+    # different file after an atomic replacement. Detect from the same handle
+    # that supplies text, with the identical bounded prefix and newline policy.
+    with path.open("rb") as source:
+        encoding = _detect_text_sample(source.read(512 * 1024))
+        source.seek(0)
+        with TextIOWrapper(source, encoding=encoding, newline=None) as handle:
+            yield handle
+
+
+def iter_text_lines_detected(path: str | Path):
+    """Detect and stream from one file handle; preserve alternate detectors."""
+    with _open_detected_text(path) as handle:
         yield from handle
+
+
+_NATIVE_ITER_TEXT_LINES_DETECTED = iter_text_lines_detected
+
+
+def _read_noncomment_blocks(handle, *, chunk_size=262144):
+    """Split bounded decoded chunks, matching iteration with newline=None.
+
+    Only LF separates records (TextIOWrapper has already normalized CR/LF).
+    Unlike str.splitlines, embedded Unicode separators remain inside words.
+    Fragment lists prevent quadratic copying for unusually long lines.
+    """
+    result, parts = [], []
+    for chunk in iter(lambda: handle.read(chunk_size), ""):
+        lines = chunk.split("\n")
+        if len(lines) == 1:
+            parts.append(chunk)
+            continue
+        if parts:
+            parts.append(lines[0])
+            lines[0] = "".join(parts)
+            parts.clear()
+        tail = lines.pop()
+        if tail:
+            parts.append(tail)
+        result.extend([line for raw in lines
+                       if (line := raw.strip()) and not line.startswith("'")])
+    if parts and (line := "".join(parts).strip()) and not line.startswith("'"):
+        result.append(line)
+    return result
+
+
+def read_noncomment_text_lines(path: str | Path) -> list[str]:
+    """Load reference words without a full-file decoded buffer."""
+    if iter_text_lines_detected is not _NATIVE_ITER_TEXT_LINES_DETECTED:
+        # Preserve explicit alternative readers and their iteration semantics.
+        return [line for raw in iter_text_lines_detected(path)
+                if (line := raw.strip()) and not line.startswith("'")]
+    with _open_detected_text(path) as handle:
+        return _read_noncomment_blocks(handle)

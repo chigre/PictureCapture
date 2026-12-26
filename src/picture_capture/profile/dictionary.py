@@ -625,6 +625,9 @@ def apply_project_profile_components(path: Path | None, settings: Any) -> None:
     starts = structure.get("starts") or {}
     tail = structure.get("tail") or {}
     symbols = structure.get("symbol_inventory") or {}
+    compound = structure.get("compound_display") or {}
+    if not isinstance(compound, dict):
+        compound = {}
     mapping = {
         "layout_writing_mode": layout.get("writing_mode"),
         "layout_text_direction": layout.get("text_direction"),
@@ -644,6 +647,10 @@ def apply_project_profile_components(path: Path | None, settings: Any) -> None:
         "profile_allow_marker_prefix": starts.get("marker_prefix"),
         "profile_cjk_allow_single_headword": starts.get("cjk_single_visual"),
         "profile_cjk_allow_bracketed_headword": starts.get("cjk_bracketed"),
+        "ordinary_compound_head_enabled": compound.get("enabled"),
+        "ordinary_compound_head_auto_enabled": compound.get("auto_enabled"),
+        "ordinary_compound_head_min_height_ratio": compound.get("minimum_height_ratio"),
+        "ordinary_compound_head_lane_width_ratio": compound.get("lane_width_ratio"),
         "profile_tail_structure_version": structure.get("version"),
         "profile_tail_allow_pos": tail.get("allow_pos"),
         "profile_tail_allow_inflection": tail.get("allow_inflection"),
@@ -678,6 +685,14 @@ def apply_project_profile_components(path: Path | None, settings: Any) -> None:
     for name, value in mapping.items():
         if value is not None and hasattr(settings, name):
             setattr(settings, name, value)
+    # A profile-only bootstrap must preserve the no-indent prerequisite of
+    # an explicitly configured compound-head strategy. Legacy sidecars never
+    # contain this flag and retain their historical behavior.
+    if (compound.get("no_indent") is True
+            and (compound.get("enabled") is True
+                 or getattr(settings, "ordinary_compound_head_auto_enabled", False))):
+        settings.profile_parser_controls_version = max(3, settings.profile_parser_controls_version)
+        settings.profile_cjk_brackets_in_body = None
 
 
 def profile_settings_overrides(settings: Any, key: str | None) -> dict[str, Any]:
@@ -746,6 +761,16 @@ def write_project_profile(
             "script_guard_enabled": bool(
                 getattr(settings, "profile_headword_script_guard_enabled", True)
             ),
+            "compound_display": {
+                "enabled": bool(getattr(settings, "ordinary_compound_head_enabled", False)),
+                "auto_enabled": bool(getattr(settings, "ordinary_compound_head_auto_enabled", True)),
+                "no_indent": bool(
+                    getattr(settings, "profile_parser_controls_version", 0) >= 3
+                    and getattr(settings, "profile_cjk_brackets_in_body", False) is None
+                ),
+                "minimum_height_ratio": float(getattr(settings, "ordinary_compound_head_min_height_ratio", 1.10)),
+                "lane_width_ratio": float(getattr(settings, "ordinary_compound_head_lane_width_ratio", 1.80)),
+            },
             "starts": {
                 "ordinary_left_edge": bool(
                     getattr(settings, "profile_allow_ordinary_left_edge", True)
@@ -834,8 +859,16 @@ def write_project_profile(
             "grammar": {},
         },
     }
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    # Import at call time: formats depends on models/profile definitions.
+    # A partial Profile write must never truncate the previous configuration.
+    from ..io.formats import native_text_bytes, write_text_atomic
+    serialized = json.dumps(payload, ensure_ascii=False, indent=2)
+    try:
+        if not path.is_symlink() and path.read_bytes() == native_text_bytes(serialized):
+            return
+    except FileNotFoundError:
+        pass
+    write_text_atomic(path, serialized, encoding="utf-8")
 
 
 def starts_with_internal_article_symbol(text: str, profile: DictionaryProfile) -> str:

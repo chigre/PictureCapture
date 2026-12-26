@@ -17,6 +17,8 @@ def test_proofreading_owner_modules_are_physically_moved():
         module = import_module(f"picture_capture.proofreading.{owner}")
         assert hasattr(module, exported)
 
+    assert not (root / "proofreading/review_bundle.py").exists()
+
     added_owners = {
             "proofreading_candidate_delete": "candidate_delete",
             "proofreading_capture": "capture",
@@ -24,7 +26,7 @@ def test_proofreading_owner_modules_are_physically_moved():
             "proofreading_events": "events",
             "proofreading_evidence": "evidence",
             "proofreading_quality_export": "quality_export",
-            "proofreading_review_bundle": "review_bundle",
+            "proofreading_review_bundle": "direct_review_save",
             "proofreading_save_safety": "save_safety",
             "proofreading_transactions": "transactions",
             "proofreading_verification": "verification",

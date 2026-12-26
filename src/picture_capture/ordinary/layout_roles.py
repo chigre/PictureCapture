@@ -25,6 +25,7 @@ def materialize_layout_role_entries(
 ) -> list[Entry]:
     """Materialize final Layout entry rows with canonical classification."""
     from ..proofreading.classification import copy_layout_line_classification
+    from .compound_heads import protected_compound_row_y
 
     layout = understanding.layout
     refined_y_by_line = (
@@ -38,7 +39,7 @@ def materialize_layout_role_entries(
         else {}
     )
     result: list[Entry] = []
-    for column in list(getattr(layout, "columns", []) or []):
+    for col_index, column in enumerate(list(getattr(layout, "columns", []) or []), start=1):
         for line in list(getattr(column, "lines", []) or []):
             if str(getattr(line, "role", "") or "") != "entry":
                 continue
@@ -46,6 +47,13 @@ def materialize_layout_role_entries(
                 id(line),
                 int(layout.body_top) + int(line.y0),
             ))
+            # The proven upper stroke remains protected even when the shared
+            # refiner returns no result (e.g. image preparation failed).
+            stroke_limit = protected_compound_row_y(
+                understanding, col_index, int(layout.body_top) + int(line.y0),
+            )
+            if stroke_limit is not None:
+                canonical_y = min(canonical_y, stroke_limit)
             source_x, source_y = layout.transform.canonical_to_source_point(
                 int(column.left),
                 canonical_y,

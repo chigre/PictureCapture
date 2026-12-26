@@ -119,3 +119,29 @@ def test_editor_trace_valid_source_identity_still_changes_and_queues():
     assert target["current_word"] == "edited"
     assert review._filter_pending_changes[0][(3, 4)]["new_word"] == "edited"
     assert scheduled == [160]
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_focused_editor_color_uses_live_membership_without_rebuilding_lexicon(known):
+    """An accepted key must not copy the entire project wordslist."""
+    import tkinter as tk
+
+    class MembershipOnly:
+        def __contains__(self, value):
+            assert value == "edited𠯩"
+            return known
+        def __iter__(self):
+            pytest.fail("key input must not enumerate the project lexicon")
+
+    target = {"page_index": 0, "x": 3, "y": 4, "current_word": "old"}
+    colors, queued = [], []
+    review = SimpleNamespace(
+        parent=SimpleNamespace(_project_words=MembershipOnly()),
+        filter_vars=[SimpleNamespace(get=lambda: "edited𠯩")],
+        filter_editors=[SimpleNamespace(configure=lambda **kw: colors.append(kw["bg"]))],
+        _filter_current_batch_targets=[target],
+        _queue_focused_change=lambda row, word: queued.append((row, word)),
+    )
+    focused._commit_filter_editor_value(review, SimpleNamespace(tk=tk), 0)
+    assert colors == ["#b3fddd" if known else "#fce5e8"]
+    assert queued == [(target, "edited𠯩")]

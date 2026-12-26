@@ -6,16 +6,20 @@ Live app module globals are injected on every call; no Tk root is created.
 """
 from __future__ import annotations
 from typing import Any, TYPE_CHECKING
+from .search import build_parameter_search
+from .refinement_settings_help import partition_refinement_fields, refinement_status_text
+from .task_parameter_groups import (
+    NORMAL_SECTIONS, OCR_SECTIONS, DISPLAY_SECTIONS, partition_sections,
+    ordinary_dependency_notes, ocr_dependency_notes,
+)
+from ...ocr.action_guard import describe_shared_ocr_selection
 if TYPE_CHECKING:
     from PIL import Image
-    from .. import main_workspace_build
-    from ...models import AppSettings
 
 
 def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None = None, *, deps: dict[str, Any]) -> None:
     tk = deps["tk"]
     ttk = deps["ttk"]
-    Image = deps["Image"]
     fit_window_to_work_area = deps["fit_window_to_work_area"]
     _build_modern_dialog_heading = deps["_build_modern_dialog_heading"]
     effective_project_profile_id = deps["effective_project_profile_id"]
@@ -33,6 +37,7 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
     OCR_ENGINE_VALUES = deps["OCR_ENGINE_VALUES"]
     _project_templates = deps["_project_templates"]
     self.parent = parent
+    self._settings_owner_project = parent.project
     self.title("设置中心")
     self.update_idletasks()
     screen_w = max(900, self.winfo_screenwidth())
@@ -74,10 +79,15 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
         "普通画线是备用方案，底层阈值、正则和后端参数集中在高级区，不确定时无需修改。",
     )
     self._configure_settings_appearance_styles()
+    # Keep existing tab keys and direct-entry compatibility. Grouped jump
+    # menus also reach pages when native notebook tabs overflow a narrow window.
+    task_nav = ttk.Frame(outer)
+    task_nav.pack(fill="x", pady=(0, 6))
     notebook = ttk.Notebook(outer, style="PC.Settings.TNotebook")
     self.notebook = notebook
     notebook.pack(fill="both", expand=True)
     self._settings_canvases: dict[str, tk.Canvas] = {}
+    self._settings_search_expanders = {}
 
     common_tab = ttk.Frame(notebook)
     normal_tab = ttk.Frame(notebook)
@@ -87,6 +97,7 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
     separator_y_tab = ttk.Frame(notebook)
     ocr_tab = ttk.Frame(notebook)
     display_tab = ttk.Frame(notebook)
+    shortcuts_tab = ttk.Frame(notebook)
     project_tab = ttk.Frame(notebook)
     crop_tab = ttk.Frame(notebook)
     advanced_tab = ttk.Frame(notebook)
@@ -94,18 +105,19 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
     rules_tab = ttk.Frame(notebook)
     for tab, label in (
         (common_tab, "常用"),
+        (project_tab, "项目/批量"),
         (ocr_tab, "OCR画线"),
         (normal_tab, "普通画线"),
         (separator_y_tab, "横线 Y 精修"),
         (illustration_tab, "插图"),
         (ref_box_tab, "REF框"),
-        (performance_tab, "性能测试与诊断"),
         (display_tab, "显示/校对"),
-        (project_tab, "项目/批量"),
+        (shortcuts_tab, "快捷键"),
         (crop_tab, "切图"),
-        (advanced_tab, "高级"),
         (sort_tab, "排序"),
         (rules_tab, "过滤规则"),
+        (performance_tab, "性能测试与诊断"),
+        (advanced_tab, "高级"),
     ):
         notebook.add(tab, text=label)
 
@@ -118,6 +130,7 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
         "performance": performance_tab,
         "ocr": ocr_tab,
         "display": display_tab,
+        "shortcuts": shortcuts_tab,
         "project": project_tab,
         "crop": crop_tab,
         "advanced": advanced_tab,
@@ -126,6 +139,21 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
         "sort": sort_tab,
         "rules": rules_tab,
     }
+    for group_label, pages in (
+        ("项目与版面", (("常用", "common"), ("项目/批量", "project"))),
+        ("识别与标注", (("OCR画线", "ocr"), ("普通画线", "normal"),
+                        ("横线 Y 精修", "separator_y"), ("插图", "illustration"),
+                        ("REF框", "ref_box"), ("过滤规则", "rules"))),
+        ("校对与输出", (("显示/校对", "display"), ("快捷键", "shortcuts"),
+                        ("切图", "crop"), ("排序", "sort"))),
+        ("诊断与高级", (("性能测试与诊断", "performance"), ("高级", "advanced"))),
+    ):
+        button = ttk.Menubutton(task_nav, text=group_label)
+        menu = tk.Menu(button, tearoff=False)
+        for label, key in pages:
+            menu.add_command(label=label, command=lambda page=key: self.select_tab(page))
+        button.configure(menu=menu)
+        button.pack(side="left", padx=(0, 6))
     self.select_tab(initial_tab)
     notebook.bind(
         "<<NotebookTabChanged>>",
@@ -274,10 +302,39 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
         common,
         "常用版面参数",
         self.COMMON_FIELDS,
-        intro="这些值同时影响普通画线、OCR画线和后续切图。能自动检测时，优先使用检测结果。",
+        intro="版面参数是项目基准，供普通画线、OCR画线及切图使用；逐页适配开启时，可临时采用检测结果。OCR语言控制识别语言，不属于几何尺寸。",
         help_images=True,
     )
 
+    # These switches belong to the shared page layout policy, not to a
+    # particular recognition route. Keep the existing field identifiers.
+    shared_layout_checks = tuple(
+        (label, key) for label, key in self.NORMAL_CHECKS
+        if key.startswith("ordinary_auto_") or key == "ordinary_auto_layout"
+    )
+    self._add_check_group(
+        common, "逐页版面适配", shared_layout_checks,
+        intro="勾选字段只允许当前页临时采用检测值；关闭总开关保留各项选择。"
+              "不修改项目基准或固定页眉/页尾比例。",
+    )
+    adaptation_status = tk.StringVar()
+    adaptation_label = ttk.Label(common, textvariable=adaptation_status, justify="left")
+    adaptation_label.pack(anchor="w", fill="x", pady=(0, 8))
+    self._bind_responsive_labels(common, adaptation_label, horizontal_padding=12, min_wrap=120)
+
+    def refresh_adaptation_status(*_args):
+        selected = sum(bool(self.vars[key].get()) for _, key in shared_layout_checks
+                       if key != "ordinary_auto_layout")
+        enabled = bool(self.vars["ordinary_auto_layout"].get())
+        adaptation_status.set(
+            "逐页适配关闭：使用项目基准；保留子项选择。" if not enabled else
+            "逐页适配开启，但未选择任何字段：普通画线跳过额外版面估计。" if not selected else
+            f"逐页适配开启：允许 {selected} 项使用当页检测值；不写回项目基准。"
+        )
+
+    for _, key in shared_layout_checks:
+        self.vars[key].trace_add("write", refresh_adaptation_status)
+    refresh_adaptation_status()
     normal = self._scrollable_settings_page(normal_tab)
     self._settings_intro(
         normal,
@@ -289,18 +346,65 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
         normal,
         "常用设置",
         self.NORMAL_COMMON_FIELDS,
-        intro="第一次使用通常只需要确认这四项。墨迹判断方式建议保持“自动（推荐）”。",
+        intro="正文缩进和微调判据用于普通画线；典型行高与行间空白统一在【常用 → 常用版面参数】调整。墨迹判断方式建议保持自动。",
     )
+    scale_checks = tuple(item for item in self.NORMAL_CHECKS if item[1].startswith("layout_scale_"))
     self._add_check_group(
         normal,
         "版面行为",
-        self.NORMAL_CHECKS,
-        intro="【使用自动版面参数】下面的七项决定每页检测后临时更新哪些版面字段；【跟随栏左缘倾斜/弯曲】及其三个百分比参数用于页面局部几何跟踪。",
+        tuple(item for item in self.NORMAL_CHECKS if item not in shared_layout_checks and item not in scale_checks),
+        intro="【跟随栏左缘倾斜/弯曲】及其三个百分比参数用于页面局部几何跟踪。"
+              "逐页适配总开关和七个子项统一在【常用 → 逐页版面适配】。",
     )
     self._add_collapsible_settings(
-        normal,
-        "高级设置（普通画线异常时再展开）",
-        self.NORMAL_ADVANCED_FIELDS,
+        normal, "实验：缩图版面估计（默认关闭）", (), scale_checks,
+    )
+    for title, names, checks in partition_sections(
+            self.NORMAL_ADVANCED_FIELDS, (), NORMAL_SECTIONS):
+        self._add_collapsible_settings(normal, "高级：" + title, names, checks)
+    ordinary_status = tk.StringVar()
+    ordinary_label = ttk.Label(normal, textvariable=ordinary_status, justify="left")
+    ordinary_label.pack(anchor="w", fill="x", pady=(0, 8))
+    self._bind_responsive_labels(normal, ordinary_label, horizontal_padding=12, min_wrap=120)
+
+    def refresh_ordinary_status(*_args):
+        ordinary_status.set(ordinary_dependency_notes(
+            follow=bool(self.vars["follow_column_deformation"].get()),
+            scale=bool(self.vars["layout_scale_enabled"].get()),
+            scale_count=sum(bool(self.vars[key].get()) for _, key in scale_checks
+                            if key != "layout_scale_enabled"),
+        ))
+
+    for key in ("follow_column_deformation", *(key for _, key in scale_checks)):
+        self.vars[key].trace_add("write", refresh_ordinary_status)
+    refresh_ordinary_status()
+    denoise_status = tk.StringVar()
+    status_label = ttk.Label(normal, textvariable=denoise_status, justify="left")
+    status_label.pack(anchor="w", fill="x", pady=(0, 8))
+    self._bind_responsive_labels(normal, status_label, horizontal_padding=12, min_wrap=120)
+
+    def refresh_denoise_status(*_args):
+        enabled = bool(self.vars["analysis_denoise_enabled"].get())
+        raw = self.vars["analysis_denoise_strength"].get()
+        strength = self.SETTING_CHOICES["analysis_denoise_strength"].get(raw, raw)
+        shared = ("关闭（总开关）" if not enabled else
+                  "关闭（强度选择）" if strength == "off" else str(raw))
+        layout = "开启" if self.vars["layout_denoise_enabled"].get() else "关闭"
+        denoise_status.set(f"实际配置：共享分析图去噪 {shared}；Layout专用去噪 {layout}。")
+
+    for name in ("analysis_denoise_enabled", "analysis_denoise_strength", "layout_denoise_enabled"):
+        self.vars[name].trace_add("write", refresh_denoise_status)
+    refresh_denoise_status()
+
+    self._add_check_group(
+        normal, "自适应版式与复合大字头",
+        (("自动识别复合大字头版式（推荐）", "ordinary_compound_head_auto_enabled"),
+         ("手动强制复合大字头（覆盖自动选择）", "ordinary_compound_head_enabled")),
+        intro="与项目 Profile 使用同一组设置。仅在兼容的横排 CJK 无明显缩进版式生效。",
+    )
+    self._add_collapsible_settings(
+        normal, "专家：复合大字头视觉参数（优先保留默认值）",
+        ("ordinary_compound_head_min_height_ratio", "ordinary_compound_head_lane_width_ratio"),
     )
 
     # Cross-cutting feature, not an OCR-only or ordinary-only option.
@@ -312,13 +416,45 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
     )
     self._add_check_group(
         separator_y_page, "启用与安全检查", self.SEPARATOR_Y_CHECKS,
-        intro="白缝安全核验为实验性功能，默认关闭。",
+        intro="自动 Y 精修默认开启，包含白缝墨迹安全核验；手动精修已有横线不受此开关限制。",
+    )
+    daily_y_fields, shared_y_fields, automatic_y_fields = partition_refinement_fields(
+        self.SEPARATOR_Y_FIELDS
     )
     self._add_setting_group(
-        separator_y_page, "精修参数", self.SEPARATOR_Y_FIELDS,
-        intro="横向范围 100% 表示在扣除栏边余量后的整栏可用宽度内寻找空白带；"
-        "并非保证每条线均不穿字。",
+        separator_y_page, "常用精修参数", daily_y_fields,
+        intro="默认搜索半径0.30倍行高、最大位移0.45倍行高。"
+        "主动精修的搜索范围同时受最大位移、行高和页面边界影响；"
+        "词头采样宽度另受行高上限约束，落线仍核查整栏墨迹。",
     )
+    self._add_collapsible_settings(
+        separator_y_page, "专家：共用墨迹平滑与栏边排除", shared_y_fields,
+    )
+    self._add_collapsible_settings(
+        separator_y_page, "专家：仅自动画线的白缝核验阈值", automatic_y_fields,
+    )
+    safety_status = tk.StringVar()
+    safety_label = ttk.Label(separator_y_page, textvariable=safety_status, justify="left")
+    safety_label.pack(anchor="w", fill="x", pady=(0, 8))
+    self._bind_responsive_labels(separator_y_page, safety_label, horizontal_padding=12, min_wrap=120)
+
+    def refresh_y_status(*_args):
+        try:
+            safety_status.set(refinement_status_text(
+                bool(self.vars["paddle_refine_separator_y"].get()),
+                self.vars["separator_y_max_shift_ratio"].get(),
+                self.vars["paddle_separator_safety_px"].get(),
+                self.vars["paddle_separator_band_radius"].get(),
+            ))
+        except (KeyError, tk.TclError):
+            # An incomplete edit must not mutate settings or break autosave.
+            safety_status.set("当前输入尚未完整；保存时仍按原有规则校验。")
+
+    for name in ("paddle_refine_separator_y", "separator_y_max_shift_ratio",
+                 "paddle_separator_safety_px", "paddle_separator_band_radius"):
+        if name in self.vars:
+            self.vars[name].trace_add("write", refresh_y_status)
+    refresh_y_status()
 
     _settings_illustration_ui.build_illustration_settings_tab(self, illustration_tab)
     _settings_ref_box_ui.build_ref_box_settings_tab(self, ref_box_tab)
@@ -349,7 +485,7 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
         ocr_page,
         "常用设置",
         self.OCR_COMMON_FIELDS,
-        intro="先调识别范围与左缘容差；候选分数、合并阈值等放在高级区。",
+        intro="OCR 语言统一在【常用 → 常用版面参数】调整；本页先调识别范围与左缘容差，候选分数、合并阈值等放在高级区。",
     )
     self._add_check_group(
         ocr_page,
@@ -400,12 +536,51 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
         lens_row,
         lambda: self._show_setting_help("paddle_lens_mode"),
     )
-    self._add_collapsible_settings(
-        ocr_page,
-        "高级设置（漏检/误检有明确模式时再展开）",
-        self.OCR_ADVANCED_FIELDS,
-        self.OCR_ADVANCED_CHECKS,
-    )
+    for title, names, checks in partition_sections(
+            self.OCR_ADVANCED_FIELDS, self.OCR_ADVANCED_CHECKS, OCR_SECTIONS):
+        self._add_collapsible_settings(ocr_page, "高级：" + title, names, checks)
+
+    # Configured drawing-only dependencies; actual engine availability is separate.
+    ocr_dependency = tk.StringVar()
+    ocr_dependency_label = ttk.Label(ocr_page, textvariable=ocr_dependency, justify="left")
+    ocr_dependency_label.pack(anchor="w", fill="x", pady=(0, 8))
+    self._bind_responsive_labels(ocr_page, ocr_dependency_label, horizontal_padding=12, min_wrap=120)
+
+    def refresh_ocr_dependencies(*_args):
+        writing = self.vars.get("layout_writing_mode")
+        mode = writing.get() if writing is not None else parent.settings.layout_writing_mode
+        ocr_dependency.set(ocr_dependency_notes(
+            header=bool(self.vars["paddle_auto_header_rule"].get()),
+            compare=bool(self.vars["paddle_compare_tesseract"].get()),
+            rescue=bool(self.vars["paddle_tesseract_rescue"].get()),
+            auto_psm=bool(self.vars["paddle_tesseract_auto_psm"].get()),
+            vertical=str(mode).startswith("vertical"),
+        ))
+
+    for name in ("paddle_auto_header_rule", "paddle_compare_tesseract",
+                 "paddle_tesseract_rescue", "paddle_tesseract_auto_psm"):
+        self.vars[name].trace_add("write", refresh_ocr_dependencies)
+    refresh_ocr_dependencies()
+
+    # A disabled Lens retains its saved mode for later activation.
+    channel_status = tk.StringVar()
+    channel_label = ttk.Label(lens_group, textvariable=channel_status, justify="left")
+    channel_label.pack(anchor="w", fill="x", pady=(6, 0))
+    self._bind_responsive_labels(lens_group, channel_label, horizontal_padding=12, min_wrap=120)
+
+    def refresh_channel_status(*_args):
+        channel_status.set(describe_shared_ocr_selection(
+            paddle=bool(self.vars["paddle_use_paddleocr"].get()),
+            compare=bool(self.vars["paddle_compare_tesseract"].get()),
+            rescue=bool(self.vars["paddle_tesseract_rescue"].get()),
+            lens=bool(self.vars["paddle_enable_lens"].get()),
+            mode=LENS_MODE_VALUES.get(lens_mode_var.get(), "off"),
+        ))
+
+    for name in ("paddle_use_paddleocr", "paddle_compare_tesseract",
+                 "paddle_tesseract_rescue", "paddle_enable_lens", "paddle_lens_mode"):
+        self.vars[name].trace_add("write", refresh_channel_status)
+    refresh_channel_status()
 
     display = self._scrollable_settings_page(display_tab)
     self._settings_intro(
@@ -436,16 +611,24 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
     self._bind_responsive_labels(
         appearance_group, appearance_help, horizontal_padding=24, min_wrap=160
     )
-    self._add_setting_group(
-        display,
-        "界面与校对",
-        self.DISPLAY_FIELDS,
+    for title, names, checks in partition_sections(
+            self.DISPLAY_FIELDS, self.DISPLAY_STYLE_CHECKS + self.DISPLAY_CHECKS,
+            DISPLAY_SECTIONS):
+        if names:
+            self._add_setting_group(display, title, names)
+        if checks:
+            self._add_check_group(display, title + " · 显示行为", checks)
+
+    shortcuts = self._scrollable_settings_page(shortcuts_tab)
+    self._settings_intro(
+        shortcuts, "键盘滚动与校对导航",
+        "图片或校对画布获得焦点后可使用方向键小步滚动、Page Up/Down 按屏滚动。"
+        "Tab 或鼠标中键聚焦画布，无需添加标记；校对输入框的方向键仍切换词条。"
+        "设置随当前项目保存，保存后立即生效。",
     )
-    self._add_check_group(
-        display,
-        "显示行为",
-        self.DISPLAY_STYLE_CHECKS + self.DISPLAY_CHECKS,
-    )
+    self._add_setting_group(shortcuts, "滚动快捷键", (
+        "keyboard_scroll_main_mode", "keyboard_scroll_review_mode", "keyboard_scroll_units",
+    ))
 
     project_page = self._scrollable_settings_page(project_tab)
     self._settings_intro(
@@ -465,43 +648,19 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
     self._add_setting_group(
         project_page,
         "运行与性能",
-        self.PROJECT_RUNTIME_FIELDS,
-        intro="OCR 模型和 Tesseract 路径稳定后不要频繁修改；模型/语言发生变化时应重新 OCR。",
+        tuple(name for name in self.PROJECT_RUNTIME_FIELDS if name == "batch_interval"),
+        intro="批量任务的运行设置；OCR 后端模型和语言包统一在【高级】的折叠区。",
     )
-    text_ocr_group = ttk.LabelFrame(
-        project_page, text="普通文本 OCR（不是 OCR画线）", padding=(12, 9)
+    shared_ocr_note = ttk.Label(
+        project_page, text="仅OCR与OCR画线使用共享OCR通道。引擎开关与Lens模式统一在【OCR画线】中设置。",
+        foreground="#666666", justify="left",
     )
-    text_ocr_group.pack(fill="x", pady=(0, 10))
-    text_ocr_group.columnconfigure(2, weight=1)
-    ocr_engine_var = tk.StringVar(
-        value=OCR_ENGINE_LABELS.get(
-            parent.settings.ocr_engine, OCR_ENGINE_LABELS["tesseract"]
-        )
-    )
-    self.vars["ocr_engine"] = ocr_engine_var
-    ttk.Label(text_ocr_group, text="OCR 引擎：").grid(
-        row=0, column=0, sticky="e", padx=(0, 10), pady=4
-    )
-    ocr_engine_combo = ttk.Combobox(
-        text_ocr_group, textvariable=ocr_engine_var,
-        values=tuple(OCR_ENGINE_VALUES), state="readonly", width=28,
-    )
-    ocr_engine_combo.grid(row=0, column=1, sticky="w", pady=4)
-    self._bind_help_widget(
-        ocr_engine_combo,
-        lambda: self._show_setting_help("ocr_engine"),
-    )
-    text_ocr_help = ttk.Label(
-        text_ocr_group,
-        text="用于“已有横线后再识别整行文本”的普通 OCR 功能；"
-             "OCR画线使用上一个页签中的多引擎流程，两者不要混淆。",
-        foreground="#666666",
-        justify="left",
-    )
-    text_ocr_help.grid(row=0, column=2, sticky="ew", padx=(12, 0), pady=4)
+    shared_ocr_note.pack(anchor="w", fill="x", pady=(0, 4))
     self._bind_responsive_labels(
-        text_ocr_help, text_ocr_help, horizontal_padding=4, min_wrap=120
+        project_page, shared_ocr_note, horizontal_padding=12, min_wrap=120,
     )
+    ttk.Button(project_page, text="打开共享 OCR 设置…",
+               command=lambda: self.select_tab("ocr")).pack(anchor="w", pady=(0, 10))
     project_checks = (
         ("OCR 后执行替换规则", "ocr_replace"),
         ("普通 OCR 文本转小写", "lowercase_ocr"),
@@ -521,7 +680,58 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
     ttk.Button(
         advanced, text="打开项目Profile（推荐）…", command=parent.open_project_profile
     ).pack(anchor="w", pady=(0, 10))
-    self._add_setting_group(advanced, "版面与后端", self.EXPERT_FIELDS)
+    self._add_setting_group(
+        advanced, "版面语义",
+        tuple(name for name in self.EXPERT_FIELDS if name.startswith("layout_")),
+        intro="优先由项目Profile设置。内部版面变换只读，最终坐标仍为原图坐标。",
+    )
+    if "layout_writing_mode" in self.vars:
+        self.vars["layout_writing_mode"].trace_add("write", refresh_ocr_dependencies)
+        refresh_ocr_dependencies()
+    self._add_collapsible_settings(
+        advanced, "专家：OCR 后端、模型与网络",
+        tuple(name for name in self.PROJECT_RUNTIME_FIELDS if name != "batch_interval")
+        + tuple(name for name in self.EXPERT_FIELDS
+                if not name.startswith("layout_") and not name.endswith("_regex")),
+    )
+    self._add_collapsible_settings(
+        advanced, "专家：底层解析正则（优先使用过滤规则）",
+        tuple(name for name in self.EXPERT_FIELDS if name.endswith("_regex")),
+    )
+    text_ocr_group = ttk.LabelFrame(
+        advanced, text="旧项目兼容：单引擎回退", padding=(12, 9)
+    )
+    text_ocr_group.pack(fill="x", pady=(0, 10))
+    text_ocr_group.columnconfigure(2, weight=1)
+    ocr_engine_var = tk.StringVar(
+        value=OCR_ENGINE_LABELS.get(
+            parent.settings.ocr_engine, OCR_ENGINE_LABELS["tesseract"]
+        )
+    )
+    self.vars["ocr_engine"] = ocr_engine_var
+    ttk.Label(text_ocr_group, text="兼容回退引擎：").grid(
+        row=0, column=0, sticky="e", padx=(0, 10), pady=4
+    )
+    ocr_engine_combo = ttk.Combobox(
+        text_ocr_group, textvariable=ocr_engine_var,
+        values=tuple(OCR_ENGINE_VALUES), state="readonly", width=28,
+    )
+    ocr_engine_combo.grid(row=0, column=1, sticky="w", pady=4)
+    self._bind_help_widget(
+        ocr_engine_combo,
+        lambda: self._show_setting_help("ocr_engine"),
+    )
+    text_ocr_help = ttk.Label(
+        text_ocr_group,
+        text="仅供旧项目或旧版调用回退；日常仅OCR与OCR画线均使用共享引擎配置。"
+             "不应通过本字段切换现代OCR流程。",
+        foreground="#666666",
+        justify="left",
+    )
+    text_ocr_help.grid(row=0, column=2, sticky="ew", padx=(12, 0), pady=4)
+    self._bind_responsive_labels(
+        text_ocr_help, text_ocr_help, horizontal_padding=4, min_wrap=120
+    )
 
     def _wheel(event) -> str | None:
         selected = notebook.select()
@@ -633,6 +843,9 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
     self.rules_status_var = tk.StringVar(value="")
     ttk.Label(rules_buttons, textvariable=self.rules_status_var).pack(side="right")
     self.load_rules_editor()
+    self._settings_search_extra = [
+        ("headword_filter_rules", "词头过滤规则", rules_help, rules_tab, self.rules_text),
+    ]
 
     ttk.Separator(outer, orient="horizontal").pack(fill="x")
     footer = ttk.Frame(outer, padding=(0, 10, 0, 0))
@@ -653,7 +866,15 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
     self.bind("<Control-s>", lambda _event: self._validate_settings_now())
     self.bind("<Escape>", lambda _event: self._close_validated())
     self.protocol("WM_DELETE_WINDOW", self._close_validated)
+    build_parameter_search(self, task_nav)
     self._autosave_job: str | None = None
+    self._settings_saved_inputs = {name: str(var.get()) for name, var in self.vars.items()}
+    self._last_profile_language_context = (
+        str(self.vars["ocr_language"].get()) if "ocr_language" in self.vars else str(parent.settings.ocr_language),
+        str(self.vars["layout_writing_mode"].get()) if "layout_writing_mode" in self.vars else str(parent.settings.layout_writing_mode),
+    )
+    self._crop_saved_inputs = {name: str(var.get()) for name, var in self.crop_vars.items()}
+    self._rules_saved_text = self.rules_text.get("1.0", "end-1c")
     self._autosave_ready = True
     for _name, _var in self.vars.items():
         try:
@@ -665,6 +886,13 @@ def initialize_settings_dialog(self: Any, parent: Any, initial_tab: str | None =
             _var.trace_add("write", lambda *_args: self._schedule_autosave())
         except Exception:
             pass
+    # Text widgets do not have StringVar traces; use Tk's modification bit.
+    self.rules_text.edit_modified(False)
+    def rules_modified(_event=None):
+        if self.rules_text.edit_modified():
+            self.rules_text.edit_modified(False)
+            self._schedule_autosave()
+    self.rules_text.bind("<<Modified>>", rules_modified, add="+")
     # Keep the dialog modeless.
     # Do not use transient()/grab_set(), which would keep this window in
     # front and block interaction with the main workspace.

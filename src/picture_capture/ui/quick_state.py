@@ -6,21 +6,20 @@ are shared by the compact menus and Settings Center.
 """
 from __future__ import annotations
 
-import os
 import tkinter as tk
 from typing import Any
 
 from ..geometry.layout_percent_helpers import LAYOUT_PERCENT_AXES
 from ..ocr.action_guard import LENS_MODE_LABELS
 from .compat import normalize_content_font_setting
+from .settings.ratio_text import ratio_to_percent_text
 from .overlay_opacity import normalize_opacity as line_opacity
 from ..illustration.fill_opacity import normalize_opacity as fill_opacity
-from ..preprocess.adaptive_denoise import DENOISE_ENV, normalize_denoise_strength
+from ..preprocess.adaptive_denoise import normalize_denoise_strength
 from .layout_visualization_ui_v3 import _DENOISE_VALUE_TO_LABEL
 
 
-# Value types intentionally match the original quick UI, including the
-# integer-percent presentation of the editor's horizontal offset.
+# Keep stored ratios distinct from their editable percentage presentation.
 QUICK_FIELD_TYPES: dict[str, type] = {
     "columns": int,
     "start_y": float,
@@ -33,27 +32,28 @@ QUICK_FIELD_TYPES: dict[str, type] = {
     "horizontal_tolerance": float,
     "page_section_width": int,
     "guide_width": int,
-    "guide_opacity": int,
+    "guide_opacity": float,
     "illustration_outline_width": int,
-    "illustration_fill_opacity": int,
+    "illustration_fill_opacity": float,
     "marker_height": int,
-    "headword_marker_opacity": int,
+    "headword_marker_opacity": float,
     "illustration_label_border_width": int,
     "main_entry_width_chars": int,
-    "main_entry_x_ratio": int,
+    "main_entry_x_ratio": float,
     "main_entry_font_family": str,
     "main_entry_font_size": int,
     "illustration_label_font_family": str,
     "illustration_label_font_size": int,
     "crop_preview_font_family": str,
     "crop_preview_font_size": int,
-    "batch_interval": int,
+    "batch_interval": float,
     "right_ratio": float,
     "crop_width_percent": float,
     "ocr_language": str,
     "paddle_band_width_ratio": float,
     "paddle_left_tolerance": int,
     "paddle_separator_safety_px": int,
+    "analysis_denoise_strength": str,
 }
 
 QUICK_BOOLEAN_FIELDS = (
@@ -85,14 +85,14 @@ OPACITY_FIELDS = ("guide_opacity", "headword_marker_opacity", "illustration_fill
 def _initial_field_text(settings: Any, name: str) -> str:
     value = getattr(settings, name)
     if name == "main_entry_x_ratio":
-        return str(round(float(value) * 100))
+        return ratio_to_percent_text(value)
     if name == "batch_interval":
-        return str(round(float(value)))
+        return str(float(value))
     if name in FONT_FIELDS:
         return str(normalize_content_font_setting(value))
     if name in OPACITY_FIELDS:
         normalize = fill_opacity if name == "illustration_fill_opacity" else line_opacity
-        return str(round(normalize(value)))
+        return str(normalize(value))
     return str(value)
 
 
@@ -142,7 +142,7 @@ def initialize_quick_state(app: Any) -> None:
     app._large_head_visualization_var = tk.BooleanVar(master=app, value=False)
     app._large_head_debug_snapshot_key = None
     app._large_head_debug_snapshot = None
-    denoise = normalize_denoise_strength(os.environ.get(DENOISE_ENV, "auto"))
+    denoise = normalize_denoise_strength(settings.analysis_denoise_strength)
     app._analysis_denoise_strength_var = tk.StringVar(
         master=app, value=_DENOISE_VALUE_TO_LABEL.get(denoise, "自动"),
     )

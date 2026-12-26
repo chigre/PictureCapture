@@ -76,4 +76,25 @@ def assign_setting_value(
                 value = int(numeric)
             else:
                 value = numeric
+    if name in {"ordinary_compound_head_min_height_ratio", "ordinary_compound_head_lane_width_ratio"}:
+        low, high = (0.90, 1.60) if name.endswith("min_height_ratio") else (1.30, 2.20)
+        try:
+            value = float(value)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"{name} 必须是数字。") from exc
+        if not low <= value <= high:
+            raise ValueError(f"{name} 必须在 {low}–{high} 之间。")
+    if name in {"ordinary_compound_head_enabled", "ordinary_compound_head_auto_enabled"} and not isinstance(value, bool):
+        raise ValueError("复合大字头开关必须为布尔值。")
+    if name in {"keyboard_scroll_main_mode", "keyboard_scroll_review_mode"}:
+        if value not in ("both", "arrows", "pages", "off"):
+            raise ValueError("无效的键盘滚动方式。")
+    if name == "keyboard_scroll_units":
+        try:
+            number = float(value)
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise ValueError("方向键滚动步长必须为 1–10 的整数。") from exc
+        if not 1 <= number <= 10 or not number.is_integer():
+            raise ValueError("方向键滚动步长必须为 1–10 的整数。")
+        value = int(number)
     object.__setattr__(settings, name, value)

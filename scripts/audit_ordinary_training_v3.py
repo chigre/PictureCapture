@@ -14,7 +14,6 @@ import argparse
 from collections import Counter
 import json
 from pathlib import Path
-import statistics
 import zipfile
 
 

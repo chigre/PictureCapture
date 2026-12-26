@@ -6,9 +6,12 @@ maintain patch seams and the composed v3 export contract.
 """
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+from .page_geometry import capture_geometry_key, remember_page_geometry
+from .export_session import training_stage_completed
+from .page_pixels import staged_rgb
 
 if TYPE_CHECKING:
     from ..models import AppSettings
@@ -61,18 +64,36 @@ def export_training_page(
     image_target = images_dir / page.name
     shutil.copy2(page, image_target)
 
-    with Image.open(page) as opened:
-        image = normalize_page_rgb(opened)
+    # Derive annotation geometry from the same image bytes shipped in the package.
+    geometry_deps = (Image.open, normalize_page_rgb, effective_page_settings,
+                     page_template_analysis_image, derive_geometry)
+    geometry_key = capture_geometry_key(image_target, settings, page_index, geometry_deps)
+    image = staged_rgb(image_target, Image.open, normalize_page_rgb)
+    try:
         width, height = image.size
-        # Export the exact same per-page layout geometry used by detection and
-        # the main canvas. Physical Profile percentages are resolved once at
-        # this boundary; only the disposable analysis image is masked.
+        # The source coordinates and template are unchanged.
         effective = effective_page_settings(settings, image.size, page_index)
         analysis_image = page_template_analysis_image(image, effective, page_index)
-        geometry = derive_geometry(analysis_image, effective)
+        try:
+            geometry = derive_geometry(analysis_image, effective)
+        finally:
+            if analysis_image is not image:
+                analysis_image.close()
+    finally:
+        image.close()
+
+    remember_page_geometry(geometry_key, image_target, settings, page_index,
+                           geometry_deps, effective, geometry, width)
+    training_stage_completed("staged_image_and_geometry")
 
     pdic = pdic_path(page)
-    entries = read_pdic(pdic)
+    pdic_rel = None
+    entries = []
+    if pdic.exists():
+        target = artifacts_dir / pdic.name
+        shutil.copy2(pdic, target)
+        pdic_rel = target.relative_to(staging_root).as_posix()
+        entries = read_pdic(target)
     ground_truth: list[dict[str, Any]] = []
     for order, entry in enumerate(entries, 1):
         col = column_index(int(entry.x), geometry, int(entry.y)) if geometry.column_starts else 0
@@ -90,23 +111,17 @@ def export_training_page(
             "label_source": "saved_pdic",
         })
 
-    pdic_rel = None
-    if pdic.exists():
-        target = artifacts_dir / pdic.name
-        shutil.copy2(pdic, target)
-        pdic_rel = target.relative_to(staging_root).as_posix()
-
     ppp = ppp_read_path_for_image(page)
-    polygons = read_ppp(ppp) if ppp.exists() else []
+    polygons = []
     ppp_rel = None
     if ppp.exists():
         target = artifacts_dir / ppp.name
         shutil.copy2(ppp, target)
         ppp_rel = target.relative_to(staging_root).as_posix()
+        polygons = read_ppp(target)
 
-    cache_source = ocr_cache_root(project_root) / f"{page.stem}.json"
-    cache = _read_json(cache_source) if cache_source.exists() else {}
     ocr_files: list[str] = []
+    copied_ocr: dict[str, Path] = {}
     ocr_names = [
         f"{page.stem}.json",
         f"{page.stem}_manual_selection.json",
@@ -123,12 +138,14 @@ def export_training_page(
             target = ocr_dir / name
             shutil.copy2(source, target)
             ocr_files.append(target.relative_to(staging_root).as_posix())
+            copied_ocr[name] = target
 
-    manual_selection = _read_json(
-        ocr_source_dir / f"{page.stem}_manual_selection.json"
-    )
+    cache_name = f"{page.stem}.json"
+    manual_name = f"{page.stem}_manual_selection.json"
+    cache = _read_json(copied_ocr[cache_name]) if cache_name in copied_ocr else {}
+    manual_selection = _read_json(copied_ocr[manual_name]) if manual_name in copied_ocr else {}
     canonical_width, canonical_height = geometry.transform.canonical_size(
-        image.size
+        (width, height)
     )
     canonical_line_height = int(effective.character_height)
     candidates: list[dict[str, Any]] = []
@@ -237,6 +254,7 @@ def export_training_page(
 
     annotation_path = annotations_dir / f"{page.stem}.json"
     annotation_path.write_text(json.dumps(annotation, ensure_ascii=False, indent=2), encoding="utf-8")
+    training_stage_completed("annotations_and_sidecars")
     return {
         "page": page.name,
         "annotation": annotation_path.relative_to(staging_root).as_posix(),

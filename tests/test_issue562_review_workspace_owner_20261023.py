@@ -23,6 +23,38 @@ def test_review_owner_holds_full_functions_and_no_heavy_app_import():
     )
 
 
+def test_review_render_font_setup_does_not_repeat_per_row():
+    """Resolve fonts once per page; no unused native measurement."""
+    render = ast.parse(inspect.getsource(leaf.render_rows)).body[0]
+    calls = [node for node in ast.walk(render) if isinstance(node, ast.Call)]
+    def named(nodes, name):
+        return [node for node in nodes if isinstance(node.func, ast.Name)
+                and node.func.id == name]
+
+    assert len(named(calls, "resolve_content_font_family")) == 2
+    assert len(named(calls, "fixed_overlay_control_font")) == 1
+    assert len(named(calls, "_entry_font_spec")) == 2
+    assert not any(isinstance(node.func, ast.Attribute)
+                   and node.func.attr in {"Font", "measure"} for node in calls)
+    for loop in ast.walk(render):
+        if isinstance(loop, (ast.For, ast.While)):
+            loop_calls = [node for node in ast.walk(loop) if isinstance(node, ast.Call)]
+            for name in ("resolve_content_font_family", "fixed_overlay_control_font",
+                         "_entry_font_spec"):
+                assert not named(loop_calls, name)
+    row_loop = next(node for node in render.body if isinstance(node, ast.For)
+                    and isinstance(node.iter, ast.Call)
+                    and isinstance(node.iter.func, ast.Name)
+                    and node.iter.func.id == "enumerate")
+    editors = [node for node in ast.walk(row_loop) if isinstance(node, ast.Call)
+               and isinstance(node.func, ast.Attribute) and node.func.attr == "Entry"]
+    assert len(editors) == 2
+    assert [next(kw.value.id for kw in node.keywords if kw.arg == "font")
+            for node in editors] == ["review_font_spec", "simplified_font_spec"]
+    assert all(next(kw.value.value for kw in node.keywords if kw.arg == "width") == 1
+               for node in editors)
+
+
 def test_review_original_signatures_remain_compatible():
     cls = app_module.ReviewWindow
     assert list(inspect.signature(cls._build).parameters) == ["self"]
@@ -62,7 +94,17 @@ def test_review_deps_capture_live_module_patchpoints(monkeypatch):
     patched = object()
     monkeypatch.setattr(app_module, "review_auto_fit_zoom", patched)
     assert app_module._review_workspace_deps().review_auto_fit_zoom is patched
-    assert len(leaf.ReviewWorkspaceDeps.__dataclass_fields__) == 19
+    assert len(leaf.ReviewWorkspaceDeps.__dataclass_fields__) == 20
     font_token = object()
     monkeypatch.setattr(app_module, "AUTO_FONT_FAMILY", font_token)
     assert app_module._review_workspace_deps().AUTO_FONT_FAMILY is font_token
+
+
+def test_gray_seed_capability_is_disabled_for_injected_crop_helpers(monkeypatch):
+    assert app_module._review_workspace_deps().compact_seed_allowed
+    for name in ("_review_crop_context", "_review_line_box", "_review_crop_settings",
+                 "derive_geometry", "line_box", "effective_page_settings",
+                 "page_template_analysis_image", "replace"):
+        with monkeypatch.context() as patch:
+            patch.setattr(app_module, name, object())
+            assert not app_module._review_workspace_deps().compact_seed_allowed

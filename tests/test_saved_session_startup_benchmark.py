@@ -1,0 +1,199 @@
+"""The opt-in startup benchmark must isolate profiles and reject output drift."""
+import importlib.util
+from pathlib import Path
+
+import pytest
+
+
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "benchmark_saved_session_startup.py"
+SPEC = importlib.util.spec_from_file_location("startup_benchmark_for_test", SCRIPT)
+benchmark = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(benchmark)
+
+
+def test_child_profile_is_isolated_without_mutating_parent_environment(tmp_path, monkeypatch):
+    import os
+
+    monkeypatch.setenv("HOME", "/original-home")
+    monkeypatch.setenv("APPDATA", "/original-appdata")
+    home, checkout = tmp_path / "home", tmp_path / "checkout"
+    env = benchmark._isolated_environment(home, checkout)
+    for key in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+                "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
+        assert Path(env[key]).is_relative_to(home)
+    assert env["PYTHONPATH"].split(os.pathsep)[0] == str(checkout / "src")
+    assert os.environ["HOME"] == "/original-home"
+    assert os.environ["APPDATA"] == "/original-appdata"
+
+
+def test_trial_refuses_unmarked_project_before_application_import(tmp_path, monkeypatch):
+    home, project = tmp_path / "home", tmp_path / "project"
+    home.mkdir()
+    project.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    with pytest.raises(ValueError, match="synthetic fixture"):
+        benchmark._trial(project, "maximized", 100, tmp_path)
+    (project / benchmark.FIXTURE_MARKER).touch()
+    with pytest.raises(ValueError, match="isolated trial home"):
+        benchmark._trial(project, "maximized", 100, tmp_path)
+
+
+@pytest.mark.parametrize("changed", ["rows", "crop_sha256", "source_sha256", "main_display_sha256",
+                                     "reference_sha256", "view_scale", "viewport"])
+def test_comparison_rejects_any_pixel_coordinate_reference_or_geometry_drift(changed):
+    first = dict(case="baseline", rows=[("字", 1, 2)], crop_sha256="pixels",
+                 source_sha256="source", main_display_sha256="main", reference_sha256="ref", view_scale=0.35,
+                 viewport=[900, 600], ready_seconds=1, settled_marker_seconds=2,
+                 startup_to_editable_seconds=3, review_from_marker_seconds=1,
+                 startup_to_reference_index_seconds=4,
+                 review_from_click_to_accepted_input_seconds=1.1, startup_to_accepted_input_seconds=3.1)
+    second = {**first, "case": "candidate", "ready_seconds": 0.8}
+    assert benchmark._summarize([first, second], "maximized", ("baseline", "candidate"))[
+        "exact_output_parity"]
+    second[changed] = "mismatch"
+    with pytest.raises(RuntimeError, match="Output parity"):
+        benchmark._summarize([first, second], "maximized", ("baseline", "candidate"))
+
+
+def test_explicit_installed_package_root_and_source_fingerprint(tmp_path):
+    import os
+
+    installed = tmp_path / "installed"
+    package = installed / "picture_capture"
+    package.mkdir(parents=True)
+    module = package / "__init__.py"
+    module.write_text("version = 1", encoding="utf-8")
+    env = benchmark._isolated_environment(tmp_path / "home", tmp_path / "checkout", installed)
+    assert env["PYTHONPATH"].split(os.pathsep)[0] == str(installed)
+    before = benchmark._package_identity(installed, True)
+    assert before["kind"] == "installed" and before["root"] == str(installed)
+    module.write_text("version = 2", encoding="utf-8")
+    assert benchmark._package_identity(installed, True)["python_source_sha256"] != before["python_source_sha256"]
+
+
+def test_phase_medians_use_all_trials_and_reject_missing_fields():
+    first = dict(case="baseline", rows=[("字", 1, 2)], crop_sha256="pixels",
+                 source_sha256="source", main_display_sha256="main", reference_sha256="ref", view_scale=0.35,
+                 viewport=[900, 600], ready_seconds=1, settled_marker_seconds=2,
+                 startup_to_editable_seconds=3, review_from_marker_seconds=1,
+                 startup_to_reference_index_seconds=4,
+                 review_from_click_to_accepted_input_seconds=1.1, startup_to_accepted_input_seconds=3.1)
+    samples = [{**first, "case": label, "phase_seconds": {"application_import": value,
+                                                          "process_launch_to_script_entry": value / 10}}
+               for label, value in (("baseline", 2), ("candidate", 1), ("baseline", 4), ("candidate", 2))]
+    summary = benchmark._summarize(samples, "maximized", ("baseline", "candidate"))
+    assert summary["phase_medians_seconds"] == {
+        "baseline": {"application_import": 3.0, "process_launch_to_script_entry": pytest.approx(0.3)},
+        "candidate": {"application_import": 1.5, "process_launch_to_script_entry": pytest.approx(0.15)},
+    }
+    samples[-1]["phase_seconds"].pop("application_import")
+    with pytest.raises(RuntimeError, match="inconsistent phase timing"):
+        benchmark._summarize(samples, "maximized", ("baseline", "candidate"))
+
+
+def test_process_launch_timestamp_uses_actual_child_clock():
+    import subprocess
+    import sys
+    from time import perf_counter_ns
+
+    launch = perf_counter_ns()
+    result = subprocess.run([sys.executable, "-c", "import runpy,sys; print(runpy.run_path(sys.argv[1])['_SCRIPT_ENTRY_NS'])", str(SCRIPT)],
+                            capture_output=True, text=True, check=True, timeout=15)
+    record = {"script_entry_ns": int(result.stdout.strip()), "phase_seconds": {}}
+    benchmark._record_process_launch(record, launch)
+    assert 0 < record["phase_seconds"]["process_launch_to_script_entry"] < 15
+    assert "script_entry_ns" not in record
+    with pytest.raises(RuntimeError, match="invalid child process"):
+        benchmark._record_process_launch({"script_entry_ns": launch - 1, "phase_seconds": {}}, launch)
+
+
+def test_process_latency_includes_launch_and_script_setup_without_double_counting():
+    from time import perf_counter_ns
+    now = perf_counter_ns()
+    sample = {"script_entry_ns": now - 100_000_000,
+              "phase_seconds": {"script_entry_to_application_import": 0.04},
+              "ready_seconds": 1.0, "settled_marker_seconds": 1.1,
+              "startup_to_accepted_input_seconds": 1.6}
+    benchmark._record_process_launch(sample, now - 120_000_000)
+    assert sample["process_ready_seconds"] == pytest.approx(1.06)
+    assert sample["process_settled_marker_seconds"] == pytest.approx(1.16)
+    assert sample["process_startup_to_accepted_input_seconds"] == pytest.approx(1.66)
+    assert sample["ready_seconds"] == 1.0
+
+
+def test_stage_profile_restores_functions_and_counts_failures():
+    from types import SimpleNamespace
+    def original(value):
+        if value < 0:
+            raise ValueError("injected")
+        return value + 1
+    owner = SimpleNamespace(operation=original)
+    with benchmark._measure_stages([("phase", owner, "operation")]) as stages:
+        assert owner.operation(2) == 3
+        with pytest.raises(ValueError, match="injected"):
+            owner.operation(-1)
+        assert len(stages["phase"]) == 2
+        assert all(value >= 0 for value in stages["phase"])
+    assert owner.operation is original
+
+
+@pytest.mark.parametrize("mode,expected", [("RGB", 400), ("L", 100), (None, 0)])
+def test_seed_pixel_bytes_reports_allocation_not_whole_process_rss(mode, expected):
+    from types import SimpleNamespace
+    from PIL import Image
+    app = SimpleNamespace()
+    assert benchmark._seed_pixel_bytes(app) == 0
+    if mode is not None:
+        with Image.new(mode, (10, 10)) as pixels:
+            app._startup_review_seed = (None, None, SimpleNamespace(_image=pixels))
+            assert benchmark._seed_pixel_bytes(app) == expected
+    else:
+        app._startup_review_seed = (None, None, SimpleNamespace(_image=None))
+        assert benchmark._seed_pixel_bytes(app) == expected
+
+
+def test_worker_stage_profile_separates_dispatch_work_and_delivery(monkeypatch):
+    clock = [10.0]
+    monkeypatch.setattr(benchmark, "perf_counter", lambda: clock[0])
+    jobs = []
+    class App:
+        def _start_ui_worker(self, key, worker, done, error=None, *, wait_on_close=False):
+            jobs.append((key, worker, done, error, wait_on_close))
+            return 7
+    app = App()
+    original = App._start_ui_worker
+    delivered = []
+    def worker():
+        clock[0] += 0.25
+        return "result"
+    def on_done(result):
+        delivered.append(result)
+        clock[0] += 0.075
+        return "committed"
+    with benchmark._measure_worker_turns(App, True) as stages:
+        assert app._start_ui_worker("review-render-123", worker, on_done, wait_on_close=True) == 7
+        clock[0] += 0.1
+        result = jobs[0][1]()
+        clock[0] += 0.05
+        assert jobs[0][2](result) == "committed"
+        assert stages == {"review-render.dispatch": [pytest.approx(0.1)],
+                          "review-render.work": [pytest.approx(0.25)],
+                          "review-render.delivery": [pytest.approx(0.05)],
+                          "review-render.callback": [pytest.approx(0.075)]}
+        assert delivered == ["result"] and jobs[0][-1]
+    assert App._start_ui_worker is original
+
+
+def test_transparent_indexed_benchmark_fixture_preserves_scan_pixels(tmp_path, monkeypatch):
+    from PIL import Image
+    from picture_capture.preprocess.page_pixels import normalize_page_rgb
+    monkeypatch.setattr(benchmark, "WIDTH", 600)
+    monkeypatch.setattr(benchmark, "HEIGHT", 900)
+    indexed, rgb = tmp_path / "indexed", tmp_path / "rgb"
+    benchmark._fixture(indexed, 1, 5, "P")
+    benchmark._fixture(rgb, 1, 5, "RGB")
+    with Image.open(indexed / "page-0000.png") as source, Image.open(rgb / "page-0000.png") as expected:
+        assert source.mode == "P" and type(source.info["transparency"]) is int
+        with normalize_page_rgb(source) as actual:
+            assert actual.size == expected.size
+            assert actual.tobytes() == expected.tobytes()

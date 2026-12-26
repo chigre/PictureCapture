@@ -39,7 +39,7 @@ uv run --locked python scripts/architecture_guard.py
 uv run --locked python scripts/change_architecture_guard.py --base origin/main
 ```
 
-The ordinary CI suite also runs pytest, GUI smoke, source compilation and Python 3.10 compatibility on supported platforms. CI fixture success is a **correctness gate**, not a claim of any improved F1 on real dictionary scans.
+The ordinary CI suite also runs pytest, GUI smoke, source compilation and Python 3.13 validation on supported platforms. CI fixture success is a **correctness gate**, not a claim of any improved F1 on real dictionary scans.
 
 Golden fixture schema: `format`, `run_type`, `label_status`, `coordinate_space`, `examples` with id, tolerance, predicted/reference pairs, expected outputs. Every fixture is labeled `synthetic_contract_only_not_human_truth`. Never relabel these as manually verified scans.
 

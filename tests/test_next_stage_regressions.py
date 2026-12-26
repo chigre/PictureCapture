@@ -2558,10 +2558,12 @@ def test_project_profile_wizard_uses_analysis_as_a_setup_aid_then_stable_columns
     assert 'text="词典简称(字母)："'.strip() in text
     assert 'text="ISBN："' in text
     assert 'text="正文页码："' in text
-    assert 'row=0, column=0' in text
-    assert 'row=0, column=2' in text
-    assert 'row=1, column=0' in text
-    assert 'row=1, column=2' in text
+    # Identity fields now stack vertically to fit the wizard's narrow left pane.
+    identity_form = reading_owner.split('text="词典项目详情"', 1)[1].split('text="阅读方式：页面怎么读？"', 1)[0]
+    for row in range(4):
+        assert f'row={row}, column=0' in identity_form
+        assert f'row={row}, column=1' in identity_form
+    assert 'column=2' not in identity_form and 'column=3' not in identity_form
     assert "suggested_body_page_range(self.project.images)" in text
     assert "s.dictionary_full_name = self.dictionary_full_name_var.get().strip()" in text
     assert "s.dictionary_body_page_range = self.dictionary_body_page_range_var.get().strip()" in text
@@ -3720,7 +3722,7 @@ def test_restored_vb_controls_are_exposed_separately_from_modern_right_ratio():
         Path(__file__).resolve().parents[1]
         / "src" / "picture_capture" / "ui" / "settings" / "schema.py"
     ).read_text(encoding="utf-8")
-    assert '("向右比例 %", "right_ratio", float)' in schema_source
+    assert '("横线显示长度（%栏宽）", "right_ratio", float)' in schema_source
     assert '("切图宽度(%栏)", "crop_width_percent", float)' in schema_source
     assert '("VB 向右比例 1/x", "ordinary_right_divisor", float)' in schema_source
     for name in (
@@ -3956,7 +3958,22 @@ def test_round1_blocking_ui_paths_use_background_workers():
     assert "def _start_ui_worker(" in text
     worker_owner = (source.parent / "ui/background_job_runtime.py").read_text(encoding="utf-8")
     assert "_background_job_runtime.start_ui_worker(" in text
-    assert "self._ui_worker_queue.put(event)" in worker_owner
+    # Workers deliver through the captured queue without retaining the Tk owner.
+    import ast
+
+    start = next(
+        node for node in ast.parse(worker_owner).body
+        if isinstance(node, ast.FunctionDef) and node.name == "start_ui_worker"
+    )
+    runner = next(
+        node for node in start.body
+        if isinstance(node, ast.FunctionDef) and node.name == "runner"
+    )
+    assert "delivery_queue = self._ui_worker_queue" in ast.unparse(start)
+    assert "delivery_queue.put(event)" in ast.unparse(runner)
+    assert not any(
+        isinstance(node, ast.Name) and node.id == "self" for node in ast.walk(runner)
+    )
     assert "def _poll_ui_worker_queue(" in text
 
     settings_start = text.index("class SettingsDialog")
@@ -3987,7 +4004,11 @@ def test_round1_blocking_ui_paths_use_background_workers():
     page_load = project_session.index("def load_page(", page_request)
     page_block = project_session[page_request:page_load]
     assert "self.page_controller.request_page_load(" in page_block
-    assert "with Image.open(page) as opened:" in page_controller
+    assert "decoded = decode_observed_page(" in page_controller
+    assert "if decoded is None:" in page_controller
+    assert "image, source_dpi, grayscale = decoded" in page_controller
+    assert "should_continue=can_prepare" in page_controller
+    assert "page, before, open_image=capture.open if capture.enabled else Image.open, dpi=image_dpi" in page_controller
     assert 'app._start_ui_worker("page-load"' in page_controller
     select_start = project_session.index("def on_page_select(")
     assert "self.page_controller.on_page_select(_event)" in project_session[select_start:page_request]
@@ -3998,8 +4019,24 @@ def test_round1_blocking_ui_paths_use_background_workers():
     worker_pos = project_block.index("    def worker():")
     done_pos = project_block.index("    def done(result)")
     assert worker_pos < project_block.index("migrate_legacy_project(", worker_pos) < done_pos
-    assert worker_pos < project_block.index("ProjectState.open(root)", worker_pos) < done_pos
-    assert worker_pos < project_block.index("with Image.open(page) as opened:", worker_pos) < done_pos
+    # The worker now owns a scoped reference-read task. The ordinary
+    # serial path still opens through ProjectState.open, and the native
+    # restore path completes both reads before publishing its payload.
+    worker_ast = next(node for node in ast.walk(ast.parse(project_block))
+                      if isinstance(node, ast.FunctionDef) and node.name == "worker"
+                      and any(isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+                              and call.func.id == "prepare_restore_words" for call in ast.walk(node)))
+    assert any(isinstance(node, ast.With) for node in ast.walk(worker_ast))
+    assert "return prepare_first_page(project, finish_words, migration_detail)" in ast.unparse(worker_ast)
+    assert worker_pos < project_block.index("project_words = finish_words()", worker_pos) < done_pos
+    words_owner = (source.parent / "ui/startup_project_words.py").read_text(encoding="utf-8")
+    assert "project_type.open(root)" in words_owner
+    assert "future.result()" in words_owner
+    assert "ThreadPoolExecutor(max_workers=1" in words_owner
+    assert worker_pos < project_block.index("image, source_dpi, grayscale = decode_observed_page(", worker_pos) < done_pos
+    # The native startup capture wraps the observed decoder in the worker.
+    assert worker_pos < project_block.index("capture = StartupScanCapture(page, before, Image.open, normalize_page_rgb", worker_pos) < done_pos
+    assert "page, before, open_image=capture.open if capture.enabled else Image.open, dpi=image_dpi" in project_block
     assert "self._start_ui_worker(" in project_block
     assert '"project-load", worker, done, failed, wait_on_close=True' in project_block
 
@@ -4024,13 +4061,13 @@ def test_round1_blocking_ui_paths_use_background_workers():
         if isinstance(node, ast.FunctionDef) and node.name == "details_with_cache"
     )
     assert any(
-        isinstance(node, ast.ListComp)
-        and isinstance(node.elt, ast.Call)
-        and isinstance(node.elt.func, ast.Name)
-        and node.elt.func.id == "recent_project_details"
-        and node.elt.args
-        and isinstance(node.elt.args[0], ast.Name)
-        and node.elt.args[0].id == "row"
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "recent_project_details"
+        and node.args
+        and isinstance(node.args[0], ast.Name)
+        and node.args[0].id == "row"
+        and any(kw.arg == "cache_index" for kw in node.keywords)
         for node in ast.walk(metadata_worker)
     )
     assert "load_project_center_preview(root, Path(preview_text))" in preview_source
@@ -4307,9 +4344,21 @@ def test_round3_wordslist_reader_does_not_materialize_full_text_source():
     ).read_text(encoding="utf-8")
     start = source.index("def read_noncomment_lines(")
     block = source[start:]
-    assert "iter_text_lines_detected" in block
+    assert "read_noncomment_text_lines" in block
     assert "read_text_detected" not in block
     assert ".splitlines()" not in block
+    # The new owner must retain a bounded decoded stream and LF-only split.
+    # Runtime boundary/encoding tests live in test_reference_word_stream_20261220.
+    import ast
+    encoding = Path(__file__).resolve().parents[1] / "src/picture_capture/text/encoding.py"
+    tree = ast.parse(encoding.read_text(encoding="utf-8"))
+    blocks = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
+                  and node.name == "_read_noncomment_blocks")
+    reads = [node for node in ast.walk(blocks) if isinstance(node, ast.Call)
+             and isinstance(node.func, ast.Attribute) and node.func.attr == "read"]
+    assert len(reads) == 1 and ast.unparse(reads[0]) == "handle.read(chunk_size)"
+    assert not any(isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                   and node.func.attr == "splitlines" for node in ast.walk(blocks))
 
 
 
@@ -5837,3 +5886,35 @@ def test_responsive_help_wrapping_does_not_self_trigger_on_label_configure():
     assert 'label.bind("<Configure>", schedule, add="+")' not in block
     assert "_pc_wrap_cache_key" in block
     assert "_pc_wrap_width" in block
+
+
+def test_page_template_copy_released_on_failure(monkeypatch):
+    from picture_capture.profile import semantics
+    import pytest
+
+    original_draw = semantics.ImageDraw.Draw
+    owned = []
+
+    def capture(image):
+        owned.append(image)
+        return original_draw(image)
+
+    monkeypatch.setattr(semantics.ImageDraw, "Draw", capture)
+    with Image.new("RGB", (150, 160), "black") as source:
+        settings = SimpleNamespace(profile_header_mode="present",
+                                   profile_header_percent="invalid")
+        with pytest.raises(ValueError):
+            semantics.page_template_analysis_image(source, settings)
+        assert len(owned) == 1 and owned[0] is not source
+        with pytest.raises(ValueError):
+            owned[0].getpixel((0, 0))
+        assert source.getpixel((0, 0)) == (0, 0, 0)
+
+        settings.profile_header_percent = 10
+        result = semantics.page_template_analysis_image(source, settings)
+        try:
+            assert result is owned[-1] and result is not source
+            assert result.getpixel((0, 0)) == (255, 255, 255)
+            assert source.getpixel((0, 0)) == (0, 0, 0)
+        finally:
+            result.close()

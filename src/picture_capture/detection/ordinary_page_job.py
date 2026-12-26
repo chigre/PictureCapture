@@ -6,10 +6,7 @@ its historical function identity, signature and call-time patched IO providers.
 """
 from __future__ import annotations
 
-from dataclasses import replace
-from pathlib import Path
 from typing import Any
-from PIL import Image
 from ..models import AppSettings
 
 def detect_entries_job_impl(

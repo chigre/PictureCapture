@@ -4,8 +4,12 @@ All source pixels, Profile percent/pixel conversions, current app callback
 seams and settings fields remain controlled by the owning GUI instance.
 """
 from __future__ import annotations
+from copy import copy
+from .settings.ratio_text import percent_text_to_ratio
+from ..profile.ocr_parameter_contract import validate_separator_safety_px, profile_validation_changed
 from typing import Any
 import tkinter as tk
+from ..proofreading.main_editor_sync import stage_main_only_editor_draft_for_view
 
 
 def apply_quick_settings(self, show_status: bool = True, persist: bool = False, silent_errors: bool = False, *, deps: dict[str, Any]) -> bool:
@@ -18,14 +22,35 @@ def apply_quick_settings(self, show_status: bool = True, persist: bool = False, 
     if getattr(self, "_batch_active", False):
         self.status_var.set("批量任务运行中，参数修改将在任务结束后再进行。")
         return False
+    if not stage_main_only_editor_draft_for_view(self):
+        return False
     try:
-        previous_ocr_language = str(getattr(self.settings, "ocr_language", "") or "")
+        # Validate on a private copy; do not mutate live project settings until
+        # every conversion and cross-field check has succeeded. Preserve the
+        # original object identity shared by the project and its controllers.
+        candidate = copy(self.settings)
+        pending = {}
+
+        def stage(name, value):
+            setattr(candidate, name, value)
+            pending[name] = getattr(candidate, name)
+
+        previous_ocr_language = str(getattr(candidate, "ocr_language", "") or "")
         original_geometry = {
             name: self._quick_geometry_value(name)
             for name in LAYOUT_PERCENT_AXES
             if name in self.quick_vars
         }
         for name, var in self.quick_vars.items():
+            # Traced geometry controls record which representation was edited.
+            # Do not re-apply a rounded display percentage on unrelated edits.
+            if (
+                name in original_geometry
+                and getattr(self, "_quick_trace_ready", False)
+                and name in getattr(self, "quick_pixel_vars", {})
+                and name not in self._quick_geometry_edit_source
+            ):
+                continue
             geometry_source = self._quick_geometry_edit_source.get(name, "percent")
             if (
                 name in original_geometry
@@ -51,10 +76,10 @@ def apply_quick_settings(self, show_status: bool = True, persist: bool = False, 
                     raise ValueError(f"{name} 不能小于 0。")
                 changed = value != original_geometry[name]
                 horizontal = not str(
-                    getattr(self.settings, "layout_writing_mode", "horizontal-tb") or "horizontal-tb"
+                    getattr(candidate, "layout_writing_mode", "horizontal-tb") or "horizontal-tb"
                 ).startswith("vertical")
                 if self.image is not None and horizontal and name == "start_y" and str(
-                    getattr(self.settings, "profile_header_mode", "auto") or "auto"
+                    getattr(candidate, "profile_header_mode", "auto") or "auto"
                 ) == "present":
                     if value > self.image.height:
                         raise ValueError(f"页眉Y必须在原图 0–{self.image.height} 之间。")
@@ -62,9 +87,9 @@ def apply_quick_settings(self, show_status: bool = True, persist: bool = False, 
                         percent = value * 100.0 / max(1, self.image.height)
                         if percent > 35.0:
                             raise ValueError("页眉不能超过原图高度的 35%。")
-                        self.settings.profile_header_percent = round(percent, 6)
+                        stage("profile_header_percent", round(percent, 6))
                 elif self.image is not None and horizontal and name == "bottom_y" and str(
-                    getattr(self.settings, "profile_footer_mode", "auto") or "auto"
+                    getattr(candidate, "profile_footer_mode", "auto") or "auto"
                 ) == "present":
                     if value > self.image.height:
                         raise ValueError(f"页尾Y必须在原图 0–{self.image.height} 之间。")
@@ -76,27 +101,35 @@ def apply_quick_settings(self, show_status: bool = True, persist: bool = False, 
                         )
                         if not 0.0 <= percent <= 35.0:
                             raise ValueError("页尾必须位于原图底部 35% 范围内。")
-                        self.settings.profile_footer_percent = round(percent, 6)
+                        stage("profile_footer_percent", round(percent, 6))
+                if not changed:
+                    # The effective template coordinate may differ from the
+                    # underlying project baseline; an unchanged edit is a no-op.
+                    continue
                 value = int(value)
             if name == "paddle_band_width_ratio" and not 1.0 <= float(value) <= 100.0:
                 raise ValueError("候选带宽比例必须在 1–100 之间；100 即原候选带宽。")
-            if name == "paddle_separator_safety_px" and not 0 <= int(value) <= 50:
-                raise ValueError("Y精修安全空间必须在 0–50 px 之间。")
+            if name == "paddle_separator_safety_px":
+                # Legacy out-of-range values must not block an unrelated
+                # quick edit or silently migrate existing projects.
+                if value == getattr(self.settings, name):
+                    continue
+                value = validate_separator_safety_px(value)
             if name == "paddle_separator_roi_width_ratio" and not 10.0 <= float(value) <= 100.0:
                 raise ValueError("Y精修横向分析范围必须在 10–100% 之间。")
             if name == "right_ratio" and not 1 <= float(value) <= 100:
-                raise ValueError("向右比例必须在 1–100% 之间。")
+                raise ValueError("横线显示长度必须在 1–100% 之间。")
             if name == "main_entry_x_ratio":
                 if not 0 <= float(value) <= 125:
                     raise ValueError("词条文本框偏移必须在 0–125% 之间。")
-                value = float(value) / 100.0
+                value = percent_text_to_ratio(var.get())
             if name in {"illustration_outline_width", "illustration_label_border_width", "page_section_width"} and not 1 <= int(value) <= 20:
                 raise ValueError("线条/外框粗细必须在 1–20 之间。")
             if name == "illustration_label_font_size" and not 5 <= int(value) <= 200:
                 raise ValueError("插图标签字号必须在 5–200 之间。")
             if name == "crop_preview_font_size" and not 5 <= int(value) <= 200:
                 raise ValueError("切图预览标签字号必须在 5–200 之间。")
-            setattr(self.settings, name, value)
+            stage(name, value)
         for font_setting_name in (
             "main_entry_font_family",
             "illustration_label_font_family",
@@ -104,36 +137,40 @@ def apply_quick_settings(self, show_status: bool = True, persist: bool = False, 
             "review_entry_font_family",
             "review_simplified_font_family",
         ):
-            setattr(
-                self.settings,
+            stage(
                 font_setting_name,
-                normalize_content_font_setting(getattr(self.settings, font_setting_name, "")),
+                normalize_content_font_setting(getattr(candidate, font_setting_name, "")),
             )
-        current_ocr_language = str(getattr(self.settings, "ocr_language", "") or "")
+        current_ocr_language = str(getattr(candidate, "ocr_language", "") or "")
         if current_ocr_language != previous_ocr_language:
             for setting_name, setting_value in language_effective_settings(
-                current_ocr_language, self.settings.layout_writing_mode,
+                current_ocr_language, candidate.layout_writing_mode,
             ).items():
-                if hasattr(self.settings, setting_name):
-                    setattr(self.settings, setting_name, setting_value)
+                if hasattr(candidate, setting_name):
+                    stage(setting_name, setting_value)
         # Lens always follows the active headword OCR language, including
         # old projects that still carry a historical independent value.
-        self.settings.paddle_lens_language = current_ocr_language
+        stage("paddle_lens_language", current_ocr_language)
         # Diagnostic view flags live only in the UI; never attempt to
         # persist an ad-hoc BooleanVar onto the slotted AppSettings model.
         for name, var in self.quick_bool_vars.items():
-            if hasattr(self.settings, name):
-                setattr(self.settings, name, bool(var.get()))
+            if hasattr(candidate, name):
+                stage(name, bool(var.get()))
         for name, var in getattr(self, "quick_color_vars", {}).items():
             value = str(var.get()).strip()
             if not re.fullmatch(r"#[0-9a-fA-F]{6}", value):
                 raise ValueError(f"{name} 不是有效的 #RRGGBB 颜色")
-            setattr(self.settings, name, value.lower())
-        if not (self.settings.paddle_use_paddleocr or self.settings.paddle_compare_tesseract or self.settings.paddle_enable_lens):
+            stage(name, value.lower())
+        if not (candidate.paddle_use_paddleocr or candidate.paddle_compare_tesseract
+                or candidate.paddle_tesseract_rescue or candidate.paddle_enable_lens):
             raise ValueError("OCR引擎至少需要勾选一个。")
-        self.settings.paddle_lens_mode = LENS_MODE_VALUES.get(self.lens_mode_var.get(), self.settings.paddle_lens_mode)
-        self.settings.hide_overlays = bool(self.hide_var.get())
-        self.settings.polygon_mode = bool(self.polygon_var.get())
+        stage("paddle_lens_mode", LENS_MODE_VALUES.get(self.lens_mode_var.get(), candidate.paddle_lens_mode))
+        stage("hide_overlays", bool(self.hide_var.get()))
+        stage("polygon_mode", bool(self.polygon_var.get()))
+        if profile_validation_changed(self.settings, candidate):
+            stage("profile_last_validated_pages", [])
+        for name, value in pending.items():
+            setattr(self.settings, name, value)
         if persist: self.save_settings()
         self.sync_quick_settings()
         self.redraw()
@@ -258,7 +295,10 @@ def choose_overlay_color(self, setting_name: str, button: tk.Button, *, deps: di
     self._quick_parameter_changed(immediate=True)
 
 def _apply_overlay_visibility_toggle(self, setting_name: str, variable: tk.BooleanVar) -> None:
-    """ apply overlay visibility toggle."""
+    """Apply a visual setting without discarding an active headword draft."""
+    if not stage_main_only_editor_draft_for_view(self):
+        variable.set(bool(getattr(self.settings, setting_name)))
+        return
     setattr(self.settings, setting_name, bool(variable.get()))
     if setting_name == "show_rulers" and not bool(variable.get()):
         self._hide_ruler_hint()

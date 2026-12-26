@@ -27,6 +27,7 @@ class IllustrationMaskStats:
     masked: int = 0
     rejected_small: int = 0
     rejected_headlike: int = 0
+    reuse_skipped_reason: str = ""
 
 
 def _region_box(region: Any) -> tuple[int, int, int, int] | None:
@@ -110,20 +111,26 @@ def mask_large_illustrations_for_layout(
     )
     reuse_existing = bool(getattr(settings, "layout_mask_illustrations_use_existing", False))
     if reuse_existing:
+        def skipped(reason: str):
+            # Reuse is read-only and optional. Absence is not evidence that
+            # the page contains no illustrations; report it explicitly.
+            if candidate_debug is not None:
+                candidate_debug.append({"status": "skipped_existing_ppp", "reason": reason})
+            return image, IllustrationMaskStats(reuse_skipped_reason=reason)
+
         if source_image_path is None:
-            raise ValueError(
-                "已启用使用已有的插图数据，但当前 Layout 入口没有对应图片路径，"
-                "无法确定 PPP 文件。"
-            )
+            return skipped("未提供图片路径，无法定位 PPP；本次跳过插图白化。")
         from ..persistence.project_storage import ppp_read_path_for_image
         from ..io.formats import read_ppp
-        ppp_file = ppp_read_path_for_image(Path(source_image_path))
-        if not ppp_file.is_file():
-            raise FileNotFoundError(
-                f"当前页缺少 PPP 插图数据：{ppp_file}；"
-                "复用模式不会重新检测。请先运行插图识别，或关闭复用。"
-            )
-        regions = read_ppp(ppp_file)
+        try:
+            ppp_file = ppp_read_path_for_image(Path(source_image_path))
+            if not ppp_file.is_file():
+                return skipped("当前页缺少 PPP 插图数据；本次跳过白化，不重新识别。")
+            regions = read_ppp(ppp_file)
+            if any(_region_box(region) is None for region in regions):
+                return skipped("PPP 多边形数据无效；本次跳过插图白化。")
+        except (OSError, ValueError, TypeError, OverflowError) as exc:
+            return skipped(f"PPP 读取失败（{type(exc).__name__}）；本次跳过插图白化。")
         if candidate_debug is not None:
             for region in regions:
                 candidate_debug.append({
@@ -243,6 +250,8 @@ def append_mask_reason(understanding: Any, stats: IllustrationMaskStats) -> None
             f" small_rejected={int(stats.rejected_small)}"
             f" headlike_rejected={int(stats.rejected_headlike)}"
         )
+        if stats.reuse_skipped_reason:
+            layout.reason += f"; illustration_reuse_skipped={stats.reuse_skipped_reason}"
     except Exception:
         pass
 

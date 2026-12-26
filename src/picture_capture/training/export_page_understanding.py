@@ -15,6 +15,8 @@ from ..persistence.page_sections import read_page_sections
 from ..layout.page_understanding import page_understanding_diagnostics
 from ..layout.composition import understand_composed_page
 from .export_unified_layout import write_training_unified_layout_diagnostic
+from .export_session import training_stage_completed
+from .page_pixels import staged_rgb, shared_training_page
 
 
 def build_export_training_page_with_understanding(
@@ -22,6 +24,7 @@ def build_export_training_page_with_understanding(
 ):
     """Wrap the existing v3 exporter without changing its correction contract."""
 
+    @shared_training_page
     def export_training_page_with_understanding(
         page: Path,
         project_root: Path,
@@ -39,8 +42,7 @@ def build_export_training_page_with_understanding(
         image: Image.Image | None = None
         analysis_image: Image.Image | None = None
         try:
-            with Image.open(page) as opened:
-                image = normalize_page_rgb(opened)
+            image = staged_rgb(staging_root / str(record["image"]), Image.open, normalize_page_rgb)
             analysis_image, mask_stats = mask_large_illustrations_for_layout(
                 image,
                 settings,
@@ -89,6 +91,7 @@ def build_export_training_page_with_understanding(
                 except Exception:
                     pass
 
+        training_stage_completed("page_understanding_diagnostics")
         # The Page Understanding summary above is not the same artifact as
         # the explicitly exported unified Layout diagnostics button. Produce
         # the complete, per-page, source-pixel-bound JSON in the training ZIP.
@@ -107,6 +110,7 @@ def build_export_training_page_with_understanding(
             json.dumps(annotation, ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
+        training_stage_completed("unified_layout_diagnostics_and_write")
         return record
 
     return export_training_page_with_understanding

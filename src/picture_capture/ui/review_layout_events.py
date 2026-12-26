@@ -6,6 +6,7 @@ passed by the root app at invocation, never captured at import time.
 """
 from __future__ import annotations
 from typing import Any, TYPE_CHECKING
+from .review_initial_priority import begin_initial_crop_priority, release_initial_crop_priority
 
 if TYPE_CHECKING:
     import tkinter as tk
@@ -139,19 +140,34 @@ def _initialize_review_layout_and_rows(self, *, deps: dict[str, Any]) -> None:
             return
     except tk.TclError:
         return
-    self._fit_review_left_pane_to_toolbar()
     try:
-        self.update_idletasks()
-    except tk.TclError:
-        return
-    if self._review_auto_zoom_job is not None:
+        self._fit_review_left_pane_to_toolbar()
         try:
-            self.after_cancel(self._review_auto_zoom_job)
+            self.update_idletasks()
         except tk.TclError:
-            pass
-        self._review_auto_zoom_job = None
-    self._review_auto_zoom_width = self._review_image_area_width()
-    self._request_render_rows(focus_index=0)
+            return
+        if self._review_auto_zoom_job is not None:
+            try:
+                self.after_cancel(self._review_auto_zoom_job)
+            except tk.TclError:
+                pass
+            self._review_auto_zoom_job = None
+        self._review_auto_zoom_width = self._review_image_area_width()
+        # Reserve a bounded head start for the interactive crop. The reference
+        # worker waits without consuming CPU and can still start independently.
+        begin_initial_crop_priority(self)
+        self._request_render_rows(focus_index=0)
+    finally:
+        # Independent reference lookup remains available even after an
+        # unsuccessful layout or crop attempt, provided the view is live.
+        try:
+            alive = self.winfo_exists()
+        except tk.TclError:
+            alive = False
+        if not alive or getattr(self, "_review_render_cancel", None) is None:
+            release_initial_crop_priority(self)
+        if alive:
+            self.refresh_wordslist_display()
 
 def _review_image_area_width(self, canvas_width: int | None = None, *, deps: dict[str, Any]) -> int:
     tk = deps["tk"]
@@ -191,8 +207,26 @@ def _apply_auto_review_zoom_resize(self, *, deps: dict[str, Any]) -> None:
     if not self.review_zoom_auto:
         return
     if getattr(self, "_filter_rows_active", False):
+        # A geometry-only callback has no publication authority while a human
+        # correction owns the displayed crop. In particular, do not start an
+        # epoch-wide source revalidation during the save debounce: the save
+        # worker independently checks the original image/SECTION witness and
+        # can reject a transient source change without retiring the editor.
+        from .review_page_sync import focused_review_save_pending
+        if focused_review_save_pending(self):
+            return
         self._request_filter_batch_render()
     else:
+        # The first render may already have captured this exact usable width
+        # while native Configure events were settling. Do not cancel its
+        # decode and start over just because the delayed resize timer fires.
+        # Its existing terminal owner still checks all geometry and text.
+        inflight = getattr(self, "_review_render_width_owner", None)
+        cancel = getattr(self, "_review_render_cancel", None)
+        if (not getattr(self, "vars", ()) and inflight is not None
+                and cancel is not None and inflight[0] is cancel
+                and not cancel.is_set() and inflight[1] == self._review_image_area_width()):
+            return
         self._request_render_rows(focus_index=self.active_index)
 
 def _stored_review_zoom_percent(self, *, deps: dict[str, Any]) -> float:

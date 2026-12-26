@@ -149,7 +149,6 @@ def block_after_separator(
     distance = max(0.0, float(line.y0) - local_v)
 
     body = column.body_mode
-    outer = _stable_outer_mode(column, reference)
     body_ids = _line_ids(body)
     outer_ids = {id(item) for item in _outer_entry_lines(column, reference)}
     on_body = id(line) in body_ids
