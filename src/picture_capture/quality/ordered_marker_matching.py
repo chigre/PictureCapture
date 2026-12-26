@@ -42,29 +42,34 @@ def match_ordered_markers(
         key = (left, right)
         allowed[key] = min(cost, allowed.get(key, float("inf")))
 
-    # Full DP, but memory stays bounded by the number of marker candidates per
-    # page (usually tens, not tens of thousands). No recursion or float scores
-    # that conflate one extra true match with shorter distances.
-    best: list[list[tuple[int, float]]] = [
-        [(0, 0.0) for _ in range(m + 1)] for _ in range(n + 1)
-    ]
-    moves = [[0] * (m + 1) for _ in range(n + 1)]
+    if not allowed:
+        return []
+
+    # Only the previous and current score rows are needed to choose a move.
+    # Retain one byte per cell for exact traceback, preserving score ordering,
+    # strict comparisons and the original tie-breaking behavior. The DP time
+    # remains quadratic, but the full Python-object score grid is eliminated.
+    prior = [(0, 0.0)] * (m + 1)
+    moves = [bytearray(m + 1) for _ in range(n + 1)]
     for i in range(1, n + 1):
+        current = [(0, 0.0)] * (m + 1)
+        row_moves = moves[i]
         for j in range(1, m + 1):
             # 1=skip left; 2=skip right; 3=match.
-            chosen = best[i - 1][j]
+            chosen = prior[j]
             move = 1
-            if best[i][j - 1] > chosen:
-                chosen, move = best[i][j - 1], 2
+            if current[j - 1] > chosen:
+                chosen, move = current[j - 1], 2
             distance = allowed.get((i - 1, j - 1))
             if distance is not None:
                 candidate = (
-                    best[i - 1][j - 1][0] + 1,
-                    best[i - 1][j - 1][1] - distance,
+                    prior[j - 1][0] + 1,
+                    prior[j - 1][1] - distance,
                 )
                 if candidate > chosen:
                     chosen, move = candidate, 3
-            best[i][j], moves[i][j] = chosen, move
+            current[j], row_moves[j] = chosen, move
+        prior = current
 
     result: list[tuple[int, int]] = []
     i, j = n, m
