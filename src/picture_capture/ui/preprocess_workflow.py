@@ -203,7 +203,7 @@ def _preprocess_export_settings_changed(self, deps: PreprocessUiDeps, _event=Non
             and (self.project is None or all(
                 getattr(self.project.settings, name, None) == value for name, value in values.items()))):
         if project_publication_warning(self):
-            self.status_var.set("预处理参数仅在本次会话生效，磁盘配置未确认；请核对后重新加载项目。")
+            self.status_var.set("预处理参数已在当前会话生效，磁盘配置未确认；请核对后重新加载项目。")
         return
     self.settings.preprocess_export_canvas_enabled = enabled
     self.settings.preprocess_export_canvas_mode = mode
@@ -236,7 +236,7 @@ def _preprocess_export_settings_changed(self, deps: PreprocessUiDeps, _event=Non
             self._preprocess_result_for_page(self.current_index)
         )
     if settings_failed:
-        self.status_var.set("预处理参数仅在本次会话生效，磁盘配置未确认；请核对后重新加载项目。")
+        self.status_var.set("预处理参数已在当前会话生效，磁盘配置未确认；请核对后重新加载项目。")
 
 
 def _preprocess_settings_changed(self, deps: PreprocessUiDeps, _event=None) -> None:
@@ -250,7 +250,7 @@ def _preprocess_settings_changed(self, deps: PreprocessUiDeps, _event=None) -> N
             and (self.project is None or all(
                 getattr(self.project.settings, name, None) == value for name, value in values.items()))):
         if project_publication_warning(self):
-            self.status_var.set("预处理参数仅在本次会话生效，磁盘配置未确认；请核对后重新加载项目。")
+            self.status_var.set("预处理参数已在当前会话生效，磁盘配置未确认；请核对后重新加载项目。")
         return
     self.settings.preprocess_safety_margin_px = safety
     self.settings.preprocess_auto_deskew = auto_deskew
@@ -270,7 +270,7 @@ def _preprocess_settings_changed(self, deps: PreprocessUiDeps, _event=None) -> N
         self.preprocess_status_var.set("预处理参数已改变；当前页结果需要重新分析。")
         self.analyze_preprocess_current(silent=True)
     if settings_failed:
-        self.status_var.set("预处理参数仅在本次会话生效，磁盘配置未确认；请核对后重新加载项目。")
+        self.status_var.set("预处理参数已在当前会话生效，磁盘配置未确认；请核对后重新加载项目。")
 
 
 def _set_workspace_preprocess_locked(self, deps: PreprocessUiDeps, locked: bool) -> None:
