@@ -44,12 +44,16 @@ No outcome-based filtering; freeze manifest before model comparison.
 Geometry alignment uses the established same-column, monotone,
 maximum-cardinality/minimum-displacement matcher; text cannot influence
 matches. Report micro P/R/F1 and counts per book and pooled. Exact word
-rate is reported among matched pairs and all reference entries. CER is
+rate is reported among matched pairs, all reference entries and all predictions.
+Also report micro counts/metrics by declared language and layout, and conditional
+matched-position median and nearest-rank P95 absolute canonical V error. A zero
+matched count produces null positional summaries. CER is
 Unicode code-point Levenshtein, without normalization, both matched-only and
 end-to-end (all missed reference characters as deletions, extra predicted
 characters as insertions). Undefined denominators are null; inherited
 empty/empty detection conventions remain explicit through TP/FP/FN.
 CER may exceed 1. Real data provenance/label declarations require human
 audit; this program cannot independently prove a license or annotation.
-No aggregate across evidence classes. Pilot does not yet cover reading
+Use anonymized identifiers and labels if reports will be shared. No aggregate
+across evidence classes. Pilot does not yet cover reading
 order, crop quality, human time or actual detector execution.

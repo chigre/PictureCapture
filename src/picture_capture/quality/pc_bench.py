@@ -8,8 +8,10 @@ from __future__ import annotations
 from collections import defaultdict
 from hashlib import sha256
 import json
+from math import ceil
 from pathlib import Path
 import re
+from statistics import median
 
 from .detection_quality_metrics import match_sorted_marker_rows, pooled_counts
 
@@ -115,6 +117,7 @@ def page_counts(predictions, truth, tolerance):
         "matched_edits": edits, "matched_reference_chars": sum(len(ref[r][2]) for _, r in pairs),
         "end_to_end_edits": edits + missed_chars + extra_chars,
         "reference_chars": sum(len(row[2]) for row in ref),
+        "position_offsets": [abs(pred[p][1] - ref[r][1]) for p, r in pairs],
     }
 
 
@@ -122,6 +125,8 @@ def _summarize(rows):
     keys = ("tp", "fp", "fn", "exact_text", "matched_edits", "matched_reference_chars",
             "end_to_end_edits", "reference_chars", "failed_pages")
     counts = {key: sum(row[key] for row in rows) for key in keys}
+    offsets = sorted(offset for row in rows for offset in row["position_offsets"])
+
     def ratio(a, b):
         return round(a / b, 6) if b else None
     return {
@@ -129,6 +134,9 @@ def _summarize(rows):
         **pooled_counts(counts["tp"], counts["fp"], counts["fn"]),
         "matched_exact_rate": ratio(counts["exact_text"], counts["tp"]),
         "all_reference_exact_rate": ratio(counts["exact_text"], counts["tp"] + counts["fn"]),
+        "all_prediction_exact_rate": ratio(counts["exact_text"], counts["tp"] + counts["fp"]),
+        "median_abs_delta_v": median(offsets) if offsets else None,
+        "p95_abs_delta_v": offsets[ceil(len(offsets) * .95) - 1] if offsets else None,
         "matched_cer": ratio(counts["matched_edits"], counts["matched_reference_chars"]),
         "end_to_end_cer": ratio(counts["end_to_end_edits"], counts["reference_chars"]),
     }
@@ -219,6 +227,10 @@ def evaluate(manifest_path, predictions_path, *, split="test", tolerance=12):
         row = page_counts(prediction.get("entries"), truth.get("entries"), tolerance)
         row["failed_pages"] = int(failed)
         results[bid].append(row)
+    by_language, by_layout = defaultdict(list), defaultdict(list)
+    for bid, rows in results.items():
+        by_language[books[bid]["language"]].extend(rows)
+        by_layout[books[bid]["layout"]].extend(rows)
     return {
         "schema": REPORT_SCHEMA, "dataset_version": version, "dataset_kind": kind,
         "manifest_sha256": sha256(manifest_data).hexdigest(),
@@ -227,6 +239,8 @@ def evaluate(manifest_path, predictions_path, *, split="test", tolerance=12):
         "split": split, "tolerance": tolerance,
         "text_unit": "unicode_code_point_without_normalization",
         "per_dictionary": {bid: _summarize(rows) for bid, rows in sorted(results.items())},
+        "per_language": {key: _summarize(rows) for key, rows in sorted(by_language.items())},
+        "per_layout": {key: _summarize(rows) for key, rows in sorted(by_layout.items())},
         "pooled": _summarize([row for rows in results.values() for row in rows]),
         "limitation": "Provenance fields are declared by the dataset owner; synthetic results are not real-scan accuracy.",
     }

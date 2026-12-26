@@ -104,3 +104,52 @@ def test_verified_empty_reference_is_not_missing_label():
     assert row["fp"] == 1 and row["end_to_end_edits"] == 1 and row["reference_chars"] == 0
     with pytest.raises(ValueError):
         page_counts([], None, 0)
+
+
+
+def test_micro_aggregation_and_strata_do_not_hide_failed_book(tmp_path):
+    mp, rp, manifest, run = fixture(tmp_path)
+    source = tmp_path / "second.bin"
+    source.write_bytes(b"second distinct synthetic fixture")
+    digest = sha256(source.read_bytes()).hexdigest()
+    truth_hash = save(tmp_path / "second.json", dict(
+        schema="pc-bench-page-truth-v1", annotation_status="synthetic_contract",
+        source_sha256=digest, coordinate_space="canonical_column_v",
+        entries=[entry(i * 30, "a") for i in range(8)]))
+    manifest["dictionaries"].append(dict(
+        id="book2", split="test", license="synthetic", provenance="fixture",
+        language="latin", layout="vertical",
+        pages=[dict(id="page1", source_sha256=digest, truth_sha256=truth_hash,
+                    source_file=source.name, truth_file="second.json")]))
+    run["manifest_sha256"] = save(mp, manifest)
+    run["pages"].append(dict(dictionary_id="book2", page_id="page1",
+        source_sha256=digest, coordinate_space="canonical_column_v", status="failed", entries=[]))
+    save(rp, run)
+    report = evaluate(mp, rp, tolerance=2)
+    assert report["per_dictionary"]["book2"]["recall"] == 0
+    assert report["per_language"]["latin"]["failed_pages"] == 1
+    assert report["per_layout"]["vertical"]["fn"] == 8
+    assert report["pooled"]["recall"] == .2
+    assert report["pooled"]["median_abs_delta_v"] == .5
+    assert report["pooled"]["p95_abs_delta_v"] == 1
+    assert report["pooled"]["all_prediction_exact_rate"] == .333333
+
+
+@pytest.mark.parametrize("fault", ["duplicate_json_key", "bad_model_digest", "failed_with_entries",
+                                    "missing_coordinate", "negative_coordinate"])
+def test_invalid_metadata_cannot_be_scored(tmp_path, fault):
+    mp, rp, _, run = fixture(tmp_path)
+    if fault == "duplicate_json_key":
+        rp.write_text('{"schema":"duplicate",' + rp.read_text(encoding="utf-8")[1:], encoding="utf-8")
+    else:
+        if fault == "bad_model_digest":
+            run["model_sha256"] = "unknown"
+        elif fault == "failed_with_entries":
+            run["pages"][0]["status"] = "failed"
+        elif fault == "missing_coordinate":
+            del run["pages"][0]["entries"][0]["v"]
+        elif fault == "negative_coordinate":
+            run["pages"][0]["entries"][0]["v"] = -1
+        save(rp, run)
+    with pytest.raises(ValueError):
+        evaluate(mp, rp)

@@ -18,6 +18,8 @@ are historical archive pointers, not a live task queue.
 - Complete CPU production endurance and full regression gates. Actual GPU hardware acceptance is deferred.
 - #562 completed and closed; #503 and #483 closed as redundant at owner direction. Their existing safeguards and tests remain, but separate operator acceptance is no longer a delivery requirement.
 
+- PC-Bench initial local evaluation protocol: [pilot manifest and metrics](PC_BENCH_PILOT.md). Existing detection tools and historical provenance remain valid for their stated evidence class. No real dataset score until independent labels and lawful access are available.
+
 ## Resume safely
 
 Check live main, sole active Draft PR and exact-head CI in GitHub before editing.
