@@ -57,3 +57,21 @@ audit; this program cannot independently prove a license or annotation.
 Use anonymized identifiers and labels if reports will be shared. No aggregate
 across evidence classes. Pilot does not yet cover reading
 order, crop quality, human time or actual detector execution.
+
+## Paired candidate comparison
+
+`python scripts/pc_bench.py MANIFEST.json CANDIDATE.json --baseline BASELINE.json --split test --tolerance 12`
+
+Both complete runs are independently validated against the same manifest,
+source and truth digests. Report includes both run identities, pooled and
+stratified candidate-minus-baseline deltas, page-level deltas, newly failed
+and recovered pages, and explicit regression signals (increased missed or
+spurious entries, edit count, failed status, or decreased exact texts).
+Undefined rates remain null. A pooled improvement does not erase a
+regressed page. Regression signals are descriptive, not a statistical test,
+a release threshold or a measure of individual-entry transitions. Model and
+configuration differences remain visible; they may confound revision
+effects. No candidate is automatically selected. Use `--page-details` for
+a single run's per-page metrics. Page identifiers must be anonymized before
+sharing either report. Inputs remain read-only, and no text or file path is
+emitted.

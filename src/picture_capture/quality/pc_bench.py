@@ -142,7 +142,7 @@ def _summarize(rows):
     }
 
 
-def evaluate(manifest_path, predictions_path, *, split="test", tolerance=12):
+def evaluate(manifest_path, predictions_path, *, split="test", tolerance=12, page_details=False):
     """Verify source/truth hashes, complete split coverage, then score each book.
 
     No OCR execution, dataset transfer, write-back, text or path in report.
@@ -202,6 +202,7 @@ def evaluate(manifest_path, predictions_path, *, split="test", tolerance=12):
     if supplied.keys() != expected.keys():
         raise ValueError("Incomplete prediction coverage; use explicit failed page records")
     results = defaultdict(list)
+    pages = []
     root = manifest_path.parent
     for (bid, pid), page in expected.items():
         source = page["source_sha256"]
@@ -227,6 +228,8 @@ def evaluate(manifest_path, predictions_path, *, split="test", tolerance=12):
         row = page_counts(prediction.get("entries"), truth.get("entries"), tolerance)
         row["failed_pages"] = int(failed)
         results[bid].append(row)
+        if page_details:
+            pages.append({"dictionary_id": bid, "page_id": pid, **_summarize([row])})
     by_language, by_layout = defaultdict(list), defaultdict(list)
     for bid, rows in results.items():
         by_language[books[bid]["language"]].extend(rows)
@@ -242,5 +245,71 @@ def evaluate(manifest_path, predictions_path, *, split="test", tolerance=12):
         "per_language": {key: _summarize(rows) for key, rows in sorted(by_language.items())},
         "per_layout": {key: _summarize(rows) for key, rows in sorted(by_layout.items())},
         "pooled": _summarize([row for rows in results.values() for row in rows]),
+        **({"per_page": pages} if page_details else {}),
         "limitation": "Provenance fields are declared by the dataset owner; synthetic results are not real-scan accuracy.",
+    }
+
+
+_COMPARISON_KEYS = (
+    "tp", "fp", "fn", "exact_text", "failed_pages", "precision", "recall", "f1",
+    "matched_exact_rate", "all_reference_exact_rate", "all_prediction_exact_rate",
+    "matched_cer", "end_to_end_cer", "median_abs_delta_v", "p95_abs_delta_v",
+    "end_to_end_edits",
+)
+
+
+def _score_delta(before, after):
+    """Candidate minus baseline; undefined rates remain undefined."""
+    return {
+        key: (round(after[key] - before[key], 6)
+              if before[key] is not None and after[key] is not None else None)
+        for key in _COMPARISON_KEYS
+    }
+
+
+def compare_runs(manifest_path, baseline_path, candidate_path, *, split="test", tolerance=12):
+    """Paired full-coverage comparison without hiding failed or regressed pages."""
+    baseline = evaluate(manifest_path, baseline_path, split=split, tolerance=tolerance,
+                        page_details=True)
+    candidate = evaluate(manifest_path, candidate_path, split=split, tolerance=tolerance,
+                         page_details=True)
+    for key in ("manifest_sha256", "dataset_kind", "dataset_version", "split", "tolerance", "text_unit"):
+        if baseline[key] != candidate[key]:
+            raise ValueError("Comparison requires the same frozen dataset and scoring contract")
+    def page_map(report):
+        return {(row["dictionary_id"], row["page_id"]): row for row in report.pop("per_page")}
+    before, after = page_map(baseline), page_map(candidate)
+    if before.keys() != after.keys():
+        raise ValueError("Comparison page coverage changed")
+    rows = []
+    newly_failed = recovered = 0
+    for key in sorted(before):
+        a, b = before[key], after[key]
+        if (a["tp"] + a["fn"], a["reference_chars"]) != (b["tp"] + b["fn"], b["reference_chars"]):
+            raise ValueError("Comparison reference counts changed")
+        delta = _score_delta(a, b)
+        newly_failed += int(not a["failed_pages"] and bool(b["failed_pages"]))
+        recovered += int(bool(a["failed_pages"]) and not b["failed_pages"])
+        worse = [metric for metric in ("fp", "fn", "end_to_end_edits", "failed_pages")
+                 if delta[metric] > 0]
+        if delta["exact_text"] < 0:
+            worse.append("exact_text")
+        rows.append({"dictionary_id": key[0], "page_id": key[1], "delta": delta,
+                     "regression_signals": worse})
+    strata = {}
+    for name in ("per_dictionary", "per_language", "per_layout"):
+        if baseline[name].keys() != candidate[name].keys():
+            raise ValueError("Comparison strata changed")
+        strata[name] = {key: _score_delta(baseline[name][key], candidate[name][key])
+                        for key in baseline[name]}
+    return {
+        "schema": "pc-bench-comparison-v1",
+        "baseline": baseline, "candidate": candidate,
+        "delta": {"pooled": _score_delta(baseline["pooled"], candidate["pooled"]), **strata},
+        "per_page": rows,
+        "pages_with_regression_signals": sum(bool(row["regression_signals"]) for row in rows),
+        "newly_failed_pages": newly_failed, "recovered_pages": recovered,
+        "limitation": "Paired descriptive deltas, not statistical significance or individual-entry transitions. "
+                      "Different declared configs/models may confound revision effects. "
+                      "Use anonymized page identifiers before sharing.",
     }

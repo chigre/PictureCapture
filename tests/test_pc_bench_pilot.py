@@ -153,3 +153,66 @@ def test_invalid_metadata_cannot_be_scored(tmp_path, fault):
         save(rp, run)
     with pytest.raises(ValueError):
         evaluate(mp, rp)
+
+
+def test_paired_comparison_keeps_regressions_visible(tmp_path):
+    from picture_capture.quality.pc_bench import compare_runs
+
+    mp, rp, manifest, baseline = fixture(tmp_path)
+    source = tmp_path / "second.bin"
+    source.write_bytes(b"second synthetic source")
+    digest = sha256(source.read_bytes()).hexdigest()
+    truth_hash = save(tmp_path / "second.json", dict(
+        schema="pc-bench-page-truth-v1", annotation_status="synthetic_contract",
+        source_sha256=digest, coordinate_space="canonical_column_v",
+        entries=[entry(i * 30, "a") for i in range(8)]))
+    manifest["dictionaries"][0]["pages"].append(dict(
+        id="page2", source_sha256=digest, truth_sha256=truth_hash,
+        source_file=source.name, truth_file="second.json"))
+    baseline["manifest_sha256"] = save(mp, manifest)
+    baseline["pages"].append(dict(dictionary_id="book1", page_id="page2",
+        source_sha256=digest, coordinate_space="canonical_column_v", status="failed", entries=[]))
+    save(rp, baseline)
+    candidate = json.loads(rp.read_text(encoding="utf-8"))
+    candidate["revision"] = "d" * 40
+    candidate["pages"][0].update(status="failed", entries=[])
+    candidate["pages"][1].update(status="ok", entries=[entry(i * 30, "a") for i in range(8)])
+    cp = tmp_path / "candidate.json"
+    save(cp, candidate)
+    report = compare_runs(mp, rp, cp)
+    assert report["schema"] == "pc-bench-comparison-v1"
+    assert report["delta"]["pooled"]["recall"] == .6
+    assert report["newly_failed_pages"] == report["recovered_pages"] == 1
+    assert report["pages_with_regression_signals"] == 1
+    assert report["per_page"][0]["regression_signals"] == ["fn", "end_to_end_edits", "failed_pages", "exact_text"]
+    assert report["per_page"][0]["delta"]["matched_cer"] is None
+    assert report["per_page"][1]["delta"]["fn"] == -8
+    assert report["baseline"]["revision"] != report["candidate"]["revision"]
+    assert "𠯩" not in json.dumps(report, ensure_ascii=False)
+
+
+def test_page_details_are_opt_in_and_keep_default_report(tmp_path):
+    mp, rp, _, _ = fixture(tmp_path)
+    plain = evaluate(mp, rp)
+    detailed = evaluate(mp, rp, page_details=True)
+    row = detailed.pop("per_page")[0]
+    assert detailed == plain
+    assert row.pop("dictionary_id") == "book1"
+    assert row.pop("page_id") == "page1"
+    assert row == plain["pooled"]
+
+
+@pytest.mark.parametrize("fault", ["coverage", "manifest", "source"])
+def test_paired_comparison_refuses_incomplete_or_mismatched_candidate(tmp_path, fault):
+    from picture_capture.quality.pc_bench import compare_runs
+    mp, rp, _, candidate = fixture(tmp_path)
+    cp = tmp_path / "candidate.json"
+    if fault == "coverage":
+        candidate["pages"].clear()
+    elif fault == "manifest":
+        candidate["manifest_sha256"] = "0" * 64
+    else:
+        candidate["pages"][0]["source_sha256"] = "0" * 64
+    save(cp, candidate)
+    with pytest.raises(ValueError):
+        compare_runs(mp, rp, cp)
