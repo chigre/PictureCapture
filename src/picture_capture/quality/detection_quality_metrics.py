@@ -5,6 +5,7 @@ All rows are (canonical_column, canonical_reading_axis_y) tuples.
 """
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from collections.abc import Sequence
 
 from .ordered_marker_matching import match_ordered_markers
@@ -21,12 +22,38 @@ def match_sorted_marker_rows(
     """Align canonical, already sorted rows without looking at their text."""
     if tolerance < 0:
         raise ValueError("matching tolerance must be nonnegative")
-    edges = (
-        (abs(y - ry), pi, ri)
-        for pi, (col, y) in enumerate(predicted)
-        for ri, (rcol, ry) in enumerate(reference)
-        if col == rcol and abs(y - ry) <= tolerance
-    )
+    if not len(predicted) or not len(reference):
+        return []
+    if (type(tolerance) is not int
+            or any(type(col) is not int or type(v) is not int for col, v in predicted)
+            or any(type(col) is not int or type(v) is not int for col, v in reference)):
+        # Keep the historical numeric compatibility path outside the canonical
+        # integer coordinate contract (including fractional tolerances).
+        edges = (
+            (abs(y - ry), pi, ri)
+            for pi, (col, y) in enumerate(predicted)
+            for ri, (rcol, ry) in enumerate(reference)
+            if col == rcol and abs(y - ry) <= tolerance
+        )
+    else:
+        by_column = {}
+        for ri, (col, v) in enumerate(reference):
+            by_column.setdefault(col, []).append((v, ri))
+        for rows in by_column.values():
+            rows.sort()
+
+        def candidate_edges():
+            # Retain original reference indices, including duplicate V values.
+            # Only enumerate the inclusive same-column tolerance window.
+            for pi, (col, y) in enumerate(predicted):
+                rows = by_column.get(col, ())
+                start = bisect_left(rows, (y - tolerance, -1))
+                end = bisect_right(rows, (y + tolerance, len(reference)))
+                for position in range(start, end):
+                    v, ri = rows[position]
+                    yield abs(y - v), pi, ri
+
+        edges = candidate_edges()
     return match_ordered_markers(len(predicted), len(reference), edges)
 
 
