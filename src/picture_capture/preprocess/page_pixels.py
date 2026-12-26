@@ -104,6 +104,15 @@ def normalize_page_rgb(image: Image.Image) -> Image.Image:
     try:
         has_alpha = "A" in oriented.getbands() or "transparency" in oriented.info
         if has_alpha:
+            if oriented.mode == "LA":
+                # White compositing is channel-independent. Keep the gray
+                # and alpha planes compact instead of expanding the full
+                # page to RGBA before producing its canonical RGB pixels.
+                with (oriented.getchannel("L") as luminance,
+                      oriented.getchannel("A") as alpha,
+                      Image.new("L", oriented.size, 255) as gray):
+                    gray.paste(luminance, (0, 0), alpha)
+                    return gray.convert("RGB")
             rgba = oriented if oriented.mode == "RGBA" else oriented.convert("RGBA")
             try:
                 # Over an opaque white background, RGB paste with the RGBA
