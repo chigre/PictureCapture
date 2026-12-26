@@ -121,7 +121,7 @@ def page_counts(predictions, truth, tolerance):
     }
 
 
-def _summarize(rows):
+def _summarize(rows, *, geometry_only=False):
     keys = ("tp", "fp", "fn", "exact_text", "matched_edits", "matched_reference_chars",
             "end_to_end_edits", "reference_chars", "failed_pages")
     counts = {key: sum(row[key] for row in rows) for key in keys}
@@ -129,7 +129,7 @@ def _summarize(rows):
 
     def ratio(a, b):
         return round(a / b, 6) if b else None
-    return {
+    summary = {
         "pages": len(rows), **counts,
         **pooled_counts(counts["tp"], counts["fp"], counts["fn"]),
         "matched_exact_rate": ratio(counts["exact_text"], counts["tp"]),
@@ -140,6 +140,12 @@ def _summarize(rows):
         "matched_cer": ratio(counts["matched_edits"], counts["matched_reference_chars"]),
         "end_to_end_cer": ratio(counts["end_to_end_edits"], counts["reference_chars"]),
     }
+    if geometry_only:
+        for key in ("exact_text", "matched_edits", "matched_reference_chars", "end_to_end_edits",
+                    "matched_exact_rate", "all_reference_exact_rate", "all_prediction_exact_rate",
+                    "matched_cer", "end_to_end_cer"):
+            summary[key] = None
+    return summary
 
 
 def _manifest_selection(manifest, split):
@@ -177,7 +183,14 @@ def _manifest_selection(manifest, split):
     return books, expected
 
 
-def produce_predictions(manifest_path, *, split, revision, config_sha256, model_sha256, detect):
+def _prediction_scope(value):
+    if value not in ("geometry_and_text", "geometry_only"):
+        raise ValueError("Unknown prediction scope")
+    return value
+
+
+def produce_predictions(manifest_path, *, split, revision, config_sha256, model_sha256, detect,
+                        prediction_scope="geometry_and_text"):
     """Run a trusted local detector on exact source bytes, without opening truth.
 
     The callable receives only immutable scan bytes and book/page identifiers;
@@ -190,6 +203,7 @@ def produce_predictions(manifest_path, *, split, revision, config_sha256, model_
         raise ValueError("Predictions require an exact revision")
     _digest(config_sha256, "config digest")
     _digest(model_sha256, "model digest")
+    scope = _prediction_scope(prediction_scope)
     path = Path(manifest_path).resolve()
     manifest_data = path.read_bytes()
     manifest = _load_json(manifest_data)
@@ -213,6 +227,8 @@ def produce_predictions(manifest_path, *, split, revision, config_sha256, model_
         else:
             # Bad adapter output is a contract error, not a legitimate failed page.
             entries = [dict(column=col, v=v, text=text) for col, v, text in _entry_rows(entries)]
+            if scope == "geometry_only" and any(row["text"] for row in entries):
+                raise ValueError("Geometry-only predictions cannot contain recognized text")
             status = "ok"
         finally:
             del data
@@ -224,7 +240,7 @@ def produce_predictions(manifest_path, *, split, revision, config_sha256, model_
         raise ValueError("Manifest changed during prediction")
     return dict(schema=PREDICTION_SCHEMA, manifest_sha256=sha256(manifest_data).hexdigest(),
                 revision=revision, config_sha256=config_sha256, model_sha256=model_sha256,
-                pages=pages)
+                pages=pages, **({"prediction_scope": scope} if scope == "geometry_only" else {}))
 
 
 def evaluate(manifest_path, predictions_path, *, split="test", tolerance=12, page_details=False):
@@ -254,6 +270,8 @@ def evaluate(manifest_path, predictions_path, *, split="test", tolerance=12, pag
         raise ValueError("Predictions require an exact revision")
     config = _digest(run.get("config_sha256"), "config digest")
     model = _digest(run.get("model_sha256"), "model digest")
+    scope = _prediction_scope(run.get("prediction_scope", "geometry_and_text"))
+    geometry_only = scope == "geometry_only"
     books, expected = _manifest_selection(manifest, split)
     supplied = {}
     for page in _records(run.get("pages"), "prediction pages"):
@@ -287,11 +305,13 @@ def evaluate(manifest_path, predictions_path, *, split="test", tolerance=12, pag
         failed = prediction["status"] == "failed"
         if failed and prediction.get("entries") != []:
             raise ValueError("Failed page must explicitly contain an empty entries list")
+        if geometry_only and any(text for _, _, text in _entry_rows(prediction.get("entries"))):
+            raise ValueError("Geometry-only predictions cannot contain recognized text")
         row = page_counts(prediction.get("entries"), truth.get("entries"), tolerance)
         row["failed_pages"] = int(failed)
         results[bid].append(row)
         if page_details:
-            pages.append({"dictionary_id": bid, "page_id": pid, **_summarize([row])})
+            pages.append({"dictionary_id": bid, "page_id": pid, **_summarize([row], geometry_only=geometry_only)})
     by_language, by_layout = defaultdict(list), defaultdict(list)
     for bid, rows in results.items():
         by_language[books[bid]["language"]].extend(rows)
@@ -302,11 +322,12 @@ def evaluate(manifest_path, predictions_path, *, split="test", tolerance=12, pag
         "predictions_sha256": sha256(run_data).hexdigest(),
         "revision": revision, "config_sha256": config, "model_sha256": model,
         "split": split, "tolerance": tolerance,
-        "text_unit": "unicode_code_point_without_normalization",
-        "per_dictionary": {bid: _summarize(rows) for bid, rows in sorted(results.items())},
-        "per_language": {key: _summarize(rows) for key, rows in sorted(by_language.items())},
-        "per_layout": {key: _summarize(rows) for key, rows in sorted(by_layout.items())},
-        "pooled": _summarize([row for rows in results.values() for row in rows]),
+        "text_unit": None if geometry_only else "unicode_code_point_without_normalization",
+        **({"prediction_scope": scope} if geometry_only else {}),
+        "per_dictionary": {bid: _summarize(rows, geometry_only=geometry_only) for bid, rows in sorted(results.items())},
+        "per_language": {key: _summarize(rows, geometry_only=geometry_only) for key, rows in sorted(by_language.items())},
+        "per_layout": {key: _summarize(rows, geometry_only=geometry_only) for key, rows in sorted(by_layout.items())},
+        "pooled": _summarize([row for rows in results.values() for row in rows], geometry_only=geometry_only),
         **({"per_page": pages} if page_details else {}),
         "limitation": "Provenance fields are declared by the dataset owner; synthetic results are not real-scan accuracy.",
     }
@@ -338,6 +359,8 @@ def compare_runs(manifest_path, baseline_path, candidate_path, *, split="test", 
     for key in ("manifest_sha256", "dataset_kind", "dataset_version", "split", "tolerance", "text_unit"):
         if baseline[key] != candidate[key]:
             raise ValueError("Comparison requires the same frozen dataset and scoring contract")
+    if baseline.get("prediction_scope") != candidate.get("prediction_scope"):
+        raise ValueError("Comparison requires the same prediction scope")
     def page_map(report):
         return {(row["dictionary_id"], row["page_id"]): row for row in report.pop("per_page")}
     before, after = page_map(baseline), page_map(candidate)
@@ -353,8 +376,8 @@ def compare_runs(manifest_path, baseline_path, candidate_path, *, split="test", 
         newly_failed += int(not a["failed_pages"] and bool(b["failed_pages"]))
         recovered += int(bool(a["failed_pages"]) and not b["failed_pages"])
         worse = [metric for metric in ("fp", "fn", "end_to_end_edits", "failed_pages")
-                 if delta[metric] > 0]
-        if delta["exact_text"] < 0:
+                 if delta[metric] is not None and delta[metric] > 0]
+        if delta["exact_text"] is not None and delta["exact_text"] < 0:
             worse.append("exact_text")
         rows.append({"dictionary_id": key[0], "page_id": key[1], "delta": delta,
                      "regression_signals": worse})

@@ -91,8 +91,11 @@ all books, page index zero and no page-pair overrides. It is not full Profile
 replay. Configuration digest covers the actual settings; revision is declared
 by the operator, not independently verified. Use a frozen development set to
 select settings, then test without tuning. Geometry-only rows intentionally
-have empty text: report P/R/F1 and coordinate errors, **not** CER or exact
-word accuracy for these predictions. Empty successful pages and explicit
+have empty text and the optional prediction_scope value geometry_only. The
+evaluator emits null for text metrics in every stratum, and rejects comparisons
+with full text runs. Legacy predictions without the field keep the existing
+full-text report unchanged. Report P/R/F1 and coordinate errors, **not** CER
+or exact word accuracy for these predictions. Empty successful pages and explicit
 inference failures are distinct. Provenance faults or invalid adapter output
 abort the run. The generic producer accepts trusted local callbacks; it is
 not a sandbox or a network security boundary. No data are uploaded by this
