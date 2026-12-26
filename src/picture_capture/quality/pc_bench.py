@@ -1,6 +1,6 @@
 """PC-Bench pilot: strict provenance and geometry-first text scoring.
 
-Local, read-only evaluation of supplied records; not an OCR runner.
+Local, read-only evaluation and a trusted detector callback adapter.
 Synthetic contracts and human-reviewed scans are never pooled.
 """
 from __future__ import annotations

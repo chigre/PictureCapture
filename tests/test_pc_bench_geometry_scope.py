@@ -1,6 +1,4 @@
 """Geometry-only evidence cannot be misreported as text recognition."""
-import json
-
 import pytest
 
 from picture_capture.quality.pc_bench import compare_runs, evaluate, produce_predictions

@@ -15,7 +15,7 @@ def run(mp, detect, **kwargs):
 
 
 def test_producer_does_not_need_truth_and_preserves_source(tmp_path):
-    mp, _, manifest, _ = fixture(tmp_path)
+    mp, _, _, _ = fixture(tmp_path)
     (tmp_path / "truth.json").unlink()
     before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
     calls = []
@@ -83,3 +83,31 @@ def test_invalid_adapter_output_is_not_silently_dropped(tmp_path):
     mp, _, _, _ = fixture(tmp_path)
     with pytest.raises(ValueError):
         run(mp, lambda *_: [entry(-1, "wrong")])
+
+
+def test_preflight_all_selected_pages_before_any_detection(tmp_path):
+    mp, _, manifest, _ = fixture(tmp_path)
+    manifest["dictionaries"][0]["pages"].append(dict(
+        id="second", source_sha256="d" * 64, truth_sha256="e" * 64,
+        source_file="absent.png", truth_file="not-opened.json"))
+    save(mp, manifest)
+    def unexpected(*_):
+        pytest.fail("preflight must verify the whole selected split first")
+    with pytest.raises(ValueError):
+        run(mp, unexpected)
+
+
+def test_only_selected_split_is_detected(tmp_path):
+    mp, _, manifest, _ = fixture(tmp_path)
+    manifest["dictionaries"].append(dict(id="other", split="train",
+        license="synthetic", provenance="fixture", language="mixed", layout="horizontal",
+        pages=[dict(id="page1", source_sha256="d" * 64, truth_sha256="e" * 64,
+                    source_file="not-required.png", truth_file="not-required.json")]))
+    save(mp, manifest)
+    calls = []
+    def detect(data, bid, pid):
+        calls.append((bid, pid))
+        return []
+    result = run(mp, detect)
+    assert calls == [("book1", "page1")]
+    assert result["pages"][0]["status"] == "ok" and result["pages"][0]["entries"] == []
