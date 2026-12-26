@@ -1,0 +1,106 @@
+"""PC-Bench pilot contract only; no scanned dictionary accuracy claim."""
+from hashlib import sha256
+import json
+
+import pytest
+
+from picture_capture.quality.pc_bench import evaluate, page_counts
+
+
+def entry(v, text, column=0):
+    return dict(column=column, v=v, text=text)
+
+
+def save(path, value):
+    data = json.dumps(value, ensure_ascii=False).encode("utf-8")
+    path.write_bytes(data)
+    return sha256(data).hexdigest()
+
+
+def fixture(tmp_path):
+    source = tmp_path / "synthetic.bin"
+    source.write_bytes(b"not a real scan")
+    digest = sha256(source.read_bytes()).hexdigest()
+    truth = tmp_path / "truth.json"
+    truth_hash = save(truth, dict(schema="pc-bench-page-truth-v1",
+        annotation_status="synthetic_contract", source_sha256=digest,
+        coordinate_space="canonical_column_v", entries=[entry(10, "𠯩"), entry(30, "café")]))
+    page = dict(id="page1", source_sha256=digest, truth_sha256=truth_hash,
+                source_file=source.name, truth_file=truth.name)
+    book = dict(id="book1", split="test", license="synthetic", provenance="fixture",
+                language="mixed", layout="horizontal", pages=[page])
+    manifest = dict(schema="pc-bench-manifest-v1", version="pilot1",
+                    dataset_kind="synthetic_contract", dictionaries=[book])
+    mp, rp = tmp_path / "manifest.json", tmp_path / "predictions.json"
+    run = dict(schema="pc-bench-predictions-v1", manifest_sha256=save(mp, manifest),
+               revision="a"*40, config_sha256="b"*64, model_sha256="c"*64,
+               pages=[dict(dictionary_id="book1", page_id="page1", source_sha256=digest,
+                           coordinate_space="canonical_column_v", status="ok",
+                           entries=[entry(11, "𠯩"), entry(30, "cafe"), entry(90, "X")])])
+    save(rp, run)
+    return mp, rp, manifest, run
+
+
+def test_geometry_first_and_unicode_counts():
+    row = page_counts([entry(10, "wrong"), entry(30, "a"), entry(10, "a", 1)],
+                      [entry(10, "a"), entry(30, "wrong")], 0)
+    assert (row["tp"], row["fp"], row["fn"], row["exact_text"]) == (2, 1, 0, 0)
+    assert page_counts([entry(0, "e\u0301")], [entry(0, "é")], 0)["matched_edits"] == 2
+
+
+def test_complete_report_preserves_evidence_class(tmp_path):
+    mp, rp, _, _ = fixture(tmp_path)
+    report = evaluate(mp, rp, tolerance=2)
+    p = report["pooled"]
+    assert report["dataset_kind"] == "synthetic_contract"
+    assert (p["tp"], p["fp"], p["fn"], p["exact_text"]) == (2, 1, 0, 1)
+    assert p["matched_cer"] == .2 and p["end_to_end_cer"] == .4
+    assert p["all_reference_exact_rate"] == .5
+    assert report["per_dictionary"]["book1"] == p
+    assert "𠯩" not in json.dumps(report, ensure_ascii=False)
+
+
+def test_explicit_failure_is_scored_not_dropped(tmp_path):
+    mp, rp, _, run = fixture(tmp_path)
+    run["pages"][0].update(status="failed", entries=[])
+    save(rp, run)
+    p = evaluate(mp, rp)["pooled"]
+    assert p["failed_pages"] == 1 and p["fn"] == 2 and p["end_to_end_cer"] == 1
+    assert p["matched_cer"] is None and p["all_reference_exact_rate"] == 0
+
+
+@pytest.mark.parametrize("fault", ["omitted", "duplicate", "other_split", "source", "truth",
+                                    "wrong_label", "duplicate_book", "duplicate_source", "escape", "wrong_digest"])
+def test_refuses_untrustworthy_inputs(tmp_path, fault):
+    mp, rp, manifest, run = fixture(tmp_path)
+    if fault == "omitted":
+        run["pages"].clear()
+    elif fault == "duplicate":
+        run["pages"].append(dict(run["pages"][0]))
+    elif fault == "other_split":
+        run["pages"][0]["dictionary_id"] = "other"
+    elif fault == "source":
+        (tmp_path / "synthetic.bin").write_bytes(b"changed")
+    elif fault == "truth":
+        (tmp_path / "truth.json").write_bytes(b"changed")
+    elif fault == "wrong_label":
+        manifest["dataset_kind"] = "human_verified_scan"
+    elif fault == "duplicate_book":
+        manifest["dictionaries"].append(dict(manifest["dictionaries"][0], split="train"))
+    elif fault == "duplicate_source":
+        manifest["dictionaries"].append(dict(manifest["dictionaries"][0], id="book2", split="train"))
+    elif fault == "escape":
+        manifest["dictionaries"][0]["pages"][0]["source_file"] = "../synthetic.bin"
+    run["manifest_sha256"] = save(mp, manifest)
+    if fault == "wrong_digest":
+        run["manifest_sha256"] = "0"*64
+    save(rp, run)
+    with pytest.raises(ValueError):
+        evaluate(mp, rp)
+
+
+def test_verified_empty_reference_is_not_missing_label():
+    row = page_counts([entry(1, "a")], [], 0)
+    assert row["fp"] == 1 and row["end_to_end_edits"] == 1 and row["reference_chars"] == 0
+    with pytest.raises(ValueError):
+        page_counts([], None, 0)

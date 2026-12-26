@@ -1,0 +1,232 @@
+"""PC-Bench pilot: strict provenance and geometry-first text scoring.
+
+Local, read-only evaluation of supplied records; not an OCR runner.
+Synthetic contracts and human-reviewed scans are never pooled.
+"""
+from __future__ import annotations
+
+from collections import defaultdict
+from hashlib import sha256
+import json
+from pathlib import Path
+import re
+
+from .detection_quality_metrics import match_sorted_marker_rows, pooled_counts
+
+MANIFEST_SCHEMA = "pc-bench-manifest-v1"
+TRUTH_SCHEMA = "pc-bench-page-truth-v1"
+PREDICTION_SCHEMA = "pc-bench-predictions-v1"
+REPORT_SCHEMA = "pc-bench-evaluation-v1"
+_DIGEST = re.compile(r"[0-9a-f]{64}")
+_REVISION = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+
+
+def _string(value, label):
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{label} must be a nonempty string")
+    return value
+
+
+def _digest(value, label):
+    if not isinstance(value, str) or _DIGEST.fullmatch(value) is None:
+        raise ValueError(f"{label} must be a lowercase SHA-256")
+    return value
+
+
+def _records(value, label):
+    if not isinstance(value, list) or any(not isinstance(row, dict) for row in value):
+        raise ValueError(f"{label} must be a list of objects")
+    return value
+
+
+def _load_json(data):
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("Duplicate JSON key")
+            result[key] = value
+        return result
+    result = json.loads(data, object_pairs_hook=unique)
+    if not isinstance(result, dict):
+        raise ValueError("Expected a JSON object")
+    return result
+
+
+def _local_file(root, name):
+    path = (root / _string(name, "relative file")).resolve()
+    if Path(name).is_absolute() or not path.is_relative_to(root) or not path.is_file():
+        raise ValueError("Benchmark file must be inside the manifest directory")
+    return path
+
+
+def _file_digest(path):
+    with path.open("rb") as stream:
+        return sha256_stream(stream)
+
+
+def sha256_stream(stream):
+    digest = sha256()
+    for block in iter(lambda: stream.read(1024 * 1024), b""):
+        digest.update(block)
+    return digest.hexdigest()
+
+
+def _entry_rows(value, *, truth=False):
+    rows = []
+    for item in _records(value, "entries"):
+        column, v, word = item.get("column"), item.get("v"), item.get("text")
+        if (type(column) is not int or type(v) is not int or min(column, v) < 0
+                or not isinstance(word, str) or (truth and not word)):
+            raise ValueError("Entries require nonnegative integer column/v and text")
+        # Reject lone surrogates from JSON escapes; preserve all valid Unicode.
+        word.encode("utf-8")
+        rows.append((column, v, word))
+    return sorted(rows, key=lambda row: row[:2])
+
+
+def edit_distance(left, right):
+    """Levenshtein distance over Unicode code points; no silent normalization."""
+    if len(left) < len(right):
+        left, right = right, left
+    prior = list(range(len(right) + 1))
+    for i, a in enumerate(left, 1):
+        row = [i]
+        for j, b in enumerate(right, 1):
+            row.append(min(row[-1] + 1, prior[j] + 1, prior[j - 1] + (a != b)))
+        prior = row
+    return prior[-1]
+
+
+def page_counts(predictions, truth, tolerance):
+    """Match geometry only, then quantify exact text, edits and missed words."""
+    if type(tolerance) is not int or tolerance < 0:
+        raise ValueError("tolerance must be a nonnegative integer")
+    pred = _entry_rows(predictions)
+    ref = _entry_rows(truth, truth=True)
+    pairs = match_sorted_marker_rows([r[:2] for r in pred], [r[:2] for r in ref], tolerance)
+    pi, ri = {p for p, _ in pairs}, {r for _, r in pairs}
+    edits = sum(edit_distance(pred[p][2], ref[r][2]) for p, r in pairs)
+    missed_chars = sum(len(row[2]) for i, row in enumerate(ref) if i not in ri)
+    extra_chars = sum(len(row[2]) for i, row in enumerate(pred) if i not in pi)
+    return {
+        "tp": len(pairs), "fp": len(pred) - len(pairs), "fn": len(ref) - len(pairs),
+        "exact_text": sum(pred[p][2] == ref[r][2] for p, r in pairs),
+        "matched_edits": edits, "matched_reference_chars": sum(len(ref[r][2]) for _, r in pairs),
+        "end_to_end_edits": edits + missed_chars + extra_chars,
+        "reference_chars": sum(len(row[2]) for row in ref),
+    }
+
+
+def _summarize(rows):
+    keys = ("tp", "fp", "fn", "exact_text", "matched_edits", "matched_reference_chars",
+            "end_to_end_edits", "reference_chars", "failed_pages")
+    counts = {key: sum(row[key] for row in rows) for key in keys}
+    def ratio(a, b):
+        return round(a / b, 6) if b else None
+    return {
+        "pages": len(rows), **counts,
+        **pooled_counts(counts["tp"], counts["fp"], counts["fn"]),
+        "matched_exact_rate": ratio(counts["exact_text"], counts["tp"]),
+        "all_reference_exact_rate": ratio(counts["exact_text"], counts["tp"] + counts["fn"]),
+        "matched_cer": ratio(counts["matched_edits"], counts["matched_reference_chars"]),
+        "end_to_end_cer": ratio(counts["end_to_end_edits"], counts["reference_chars"]),
+    }
+
+
+def evaluate(manifest_path, predictions_path, *, split="test", tolerance=12):
+    """Verify source/truth hashes, complete split coverage, then score each book.
+
+    No OCR execution, dataset transfer, write-back, text or path in report.
+    Explicit failed pages count all references as missed, not excluded.
+    """
+    if split not in {"train", "development", "test"}:
+        raise ValueError("unknown split")
+    if type(tolerance) is not int or tolerance < 0:
+        raise ValueError("tolerance must be a nonnegative integer")
+    manifest_path = Path(manifest_path).resolve()
+    manifest_data = manifest_path.read_bytes()
+    run_data = Path(predictions_path).read_bytes()
+    manifest, run = _load_json(manifest_data), _load_json(run_data)
+    if manifest.get("schema") != MANIFEST_SCHEMA or run.get("schema") != PREDICTION_SCHEMA:
+        raise ValueError("Unknown PC-Bench schema")
+    version = _string(manifest.get("version"), "dataset version")
+    kind = manifest.get("dataset_kind")
+    if kind not in {"synthetic_contract", "human_verified_scan"}:
+        raise ValueError("Unknown dataset evidence class")
+    if run.get("manifest_sha256") != sha256(manifest_data).hexdigest():
+        raise ValueError("Prediction manifest digest mismatch")
+    revision = run.get("revision")
+    if not isinstance(revision, str) or _REVISION.fullmatch(revision) is None:
+        raise ValueError("Predictions require an exact revision")
+    config = _digest(run.get("config_sha256"), "config digest")
+    model = _digest(run.get("model_sha256"), "model digest")
+    books, seen_sources, expected = {}, set(), {}
+    for book in _records(manifest.get("dictionaries"), "dictionaries"):
+        bid = _string(book.get("id"), "dictionary id")
+        if bid in books or book.get("split") not in {"train", "development", "test"}:
+            raise ValueError("Duplicate dictionary or invalid split")
+        for field in ("license", "provenance", "language", "layout"):
+            _string(book.get(field), field)
+        books[bid] = book
+        ids = set()
+        pages = _records(book.get("pages"), "pages")
+        if not pages:
+            raise ValueError("Dictionary must contain pages")
+        for page in pages:
+            pid = _string(page.get("id"), "page id")
+            source = _digest(page.get("source_sha256"), "source digest")
+            _digest(page.get("truth_sha256"), "truth digest")
+            if pid in ids or source in seen_sources:
+                raise ValueError("Duplicate page id or source digest across dataset")
+            ids.add(pid)
+            seen_sources.add(source)
+            if book["split"] == split:
+                expected[(bid, pid)] = page
+    if not expected:
+        raise ValueError("Selected split is empty")
+    supplied = {}
+    for page in _records(run.get("pages"), "prediction pages"):
+        key = (_string(page.get("dictionary_id"), "dictionary id"), _string(page.get("page_id"), "page id"))
+        if key in supplied or key not in expected:
+            raise ValueError("Duplicate or out-of-split prediction page")
+        supplied[key] = page
+    if supplied.keys() != expected.keys():
+        raise ValueError("Incomplete prediction coverage; use explicit failed page records")
+    results = defaultdict(list)
+    root = manifest_path.parent
+    for (bid, pid), page in expected.items():
+        source = page["source_sha256"]
+        if _file_digest(_local_file(root, page.get("source_file"))) != source:
+            raise ValueError("Source digest mismatch")
+        truth_data = _local_file(root, page.get("truth_file")).read_bytes()
+        if sha256(truth_data).hexdigest() != page["truth_sha256"]:
+            raise ValueError("Truth digest mismatch")
+        truth = _load_json(truth_data)
+        required_label = "human_verified" if kind == "human_verified_scan" else "synthetic_contract"
+        if (truth.get("schema") != TRUTH_SCHEMA or truth.get("source_sha256") != source
+                or truth.get("annotation_status") != required_label
+                or truth.get("coordinate_space") != "canonical_column_v"):
+            raise ValueError("Truth provenance or coordinate contract mismatch")
+        prediction = supplied[(bid, pid)]
+        if (prediction.get("source_sha256") != source
+                or prediction.get("coordinate_space") != "canonical_column_v"
+                or prediction.get("status") not in {"ok", "failed"}):
+            raise ValueError("Prediction provenance or coordinate contract mismatch")
+        failed = prediction["status"] == "failed"
+        if failed and prediction.get("entries") != []:
+            raise ValueError("Failed page must explicitly contain an empty entries list")
+        row = page_counts(prediction.get("entries"), truth.get("entries"), tolerance)
+        row["failed_pages"] = int(failed)
+        results[bid].append(row)
+    return {
+        "schema": REPORT_SCHEMA, "dataset_version": version, "dataset_kind": kind,
+        "manifest_sha256": sha256(manifest_data).hexdigest(),
+        "predictions_sha256": sha256(run_data).hexdigest(),
+        "revision": revision, "config_sha256": config, "model_sha256": model,
+        "split": split, "tolerance": tolerance,
+        "text_unit": "unicode_code_point_without_normalization",
+        "per_dictionary": {bid: _summarize(rows) for bid, rows in sorted(results.items())},
+        "pooled": _summarize([row for rows in results.values() for row in rows]),
+        "limitation": "Provenance fields are declared by the dataset owner; synthetic results are not real-scan accuracy.",
+    }

@@ -13,6 +13,23 @@ MATCHING_ALGORITHM = "ordered_max_cardinality_min_delta_v1"
 METRIC_CONTRACT = "picture-capture-headword-quality-v1"
 
 
+def match_sorted_marker_rows(
+    predicted: Sequence[tuple[int, int]],
+    reference: Sequence[tuple[int, int]],
+    tolerance: int,
+) -> list[tuple[int, int]]:
+    """Align canonical, already sorted rows without looking at their text."""
+    if tolerance < 0:
+        raise ValueError("matching tolerance must be nonnegative")
+    edges = (
+        (abs(y - ry), pi, ri)
+        for pi, (col, y) in enumerate(predicted)
+        for ri, (rcol, ry) in enumerate(reference)
+        if col == rcol and abs(y - ry) <= tolerance
+    )
+    return match_ordered_markers(len(predicted), len(reference), edges)
+
+
 def marker_metrics(
     predicted: Sequence[tuple[int, int]],
     reference: Sequence[tuple[int, int]],
@@ -28,13 +45,7 @@ def marker_metrics(
         raise ValueError("matching tolerance must be nonnegative")
     pred = sorted((int(col), int(y)) for col, y in predicted)
     ref = sorted((int(col), int(y)) for col, y in reference)
-    edges = [
-        (abs(y - ry), pi, ri)
-        for pi, (col, y) in enumerate(pred)
-        for ri, (rcol, ry) in enumerate(ref)
-        if col == rcol and abs(y - ry) <= tolerance
-    ]
-    pairs = match_ordered_markers(len(pred), len(ref), edges)
+    pairs = match_sorted_marker_rows(pred, ref, tolerance)
     matched_pred = {pi for pi, _ in pairs}
     matched_ref = {ri for _, ri in pairs}
     offsets = sorted(abs(pred[pi][1] - ref[ri][1]) for pi, ri in pairs)
