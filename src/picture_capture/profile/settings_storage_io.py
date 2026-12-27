@@ -9,22 +9,23 @@ from pathlib import Path
 from typing import Any
 
 
+def serialize_settings_json(self: Any, *, deps: dict[str, Any]) -> str:
+    """Prepare the exact existing Settings payload without publishing a file."""
+    payload = deps["canonicalize_app_settings_payload"](deps["asdict"](self))
+    for name in ("guide_opacity", "headword_marker_opacity", "illustration_fill_opacity"):
+        payload[name] = deps["_normalize_display_opacity"](payload.get(name, 40.0))
+    return deps["json"].dumps(payload, ensure_ascii=False, indent=2)
+
+
 def write_settings_json(self: Any, path: Path, *, deps: dict[str, Any]) -> None:
     """Stage whole settings JSON and verify the same-directory replacement."""
     Path = deps["Path"]
-    canonicalize_app_settings_payload = deps["canonicalize_app_settings_payload"]
-    _normalize_display_opacity = deps["_normalize_display_opacity"]
-    asdict = deps["asdict"]
-    json = deps["json"]
     tempfile = deps["tempfile"]
     os = deps["os"]
     _APP_SETTINGS_SAVE_LOCK = deps["_APP_SETTINGS_SAVE_LOCK"]
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = canonicalize_app_settings_payload(asdict(self))
-    for name in ("guide_opacity", "headword_marker_opacity", "illustration_fill_opacity"):
-        payload[name] = _normalize_display_opacity(payload.get(name, 40.0))
-    serialized = json.dumps(payload, ensure_ascii=False, indent=2)
+    serialized = serialize_settings_json(self, deps=deps)
 
     # Publish only fully written settings: interrupted writes must not
     # truncate an existing project configuration. A unique same-directory

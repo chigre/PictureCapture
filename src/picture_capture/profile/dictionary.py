@@ -708,23 +708,15 @@ def profile_settings_overrides(settings: Any, key: str | None) -> dict[str, Any]
     return overrides
 
 
-def write_project_profile(
-    path: Path, settings: Any, key: str | None = None, *, force: bool = False,
-) -> None:
+def _project_profile_selection(settings: Any, key: str | None):
     requested = key or getattr(settings, "dictionary_profile_id", DEFAULT_PROFILE_ID)
     selected_profile = dictionary_profile_preset(requested)
     library = _load_profile_library_raw()
     selected = selected_profile.family if selected_profile.family in (library.get("headword_profiles") or {}) else selected_profile.key
-    if path.exists() and not force:
-        try:
-            existing = json.loads(path.read_text(encoding="utf-8-sig"))
-        except Exception:
-            existing = None
-        # Old v1 and v2 profiles are read-only compatibility inputs. Merely
-        # opening/saving a project must not silently migrate or rewrite them;
-        # an explicit Profile selection (force=True) creates v3 instead.
-        if isinstance(existing, dict) and existing.get("format") != PROFILE_FORMAT_V3:
-            return
+    return selected_profile, selected
+
+
+def _serialize_project_profile(settings: Any, selected_profile, selected: str) -> str:
     try:
         template_payload = json.loads(
             str(getattr(settings, "profile_symbol_templates_json", "") or "")
@@ -859,10 +851,33 @@ def write_project_profile(
             "grammar": {},
         },
     }
+    return json.dumps(payload, ensure_ascii=False, indent=2)
+
+
+def serialize_project_profile(settings: Any, key: str | None = None) -> str:
+    """Prepare the canonical v3 Profile text without touching the filesystem."""
+    selected_profile, selected = _project_profile_selection(settings, key)
+    return _serialize_project_profile(settings, selected_profile, selected)
+
+
+def write_project_profile(
+    path: Path, settings: Any, key: str | None = None, *, force: bool = False,
+) -> None:
+    selected_profile, selected = _project_profile_selection(settings, key)
+    if path.exists() and not force:
+        try:
+            existing = json.loads(path.read_text(encoding="utf-8-sig"))
+        except Exception:
+            existing = None
+        # Old v1 and v2 profiles are read-only compatibility inputs. Merely
+        # opening/saving a project must not silently migrate or rewrite them;
+        # an explicit Profile selection (force=True) creates v3 instead.
+        if isinstance(existing, dict) and existing.get("format") != PROFILE_FORMAT_V3:
+            return
+    serialized = _serialize_project_profile(settings, selected_profile, selected)
     # Import at call time: formats depends on models/profile definitions.
     # A partial Profile write must never truncate the previous configuration.
     from ..io.formats import native_text_bytes, write_text_atomic
-    serialized = json.dumps(payload, ensure_ascii=False, indent=2)
     try:
         if not path.is_symlink() and path.read_bytes() == native_text_bytes(serialized):
             return
