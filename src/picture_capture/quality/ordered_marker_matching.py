@@ -45,6 +45,64 @@ def match_ordered_markers(
     if not allowed:
         return []
 
+    # Sparse pages have few valid edges relative to the full Cartesian grid.
+    # A prefix-max Fenwick tree over *active* right indices evaluates exactly
+    # the same recurrence at the allowed match cells. Batch updates by left
+    # index so no chain can match the same left observation twice. On equal
+    # scores the dense traceback prefers skip-left, then skip-right, then
+    # match: equivalently prefer the smallest final (left, right) indices,
+    # with the preceding chain already selected by the same rule.
+    # Retain the dense path for dense graphs, where the tree overhead can
+    # outweigh the saved cells. This heuristic does not change the objective.
+    if len(allowed) * (8 * max(1, min(m, len(allowed)).bit_length())) < n * m:
+        rights = sorted({j for _, j in allowed})
+        ranks = {j: k + 1 for k, j in enumerate(rights)}
+        # Node zero is the empty chain. Each other node stores its edge,
+        # predecessor, and a comparison key: score, then earliest last edge.
+        keys = [(0, 0.0, 0, 0)]
+        links = [0]
+        pairs = [(-1, -1)]
+        tree = [0] * (len(rights) + 1)
+
+        def query(rank):
+            best = 0
+            while rank:
+                node = tree[rank]
+                if keys[node] > keys[best]:
+                    best = node
+                rank -= rank & -rank
+            return best
+
+        def update(rank, node):
+            while rank < len(tree):
+                if keys[node] > keys[tree[rank]]:
+                    tree[rank] = node
+                rank += rank & -rank
+
+        pending = []
+        previous_left = -1
+        for (i, j), distance in sorted(allowed.items()):
+            if i != previous_left:
+                for rank, node in pending:
+                    update(rank, node)
+                pending.clear()
+                previous_left = i
+            rank = ranks[j]
+            parent = query(rank - 1)
+            count, neg_cost, _, _ = keys[parent]
+            keys.append((count + 1, neg_cost - distance, -i, -j))
+            links.append(parent)
+            pairs.append((i, j))
+            pending.append((rank, len(keys) - 1))
+        for rank, node in pending:
+            update(rank, node)
+        best = query(len(rights))
+        result = []
+        while best:
+            result.append(pairs[best])
+            best = links[best]
+        return result[::-1]
+
     # Only the previous and current score rows are needed to choose a move.
     # Retain one byte per cell for exact traceback, preserving score ordering,
     # strict comparisons and the original tie-breaking behavior. The DP time
