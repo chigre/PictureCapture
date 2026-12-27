@@ -285,7 +285,6 @@ def _analyse_dictionary_page(
         # two nearly coincident lines over one another.
         section_candidate = result.get("section_candidate")
         if mode in {"auxiliary", "both"} and section_candidate and additions:
-            middle_column = max(0, len(geometry.column_starts) // 2)
             section_top = int(section_candidate["top_v"])
             tolerance = max(4, round(float(getattr(effective, "character_height", 84) or 84) * 0.08))
             kept = [
