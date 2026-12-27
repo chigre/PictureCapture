@@ -64,17 +64,18 @@ def _run_dictionary_ocr(image, settings, geometry):
         character_height=float(getattr(settings, "character_height", 84) or 84),
     )
     section = detect_dictionary_section_heading(records, geometry)
-    if not headings or section is None:
-        fallback = session.run_tesseract_records(image, psm=11)
-        if fallback.error:
-            errors.append(str(fallback.error))
-        else:
-            records.extend(fallback.records)
-        headings = detect_dictionary_stroke_headings(
-            records, geometry,
-            character_height=float(getattr(settings, "character_height", 84) or 84),
-        )
-        section = detect_dictionary_section_heading(records, geometry)
+    # Always combine sparse-text segmentation with block-text segmentation:
+    # individual X画 labels can be missed even when another label was found.
+    fallback = session.run_tesseract_records(image, psm=11)
+    if fallback.error:
+        errors.append(str(fallback.error))
+    else:
+        records.extend(fallback.records)
+    headings = detect_dictionary_stroke_headings(
+        records, geometry,
+        character_height=float(getattr(settings, "character_height", 84) or 84),
+    )
+    section = detect_dictionary_section_heading(records, geometry)
 
     # PSM 6 on a three-column page can miss a sparse heading in one column.
     # Retry only those columns with no candidate, using their canonical crop.

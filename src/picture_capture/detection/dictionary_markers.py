@@ -54,7 +54,7 @@ class _TextBox:
         return (self.y0 + self.y1) / 2.0
 
 
-_NUMERAL_CHARS = frozenset("一二三四五六七八九十")
+_NUMERAL_CHARS = frozenset("一二三四五六七八九十0123456789—－–")
 _NUMERAL_VALUES = {char: index for index, char in enumerate("一二三四五六七八九", 1)}
 _STROKE_GLYPH_ALIASES = frozenset({
     "画", "畫", "点", "點", "本", "弗", "还", "還", "目", "田", "回",
@@ -104,6 +104,11 @@ def _boxes(records: Iterable[object]) -> list[_TextBox]:
 def _parse_chinese_number(text: str) -> int | None:
     if not text or any(char not in _NUMERAL_CHARS for char in text):
         return None
+    if text.isdigit():
+        value = int(text)
+        return value if 1 <= value <= 14 else None
+    if text in {"—", "－", "–"}:
+        return 1
     if text == "十":
         return 10
     if "十" not in text:
@@ -188,7 +193,7 @@ def detect_dictionary_stroke_headings(
     *,
     character_height: float = 84.0,
 ) -> list[DictionaryStrokeHeading]:
-    """Find large, isolated X画 labels; ordinary Arabic 3画 metadata is ignored."""
+    """Find large, isolated X画 labels; small inline Arabic 3画 metadata is ignored."""
     boxes = _boxes(records)
     starts = list(getattr(geometry, "column_starts", ()) or ())
     widths = list(getattr(geometry, "column_widths", ()) or ())
@@ -209,11 +214,11 @@ def detect_dictionary_stroke_headings(
             number_top = min(item.y0 for item in number_boxes)
             number_bottom = max(item.y1 for item in number_boxes)
             number_height = max(1, number_bottom - number_top)
-            is_thin_one = number_text == "一" and number_height <= 30
+            is_thin_one = number_text in {"一", "1", "—", "－", "–"} and number_height <= 30
             if is_thin_one:
                 if number_right - number_left < 70:
                     continue
-            elif number_height < max(55, round(character_height * 0.62)) or number_right - number_left < 55:
+            elif number_height < max(38, round(character_height * 0.42)) or number_right - number_left < 38:
                 continue
 
             for glyph in items:
@@ -222,10 +227,10 @@ def detect_dictionary_stroke_headings(
                 if not _looks_like_stroke_glyph(glyph):
                     continue
                 glyph_height = glyph.height
-                if glyph_height < max(75, round(character_height * 0.86)) or glyph.width < 60:
+                if glyph_height < max(52, round(character_height * 0.62)) or glyph.width < 50:
                     continue
                 gap = glyph.x0 - number_right
-                if gap < -25 or gap > 1.8 * max(number_height, glyph_height):
+                if gap < -0.6 * max(number_height, glyph_height) or gap > 1.8 * max(number_height, glyph_height):
                     continue
                 number_center_y = (number_top + number_bottom) / 2.0
                 if abs(number_center_y - glyph.center_y) > 0.8 * max(number_height, glyph_height):

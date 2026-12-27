@@ -21,8 +21,8 @@ def test_stroke_heading_detects_thin_one_and_common_tesseract_glyph_confusions()
         record("一", (489, 2245, 609, 2260), 0.95),
         record("本", (705, 2221, 817, 2316), 0.40),
         # Arabic stroke metadata must not become an auxiliary line.
-        record("3", (500, 2400, 530, 2450), 0.95),
-        record("画", (540, 2400, 590, 2455), 0.95),
+        record("3", (500, 2400, 530, 2415), 0.95),
+        record("画", (540, 2400, 590, 2415), 0.95),
     ]
     result = detect_dictionary_stroke_headings(records, Geometry(), character_height=84)
     assert [(item.column_index, item.stroke_count, item.top_v) for item in result] == [
@@ -83,3 +83,13 @@ def test_section_heading_does_not_fall_back_to_other_columns():
         record("乙部", (2900, 300, 3010, 360), 0.95),
     ]
     assert detect_dictionary_section_heading(records, Geometry()) is None
+
+
+def test_stroke_heading_accepts_large_arabic_digit_recognition_and_overlapping_boxes():
+    records = [
+        # On real scans Tesseract may recognize 四 as 4 and overlap adjacent boxes.
+        record("4", (480, 956, 575, 1004), 0.8),
+        record("畫", (533, 949, 628, 1024), 0.8),
+    ]
+    result = detect_dictionary_stroke_headings(records, Geometry(), character_height=84)
+    assert [(item.column_index, item.stroke_count) for item in result] == [(0, 4)]
