@@ -158,6 +158,7 @@ def _analyse_dictionary_page(
                     analysis.close()
                 except (AttributeError, OSError):
                     pass
+        canonical_width, canonical_height = geometry.transform.canonical_size(source.size)
         canonical = geometry.transform.canonical_image_for_analysis(source)
         try:
             headings, section_heading, ocr_errors = _run_dictionary_ocr(
@@ -190,8 +191,8 @@ def _analyse_dictionary_page(
             for heading in headings:
                 gap = max(6, round(float(getattr(effective, "character_height", 84) or 84) * 0.12))
                 line_v = int(round(heading.top_v - gap))
-                line_v = max(int(round(geometry.top)) + 1, min(int(round(geometry.bottom)) - 1, line_v))
-                if not (geometry.top < line_v < geometry.bottom):
+                line_v = max(1, min(int(canonical_height) - 1, line_v))
+                if not (0 < line_v < min(int(canonical_height), int(round(geometry.bottom)))):
                     continue
                 start_x = float(geometry.x_at(heading.column_index, line_v))
                 duplicate = False
@@ -240,12 +241,11 @@ def _analyse_dictionary_page(
                 result["section_skip"] = "not_found"
             else:
                 gap = max(8, round(float(getattr(effective, "character_height", 84) or 84) * 0.15))
-                top_v = max(int(round(geometry.top)) + 1, int(round(section_heading.top_v - gap)))
-                bottom_v = int(round(geometry.bottom))
+                top_v = max(1, int(round(section_heading.top_v - gap)))
+                bottom_v = min(int(canonical_height), int(round(geometry.bottom)))
                 if bottom_v - top_v <= 1:
                     result["section_skip"] = "invalid_geometry"
                 else:
-                    canonical_width, canonical_height = geometry.transform.canonical_size(source.size)
                     result["section_candidate"] = {
                         "top_v": top_v,
                         "bottom_v": bottom_v,
