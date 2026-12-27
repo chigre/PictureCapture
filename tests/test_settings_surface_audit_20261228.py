@@ -38,6 +38,7 @@ def test_settings_surface_inventory_covers_standard_custom_profile_and_quick_sur
     assert all("help_review_status" in row for row in rows)
     assert all("help_source" in row for row in rows)
     assert all("compact_help_text" in row for row in rows)
+    assert all("label_source" in row for row in rows)
     assert summary["surface_rows_without_literal_help"] >= 0
     assert summary["surface_rows_without_literal_spinner_range"] >= 0
     assert summary["surface_rows_with_unmapped_targeted_test"] >= 0
@@ -85,6 +86,30 @@ def test_settings_surface_inventory_covers_standard_custom_profile_and_quick_sur
     assert not has("Settings Center / custom control", "crop_parallel_workers")
     assert has("Main window", "main_entry_font_size")
     assert has("Main window", "hide_overlays")
+    profile_header_label = next(
+        row for row in rows
+        if row["surface"] == "Main window" and row["field"] == "profile_header_percent"
+    )
+    assert profile_header_label["label"] == "排除高度%"
+    assert profile_header_label["label_source"] == "Compact menu definition"
+    profile_side_label = next(
+        row for row in rows
+        if row["surface"] == "Main window" and row["field"] == "profile_side_percent_a"
+    )
+    assert profile_side_label["label"] == "A页排除宽度%"
+    assert profile_side_label["label_source"] == "Compact menu definition"
+    first_page_label = next(
+        row for row in rows
+        if row["surface"] == "Main window" and row["field"] == "profile_first_page_variant"
+    )
+    assert first_page_label["label"] == "A/B起始页"
+    assert first_page_label["label_source"] == "Compact menu definition"
+    batch_interval_label = next(
+        row for row in rows
+        if row["surface"] == "Main window" and row["field"] == "batch_interval"
+    )
+    assert batch_interval_label["label"] == "间隔时间(秒)"
+    assert batch_interval_label["label_source"] == "Compact menu definition"
     display_color = next(
         row for row in rows
         if row["surface"] == "Main window" and row["field"] == "guide_color"

@@ -47,6 +47,97 @@ def _literal_constants(path: Path) -> dict[str, object]:
     return values
 
 
+def _compact_label_metadata(fields: set[str]) -> dict[str, str]:
+    """Extract literal labels from compact menu tuples and field-builder calls."""
+    result: dict[str, str] = {}
+    tuple_specs = {
+        "LAYOUT_ROWS": (0, 1),
+        "PROFILE_TEXT_FIELDS": (0, 1),
+        "PROFILE_TEMPLATE_FIELDS": (0, 1),
+        "PROFILE_PERCENT_FIELDS": (0, 1),
+        "HEADWORD_CHECKS": (0, 1),
+        "TAIL_CHECKS": (0, 1),
+        "SYMBOL_CHECKS": (0, 1),
+        "CJK_CHECKS": (0, 1),
+        "NUMBER_FIELDS": (1, 0),
+    }
+    for path in sorted((PACKAGE / "ui").glob("compact*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        assignments = _assignments(tree)
+        for constant_name, (label_index, field_index) in tuple_specs.items():
+            node = assignments.get(constant_name)
+            if not isinstance(node, (ast.Tuple, ast.List)):
+                continue
+            for item in node.elts:
+                if not isinstance(item, (ast.Tuple, ast.List)):
+                    continue
+                if len(item.elts) <= max(label_index, field_index):
+                    continue
+                label_node = item.elts[label_index]
+                field_node = item.elts[field_index]
+                if (
+                    isinstance(label_node, ast.Constant) and isinstance(label_node.value, str)
+                    and isinstance(field_node, ast.Constant) and isinstance(field_node.value, str)
+                    and field_node.value in fields
+                ):
+                    result[field_node.value] = label_node.value.rstrip(":：")
+
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            function_name = (
+                node.func.id if isinstance(node.func, ast.Name) else
+                node.func.attr if isinstance(node.func, ast.Attribute) else ""
+            )
+            if function_name == "value" and len(node.args) >= 3:
+                label_node, field_node = node.args[1], node.args[2]
+                if (
+                    isinstance(label_node, ast.Constant) and isinstance(label_node.value, str)
+                    and isinstance(field_node, ast.Constant) and isinstance(field_node.value, str)
+                    and field_node.value in fields
+                ):
+                    result[field_node.value] = label_node.value.rstrip(":：")
+            elif function_name in {"check", "_check"} and len(node.args) >= 3:
+                label_node, variable_node = node.args[1], node.args[2]
+                field = None
+                if isinstance(variable_node, ast.Subscript):
+                    key_node = variable_node.slice
+                    if isinstance(key_node, ast.Constant) and isinstance(key_node.value, str):
+                        field = key_node.value
+                elif isinstance(variable_node, ast.Attribute) and variable_node.attr == "hide_var":
+                    field = "hide_overlays"
+                if (
+                    isinstance(label_node, ast.Constant) and isinstance(label_node.value, str)
+                    and field in fields
+                ):
+                    result[field] = label_node.value
+            elif function_name == "choice" and len(node.args) >= 2:
+                field_node, label_node = node.args[0], node.args[1]
+                if (
+                    isinstance(field_node, ast.Constant) and isinstance(field_node.value, str)
+                    and isinstance(label_node, ast.Constant) and isinstance(label_node.value, str)
+                    and field_node.value in fields
+                ):
+                    result[field_node.value] = label_node.value
+            elif function_name == "font_style" and len(node.args) >= 4:
+                names = [
+                    arg.value if isinstance(arg, ast.Constant) and isinstance(arg.value, str) else None
+                    for arg in node.args[1:4]
+                ]
+                for field, label in zip(names, ("字体大小", "粗体", "斜体")):
+                    if field in fields:
+                        result[field] = label
+            elif function_name == "family_line" and node.args:
+                field_node = node.args[0]
+                if (
+                    isinstance(field_node, ast.Constant)
+                    and isinstance(field_node.value, str)
+                    and field_node.value in fields
+                ):
+                    result[field_node.value] = "字体"
+    return result
+
+
 def _compact_help_metadata(fields: set[str]) -> dict[str, str]:
     """Collect literal field help shared by compact UI and inventory."""
     result: dict[str, str] = {}
@@ -270,6 +361,7 @@ def build_surface_rows(fields: dict[str, str]) -> list[dict[str, str]]:
     numeric_contracts = _numeric_contract_bounds(names)
     value_types = _appsettings_value_types(names)
     compact_help = _compact_help_metadata(names)
+    compact_labels = _compact_label_metadata(names)
     rows: list[dict[str, str]] = []
 
     for name, default in fields.items():
@@ -281,7 +373,13 @@ def build_surface_rows(fields: dict[str, str]) -> list[dict[str, str]]:
         center_custom = refs["settings_center_custom"]
         main_refs = refs["main_window"]
         profile_refs = refs["profile"]
-        label = metadata.get("SETTING_LABELS", {}).get(name, "")
+        schema_label = metadata.get("SETTING_LABELS", {}).get(name, "")
+        compact_label = compact_labels.get(name, "")
+        label = schema_label or compact_label
+        label_source = (
+            "Settings Center schema" if schema_label else
+            "Compact menu definition" if compact_label else ""
+        )
         schema_help_text = metadata.get("SETTING_HELP", {}).get(
             name, metadata.get("CHECK_HELP", {}).get(name, "")
         )
@@ -305,6 +403,7 @@ def build_surface_rows(fields: dict[str, str]) -> list[dict[str, str]]:
                 "control_kind": quick_types.get(name, kind),
                 "default_expression": default or "",
                 "label": label,
+                "label_source": label_source,
                 "unit": unit,
                 "spinner_bounds_step": str(bounds),
                 "settings_value_type": settings_value_type,
