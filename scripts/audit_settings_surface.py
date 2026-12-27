@@ -312,6 +312,7 @@ def build_surface_rows(fields: dict[str, str]) -> list[dict[str, str]]:
                 "effective_numeric_bounds": numeric_contract,
                 "help_text": str(help_text),
                 "help_source": help_source,
+                "compact_help_text": compact_help_text,
                 "scope_candidate": _scope_note(name, triage, reviewed_note),
                 "dependencies_and_runtime_note": reviewed_note,
                 "numeric_range_applicability": (
