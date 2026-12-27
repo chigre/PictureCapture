@@ -95,3 +95,15 @@ def test_stroke_heading_accepts_large_arabic_digit_recognition_and_overlapping_b
     ]
     result = detect_dictionary_stroke_headings(records, Geometry(), character_height=84)
     assert [(item.column_index, item.stroke_count) for item in result] == [(0, 4)]
+
+
+def test_stroke_heading_normalizes_quoted_numeral_and_adjacent_section_label():
+    records = [
+        record("“一", (300, 1000, 420, 1060), 0.8),
+        record("部", (430, 995, 500, 1060), 0.9),
+        record("畫", (545, 1000, 650, 1070), 0.8),
+        # Unrelated body text outside the numeral/glyph pair must not suppress it.
+        record("本", (760, 1000, 840, 1070), 0.8),
+    ]
+    result = detect_dictionary_stroke_headings(records, Geometry(), character_height=84)
+    assert [(item.column_index, item.stroke_count) for item in result] == [(0, 1)]

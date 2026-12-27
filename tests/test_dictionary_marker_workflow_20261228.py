@@ -12,6 +12,7 @@ def test_dictionary_marker_workflow_is_non_destructive_and_confirmed():
     assert "write_page_sections" in source
     assert "messagebox.askyesno" in source
     assert "allow_pdic_edits=False" in source
+    assert "for column in range(min(len(starts), len(widths)))" in source
     assert "foreground_page_edit=True" in source
 
 

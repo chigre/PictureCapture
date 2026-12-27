@@ -68,7 +68,8 @@ _SECTION_BODY_WORDS = frozenset({
 
 def _normal_text(value: object) -> str:
     text = unicodedata.normalize("NFKC", str(value or "")).strip()
-    return text.replace("畫", "画").replace("點", "点").replace(" ", "")
+    text = text.replace("畫", "画").replace("點", "点").replace(" ", "")
+    return text.strip("()[]{}<>:;,.，。！？、；：|!！“”‘’'")
 
 
 def _confidence(value: object) -> float:
@@ -245,6 +246,8 @@ def detect_dictionary_stroke_headings(
                 # A standalone heading is only two large glyphs. Ignore small
                 # OCR punctuation/noise, but reject an extra Chinese word on
                 # the same line (typical of body text or entry metadata).
+                pair_left = min([glyph.x0, *(number.x0 for number in number_boxes)])
+                pair_right = max([glyph.x1, *(number.x1 for number in number_boxes)])
                 extra_cjk = [
                     item for item in items
                     if item is not glyph and not any(item is n for n in number_boxes)
@@ -252,6 +255,9 @@ def detect_dictionary_stroke_headings(
                     and any("\u3400" <= char <= "\u9fff" for char in item.text)
                     and item.height >= 40
                     and abs(item.center_y - glyph.center_y) <= 0.55 * max(number_height, glyph_height)
+                    and pair_left - 0.25 * max(number_height, glyph_height)
+                    <= item.center_x
+                    <= pair_right + 0.25 * max(number_height, glyph_height)
                 ]
                 if extra_cjk:
                     continue
