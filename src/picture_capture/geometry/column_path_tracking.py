@@ -11,6 +11,36 @@ if TYPE_CHECKING:
     from ..processing_core import ColumnPath
 
 
+def _fill_missing_anchors(raw_x: list[int | None], nominal_x: int) -> list[int]:
+    """Fill from the nearest reliable block, retaining the earlier tie.
+
+    Reliable indices are in increasing order. A monotone cursor identifies
+    the previous and following reliable blocks without rescanning the page
+    for every missing anchor. This does not change the smoothing policy.
+    """
+    reliable = [index for index, value in enumerate(raw_x) if value is not None]
+    if not reliable:
+        return [nominal_x for _ in raw_x]
+    if len(reliable) == len(raw_x):
+        return list(raw_x)  # type: ignore[arg-type]
+    filled: list[int] = []
+    right = 0
+    for index, value in enumerate(raw_x):
+        if value is not None:
+            filled.append(value)
+            right += 1
+            continue
+        if right == 0:
+            nearest = reliable[0]
+        elif right == len(reliable):
+            nearest = reliable[-1]
+        else:
+            previous, following = reliable[right - 1], reliable[right]
+            nearest = previous if index - previous <= following - index else following
+        filled.append(int(raw_x[nearest]))  # type: ignore[arg-type]
+    return filled
+
+
 def estimate_column_paths(
     analysis: Image.Image,
     scale: float,
@@ -106,20 +136,7 @@ def estimate_column_paths(
             candidate = min(nominal_x + radius, max(nominal_x - radius, candidate))
             raw_x.append(candidate)
 
-        reliable = [value for value in raw_x if value is not None]
-        if not reliable:
-            filled = [nominal_x for _ in raw_x]
-        else:
-            filled: list[int] = []
-            for index, value in enumerate(raw_x):
-                if value is not None:
-                    filled.append(value)
-                    continue
-                nearest = min(
-                    (j for j, candidate in enumerate(raw_x) if candidate is not None),
-                    key=lambda j: abs(j - index),
-                )
-                filled.append(int(raw_x[nearest]))  # type: ignore[arg-type]
+        filled = _fill_missing_anchors(raw_x, nominal_x)
         # Max local movement is a slope-like percentage of the current block
         # height.  This keeps the accepted geometric tilt invariant when the
         # user changes block height or scans at another resolution.
