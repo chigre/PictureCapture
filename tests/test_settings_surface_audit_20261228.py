@@ -37,7 +37,7 @@ def test_settings_surface_inventory_covers_standard_custom_profile_and_quick_sur
         precedence = list(csv.DictReader(handle))
     by_layer = {row["layer"]: row for row in precedence}
     assert "settings.json" in by_layer["Project AppSettings"]["storage"]
-    assert "does not overwrite" in by_layer["Project Profile sidecar"]["rule"]
+    assert "does not override" in by_layer["Project Profile sidecar"]["priority_or_precedence"]
     assert "persist=True" in by_layer["Main-window quick settings"]["rule"]
     assert "not one atomic transaction" in by_layer["Settings Center save"]["priority_or_precedence"]
     assert "profile-pair publication" in by_layer["Project Profile wizard"]["rule"]
