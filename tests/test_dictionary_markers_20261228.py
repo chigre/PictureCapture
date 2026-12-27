@@ -1,0 +1,85 @@
+from types import SimpleNamespace
+
+from picture_capture.dictionary_markers import (
+    detect_dictionary_section_heading,
+    detect_dictionary_stroke_headings,
+)
+
+
+class Geometry:
+    column_starts = [50, 1354, 2658]
+    column_widths = [1200, 1200, 1200]
+
+
+def record(text, box, confidence=0.8):
+    return SimpleNamespace(text=text, box=box, confidence=confidence)
+
+
+def test_stroke_heading_detects_thin_one_and_common_tesseract_glyph_confusions():
+    records = [
+        # "一画": Tesseract sees the horizontal 一 and misreads 画 as 本.
+        record("一", (489, 2245, 609, 2260), 0.95),
+        record("本", (705, 2221, 817, 2316), 0.40),
+        # Arabic stroke metadata must not become an auxiliary line.
+        record("3", (500, 2400, 530, 2450), 0.95),
+        record("画", (540, 2400, 590, 2455), 0.95),
+    ]
+    result = detect_dictionary_stroke_headings(records, Geometry(), character_height=84)
+    assert [(item.column_index, item.stroke_count, item.top_v) for item in result] == [
+        (0, 1, 2221),
+    ]
+    assert result[0].evidence == "一本"
+
+
+def test_stroke_heading_detects_large_chinese_numeral_and_traditional_glyph():
+    records = [
+        record("二", (480, 1276, 600, 1364), 0.91),
+        record("畫", (697, 1262, 810, 1378), 0.86),
+        # Body text and an entry index on a different row do not interfere.
+        record("1647", (1564, 3582, 1691, 3624), 0.99),
+    ]
+    result = detect_dictionary_stroke_headings(records, Geometry(), character_height=84)
+    assert [(item.column_index, item.stroke_count) for item in result] == [(0, 2)]
+
+
+def test_stroke_heading_accepts_dot_confusion_but_not_body_entry_index():
+    records = [
+        record("一", (1767, 1461, 1888, 1550), 0.91),
+        record("點", (1983, 1469, 2062, 1563), 0.37),
+        record("|", (2061, 1421, 2098, 1567), 0.92),
+        record("1771", (1555, 1616, 1676, 1657), 0.95),
+    ]
+    result = detect_dictionary_stroke_headings(records, Geometry(), character_height=84)
+    assert len(result) == 1
+    assert result[0].column_index == 1
+    assert result[0].top_v == 1461
+
+
+def test_stroke_heading_supports_fourteen_split_into_two_ocr_tokens():
+    records = [
+        record("十", (1680, 2000, 1760, 2090), 0.9),
+        record("四", (1770, 2000, 1850, 2090), 0.9),
+        record("畫", (1940, 2001, 2030, 2092), 0.9),
+    ]
+    result = detect_dictionary_stroke_headings(records, Geometry(), character_height=84)
+    assert any(item.stroke_count == 14 for item in result)
+
+
+def test_section_heading_uses_first_middle_column_x_bu_label():
+    records = [
+        record("一部", (2041, 234, 2210, 330), 0.95),
+        record("乙部", (1558, 336, 1680, 392), 0.95),
+        record("二部", (1558, 1200, 1680, 1256), 0.95),
+        record("部分", (1500, 100, 1600, 170), 0.9),
+    ]
+    result = detect_dictionary_section_heading(records, Geometry())
+    assert result is not None
+    assert (result.top_v, result.text) == (234, "一部")
+
+
+def test_section_heading_does_not_fall_back_to_other_columns():
+    records = [
+        record("一部", (100, 200, 220, 260), 0.95),
+        record("乙部", (2900, 300, 3010, 360), 0.95),
+    ]
+    assert detect_dictionary_section_heading(records, Geometry()) is None
