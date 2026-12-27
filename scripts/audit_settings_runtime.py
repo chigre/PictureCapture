@@ -228,7 +228,7 @@ REVIEWED_OWNERS = {
     "illustration_label_font_size": ("display_only", "标签字号按view_scale缩放且至少7", "ui/main_canvas_render_workflow.py"),
     "illustration_label_font_bold": ("display_only", "标签粗体", "ui/main_canvas_render_workflow.py"),
     "illustration_label_font_italic": ("display_only", "标签斜体", "ui/main_canvas_render_workflow.py"),
-    "crop_parallel_workers": ("operational_control", "切图配置默认并行数，独立配置parallel_workers可覆盖；传统切图与插图切图共享默认，不是插图检测并行度", "crop/settings.py"),
+    "crop_parallel_workers": ("compatibility_storage", "仅无项目根目录时作为切图并行数回退；打开项目后由 _CropSettings.json::parallel_workers 覆盖。不是独立可见的 AppSettings 控件，也不是插图检测并行度", "crop/settings.py"),
     "image_suffix": ("project_input", "预处理提升工作图片后重新加载项目时保留图片后缀筛选，非导出重编码格式", "ui/preprocess_workflow.py"),
     "columns": ("runtime_input", "名义几何至少1栏；实际检测fixed分支另限制1–12；自动栏数可覆盖", "geometry/geometry_construction.py"),
     "manual_x": ("runtime_input", "原图/规范阅读坐标的栏起点，非负；页级注册与自动适配可能替换", "geometry/geometry_construction.py"),
@@ -617,6 +617,11 @@ def schema_help_keys():
 
 
 def user_ui_path(groups_for_field, field_name=None):
+    if field_name == "crop_parallel_workers":
+        return (
+            "兼容存储/无直接UI：仅无项目模式的切图并行数回退；项目模式使用 _CropSettings.json::parallel_workers",
+            "compatibility_storage_not_direct_ui",
+        )
     paths = [GROUP_TO_PATH[name] for name in groups_for_field if name in GROUP_TO_PATH]
     if field_name and field_name.startswith("layout_scale_") and "NORMAL_CHECKS" in groups_for_field:
         paths = [path for path in paths if path != GROUP_TO_PATH["NORMAL_CHECKS"]]
@@ -643,8 +648,6 @@ def user_ui_path(groups_for_field, field_name=None):
                      "设置中心/高级/OCR后端（折叠）")
     if field_name in CUSTOM_CENTER_PATHS:
         paths.append(CUSTOM_CENTER_PATHS[field_name])
-    if field_name == "crop_parallel_workers":
-        paths.append("设置中心/切图/并行处理（自定义控件）")
     if paths:
         return ";".join(sorted(set(paths))), "static_schema_location"
     if any(name in REGISTRY_ONLY for name in groups_for_field):

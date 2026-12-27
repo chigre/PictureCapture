@@ -67,6 +67,7 @@ def test_settings_surface_inventory_covers_standard_custom_profile_and_quick_sur
 
     assert has("Settings Center / standard schema", "ref_match_threshold")
     assert has("Settings Center / custom control", "paddle_device")
+    assert not has("Settings Center / custom control", "crop_parallel_workers")
     assert has("Main window", "main_entry_font_size")
     assert has("Main window", "hide_overlays")
     quick_columns = next(
@@ -89,6 +90,10 @@ def test_settings_surface_inventory_covers_standard_custom_profile_and_quick_sur
     assert "machine-local" in device["decision_candidate"]
 
     crop_fields = {row["field"] for row in custom}
+    parallel = next(row for row in custom if row["field"] == "parallel_workers")
+    assert parallel["surface"] == "Settings Center / crop"
+    assert "0–8" in parallel["valid_range_or_rule"]
+    assert parallel["help_text"]
     assert {
         "general_top_y", "general_bottom_y", "parallel_workers",
         "entry_width_mode", "single_line_crop_merge_by_page",

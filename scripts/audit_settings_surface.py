@@ -292,7 +292,12 @@ def build_surface_rows(fields: dict[str, str]) -> list[dict[str, str]]:
                 center_path or ";".join(groups[name]),
                 [f"ui/settings/schema.py:{group}" for group in groups[name]],
             )
-        if center_custom or (name in base.CUSTOM_CENTER_PATHS and not groups.get(name)):
+        # crop_parallel_workers is only the no-project fallback in AppSettings.
+        # The visible project control is the separate crop-sidecar key
+        # "parallel_workers", inventoried in custom_control_inventory.csv.
+        if name != "crop_parallel_workers" and (
+            center_custom or (name in base.CUSTOM_CENTER_PATHS and not groups.get(name))
+        ):
             add(
                 "Settings Center / custom control",
                 "custom panel / runtime setting reference",
