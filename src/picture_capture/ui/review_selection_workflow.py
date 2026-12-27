@@ -5,6 +5,8 @@ bindings are captured afresh by a frozen per-call dependency snapshot.
 """
 from __future__ import annotations
 
+from line_edit_lock import block_line_edit_if_locked
+
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -496,6 +498,22 @@ def set_candidate_selected(self, deps: ReviewSelectionDeps, cand: dict, selected
         if selected and group and row is not cand and isinstance(row, dict)
         and str(row.get("position_group_id", "")) == group
     ]
+    lock_app = getattr(self, "parent", self)
+    if bool(getattr(lock_app, "_line_edit_locked", False)):
+        try:
+            existing_entry = _owned_entry_for_candidate(self, cand)
+            sibling_entries = [_owned_entry_for_candidate(self, row) for row in siblings]
+        except RuntimeError as exc:
+            self.status_var.set(f"候选未更改：{exc}")
+            return False
+        changes_geometry = (
+            (selected and existing_entry is None)
+            or (not selected and existing_entry is not None)
+            or any(entry is not None for entry in sibling_entries)
+        )
+        if changes_geometry:
+            block_line_edit_if_locked(lock_app, "通过OCR候选新增或删除词条画线")
+            return False
     try:
         if any(candidate_source_xy(row) is None for row in (cand, *siblings)):
             raise RuntimeError("候选缺少可信原图 X/Y")
@@ -717,6 +735,13 @@ def apply_candidate_choice(
         old_entry = _owned_entry_for_candidate(self, cand)
     except RuntimeError as exc:
         self.status_var.set(f"候选未更改：{exc}")
+        return
+    lock_app = getattr(self, "parent", self)
+    if bool(getattr(lock_app, "_line_edit_locked", False)) and (
+        old_entry is None
+        or (int(new_entry.x), int(new_entry.y)) != (int(old_entry.x), int(old_entry.y))
+    ):
+        block_line_edit_if_locked(lock_app, "通过OCR候选新增或移动词条画线")
         return
     original_entries = list(self.entries)
     original_candidate = deepcopy(cand)

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from line_edit_lock import block_line_edit_if_locked
+
 """Source-native entry overlay rendering isolated from the main GUI shell.
 
 The original PictureCaptureApp instance method is imported as an ordinary
@@ -99,16 +101,17 @@ def draw_entry_overlay(
     # available when users hide all text editors and sequence numbers.
     delete_button = None
     delete_req_width = 0
+    line_locked = bool(getattr(self, "_line_edit_locked", False))
     if show_markers:
         delete_button = create_overlay_delete_button(
             self.canvas,
             command=lambda e=entry: self.delete_entry(e),
             attach_tooltip=self._attach_tooltip,
-            tooltip="点击删除该画线!",
+            tooltip=("画线已锁定；点击主界面【禁】解除后可删除。" if line_locked else "点击删除该画线!"),
             ocr_language=self.settings.ocr_language,
             kind="entry",
         )
-        if processing_readonly:
+        if processing_readonly or line_locked:
             delete_button.configure(state="disabled")
         self.overlay_widgets.append(delete_button)
         record["widgets"].append(delete_button)

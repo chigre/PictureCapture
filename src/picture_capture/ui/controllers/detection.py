@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from ..line_edit_lock import block_line_edit_if_locked
+
 """User-action orchestration for OCR-backed detection workflows.
 
 This controller owns the stable detection action-entry seams, including the
@@ -65,6 +67,8 @@ class DetectionController:
         self, clicked_x: int | None = None, force_paddle_refresh: bool = False,
     ) -> None:
         """Keep the historical Tk entrypoint and live monkeypatch contracts."""
+        if block_line_edit_if_locked(self.app, "自动识别并修改词条画线"):
+            return
         return run_current_page_detection(
             self.app,
             clicked_x=clicked_x,
@@ -93,6 +97,8 @@ class DetectionController:
 
     def run_normal_draw_action(self) -> None:
         """Ordinary selected-page drawing; retain the legacy public entrypoint."""
+        if block_line_edit_if_locked(self.app, "普通自动画线"):
+            return
         return run_selected_draw_action(
             self.app,
             method="left_edge",
@@ -100,6 +106,8 @@ class DetectionController:
         )
 
     def paddle_detect_current(self, force_refresh: bool = False) -> None:
+        if block_line_edit_if_locked(self.app, "OCR自动画线"):
+            return
         return run_current_paddle_action(
             self.app, force_refresh=force_refresh,
             ocr_engine_guard=guard_ocr_action_selection,
@@ -107,6 +115,8 @@ class DetectionController:
 
     def run_combined_draw_action(self) -> None:
         """Combined selected-page drawing with the live OCR preflight."""
+        if block_line_edit_if_locked(self.app, "融合自动画线"):
+            return
         return run_selected_draw_action(
             self.app, method="combined",
             ocr_engine_guard=guard_ocr_action_selection,
@@ -114,12 +124,16 @@ class DetectionController:
 
     def run_ocr_draw_action(self) -> None:
         """OCR selected-page drawing with the live OCR preflight."""
+        if block_line_edit_if_locked(self.app, "OCR自动画线"):
+            return
         return run_selected_draw_action(
             self.app, method="paddleocr",
             ocr_engine_guard=guard_ocr_action_selection,
         )
 
     def batch_auto_detect(self, force_paddle_refresh: bool = False) -> None:
+        if block_line_edit_if_locked(self.app, "批量自动画线"):
+            return
         return run_all_pages_auto_detect(
             self.app, force_refresh=force_paddle_refresh,
         )
@@ -154,6 +168,8 @@ class DetectionController:
         )
 
     def run_ocr_draw(self, scope: str, force_refresh: bool) -> None:
+        if block_line_edit_if_locked(self.app, "OCR自动画线"):
+            return
         return run_legacy_scoped_ocr(
             self.app, scope=scope, force_refresh=force_refresh,
             ocr_engine_guard=guard_ocr_action_selection,

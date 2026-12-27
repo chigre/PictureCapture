@@ -3,6 +3,8 @@
 Runs on the original Tk event thread with the existing public callbacks.
 """
 from __future__ import annotations
+
+from line_edit_lock import block_line_edit_if_locked
 from .section_draft import retry_sections
 from typing import Any
 
@@ -183,6 +185,8 @@ def _guard_transformed_geometry(self, action: str, *, deps: dict[str, Any]) -> b
 
 def clear_entries(self, *, deps: dict[str, Any]) -> None:
     """Never clear source-coordinate markers before edit guard and confirmation."""
+    if block_line_edit_if_locked(self, "清除词条画线"):
+        return
     messagebox = deps["messagebox"]
     if self.guard() and messagebox.askyesno(
         "清除画线", "清除当前页全部词条标记？", parent=self,
