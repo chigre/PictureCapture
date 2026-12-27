@@ -2006,6 +2006,106 @@ def _exercise_gray_navigation_reuse(app, pump, directory: Path) -> dict:
             "inflight_review_edit_saved": True, "summary": summary, "trials": records}
 
 
+def _exercise_pc_bench_seeded_text(executable, directory: Path) -> dict:
+    """Native text-pilot contract with independently specified marker locations.
+
+    The ordinary geometry detector has its own production parity test. Here
+    seed two known markers to isolate actual crop/recognition/identity and
+    producer/evaluator wiring from detector accuracy or Layout role changes.
+    No project or persisted PDIC is opened, and no remote OCR is permitted.
+    """
+    from collections import Counter
+    from dataclasses import replace
+    from hashlib import sha256
+    import runpy
+    from types import SimpleNamespace
+    from PIL import Image, ImageDraw
+    from picture_capture.bootstrap.core import build_core_services
+    from picture_capture.models import AppSettings, Entry
+    from picture_capture.quality.pc_bench import (
+        MANIFEST_SCHEMA, TRUTH_SCHEMA, evaluate, produce_predictions,
+    )
+
+    processing = build_core_services().processing
+    adapter = runpy.run_path(str(Path(__file__).with_name("pc_bench_detect.py")))
+    settings = AppSettings(
+        detection_method="left_edge", columns=1, layout_columns_policy="fixed",
+        manual_x=80, column_width=1440, gutter=0, start_y=100, bottom_y=2100,
+        character_height=160, row_padding=10, entry_regular_crop_height=160,
+        crop_width_percent=100, ordinary_auto_layout=False, layout_scale_enabled=False,
+        profile_header_mode="none", profile_footer_mode="none",
+        profile_page_pair_mode="same", ocr_language="eng", tesseract_language="eng",
+        ocr_executable=str(executable), ocr_engine="tesseract", ocr_replace=False,
+        paddle_use_paddleocr=False, paddle_compare_tesseract=True,
+        paddle_tesseract_rescue=False, paddle_enable_lens=False, paddle_lens_mode="off",
+        review_network_lookup_enabled=False, layout_mask_illustrations=False,
+        layout_mask_illustrations_use_existing=False,
+    )
+    known = [(80, 300, "dictionary"), (80, 1000, "capture")]
+    directory.mkdir()
+    scan = directory / "synthetic.png"
+    with Image.new("RGB", (1600, 2200), "white") as image:
+        draw = ImageDraw.Draw(image)
+        font = _fixture_font(60)
+        for x, y, word in known:
+            draw.text((x + 40, y + 20), word, font=font, fill="black")
+        del draw
+        image.save(scan, dpi=(300, 300))
+    source = sha256(scan.read_bytes()).hexdigest()
+
+    def geometry_for(image, local):
+        owned_source, _effective, analysis, geometry = processing._page_geometry_context(image, local, 0)
+        for item in {id(p): p for p in (owned_source, analysis) if p is not image}.values():
+            item.close()
+        return geometry
+
+    with Image.open(scan) as image:
+        geometry = geometry_for(image, replace(settings))
+    truth_rows = [dict(column=int(processing.column_index_for_click(x, geometry, y)),
+                       v=int(geometry.source_to_canonical(x, y)[1]), text=word)
+                  for x, y, word in known]
+    truth_path = directory / "truth.json"
+    truth_path.write_text(json.dumps(dict(schema=TRUTH_SCHEMA, source_sha256=source,
+        annotation_status="synthetic_contract", coordinate_space="canonical_column_v",
+        entries=truth_rows)), encoding="utf-8")
+    manifest = directory / "manifest.json"
+    manifest.write_text(json.dumps(dict(schema=MANIFEST_SCHEMA, version="seeded-native-text-v1",
+        dataset_kind="synthetic_contract", dictionaries=[dict(
+            id="synthetic", split="test", license="generated", provenance="known fixture",
+            language="eng", layout="horizontal", pages=[dict(
+                id="page1", source_file=scan.name, source_sha256=source,
+                truth_file=truth_path.name, truth_sha256=sha256(truth_path.read_bytes()).hexdigest())])])), encoding="utf-8")
+
+    def seed_detector(image, local, **_kwargs):
+        return [Entry("", x, y) for x, y, _ in known], geometry_for(image, local)
+
+    proxy = SimpleNamespace(detect_entries=seed_detector,
+        column_index_for_click=processing.column_index_for_click,
+        ocr_existing_entry_words_from_markers=processing.ocr_existing_entry_words_from_markers)
+    detect = adapter["ordinary_text_detector"](settings, proxy)
+    # Smoke identity metadata is deliberately synthetic, not a published
+    # benchmark run or a claim of verified source revision/model inventory.
+    before = {p.name: p.read_bytes() for p in directory.iterdir()}
+    prediction = produce_predictions(manifest, split="test", revision="0" * 40,
+        config_sha256=sha256(b"seeded native contract").hexdigest(),
+        model_sha256=sha256(b"installed native engine smoke").hexdigest(), detect=detect)
+    page = prediction["pages"][0]
+    assert page["status"] == "ok", page["status"]
+    assert Counter((r["column"], r["v"], r["text"]) for r in page["entries"]) == Counter(
+        (r["column"], r["v"], r["text"]) for r in truth_rows), page["entries"]
+    assert {p.name: p.read_bytes() for p in directory.iterdir()} == before
+    predictions = directory / "predictions.json"
+    predictions.write_text(json.dumps(prediction), encoding="utf-8")
+    scores = evaluate(manifest, predictions, split="test", tolerance=0)["pooled"]
+    assert scores["tp"] == 2 and scores["fp"] == scores["fn"] == scores["failed_pages"] == 0
+    assert scores["exact_text"] == 2 and scores["end_to_end_cer"] == 0
+    assert sha256(scan.read_bytes()).hexdigest() == source
+    print("[installed-wheel] PC-Bench seeded native marker text: 2/2 exact, source unchanged", flush=True)
+    return {"synthetic": True, "seeded_markers": 2, "exact_texts": 2,
+            "native_production_enrichment": True, "source_unchanged": True,
+            "detector_accuracy_measured": False}
+
+
 def _run_installed(target: Path, *, gui_only: bool = False, endurance_minutes: float = 0,
                    high_resolution_cycles: int = 0, mixed_diagnostic_cycles: int = 0) -> None:
     import hashlib
@@ -2045,6 +2145,7 @@ def _run_installed(target: Path, *, gui_only: bool = False, endurance_minutes: f
     hashes = [hashlib.sha256(p.read_bytes()).hexdigest() for p in pages]
 
     ocr_times = []
+    pc_bench_seeded_text = None
     if not gui_only:
         executable = shutil.which("tesseract")
         assert executable, "native Tesseract is missing from PATH"
@@ -2069,6 +2170,9 @@ def _run_installed(target: Path, *, gui_only: bool = False, endurance_minutes: f
                     assert 0 <= x1 < x2 <= crop.width and 0 <= y1 < y2 <= crop.height
                     assert 0 <= record.confidence <= 1
         print("[installed-wheel] native Tesseract channel: 3/3 exact matches", flush=True)
+        pc_bench_seeded_text = _exercise_pc_bench_seeded_text(
+            executable, Path.cwd() / "pc-bench-seeded-text",
+        )
     
     else:
         print("[installed-wheel] native OCR not requested on this platform; GUI/runtime only", flush=True)
@@ -2221,6 +2325,7 @@ def _run_installed(target: Path, *, gui_only: bool = False, endurance_minutes: f
         "navigation_p95_seconds": round(p95, 4),
         "navigation_max_seconds": round(max(timings), 4),
         "native_ocr_p50_seconds": round(statistics.median(ocr_times), 4) if ocr_times else None,
+        "pc_bench_seeded_text": pc_bench_seeded_text,
         "peak_rss_bytes": peak_rss_bytes,
         "final_rss_bytes": current_rss_bytes,
         "source_images_unchanged": True,

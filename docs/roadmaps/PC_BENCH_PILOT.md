@@ -116,3 +116,9 @@ executables and immutable language data. The temporary process environment
 overrides are restored on exit. This mode is opt-in; the default geometry
 producer remains unchanged. Native OCR integration and real-scan accuracy
 require separately verified evaluation.
+
+The installed-wheel native smoke also exercises a generated two-word page with
+known marker coordinates, actual production text enrichment, and the PC-Bench
+producer/evaluator. This is a seeded-marker synthetic integration contract,
+not an assessment of automatic localization or real-scan text accuracy.
+The fixture's declared hashes identify smoke metadata, not a release model.

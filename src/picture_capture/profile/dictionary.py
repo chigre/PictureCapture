@@ -855,7 +855,7 @@ def _serialize_project_profile(settings: Any, selected_profile, selected: str) -
 
 
 def serialize_project_profile(settings: Any, key: str | None = None) -> str:
-    """Prepare the canonical v3 Profile text without touching the filesystem."""
+    """Prepare canonical v3 Profile text without publishing a project file."""
     selected_profile, selected = _project_profile_selection(settings, key)
     return _serialize_project_profile(settings, selected_profile, selected)
 
