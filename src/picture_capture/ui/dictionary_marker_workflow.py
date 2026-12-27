@@ -77,11 +77,33 @@ def _run_dictionary_ocr(image, settings, geometry):
     )
     section = detect_dictionary_section_heading(records, geometry)
 
-    # PSM 6 on a three-column page can miss a sparse heading in one column.
-    # Retry only those columns with no candidate, using their canonical crop.
+    # Run sparse-text OCR on each physical column as well. A full-page pass
+    # may find one X画 label and still miss later labels in that same column.
     canonical = image
     starts = list(getattr(geometry, "column_starts", ()) or ())
     widths = list(getattr(geometry, "column_widths", ()) or ())
+    for column in range(min(len(starts), len(widths))):
+        left = max(0, int(round(float(starts[column]) - 12)))
+        right = min(canonical.width, int(round(float(starts[column]) + float(widths[column]) + 12)))
+        if right <= left:
+            continue
+        crop = canonical.crop((left, 0, right, canonical.height))
+        try:
+            retry = session.run_tesseract_records(crop, psm=11)
+        finally:
+            crop.close()
+        if retry.error:
+            errors.append(str(retry.error))
+            continue
+        records.extend(_records_with_offset(retry.records, left, 0))
+    headings = detect_dictionary_stroke_headings(
+        records, geometry,
+        character_height=float(getattr(settings, "character_height", 84) or 84),
+    )
+    section = detect_dictionary_section_heading(records, geometry)
+
+    # PSM 6 on a three-column page can miss a sparse heading in one column.
+    # Retry only those columns with no candidate, using their canonical crop.
     missing_columns = [
         column for column in range(min(len(starts), len(widths)))
         if not any(item.column_index == column for item in headings)
