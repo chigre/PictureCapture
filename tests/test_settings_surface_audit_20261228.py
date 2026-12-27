@@ -39,6 +39,10 @@ def test_settings_surface_inventory_covers_standard_custom_profile_and_quick_sur
     assert summary["surface_rows_without_literal_help"] >= 0
     assert summary["surface_rows_without_literal_spinner_range"] >= 0
     assert summary["surface_rows_with_unmapped_targeted_test"] >= 0
+    assert summary["fields_with_shared_numeric_bounds"] > 0
+    assert summary["quick_only_numeric_fields"] == 2
+    assert summary["reviewed_numeric_fields"] > 0
+    assert all("effective_numeric_bounds" in row for row in rows)
     assert summary["surface_inventory_rows"] == len(rows)
     assert summary["custom_controls_including_machine_local_and_page_overrides"] == len(custom)
     assert summary["settings_precedence_layers"] >= 9
@@ -70,6 +74,12 @@ def test_settings_surface_inventory_covers_standard_custom_profile_and_quick_sur
         if row["surface"] == "Main window" and row["field"] == "columns"
     )
     assert quick_columns["control_kind"] == "typed quick field (int)"
+    assert "REVIEWED_INPUT_BOUNDS=(1, 12, True)" == quick_columns["effective_numeric_bounds"]
+    quick_section_width = next(row for row in rows if row["field"] == "page_section_width")
+    assert quick_section_width["effective_numeric_bounds"] == "QUICK_ONLY_INPUT_BOUNDS=(1, 20, True)"
+    assert "QUICK_ONLY_INPUT_BOUNDS" in quick_section_width["range_review_status"]
+    crop_preview_font = next(row for row in rows if row["field"] == "crop_preview_font_size")
+    assert crop_preview_font["effective_numeric_bounds"] == "QUICK_ONLY_INPUT_BOUNDS=(5, 200, True)"
     assert has("Project Profile", "profile_header_percent")
 
     device = next(row for row in rows if row["surface"] == "Settings Center / custom control"

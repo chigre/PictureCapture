@@ -47,6 +47,28 @@ def _literal_constants(path: Path) -> dict[str, object]:
     return values
 
 
+def _numeric_contract_bounds(fields: set[str]) -> dict[str, str]:
+    """Read the effective shared validation maps without importing app code."""
+    path = PACKAGE / "profile" / "ocr_parameter_contract.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    assignments = _assignments(tree)
+    result: dict[str, str] = {}
+    for mapping_name in ("REVIEWED_INPUT_BOUNDS", "QUICK_ONLY_INPUT_BOUNDS"):
+        node = assignments.get(mapping_name)
+        if node is None:
+            continue
+        try:
+            values = ast.literal_eval(node)
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(values, dict):
+            continue
+        for field, bounds in values.items():
+            if field in fields:
+                result[field] = f"{mapping_name}={bounds!r}"
+    return result
+
+
 def _quick_control_types(fields: set[str]) -> dict[str, str]:
     path = PACKAGE / "ui" / "quick_state.py"
     tree = ast.parse(path.read_text(encoding="utf-8"))
@@ -194,6 +216,7 @@ def build_surface_rows(fields: dict[str, str]) -> list[dict[str, str]]:
     ui_refs = _surface_references(names)
     metadata = base.literal_schema_metadata()
     quick_types = _quick_control_types(names)
+    numeric_contracts = _numeric_contract_bounds(names)
     rows: list[dict[str, str]] = []
 
     for name, default in fields.items():
@@ -211,6 +234,7 @@ def build_surface_rows(fields: dict[str, str]) -> list[dict[str, str]]:
         )
         unit = metadata.get("SETTING_UNITS", {}).get(name, "")
         bounds = metadata.get("SETTING_SPIN", {}).get(name, "")
+        numeric_contract = numeric_contracts.get(name, "")
 
         def add(surface: str, kind: str, location: str, evidence: list[str]) -> None:
             rows.append({
@@ -223,13 +247,18 @@ def build_surface_rows(fields: dict[str, str]) -> list[dict[str, str]]:
                 "label": label,
                 "unit": unit,
                 "spinner_bounds_step": str(bounds),
+                "effective_numeric_bounds": numeric_contract,
                 "help_text": str(help_text),
                 "scope_candidate": _scope_note(name, triage, reviewed_note),
                 "dependencies_and_runtime_note": reviewed_note,
                 "range_review_status": (
+                    f"Settings Center spinner range {bounds}; shared validation {numeric_contract}."
+                    if bounds and numeric_contract else
                     "Settings Center spinner range found; native validation owner still requires verification."
                     if bounds else
-                    "No literal Settings Center spinner range; inspect the Profile/custom owner for effective validation."
+                    f"Shared numeric validation contract found ({numeric_contract}); no Settings Center spinner range."
+                    if numeric_contract else
+                    "No literal Settings Center spinner or shared numeric contract; inspect the Profile/custom owner."
                 ),
                 "help_review_status": (
                     "Dedicated literal help text found."
@@ -637,6 +666,7 @@ def main() -> None:
     surface_rows = build_surface_rows(fields)
     custom_rows = build_custom_control_rows()
     precedence_rows = build_precedence_rows()
+    numeric_contracts = _numeric_contract_bounds(set(fields))
 
     for filename, rows in (
         ("settings_surface_inventory.csv", surface_rows),
@@ -658,6 +688,9 @@ def main() -> None:
         "quick_controls_with_direct_type": len(_quick_control_types(set(fields))),
         "custom_controls_including_machine_local_and_page_overrides": len(custom_rows),
         "settings_precedence_layers": len(precedence_rows),
+        "fields_with_shared_numeric_bounds": len(numeric_contracts),
+        "quick_only_numeric_fields": sum("QUICK_ONLY_INPUT_BOUNDS" in value for value in numeric_contracts.values()),
+        "reviewed_numeric_fields": sum("REVIEWED_INPUT_BOUNDS" in value for value in numeric_contracts.values()),
         "surface_rows_without_literal_help": sum(not row["help_text"] for row in surface_rows),
         "surface_rows_without_literal_spinner_range": sum(not row["spinner_bounds_step"] for row in surface_rows),
         "surface_rows_with_unmapped_targeted_test": sum(
