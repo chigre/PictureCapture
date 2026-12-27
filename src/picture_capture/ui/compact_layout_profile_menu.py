@@ -57,6 +57,79 @@ PROFILE_PERCENT_FIELDS = (
     ("B页排除宽度%", "profile_side_percent_b", 30.0),
 )
 
+# Compact-menu help is kept as a literal registry so both the UI and
+# the settings audit use the same dependency/activation explanations.
+COMPACT_FIELD_HELP = {
+    "layout_scale_enabled": (
+        "开启后按原图最长边选择临时缩图；只有下方勾选的字段才允许采用缩图估计。"
+        "关闭时下方选项会禁用，但保留原勾选状态；实验结果应以同批页面的 PDIC 对照验证。"
+    ),
+    "ordinary_auto_layout": (
+        "开启后，每页普通画线及精修画线只对下方勾选字段临时采用检测结果，不写回项目基准。"
+        "关闭时下方自动更新复选项会禁用，但原勾选状态保留。"
+    ),
+    "columns": (
+        "仅在开启“使用自动版面参数”且勾选对应复选框时，当前页才临时采用检测栏数；"
+        "关闭总开关时此项禁用并保留勾选状态，不会写回项目基准。"
+    ),
+    "start_y": (
+        "仅在开启“使用自动版面参数”且勾选对应复选框时，当前页才临时采用检测正文起始Y；"
+        "关闭总开关时此项禁用并保留勾选状态，不会写回项目基准。"
+    ),
+    "manual_x": (
+        "仅在开启“使用自动版面参数”且勾选对应复选框时，当前页才临时采用检测首栏X；"
+        "关闭总开关时此项禁用并保留勾选状态，不会写回项目基准。"
+    ),
+    "column_width": (
+        "仅在开启“使用自动版面参数”且勾选对应复选框时，当前页才临时采用检测单栏宽；"
+        "关闭总开关时此项禁用并保留勾选状态，不会写回项目基准。"
+    ),
+    "gutter": (
+        "仅在开启“使用自动版面参数”且勾选对应复选框时，当前页才临时采用检测栏间空；"
+        "关闭总开关时此项禁用并保留勾选状态，不会写回项目基准。"
+    ),
+    "character_height": (
+        "仅在开启“使用自动版面参数”且勾选对应复选框时，当前页才临时采用检测典型单行字高；"
+        "关闭总开关时此项禁用并保留勾选状态，不会写回项目基准。"
+    ),
+    "row_padding": (
+        "仅在开启“使用自动版面参数”且勾选对应复选框时，当前页才临时采用检测典型行间空白；"
+        "关闭总开关时此项禁用并保留勾选状态，不会写回项目基准。"
+    ),
+    "body_indent": (
+        "此参数目前没有逐页自动更新策略；左侧占位复选框固定禁用，仍使用项目基准值。"
+    ),
+    "horizontal_tolerance": (
+        "此参数目前没有逐页自动更新策略；左侧占位复选框固定禁用，仍使用项目基准值。"
+    ),
+    "profile_header_mode": (
+        "选择页眉模式；只有选择“有页眉，排除固定区域”时，页眉排除高度百分比才参与页面模板计算。"
+    ),
+    "profile_footer_mode": (
+        "选择页尾模式；只有选择“有页尾，排除固定区域”时，页尾排除高度百分比才参与页面模板计算。"
+    ),
+    "profile_side_content_mode": (
+        "选择页边内容布局模式；左侧固定/右侧固定使用固定页边宽度，A/B页外侧交替或内侧交替使用A/B排除宽度。"
+    ),
+    "profile_header_percent": (
+        "仅当页眉模式选择“有页眉，排除固定区域”时可编辑；自动或无页眉模式下此值保留，但不参与页面模板计算。"
+    ),
+    "profile_footer_percent": (
+        "仅当页尾模式选择“有页尾，排除固定区域”时可编辑；自动或无页尾模式下此值保留，但不参与页面模板计算。"
+    ),
+    "profile_side_percent": (
+        "仅当页边内容模式选择“左侧固定”或“右侧固定”时可编辑；其他模式下保留该值但不参与当前页面模板。"
+    ),
+    "profile_side_percent_a": (
+        "仅当页边内容模式选择“A/B 页外侧交替”或“A/B 页内侧交替”时可编辑；其他模式下保留该值但不参与当前页面模板。"
+    ),
+    "profile_side_percent_b": (
+        "仅当页边内容模式选择“A/B 页外侧交替”或“A/B 页内侧交替”时可编辑；其他模式下保留该值但不参与当前页面模板。"
+    ),
+    "profile_first_page_variant": (
+        "仅当页面配对模式为 A/B 交替（alternate）时可编辑；其他模式下此值保留，但不参与页面模板选择。"
+    ),
+}
 
 def _profile_percent_text(value: float) -> str:
     """Round-trip the stored Profile percentage without display quantization."""
@@ -181,6 +254,8 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
         frame = row()
         label_widget = caption(frame, title, 15)
         profile_labels[name] = label_widget
+        if name in COMPACT_FIELD_HELP:
+            app._attach_tooltip(label_widget, COMPACT_FIELD_HELP[name])
         variable = tk.StringVar()
         profile_vars[name] = variable
         combo = ttk.Combobox(
@@ -323,9 +398,7 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
         )
         scale_master_check.pack(side="left")
         app._attach_tooltip(
-            scale_master_check,
-            "开启后按原图最长边选择临时缩图；只有下方勾选的字段才允许采用缩图估计。"
-            "关闭时下方选项会禁用，但保留原勾选状态；实验结果应以同批页面的 PDIC 对照验证。",
+            scale_master_check, COMPACT_FIELD_HELP["layout_scale_enabled"],
         )
     # Fine-grained approval for the temporary reduced-image estimate.
     scaled_fields = (
@@ -372,9 +445,7 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
     )
     auto_master_check.pack(side="left", padx=0, pady=(0, 2))
     app._attach_tooltip(
-        auto_master_check,
-        "开启后，每页普通画线及精修画线只对下方勾选字段临时采用检测结果，不写回项目基准。"
-        "关闭时下方自动更新复选项会禁用，但原勾选状态保留。",
+        auto_master_check, COMPACT_FIELD_HELP["ordinary_auto_layout"],
     )
     # Existing manual detector: it works on the selected page range and writes
     # the seven supported layout fields back to the shared settings/quick vars.
@@ -418,17 +489,7 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
         # Reserve space for the scrollbar on small windows: label, percent,
         # pixels and unit suffixes still fit one line in a 280px palette.
         field_caption = caption(frame, title, 12)
-        if auto_name is None:
-            app._attach_tooltip(
-                field_caption,
-                "此参数目前没有逐页自动更新策略；左侧占位复选框固定禁用，仍使用项目基准值。",
-            )
-        else:
-            app._attach_tooltip(
-                field_caption,
-                "仅在开启“使用自动版面参数”且勾选左侧复选框时，当前页才临时采用检测值；"
-                "关闭总开关时此项禁用并保留勾选状态，不会写回项目基准。",
-            )
+        app._attach_tooltip(field_caption, COMPACT_FIELD_HELP[name])
         ttk.Entry(
             frame, textvariable=app.quick_vars[name],
             width=7 if name != "columns" else 5,
@@ -451,16 +512,7 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
                             else "profile_footer_percent")
             percent_row = row()
             percent_caption = caption(percent_row, "排除高度%", 15)
-            if percent_name == "profile_header_percent":
-                app._attach_tooltip(
-                    percent_caption,
-                    "仅当页眉模式选择“有页眉，排除固定区域”时可编辑；自动或无页眉模式下此值保留，但不参与页面模板计算。",
-                )
-            else:
-                app._attach_tooltip(
-                    percent_caption,
-                    "仅当页尾模式选择“有页尾，排除固定区域”时可编辑；自动或无页尾模式下此值保留，但不参与页面模板计算。",
-                )
+            app._attach_tooltip(percent_caption, COMPACT_FIELD_HELP[percent_name])
             percent_var = tk.StringVar()
             profile_vars[percent_name] = percent_var
             widget = ttk.Entry(percent_row, textvariable=percent_var, width=8)
@@ -472,16 +524,7 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
     for title, name, _maxval in PROFILE_PERCENT_FIELDS[2:]:
         frame = row()
         side_caption = caption(frame, title, 15)
-        if name == "profile_side_percent":
-            app._attach_tooltip(
-                side_caption,
-                "仅当页边内容模式选择“左侧固定”或“右侧固定”时可编辑；其他模式下保留该值但不参与当前页面模板。",
-            )
-        else:
-            app._attach_tooltip(
-                side_caption,
-                "仅当页边内容模式选择“A/B 页外侧交替”或“A/B 页内侧交替”时可编辑；其他模式下保留该值但不参与当前页面模板。",
-            )
+        app._attach_tooltip(side_caption, COMPACT_FIELD_HELP[name])
         variable = tk.StringVar()
         profile_vars[name] = variable
         widget = ttk.Entry(frame, textvariable=variable, width=8)
@@ -490,10 +533,7 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
                            lambda _e, n=name: save_field(n))
         profile_buttons[name] = widget
     choice("profile_first_page_variant", "A/B起始页", ("A", "B"))
-    app._attach_tooltip(
-        profile_labels["profile_first_page_variant"],
-        "仅当页面配对模式为 A/B 交替（alternate）时可编辑；其他模式下此值保留，但不参与页面模板选择。",
-    )
+    # The choice helper attaches the shared registry help to the always-enabled label.
 
     # Crop width is edited under 后期制作, not mixed with Profile geometry.
 

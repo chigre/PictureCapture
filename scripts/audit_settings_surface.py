@@ -47,6 +47,19 @@ def _literal_constants(path: Path) -> dict[str, object]:
     return values
 
 
+def _compact_help_metadata(fields: set[str]) -> dict[str, str]:
+    """Collect literal field help shared by compact UI and inventory."""
+    result: dict[str, str] = {}
+    for path in sorted((PACKAGE / "ui").glob("compact*.py")):
+        values = _literal_constants(path)
+        mapping = values.get("COMPACT_FIELD_HELP")
+        if isinstance(mapping, dict):
+            for name, help_text in mapping.items():
+                if name in fields and isinstance(help_text, str):
+                    result[name] = help_text
+    return result
+
+
 def _numeric_scalar_annotation(node: ast.AST) -> bool:
     if isinstance(node, ast.Name):
         return node.id in {"int", "float"}
@@ -256,6 +269,7 @@ def build_surface_rows(fields: dict[str, str]) -> list[dict[str, str]]:
     quick_types = _quick_control_types(names)
     numeric_contracts = _numeric_contract_bounds(names)
     value_types = _appsettings_value_types(names)
+    compact_help = _compact_help_metadata(names)
     rows: list[dict[str, str]] = []
 
     for name, default in fields.items():
@@ -268,8 +282,14 @@ def build_surface_rows(fields: dict[str, str]) -> list[dict[str, str]]:
         main_refs = refs["main_window"]
         profile_refs = refs["profile"]
         label = metadata.get("SETTING_LABELS", {}).get(name, "")
-        help_text = metadata.get("SETTING_HELP", {}).get(
+        schema_help_text = metadata.get("SETTING_HELP", {}).get(
             name, metadata.get("CHECK_HELP", {}).get(name, "")
+        )
+        compact_help_text = compact_help.get(name, "")
+        help_text = schema_help_text or compact_help_text
+        help_source = (
+            "Settings Center schema" if schema_help_text else
+            "Compact menu tooltip" if compact_help_text else ""
         )
         unit = metadata.get("SETTING_UNITS", {}).get(name, "")
         bounds = metadata.get("SETTING_SPIN", {}).get(name, "")
@@ -291,6 +311,7 @@ def build_surface_rows(fields: dict[str, str]) -> list[dict[str, str]]:
                 "numeric_scalar": numeric_scalar,
                 "effective_numeric_bounds": numeric_contract,
                 "help_text": str(help_text),
+                "help_source": help_source,
                 "scope_candidate": _scope_note(name, triage, reviewed_note),
                 "dependencies_and_runtime_note": reviewed_note,
                 "numeric_range_applicability": (
@@ -318,7 +339,7 @@ def build_surface_rows(fields: dict[str, str]) -> list[dict[str, str]]:
                     "Numeric scalar has no literal spinner/shared bound; review dynamic, image-dependent or owner-specific validation before adding a fixed limit."
                 ),
                 "help_review_status": (
-                    "Dedicated literal help text found."
+                    f"Dedicated literal help text found ({help_source})."
                     if help_text else
                     "No dedicated literal Settings Center help entry found in the static schema."
                 ),

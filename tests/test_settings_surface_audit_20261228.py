@@ -36,6 +36,7 @@ def test_settings_surface_inventory_covers_standard_custom_profile_and_quick_sur
     assert all("verification_evidence" in row for row in rows)
     assert all("range_review_status" in row for row in rows)
     assert all("help_review_status" in row for row in rows)
+    assert all("help_source" in row for row in rows)
     assert summary["surface_rows_without_literal_help"] >= 0
     assert summary["surface_rows_without_literal_spinner_range"] >= 0
     assert summary["surface_rows_with_unmapped_targeted_test"] >= 0
@@ -108,6 +109,24 @@ def test_settings_surface_inventory_covers_standard_custom_profile_and_quick_sur
     crop_preview_font = next(row for row in rows if row["field"] == "crop_preview_font_size")
     assert crop_preview_font["effective_numeric_bounds"] == "QUICK_ONLY_INPUT_BOUNDS=(5, 200, True)"
     assert has("Project Profile", "profile_header_percent")
+    profile_header = next(
+        row for row in rows
+        if row["surface"] == "Main window" and row["field"] == "profile_header_percent"
+    )
+    assert profile_header["help_source"] == "Compact menu tooltip"
+    assert "有页眉，排除固定区域" in profile_header["help_text"]
+    profile_side = next(
+        row for row in rows
+        if row["surface"] == "Main window" and row["field"] == "profile_side_percent_a"
+    )
+    assert profile_side["help_source"] == "Compact menu tooltip"
+    assert "A/B 页外侧交替" in profile_side["help_text"]
+    auto_layout = next(
+        row for row in rows
+        if row["surface"] == "Main window" and row["field"] == "ordinary_auto_layout"
+    )
+    assert auto_layout["help_source"] == "Compact menu tooltip"
+    assert "不写回项目基准" in auto_layout["help_text"]
 
     device = next(row for row in rows if row["surface"] == "Settings Center / custom control"
                   and row["field"] == "paddle_device")
