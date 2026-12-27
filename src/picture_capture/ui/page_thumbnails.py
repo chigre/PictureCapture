@@ -254,27 +254,32 @@ class PageThumbnailController:
             setattr(proposed, key, value)
             destination = settings_path(project.root)
             destination.parent.mkdir(parents=True, exist_ok=True)
-            descriptor, temp_name = tempfile.mkstemp(
-                prefix=".thumbnail-settings-", suffix=".tmp",
-                dir=str(destination.parent),
-            )
-            try:
-                os.close(descriptor)
-                proposed.to_json(Path(temp_name))
-                with configuration_write_scope(destination):
+            with configuration_write_scope(destination):
+                descriptor, temp_name = tempfile.mkstemp(
+                    prefix=".thumbnail-settings-", suffix=".tmp",
+                    dir=str(destination.parent),
+                )
+                try:
+                    os.close(descriptor)
+                    staged = Path(temp_name)
+                    proposed.to_json(staged)
+                    expected = staged.read_bytes()
                     if (vars(self.app).get("project") is not project
-                            or self.app.settings is not settings):
+                            or self.app.settings is not settings
+                            or settings_path(project.root) != destination):
                         raise RuntimeError("项目已变化；已取消缩略图设置保存。")
                     if warning := project_publication_warning(self.app):
                         raise RuntimeError(warning)
                     replacing = True
-                    os.replace(temp_name, destination)
-            finally:
-                try:
-                    Path(temp_name).unlink(missing_ok=True)
-                except OSError:
-                    # Temp cleanup must not reverse a confirmed publication.
-                    pass
+                    os.replace(staged, destination)
+                    if staged.exists() or destination.read_bytes() != expected:
+                        raise RuntimeError("缩略图设置发布未通过字节核验。")
+                finally:
+                    try:
+                        Path(temp_name).unlink(missing_ok=True)
+                    except OSError:
+                        # Temp cleanup must not reverse a confirmed publication.
+                        pass
         except (OSError, ValueError, TypeError, RuntimeError) as exc:
             if replacing:
                 reason = "缩略图设置保存未确认；请核对磁盘配置并重新加载项目。"
