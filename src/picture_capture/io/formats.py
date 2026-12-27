@@ -33,9 +33,11 @@ def write_text_atomic(path: Path, text: str, *, encoding: str = "utf-8") -> None
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
-        # Compare against the *actual* staged bytes, not a separately
-        # reconstructed text encoding (notably on Windows with CRLF).
-        expected_bytes = temp_path.read_bytes()
+        # Verify the stage against the intended text, including native
+        # newline translation, before it can replace the previous file.
+        expected_bytes = native_text_bytes(text, encoding=encoding)
+        if temp_path.read_bytes() != expected_bytes:
+            raise RuntimeError("Atomic sidecar staging bytes do not match intended text")
         os.replace(temp_path, path)
         # A filesystem adapter may return normally without moving the staged
         # file. A concurrent writer may also replace the destination after

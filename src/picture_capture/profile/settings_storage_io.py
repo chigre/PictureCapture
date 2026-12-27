@@ -58,9 +58,10 @@ def write_settings_json(self: Any, path: Path, *, deps: dict[str, Any]) -> None:
                 stream.write(serialized)
                 stream.flush()
                 os.fsync(stream.fileno())
-            staged = temporary.read_bytes()
+            if temporary.read_bytes() != expected:
+                raise RuntimeError("Settings staging bytes do not match intended JSON")
             os.replace(temporary, path)
-            if temporary.exists() or path.read_bytes() != staged:
+            if temporary.exists() or path.read_bytes() != expected:
                 raise RuntimeError(
                     "Settings publication could not be verified; inspect the target "
                     "before retrying"
