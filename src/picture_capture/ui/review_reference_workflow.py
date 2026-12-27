@@ -101,6 +101,23 @@ def _fold_reference_key(unicodedata, key: str) -> str:
 _BULK_REFERENCE_INELIGIBLE = object()
 
 
+def _canonical_reference_block(block):
+    """Prove canonical ASCII in bounded bulk; retain the Unicode regex fallback."""
+    # A concatenation of nonempty strings is lowercase ASCII alphanumeric
+    # iff each component is. Bound the temporary string before joining.
+    if block and isinstance(block[0], str) and str.isascii(block[0]):
+        try:
+            lengths = list(map(str.__len__, block))
+            if min(lengths) > 0 and sum(lengths) <= 262_144:
+                joined = "".join(block)
+                if joined.isascii() and joined.isalnum() and joined == joined.lower():
+                    return True
+        except (TypeError, MemoryError):
+            # Alternate input types and resource pressure retain the old proof.
+            pass
+    return all(map(_CANONICAL_REFERENCE_WORD, block))
+
+
 def _bulk_sorted_reference(reference_words, cancelled, *, compact=False):
     """Build a proven strictly sorted canonical list without per-word dict probes.
 
@@ -115,7 +132,7 @@ def _bulk_sorted_reference(reference_words, cancelled, *, compact=False):
         if cancelled is not None and cancelled():
             return None
         block = reference_words[start:start + 8192]
-        if (not all(map(_CANONICAL_REFERENCE_WORD, block))
+        if (not _canonical_reference_block(block)
                 or (previous is not None and previous >= block[0])
                 or not all(map(lt, block, islice(block, 1, None)))):
             return _BULK_REFERENCE_INELIGIBLE
