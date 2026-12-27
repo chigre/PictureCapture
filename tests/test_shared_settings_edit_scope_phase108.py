@@ -15,7 +15,7 @@ from picture_capture.ui.settings.parameter_validation import validate_shared_edi
 @pytest.mark.parametrize("name,value", [
     ("right_ratio", 0), ("paddle_band_width_ratio", 101),
     ("paddle_separator_roi_width_ratio", 5), ("paddle_max_input_side", 255),
-    ("paddle_preprocessing", "unknown"), ("crop_parallel_workers", 9),
+    ("paddle_preprocessing", "unknown"),
 ])
 def test_shared_validation_only_rejects_edited_invalid_fields(name, value):
     # A stand-in preserves raw historical values even if the model's public

@@ -15,9 +15,6 @@ def validate_shared_edited_settings(settings, edited_fields):
     Geometry-dependent validation and per-action OCR availability remain with
     their existing owners.
     """
-    if "crop_parallel_workers" in edited_fields:
-        if not 0 <= int(settings.crop_parallel_workers) <= 8:
-            raise ValueError("切图并行进程数必须为 0–8；0 表示自动，1 表示串行。")
     if "paddle_band_width_ratio" in edited_fields:
         if not 1.0 <= float(settings.paddle_band_width_ratio) <= 100.0:
             raise ValueError("候选带宽比例必须在 1–100 之间；100 即原候选带宽。")

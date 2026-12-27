@@ -6,6 +6,17 @@ OCR_BACKEND_FIELDS = (
 )
 
 
+def validate_lens_timeout(value):
+    """Reject values that the Lens adapter would silently raise to 10 seconds."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("Google Lens 超时必须为至少10秒的整数。") from exc
+    if number < 10 or not number.is_integer():
+        raise ValueError("Google Lens 超时必须为至少10秒的整数；低于10秒会被运行时提升为10秒。")
+    return int(number)
+
+
 def validate_separator_safety_px(value):
     """Use the original quick-edit 0–50 px range, without clamping."""
     try:

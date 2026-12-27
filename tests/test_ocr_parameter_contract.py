@@ -6,7 +6,7 @@ import pytest
 from picture_capture.models import AppSettings
 from picture_capture.profile.ocr_parameter_contract import (
     OCR_BACKEND_FIELDS, retained_backend_overrides, validate_separator_safety_px,
-    profile_validation_changed,
+    validate_lens_timeout, profile_validation_changed,
 )
 from picture_capture.ui.settings.schema import SETTING_SPIN
 
@@ -168,3 +168,23 @@ def test_profile_recognition_configuration_changes_invalidate_sample_evidence(na
     old = AppSettings(profile_last_validated_pages=["sample.png"])
     assert getattr(old, name) != value
     assert profile_validation_changed(old, replace(old, **{name: value}))
+
+
+@pytest.mark.parametrize("value", [10, 11, 60, 3600, "10"])
+def test_lens_timeout_matches_effective_runtime_minimum(value):
+    assert validate_lens_timeout(value) == int(value)
+
+
+@pytest.mark.parametrize("value", [0, 1, 9, 9.5, 10.5, "nan", "inf", "", "abc"])
+def test_lens_timeout_rejects_values_that_runtime_would_silently_raise(value):
+    with pytest.raises(ValueError, match="至少10秒"):
+        validate_lens_timeout(value)
+
+
+def test_lens_timeout_help_and_save_validation_describe_same_floor():
+    from pathlib import Path
+    from picture_capture.ui.settings.help_catalog import SETTING_HELP
+    from picture_capture.ui.settings import field_form_runtime
+    assert "至少10秒" in SETTING_HELP["paddle_lens_timeout"]
+    source = Path(field_form_runtime.__file__).read_text(encoding="utf-8")
+    assert "validate_lens_timeout(" in source

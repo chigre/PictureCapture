@@ -189,3 +189,11 @@ def test_failed_crop_publication_does_not_change_worker_count(tmp_path, monkeypa
     with pytest.raises(OSError):
         settings_crop.save_integrated_crop_settings(dialog)
     assert dialog.parent.settings.crop_parallel_workers == 1
+
+
+def test_crop_parallel_workers_range_remains_owned_by_crop_editor():
+    import pytest
+    dialog = _crop_dialog()
+    dialog.crop_vars["parallel_workers"].value = "9"
+    with pytest.raises(ValueError, match="切图并行进程数必须为 0–8"):
+        settings_crop.crop_settings_payload(dialog)

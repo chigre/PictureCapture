@@ -17,6 +17,7 @@ from ...illustration.candidate_size import validate_illustration_edits
 from ...profile.ocr_parameter_contract import (
     validate_refinement_input, OCR_BACKEND_FIELDS, profile_validation_changed,
     REVIEWED_INPUT_BOUNDS, validate_reviewed_input, validate_white_threshold_order,
+    validate_lens_timeout,
 )
 from .parameter_validation import validate_shared_edited_settings
 if TYPE_CHECKING:
@@ -333,8 +334,10 @@ def save_settings(self, *, close: bool = True, show_errors: bool = True, deps: d
                 self.parent.settings.profile_footer_percent = round(percent, 6)
 
         validate_illustration_edits(self.parent.settings, edited_fields)
-        if "paddle_lens_timeout" in edited_fields and self.parent.settings.paddle_lens_timeout <= 0:
-            raise ValueError("Lens 超时必须为正整数秒；0 会被后端解释为默认60秒。")
+        if "paddle_lens_timeout" in edited_fields:
+            self.parent.settings.paddle_lens_timeout = validate_lens_timeout(
+                self.parent.settings.paddle_lens_timeout
+            )
         if edited_fields.intersection({"white_threshold_high", "white_threshold_low"}):
             validate_white_threshold_order(self.parent.settings)
         current_language = str(getattr(self.parent.settings, "ocr_language", "") or "")

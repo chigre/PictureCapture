@@ -7,15 +7,17 @@
 | paddle_separator_roi_width_ratio | Y-refinement horizontal sampling, 10–100% | shared edited-value check |
 | paddle_max_input_side | OCR input long edge, px; existing reviewed bounds 256–20000 | shared edited-value check |
 | paddle_preprocessing | OCR input preprocessing enum | shared edited-value check |
-| crop_parallel_workers | project crop parallelism, 0–8, 0 auto | shared edited-value check |
+| crop_parallel_workers | project crop parallelism, 0–8, 0 auto | remains validated by the dedicated crop editor; excluded from shared Settings Center fields |
 | profile_setup_version | completion marker, not recognition evidence | separate from configured parser draft |
 | profile_parser_controls_version | persisted explicit parser choices; zero = historical/default | preserve configured draft's backend and expert thresholds on unrelated edits |
 | column_start_offsets | per-column original-image pixel offsets | invalidate representative-page evidence when edited |
 
 The Settings Center used unconditional checks after per-control checks, so
 unrelated saves could fail on old values. The main panel had duplicated
-checks. The common helper now checks only changed fields. No clamping or
-new persisted limits. The direct Settings Center save entry point is also
+checks. The common helper now checks only the five genuinely shared edited
+fields. Crop parallelism lives in a separate crop_vars form and remains
+validated by crop_settings_payload; it is not part of the shared AppSettings
+field form. No clamping or new persisted limits. The direct Settings Center save entry point is also
 used by the reusable-default button, bypassing its lifecycle rollback:
 restore pre-save live fields on failure while preserving the existing
 uncertain-publication fence and never claiming a disk rollback.
