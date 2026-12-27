@@ -50,7 +50,7 @@ def test_settings_surface_inventory_covers_standard_custom_profile_and_quick_sur
     assert summary["numeric_appsettings_fields"] > 0
     assert summary["numeric_fields_with_explicit_range"] > 0
     assert summary["numeric_fields_without_explicit_range"] > 0
-    assert summary["numeric_fields_not_direct_user_input"] >= 0
+    assert summary["numeric_fields_not_direct_user_input"] > 0
     assert summary["numeric_fields_requiring_owner_review"] > 0
     assert (
         summary["numeric_fields_with_explicit_range"]
@@ -92,10 +92,13 @@ def test_settings_surface_inventory_covers_standard_custom_profile_and_quick_sur
     assert display_color["settings_value_type"] == "str"
     assert display_color["numeric_scalar"] == "False"
     assert display_color["numeric_range_applicability"].startswith("Not applicable")
-    dynamic_geometry = next(row for row in rows if row["field"] == "manual_x")
-    assert dynamic_geometry["settings_value_type"] == "int"
-    assert dynamic_geometry["numeric_scalar"] == "True"
-    assert "dynamic or image-dependent" in dynamic_geometry["numeric_range_applicability"]
+    float_geometry = next(
+        row for row in rows
+        if row["surface"] == "Settings Center / standard schema" and row["field"] == "manual_x"
+    )
+    assert float_geometry["settings_value_type"] == "float"
+    assert float_geometry["numeric_scalar"] == "True"
+    assert "Explicit Settings Center spinner" in float_geometry["numeric_range_applicability"]
     quick_columns = next(
         row for row in rows
         if row["surface"] == "Main window" and row["field"] == "columns"
