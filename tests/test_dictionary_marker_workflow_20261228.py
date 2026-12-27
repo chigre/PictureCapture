@@ -16,6 +16,6 @@ def test_dictionary_marker_workflow_is_non_destructive_and_confirmed():
 
 
 def test_dictionary_marker_detector_does_not_use_pdic_entry_lines_as_targets():
-    source = (ROOT / "dictionary_markers.py").read_text(encoding="utf-8")
+    source = (ROOT / "detection" / "dictionary_markers.py").read_text(encoding="utf-8")
     assert "Arabic 3画 metadata" in source
     assert "detect_dictionary_section_heading" in source

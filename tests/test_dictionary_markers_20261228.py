@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 
-from picture_capture.dictionary_markers import (
+from picture_capture.detection.dictionary_markers import (
     detect_dictionary_section_heading,
     detect_dictionary_stroke_headings,
 )

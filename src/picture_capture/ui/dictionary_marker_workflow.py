@@ -12,7 +12,7 @@ from ..crop.auxiliary_lines import (
     publish_auxiliary_edit,
     read_auxiliary_edit_source,
 )
-from ..dictionary_markers import (
+from ..detection.dictionary_markers import (
     detect_dictionary_section_heading,
     detect_dictionary_stroke_headings,
 )
