@@ -6,6 +6,42 @@ if TYPE_CHECKING:
     from ..models import AppSettings
 
 
+def publish_current_profile_pair(root, settings, *, settings_path, profile_path):
+    """Publish native Wizard configuration under the existing writer lock."""
+    from pathlib import Path
+    from .. import models
+    from ..io.formats import native_text_bytes
+    from ..persistence.configuration_scope import (
+        configuration_write_scope, require_clear_configuration_routes,
+    )
+    from ..persistence.profile_pair_publication import (
+        read_profile_pair, publish_profile_pair,
+    )
+    from .dictionary import serialize_project_profile
+    from .settings_storage_io import serialize_settings_json
+
+    # Prepare both canonical payloads before touching live settings or disk.
+    payloads = (
+        native_text_bytes(serialize_settings_json(settings, deps={
+            "canonicalize_app_settings_payload": models.canonicalize_app_settings_payload,
+            "_normalize_display_opacity": models._normalize_display_opacity,
+            "asdict": models.asdict, "json": models.json,
+        })),
+        native_text_bytes(serialize_project_profile(settings, settings.dictionary_profile_id)),
+    )
+    require_clear_configuration_routes(root)
+    target = Path(settings_path(root))
+    sidecar = Path(profile_path(root))
+    if target.parent != sidecar.parent or sidecar.name != "dictionary_profile.json":
+        raise RuntimeError("Project configuration route changed; reopen before saving")
+    with configuration_write_scope(target):
+        require_clear_configuration_routes(root)
+        if Path(settings_path(root)) != target or Path(profile_path(root)) != sidecar:
+            raise RuntimeError("Project configuration route changed; reopen before saving")
+        expected = read_profile_pair(target.parent, target.name)
+        publish_profile_pair(target.parent, target.name, expected=expected, payloads=payloads)
+
+
 class ProfileDraftRejected(ValueError):
     """The current save attempt stopped before touching live or disk settings."""
 
@@ -40,14 +76,22 @@ def persist_current_profile(
             settings.profile_last_validated_pages = []
     except Exception as exc:
         raise ProfileDraftRejected(str(exc)) from exc
-    copy_settings(self.parent.settings, settings)
-    self.parent.settings.to_json(settings_path(self.project.root))
-    write_project_profile(
-        project_profile_path(self.project.root),
-        self.parent.settings,
-        self.parent.settings.dictionary_profile_id,
-        force=True,
-    )
+    publish_pair = deps.get("publish_profile_pair")
+    if publish_pair is not None:
+        publish_pair(self.project.root, settings, settings_path=settings_path,
+                     profile_path=project_profile_path)
+        # Publish live values only after the verified disk transaction.
+        copy_settings(self.parent.settings, settings)
+    else:
+        # Compatibility for alternate/injected legacy writer implementations.
+        copy_settings(self.parent.settings, settings)
+        self.parent.settings.to_json(settings_path(self.project.root))
+        write_project_profile(
+            project_profile_path(self.project.root),
+            self.parent.settings,
+            self.parent.settings.dictionary_profile_id,
+            force=True,
+        )
     self.working = replace(settings)
     self._headword_preset_reset_pending = False
     self.parent.sync_quick_settings()
@@ -100,39 +144,45 @@ def save_and_close(self, *, deps) -> None:
     messagebox = deps["messagebox"]
     if vars(self).get("_closing") or vars(self).get("_profile_close_in_progress"):
         return
-    # The confirmation button saves immediately, even if the user chooses
-    # to go back to validation instead of closing the Wizard.
-    if not self._save_profile_progress(
-        finalize=False,
-        status="Project Profile 当前内容已保存",
-    ):
-        return
+    state = vars(self)
+    state["_profile_close_in_progress"] = True
     try:
-        if not self.working.profile_last_validated_pages:
-            if not messagebox.askyesno(
-                "Profile 尚未完整验证",
-                "当前设置尚未通过全部代表页测试，或测试后又修改了设置。\n\n"
-                "建议先到【4 测试与确认】运行“测试当前 Profile”。"
-                "是否仍然保存并使用当前设置？",
-                parent=self,
-            ):
-                self.notebook.select(self.tabs[3])
-                return
+        # The confirmation button saves immediately, even if the user chooses
+        # to go back to validation instead of closing the Wizard.
         if not self._save_profile_progress(
-            finalize=True,
-            apply_runtime=True,
-            status="Project Profile 已保存并应用",
+            finalize=False,
+            status="Project Profile 当前内容已保存",
         ):
             return
-        self._closing = True
-        if self._validation_running:
-            self._validation_close_requested = True
-            self._validation_stop_event.set()
-            self.validation_status_var.set("正在安全结束当前测试页，完成后关闭…")
-            return
-        self.destroy()
-    except Exception as exc:
-        messagebox.showerror("Project Profile 保存失败", str(exc), parent=self)
+        try:
+            if not self.working.profile_last_validated_pages:
+                if not messagebox.askyesno(
+                    "Profile 尚未完整验证",
+                    "当前设置尚未通过全部代表页测试，或测试后又修改了设置。\n\n"
+                    "建议先到【4 测试与确认】运行“测试当前 Profile”。"
+                    "是否仍然保存并使用当前设置？",
+                    parent=self,
+                ):
+                    self.notebook.select(self.tabs[3])
+                    return
+            if not self._save_profile_progress(
+                finalize=True,
+                apply_runtime=True,
+                status="Project Profile 已保存并应用",
+            ):
+                return
+            self._closing = True
+            if self._validation_running:
+                self._validation_close_requested = True
+                self._validation_stop_event.set()
+                self.validation_status_var.set("正在安全结束当前测试页，完成后关闭…")
+                return
+            self.destroy()
+        except Exception as exc:
+            messagebox.showerror("Project Profile 保存失败", str(exc), parent=self)
+
+    finally:
+        state.pop("_profile_close_in_progress", None)
 
 
 

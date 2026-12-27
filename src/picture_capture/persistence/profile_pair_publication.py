@@ -1,10 +1,9 @@
-"""Exclusive-scope Settings/Profile publication pilot.
+"""Exclusive-scope Settings/Profile publication.
 
-Not a GUI entry point. The caller must coordinate ALL writers and recovery
-for this project directory before using these functions. Legacy Settings
-writers do not yet share that ownership; do not automatically invoke this
-pilot from project open or the wizard. This is process-crash recovery, not
-an atomic snapshot for outside readers or a power-loss durability promise.
+Native Wizard saves and standard configuration writers share directory
+ownership. Low-level callers must hold that same scope; external editors and
+older application versions do not participate. Recovery is explicit, not an
+atomic snapshot for outside readers or a power-loss durability promise.
 """
 from __future__ import annotations
 
