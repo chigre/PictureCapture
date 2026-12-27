@@ -14,6 +14,7 @@ def test_dictionary_marker_workflow_is_non_destructive_and_confirmed():
     assert "allow_pdic_edits=False" in source
     assert "for column in range(min(len(starts), len(widths)))" in source
     assert "foreground_page_edit=True" in source
+    assert "逐页候选（最多20页）" in source
 
 
 def test_dictionary_marker_detector_does_not_use_pdic_entry_lines_as_targets():

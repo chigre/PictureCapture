@@ -391,6 +391,20 @@ def auto_draw_dictionary_markers_selected_scope(app, *, mode: str) -> None:
             "建议写入后抽查页面，确认线位于目标文字上方。\n\n"
             "是否写入以上识别结果？"
         )
+        detail_lines = []
+        for row in proposals:
+            count = int(row.get("auxiliary_count", 0))
+            has_section = bool(row.get("section_candidate"))
+            if count or has_section:
+                page_label = Path(row.get("page") or "").name
+                detail = f"{page_label}：辅助线 {count} 条"
+                if has_section:
+                    detail += "；有 Section 候选"
+                detail_lines.append(detail)
+        if detail_lines:
+            preview += "\\n\\n逐页候选（最多20页）：\\n" + "\\n".join(detail_lines[:20])
+            if len(detail_lines) > 20:
+                preview += f"\\n……另有 {len(detail_lines) - 20} 页候选"
         if not proposals:
             app.status_var.set(f"{title}完成：没有可写入的候选")
             return
