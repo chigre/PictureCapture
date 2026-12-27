@@ -156,6 +156,11 @@ def recover_journal(
     committed = journal.name.endswith(".committed.json")
     if not (pending or committed):
         raise ValueError("Invalid publication journal state")
+    suffix = ".pending.json" if pending else ".committed.json"
+    opposite = ".committed.json" if pending else ".pending.json"
+    sibling = journal.with_name(journal.name.removesuffix(suffix) + opposite)
+    if sibling.exists() or sibling.is_symlink():
+        raise ValueError("Ambiguous publication journal states; preserve recovery files")
     # A journal and the paths it names must stay inside the recovery boundary.
     if allowed_root is not None:
         boundary = Path(allowed_root).resolve()

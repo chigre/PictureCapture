@@ -109,3 +109,23 @@ def test_ambiguous_commit_retains_all_recovery_copies(tmp_path, monkeypatch, fau
     assert sorted(path.read_bytes() for path in tmp_path.glob(".*.bak")) == [b"old-0", b"old-1"]
     assert len(list(tmp_path.glob(".probe-publish-*.committed.json"))) == 1
     assert len(list(tmp_path.glob(".probe-publish-*.pending.json"))) == (fault == "copied_marker")
+
+
+@pytest.mark.parametrize("state", ["pending", "committed"])
+def test_reopen_refuses_two_marker_states_before_any_mutation(tmp_path, state):
+    targets, stages = _fixture(tmp_path)
+    token = "c" * 32
+    backups = [p.with_name(f".{p.name}.{token}.bak") for p in targets]
+    for backup in backups:
+        backup.write_bytes(b"recovery copy")
+    payload = {"version": 1, "originals": [
+        {"target": str(target), "backup": str(backup), "existed": True}
+        for target, backup in zip(targets, backups)
+    ], "staged": [str(stage) for stage in stages]}
+    for marker in ("pending", "committed"):
+        pub._write_journal(pub.journal_path(tmp_path, token, marker, namespace="probe"), payload)
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    with pytest.raises(ValueError, match="Ambiguous publication journal states"):
+        pub.recover_journal(pub.journal_path(tmp_path, token, state, namespace="probe"),
+                            allowed_root=tmp_path)
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == before
