@@ -327,4 +327,19 @@ def detect_dictionary_section_heading(records: Iterable[object], geometry) -> Di
     if not candidates:
         return None
     first = min(candidates, key=lambda item: (item.y0, item.x0))
-    return DictionarySectionHeading(first.y0, first.text, max(0.55, first.confidence))
+    # OCR may split the X and 部 glyphs. Place the SECTION line above the
+    # entire phrase, not merely above the right-hand 部 token.
+    prefix_numbers = [
+        item for item in boxes
+        if item is not first
+        and _column_for_x(geometry, item.center_x) == middle
+        and _parse_chinese_number(item.text) is not None
+        and item.x0 < first.x0
+        and -0.6 * max(item.height, first.height) <= first.x0 - item.x1
+        <= 1.8 * max(item.height, first.height)
+        and abs(item.center_y - first.center_y) <= 0.8 * max(item.height, first.height)
+    ]
+    prefix = min(prefix_numbers, key=lambda item: abs(first.x0 - item.x1), default=None)
+    top_v = min(first.y0, prefix.y0) if prefix is not None else first.y0
+    evidence = f"{prefix.text}{first.text}" if prefix is not None else first.text
+    return DictionarySectionHeading(top_v, evidence, max(0.55, first.confidence))

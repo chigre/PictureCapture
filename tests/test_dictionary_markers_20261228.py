@@ -133,3 +133,14 @@ def test_stroke_heading_rejects_leading_zero_page_number_and_same_center_duplica
         record("三", (894, 2903, 957, 2966), 0.9),
     ]
     assert detect_dictionary_stroke_headings(records, Geometry(), character_height=84) == []
+
+
+def test_section_heading_uses_top_of_split_numeral_and_bu_glyphs():
+    records = [
+        record("一", (1500, 230, 1550, 280), 0.8),
+        record("部", (1570, 240, 1630, 300), 0.9),
+    ]
+    result = detect_dictionary_section_heading(records, Geometry())
+    assert result is not None
+    assert result.top_v == 230
+    assert result.evidence == "一部"
