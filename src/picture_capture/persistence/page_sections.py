@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 import json
 import os
+import stat
 import tempfile
 import threading
 
@@ -283,6 +284,24 @@ def _parse_page_sections_payload(image_path: Path, payload, *, fallback_size=Non
     return sections
 
 
+def _require_section_route(image_path: Path, path: Path) -> None:
+    if page_sections_path_for_image(image_path) != path:
+        raise SectionPublishConflict("SECTION 存储路径已变化；当前草稿已保留。")
+
+
+def _verify_section_publication(image_path: Path, path: Path, intended: bytes | None) -> None:
+    """Check the actual canonical outcome before clearing the caller's draft."""
+    _require_section_route(image_path, path)
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        if intended is None and migrated_page_sections_path_for_image(image_path) is None:
+            return
+        raise RuntimeError("SECTION 保存未确认：目标文件缺失。") from None
+    if intended is None or not stat.S_ISREG(info.st_mode) or path.read_bytes() != intended:
+        raise RuntimeError("SECTION 保存未通过字节核验；请检查磁盘后重试。")
+
+
 def write_page_sections(
     image_path: Path,
     sections: list[PageSection] | tuple[PageSection, ...],
@@ -306,9 +325,11 @@ def write_page_sections(
         # Do not allow Section=0 unlink to race with a concurrent publisher.
         # Migrated projects still need an explicit empty canonical sidecar.
         with _PAGE_SECTIONS_WRITE_LOCK:
+            _require_section_route(image_path, path)
             if migrated_page_sections_path_for_image(image_path) is None:
                 if retry is None or not retry.already_published(image_path, path, None):
                     path.unlink(missing_ok=True)
+                _verify_section_publication(image_path, path, None)
                 return path
 
     # A migrated QT sidecar is read when the canonical file is absent. For
@@ -349,7 +370,9 @@ def write_page_sections(
     serialized = json.dumps(payload, ensure_ascii=False, indent=2)
     published_bytes = serialized.replace("\n", os.linesep).encode("utf-8")
     with _PAGE_SECTIONS_WRITE_LOCK:
+        _require_section_route(image_path, path)
         if retry is not None and retry.already_published(image_path, path, published_bytes):
+            _verify_section_publication(image_path, path, published_bytes)
             return path
         path.parent.mkdir(parents=True, exist_ok=True)
         temp: Path | None = None
@@ -365,7 +388,13 @@ def write_page_sections(
                 stream.write(published_bytes)
                 stream.flush()
                 os.fsync(stream.fileno())
+            if temp.read_bytes() != published_bytes:
+                raise RuntimeError("SECTION 暂存文件未通过字节核验。")
+            _require_section_route(image_path, path)
             os.replace(temp, path)
+            if temp.exists() or temp.is_symlink():
+                raise RuntimeError("SECTION 文件替换未确认；当前草稿已保留。")
+            _verify_section_publication(image_path, path, published_bytes)
         finally:
             if temp is not None:
                 temp.unlink(missing_ok=True)
