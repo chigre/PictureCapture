@@ -315,10 +315,16 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
         if variable is None:
             variable = tk.BooleanVar(value=bool(getattr(app.settings, name, False)))
             app.quick_bool_vars[name] = variable
-        ttk.Checkbutton(
+        scale_master_check = ttk.Checkbutton(
             scale_row, text=label, variable=variable,
             command=app._quick_parameter_changed,
-        ).pack(side="left")
+        )
+        scale_master_check.pack(side="left")
+        app._attach_tooltip(
+            scale_master_check,
+            "开启后按原图最长边选择临时缩图；只有下方勾选的字段才允许采用缩图估计。"
+            "关闭时下方选项会禁用，但保留原勾选状态；实验结果应以同批页面的 PDIC 对照验证。",
+        )
     # Fine-grained approval for the temporary reduced-image estimate.
     scaled_fields = (
         ("分栏数", "layout_scale_columns"),
@@ -350,13 +356,24 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
             widget.configure(state=state)
     scale_master.trace_add("write", refresh_scale_widgets)
     refresh_scale_widgets()
+    ttk.Label(
+        analysis_body,
+        text="下方7项仅在开启“按图片大小缩图（实验）”时可选；关闭时保留勾选状态，但不参与本次估计。",
+        foreground="#6b7280", justify="left", wraplength=250,
+    ).pack(fill="x", pady=(1, 4))
     layout_container = ordinary_host
 
     auto_row = row()
-    ttk.Checkbutton(
+    auto_master_check = ttk.Checkbutton(
         auto_row, text="使用自动版面参数", variable=master,
         command=lambda: (app._quick_parameter_changed(), refresh_enabled()),
-    ).pack(side="left", padx=0, pady=(0, 2))
+    )
+    auto_master_check.pack(side="left", padx=0, pady=(0, 2))
+    app._attach_tooltip(
+        auto_master_check,
+        "开启后，每页普通画线及精修画线只对下方勾选字段临时采用检测结果，不写回项目基准。"
+        "关闭时下方自动更新复选项会禁用，但原勾选状态保留。",
+    )
     # Existing manual detector: it works on the selected page range and writes
     # the seven supported layout fields back to the shared settings/quick vars.
     # This action is independent of the per-page automatic drawing switches.
@@ -398,7 +415,18 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
 
         # Reserve space for the scrollbar on small windows: label, percent,
         # pixels and unit suffixes still fit one line in a 280px palette.
-        caption(frame, title, 12)
+        field_caption = caption(frame, title, 12)
+        if auto_name is None:
+            app._attach_tooltip(
+                field_caption,
+                "此参数目前没有逐页自动更新策略；左侧占位复选框固定禁用，仍使用项目基准值。",
+            )
+        else:
+            app._attach_tooltip(
+                field_caption,
+                "仅在开启“使用自动版面参数”且勾选左侧复选框时，当前页才临时采用检测值；"
+                "关闭总开关时此项禁用并保留勾选状态，不会写回项目基准。",
+            )
         ttk.Entry(
             frame, textvariable=app.quick_vars[name],
             width=7 if name != "columns" else 5,
@@ -420,7 +448,17 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
             percent_name = ("profile_header_percent" if name == "profile_header_mode"
                             else "profile_footer_percent")
             percent_row = row()
-            caption(percent_row, "排除高度%", 15)
+            percent_caption = caption(percent_row, "排除高度%", 15)
+            if percent_name == "profile_header_percent":
+                app._attach_tooltip(
+                    percent_caption,
+                    "仅当页眉模式选择“有”时可编辑；自动或无页眉模式下此值保留，但不参与页面模板计算。",
+                )
+            else:
+                app._attach_tooltip(
+                    percent_caption,
+                    "仅当页尾模式选择“有”时可编辑；自动或无页尾模式下此值保留，但不参与页面模板计算。",
+                )
             percent_var = tk.StringVar()
             profile_vars[percent_name] = percent_var
             widget = ttk.Entry(percent_row, textvariable=percent_var, width=8)
@@ -431,7 +469,17 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
 
     for title, name, _maxval in PROFILE_PERCENT_FIELDS[2:]:
         frame = row()
-        caption(frame, title, 15)
+        side_caption = caption(frame, title, 15)
+        if name == "profile_side_percent":
+            app._attach_tooltip(
+                side_caption,
+                "仅当页边内容模式选择“左”或“右”时可编辑；其他模式下保留该值但不参与当前页面模板。",
+            )
+        else:
+            app._attach_tooltip(
+                side_caption,
+                "仅当页边内容模式选择“外”或“内”时可编辑；其他模式下保留该值但不参与当前页面模板。",
+            )
         variable = tk.StringVar()
         profile_vars[name] = variable
         widget = ttk.Entry(frame, textvariable=variable, width=8)
@@ -440,6 +488,10 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
                            lambda _e, n=name: save_field(n))
         profile_buttons[name] = widget
     choice("profile_first_page_variant", "A/B起始页", ("A", "B"))
+    app._attach_tooltip(
+        profile_buttons["profile_first_page_variant"],
+        "仅当页面配对模式为 A/B 交替（alternate）时可编辑；其他模式下此值保留，但不参与页面模板选择。",
+    )
 
     # Crop width is edited under 后期制作, not mixed with Profile geometry.
 
