@@ -460,6 +460,14 @@ def _same_file_payload(source: Path, target: Path) -> bool:
         return False
 
 
+def _migration_file_witness(path: Path) -> tuple[int, ...] | None:
+    """Do not authorize cleanup through a link or of a changed file."""
+    info = path.lstat()
+    if not stat_module.S_ISREG(info.st_mode) or path.resolve() != path:
+        return None
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
 def migrate_legacy_project(project_root: Path, software_version: str) -> MigrationReport:
     """Safely migrate known legacy Picture Capture files into ``_PictureCapture``.
 
@@ -498,6 +506,7 @@ def _migrate_legacy_project_locked(root: Path, software_version: str) -> Migrati
     destination_keys: dict[str, Path] = {}
     cleanup_files: list[Path] = []
     cleanup_dirs: list[Path] = []
+    cleanup_subdirs: list[Path] = []
 
     def check_destination(source: Path, destination: Path) -> None:
         # Guard case-folded collisions on Windows/macOS as well as exact collisions on Linux.
@@ -543,6 +552,8 @@ def _migrate_legacy_project_locked(root: Path, software_version: str) -> Migrati
             for source in _iter_files(legacy_qt):
                 rel = source.relative_to(legacy_qt)
                 copied_pairs.append((source, target_qt / rel))
+            cleanup_subdirs.extend(legacy_qt / path.relative_to(target_qt)
+                                   for path in target_qt.rglob("*") if path.is_dir())
             cleanup_dirs.append(legacy_qt)
 
         legacy_training = case_insensitive_child(root, "TrainingExports") or (root / "TrainingExports")
@@ -554,6 +565,8 @@ def _migrate_legacy_project_locked(root: Path, software_version: str) -> Migrati
             for source in _iter_files(legacy_training):
                 rel = source.relative_to(legacy_training)
                 copied_pairs.append((source, target_training / rel))
+            cleanup_subdirs.extend(legacy_training / path.relative_to(target_training)
+                                   for path in target_training.rglob("*") if path.is_dir())
             cleanup_dirs.append(legacy_training)
 
         # Generated root-level exports are software output, not source material.
@@ -574,36 +587,64 @@ def _migrate_legacy_project_locked(root: Path, software_version: str) -> Migrati
             sample = ", ".join(s.name for s, _ in bad[:5])
             raise RuntimeError(f"迁移验证失败，以下文件未完整复制：{sample}")
 
+        # A returned rename is not proof that the managed directory was
+        # published. Verify its identity and manifest before deleting anything.
+        staged_identity = stage.lstat()
+        if final.exists() or final.is_symlink():
+            raise RuntimeError("迁移目标已出现，保留原文件。")
         stage.rename(final)
+        published_identity = final.lstat()
+        if (stage.exists() or stage.is_symlink()
+                or not stat_module.S_ISDIR(published_identity.st_mode)
+                or (staged_identity.st_dev, staged_identity.st_ino)
+                != (published_identity.st_dev, published_identity.st_ino)
+                or not is_managed_project(root)):
+            raise RuntimeError("迁移发布未确认，保留原文件。")
+        ensure_project_storage(root, software_version)
         report.files_copied = len(copied_pairs)
 
-        # Cleanup only after the managed storage has been published successfully.
-        # Files already covered by a directory cleanup are skipped here.
-        covered_roots = [p.resolve() for p in cleanup_dirs if p.exists()]
-        for source in cleanup_files:
+        # Delete only the exact copied sources whose published counterparts
+        # are still byte-identical. Never recursively delete a live legacy
+        # directory: it may contain files created after the copy/verify pass.
+        standalone = set(cleanup_files)
+        for source, staged in copied_pairs:
+            destination = final / staged.relative_to(stage)
             try:
-                resolved = source.resolve()
-                if any(parent == resolved or parent in resolved.parents for parent in covered_roots):
+                if not source.exists() and not source.is_symlink():
                     continue
-                if source.exists():
-                    source.unlink()
+                before = _migration_file_witness(source), _migration_file_witness(destination)
+                if (None in before or not _same_file_payload(source, destination)
+                        or before != (_migration_file_witness(source), _migration_file_witness(destination))):
+                    report.warnings.append(f"旧文件或迁移副本已变化，保留旧文件 {source.name}")
+                    continue
+                source.unlink()
+                if source in standalone:
                     report.files_removed += 1
-            except OSError as exc:
+            except (OSError, RuntimeError) as exc:
                 report.warnings.append(f"未能删除旧文件 {source.name}: {exc}")
+        # Remove only known, now-empty directories, deepest first. New files,
+        # unknown subdirectories and linked directories remain for inspection.
+        for directory in sorted(set(cleanup_subdirs), key=lambda p: len(p.parts), reverse=True):
+            try:
+                if directory.resolve() == directory and not directory.is_junction():
+                    directory.rmdir()
+            except (OSError, RuntimeError):
+                pass
         for directory in cleanup_dirs:
             try:
-                if directory.exists():
-                    shutil.rmtree(directory)
+                if directory.exists() or directory.is_symlink():
+                    if directory.resolve() != directory or directory.is_junction():
+                        raise OSError("linked legacy directory")
+                    directory.rmdir()
                     report.directories_removed += 1
-            except OSError as exc:
+            except (OSError, RuntimeError) as exc:
                 report.warnings.append(f"未能删除旧目录 {directory.name}: {exc}")
 
-        ensure_project_storage(root, software_version)
         return report
     except Exception:
-        # If publication has not happened, staging is disposable and the legacy
-        # source remains untouched. If publication succeeded, never remove it.
-        if stage.exists():
+        # If both routes exist, retain the stage as evidence. A failure before
+        # publication may discard our staging copy, never the legacy source.
+        if stage.exists() and not final.exists() and not final.is_symlink():
             shutil.rmtree(stage, ignore_errors=True)
         raise
 
