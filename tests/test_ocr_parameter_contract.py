@@ -185,6 +185,7 @@ def test_lens_timeout_help_and_save_validation_describe_same_floor():
     from pathlib import Path
     from picture_capture.ui.settings.help_catalog import SETTING_HELP
     from picture_capture.ui.settings import field_form_runtime
-    assert "至少10秒" in SETTING_HELP["paddle_lens_timeout"]
+    assert "最低等待设置为10秒" in SETTING_HELP["paddle_lens_timeout"]
+    assert "低于10秒会被提升为10秒" in SETTING_HELP["paddle_lens_timeout"]
     source = Path(field_form_runtime.__file__).read_text(encoding="utf-8")
     assert "validate_lens_timeout(" in source

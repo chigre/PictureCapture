@@ -26,6 +26,6 @@ own payload builder already validates the 0–8 range. Keeping it out of the
 shared AppSettings field validator makes ownership explicit and avoids a
 dead validation branch.
 
-Regression additions: ten timeout boundary/format cases, help-to-save
+Regression additions: 14 timeout boundary/format cases, help-to-save
 contract witness, and crop-owner upper-bound witness. No persisted schema,
 default, dependency or OCR algorithm changed. Exact-head CI required.
