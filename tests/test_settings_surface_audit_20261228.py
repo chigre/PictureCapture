@@ -104,12 +104,12 @@ def test_settings_surface_inventory_covers_standard_custom_profile_and_quick_sur
     )
     assert first_page_label["label"] == "A/B起始页"
     assert first_page_label["label_source"] == "Compact menu definition"
-    batch_interval_label = next(
+    compact_display_label = next(
         row for row in rows
-        if row["surface"] == "Main window" and row["field"] == "batch_interval"
+        if row["surface"] == "Main window" and row["field"] == "right_ratio"
     )
-    assert batch_interval_label["label"] == "间隔时间(秒)"
-    assert batch_interval_label["label_source"] == "Compact menu definition"
+    assert compact_display_label["label"] == "横线显示长度%"
+    assert compact_display_label["label_source"] == "Compact menu definition"
     display_color = next(
         row for row in rows
         if row["surface"] == "Main window" and row["field"] == "guide_color"
