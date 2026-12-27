@@ -47,6 +47,44 @@ def _literal_constants(path: Path) -> dict[str, object]:
     return values
 
 
+def _numeric_scalar_annotation(node: ast.AST) -> bool:
+    if isinstance(node, ast.Name):
+        return node.id in {"int", "float"}
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+        return _numeric_scalar_annotation(node.left) or _numeric_scalar_annotation(node.right)
+    if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
+        if node.value.id == "Optional":
+            return _numeric_scalar_annotation(node.slice)
+        if node.value.id == "Union" and isinstance(node.slice, ast.Tuple):
+            return any(_numeric_scalar_annotation(item) for item in node.slice.elts)
+    return False
+
+
+def _appsettings_value_types(fields: set[str]) -> dict[str, tuple[str, bool]]:
+    """Read AppSettings scalar annotations without importing the application."""
+    path = PACKAGE / "profile" / "settings_model.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    model = next(
+        (node for node in tree.body
+         if isinstance(node, ast.ClassDef) and node.name == "AppSettings"),
+        None,
+    )
+    if model is None:
+        return {}
+    result: dict[str, tuple[str, bool]] = {}
+    for node in model.body:
+        if (
+            isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            and node.target.id in fields
+        ):
+            result[node.target.id] = (
+                ast.unparse(node.annotation),
+                _numeric_scalar_annotation(node.annotation),
+            )
+    return result
+
+
 def _numeric_contract_bounds(fields: set[str]) -> dict[str, str]:
     """Read the effective shared validation maps without importing app code."""
     path = PACKAGE / "profile" / "ocr_parameter_contract.py"
@@ -217,6 +255,7 @@ def build_surface_rows(fields: dict[str, str]) -> list[dict[str, str]]:
     metadata = base.literal_schema_metadata()
     quick_types = _quick_control_types(names)
     numeric_contracts = _numeric_contract_bounds(names)
+    value_types = _appsettings_value_types(names)
     rows: list[dict[str, str]] = []
 
     for name, default in fields.items():
@@ -235,6 +274,7 @@ def build_surface_rows(fields: dict[str, str]) -> list[dict[str, str]]:
         unit = metadata.get("SETTING_UNITS", {}).get(name, "")
         bounds = metadata.get("SETTING_SPIN", {}).get(name, "")
         numeric_contract = numeric_contracts.get(name, "")
+        settings_value_type, numeric_scalar = value_types.get(name, ("unknown", False))
 
         def add(surface: str, kind: str, location: str, evidence: list[str]) -> None:
             rows.append({
@@ -247,18 +287,35 @@ def build_surface_rows(fields: dict[str, str]) -> list[dict[str, str]]:
                 "label": label,
                 "unit": unit,
                 "spinner_bounds_step": str(bounds),
+                "settings_value_type": settings_value_type,
+                "numeric_scalar": numeric_scalar,
                 "effective_numeric_bounds": numeric_contract,
                 "help_text": str(help_text),
                 "scope_candidate": _scope_note(name, triage, reviewed_note),
                 "dependencies_and_runtime_note": reviewed_note,
+                "numeric_range_applicability": (
+                    "Not applicable: non-numeric AppSettings field."
+                    if not numeric_scalar else
+                    "Not a direct user input; compatibility, metadata, migration or derived storage."
+                    if triage in {"compatibility_storage", "metadata_only", "migration_only", "derived_readonly", "workflow_control", "versioned_policy"} else
+                    "Explicit spinner and shared numeric validator."
+                    if bounds and numeric_contract else
+                    "Explicit Settings Center spinner; native validator owner still requires verification."
+                    if bounds else
+                    f"Shared numeric validator found: {numeric_contract}; no Settings Center spinner."
+                    if numeric_contract else
+                    "Numeric scalar without a literal spinner/shared bound; inspect dynamic or image-dependent validation."
+                ),
                 "range_review_status": (
+                    "Not applicable: non-numeric AppSettings field."
+                    if not numeric_scalar else
                     f"Settings Center spinner range {bounds}; shared validation {numeric_contract}."
                     if bounds and numeric_contract else
                     "Settings Center spinner range found; native validation owner still requires verification."
                     if bounds else
                     f"Shared numeric validation contract found ({numeric_contract}); no Settings Center spinner range."
                     if numeric_contract else
-                    "No literal Settings Center spinner or shared numeric contract; inspect the Profile/custom owner."
+                    "Numeric scalar has no literal spinner/shared bound; review dynamic, image-dependent or owner-specific validation before adding a fixed limit."
                 ),
                 "help_review_status": (
                     "Dedicated literal help text found."
@@ -672,6 +729,25 @@ def main() -> None:
     custom_rows = build_custom_control_rows()
     precedence_rows = build_precedence_rows()
     numeric_contracts = _numeric_contract_bounds(set(fields))
+    value_types = _appsettings_value_types(set(fields))
+    numeric_fields = {
+        name for name, (_type_name, is_numeric) in value_types.items() if is_numeric
+    }
+    spinner_fields = {
+        name for name in base.literal_schema_metadata().get("SETTING_SPIN", {})
+        if name in numeric_fields
+    }
+    explicitly_bounded_fields = numeric_fields & (
+        set(numeric_contracts) | spinner_fields
+    )
+    non_user_numeric_triage = {
+        "compatibility_storage", "metadata_only", "migration_only",
+        "derived_readonly", "workflow_control", "versioned_policy",
+    }
+    numeric_fields_not_direct_input = {
+        name for name in numeric_fields
+        if base.REVIEWED_OWNERS.get(name, ("", ""))[0] in non_user_numeric_triage
+    }
 
     for filename, rows in (
         ("settings_surface_inventory.csv", surface_rows),
@@ -696,6 +772,19 @@ def main() -> None:
         "fields_with_shared_numeric_bounds": len(numeric_contracts),
         "quick_only_numeric_fields": sum("QUICK_ONLY_INPUT_BOUNDS" in value for value in numeric_contracts.values()),
         "reviewed_numeric_fields": sum("REVIEWED_INPUT_BOUNDS" in value for value in numeric_contracts.values()),
+        "numeric_appsettings_fields": len(numeric_fields),
+        "numeric_fields_with_explicit_range": len(explicitly_bounded_fields),
+        "numeric_fields_without_explicit_range": len(numeric_fields - explicitly_bounded_fields),
+        "numeric_fields_not_direct_user_input": len(numeric_fields_not_direct_input),
+        "numeric_fields_requiring_owner_review": len(
+            numeric_fields - explicitly_bounded_fields - numeric_fields_not_direct_input
+        ),
+        "numeric_surface_rows_without_explicit_range": sum(
+            bool(row["numeric_scalar"])
+            and not row["spinner_bounds_step"]
+            and not row["effective_numeric_bounds"]
+            for row in surface_rows
+        ),
         "surface_rows_without_literal_help": sum(not row["help_text"] for row in surface_rows),
         "surface_rows_without_literal_spinner_range": sum(not row["spinner_bounds_step"] for row in surface_rows),
         "surface_rows_with_unmapped_targeted_test": sum(

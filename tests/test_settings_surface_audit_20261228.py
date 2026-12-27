@@ -43,6 +43,19 @@ def test_settings_surface_inventory_covers_standard_custom_profile_and_quick_sur
     assert summary["quick_only_numeric_fields"] == 2
     assert summary["reviewed_numeric_fields"] > 0
     assert all("effective_numeric_bounds" in row for row in rows)
+    assert all("settings_value_type" in row and "numeric_scalar" in row for row in rows)
+    assert all("numeric_range_applicability" in row for row in rows)
+    assert summary["numeric_appsettings_fields"] > 0
+    assert summary["numeric_fields_with_explicit_range"] > 0
+    assert summary["numeric_fields_without_explicit_range"] > 0
+    assert summary["numeric_fields_not_direct_user_input"] >= 0
+    assert summary["numeric_fields_requiring_owner_review"] > 0
+    assert (
+        summary["numeric_fields_with_explicit_range"]
+        + summary["numeric_fields_without_explicit_range"]
+        == summary["numeric_appsettings_fields"]
+    )
+    assert summary["numeric_surface_rows_without_explicit_range"] > 0
     assert summary["surface_inventory_rows"] == len(rows)
     assert summary["custom_controls_including_machine_local_and_page_overrides"] == len(custom)
     assert summary["settings_precedence_layers"] >= 9
@@ -70,11 +83,24 @@ def test_settings_surface_inventory_covers_standard_custom_profile_and_quick_sur
     assert not has("Settings Center / custom control", "crop_parallel_workers")
     assert has("Main window", "main_entry_font_size")
     assert has("Main window", "hide_overlays")
+    display_color = next(
+        row for row in rows
+        if row["surface"] == "Main window" and row["field"] == "guide_color"
+    )
+    assert display_color["settings_value_type"] == "str"
+    assert display_color["numeric_scalar"] == "False"
+    assert display_color["numeric_range_applicability"].startswith("Not applicable")
+    dynamic_geometry = next(row for row in rows if row["field"] == "manual_x")
+    assert dynamic_geometry["settings_value_type"] == "int"
+    assert dynamic_geometry["numeric_scalar"] == "True"
+    assert "dynamic or image-dependent" in dynamic_geometry["numeric_range_applicability"]
     quick_columns = next(
         row for row in rows
         if row["surface"] == "Main window" and row["field"] == "columns"
     )
     assert quick_columns["control_kind"] == "typed quick field (int)"
+    assert quick_columns["settings_value_type"] == "int"
+    assert quick_columns["numeric_scalar"] == "True"
     assert "REVIEWED_INPUT_BOUNDS=(1, 12, True)" == quick_columns["effective_numeric_bounds"]
     quick_section_width = next(row for row in rows if row["field"] == "page_section_width")
     assert quick_section_width["effective_numeric_bounds"] == "QUICK_ONLY_INPUT_BOUNDS=(1, 20, True)"
