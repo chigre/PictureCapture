@@ -25,6 +25,12 @@ def _entry_font_spec(family: str, size: int, bold: bool = False, italic: bool = 
     return (str(family or "TkDefaultFont"), int(size), *styles)
 
 
+_ASCII_REVIEW_DROP = str.maketrans("", "", "".join(
+    ch for ch in map(chr, range(128))
+    if ch.isspace() or unicodedata.category(ch).startswith(("P", "Z"))
+))
+
+
 def _review_similarity_key(value: object) -> str:
     """Normalize a review/OCR string for visual similarity comparison.
 
@@ -32,7 +38,13 @@ def _review_similarity_key(value: object) -> str:
     punctuation are ignored. Letters (including accents), CJK characters and
     digits remain significant.
     """
-    text = unicodedata.normalize("NFKC", str(value or "")).casefold()
+    raw = str(value or "")
+    if raw.isascii():
+        # NFKC is identity for ASCII; casefold is lowercase. Keep symbols
+        # (e.g. +, $, =) that the historical Unicode category filter keeps.
+        text = raw.lower()
+        return text if text.isalnum() else text.translate(_ASCII_REVIEW_DROP)
+    text = unicodedata.normalize("NFKC", raw).casefold()
     kept: list[str] = []
     for ch in text:
         category = unicodedata.category(ch)
