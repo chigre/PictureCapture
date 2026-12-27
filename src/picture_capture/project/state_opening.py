@@ -5,6 +5,7 @@ preserves legacy monkeypatch hooks and avoids import cycles at module import.
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 import json
 from pathlib import Path
 from typing import Any
@@ -21,7 +22,9 @@ def open_project_state(cls: type[Any], root: Path, *, deps: dict[str, Any], defe
     if not root.is_dir():
         raise NotADirectoryError(root)
 
-    from ..persistence.configuration_scope import require_clear_configuration_routes
+    from ..persistence.configuration_scope import (
+        configuration_directory_scope, require_clear_configuration_routes,
+    )
     # The old Settings/Profile files may be absent during an interrupted
     # publication. Do not bootstrap new defaults or publish a storage route.
     require_clear_configuration_routes(root)
@@ -56,47 +59,65 @@ def open_project_state(cls: type[Any], root: Path, *, deps: dict[str, Any], defe
     recover_incomplete_preprocess_publications(root)
     require_clear_configuration_routes(root)
     json_settings = active_settings_path(root)
-    settings_has_profile = None
-    if json_settings.exists():
-        from ..profile.settings_model import read_project_settings_snapshot
-        snapshot = read_project_settings_snapshot(deps["AppSettings"], json_settings)
-        if snapshot is None:
-            settings = deps["AppSettings"].from_json(json_settings)
-        else:
-            settings, settings_has_profile = snapshot
-    else:
-        settings = deps["AppSettings"]()
-        # A v3 profile sidecar can bootstrap a project that predates
-        # settings.json.  Never apply this over an existing modern/legacy
-        # settings file: those remain authoritative.
-        try:
-            from ..profile.dictionary import apply_project_profile_components
-            apply_project_profile_components(active_profile_path(root), settings)
-        except Exception:
-            pass
-    # settings.json is authoritative for mutable project state.  The profile
-    # sidecar is only a compatibility fallback for projects that do not yet
-    # have settings.json; it must never overwrite a user's newer selection.
-    if settings_has_profile is None:
-        # Compatibility for injected loaders and the no-settings path.
-        settings_has_profile = False
+    json_profile = active_profile_path(root)
+    if json_settings.parent != json_profile.parent:
+        raise RuntimeError("Project configuration route changed; reopen the project")
+    # Existing projects and new scan folders share the writer's lock during
+    # Settings/Profile reads. Do not create a lock for an empty folder with
+    # no configuration; if configuration appears there, reject and reopen.
+    lock_required = bool(images or json_settings.exists() or json_profile.exists())
+    read_scope = configuration_directory_scope(json_settings.parent) if lock_required else nullcontext()
+
+    def verify_configuration_route():
+        require_clear_configuration_routes(root)
+        if (active_settings_path(root) != json_settings or active_profile_path(root) != json_profile
+                or (not lock_required and (json_settings.exists() or json_profile.exists()))):
+            raise RuntimeError("Project configuration route changed; reopen the project")
+
+    with read_scope:
+        verify_configuration_route()
+        settings_has_profile = None
         if json_settings.exists():
+            from ..profile.settings_model import read_project_settings_snapshot
+            snapshot = read_project_settings_snapshot(deps["AppSettings"], json_settings)
+            if snapshot is None:
+                settings = deps["AppSettings"].from_json(json_settings)
+            else:
+                settings, settings_has_profile = snapshot
+        else:
+            settings = deps["AppSettings"]()
+            # A v3 profile sidecar can bootstrap a project that predates
+            # settings.json.  Never apply this over an existing modern/legacy
+            # settings file: those remain authoritative.
             try:
-                saved_settings = json.loads(json_settings.read_text(encoding="utf-8-sig"))
-                settings_has_profile = bool(
-                    isinstance(saved_settings, dict)
-                    and str(saved_settings.get("dictionary_profile_id") or "").strip()
+                from ..profile.dictionary import apply_project_profile_components
+                apply_project_profile_components(json_profile, settings)
+            except Exception:
+                pass
+        # settings.json is authoritative for mutable project state.  The profile
+        # sidecar is only a compatibility fallback for projects that do not yet
+        # have settings.json; it must never overwrite a user's newer selection.
+        if settings_has_profile is None:
+            # Compatibility for injected loaders and the no-settings path.
+            settings_has_profile = False
+            if json_settings.exists():
+                try:
+                    saved_settings = json.loads(json_settings.read_text(encoding="utf-8-sig"))
+                    settings_has_profile = bool(
+                        isinstance(saved_settings, dict)
+                        and str(saved_settings.get("dictionary_profile_id") or "").strip()
+                    )
+                except (OSError, ValueError, TypeError):
+                    settings_has_profile = False
+        if not settings_has_profile:
+            try:
+                from ..profile.dictionary import project_profile_preset_id
+                settings.dictionary_profile_id = project_profile_preset_id(
+                    json_profile, getattr(settings, "dictionary_profile_id", "latin_structured_symbols")
                 )
-            except (OSError, ValueError, TypeError):
-                settings_has_profile = False
-    if not settings_has_profile:
-        try:
-            from ..profile.dictionary import project_profile_preset_id
-            settings.dictionary_profile_id = project_profile_preset_id(
-                active_profile_path(root), getattr(settings, "dictionary_profile_id", "latin_structured_symbols")
-            )
-        except Exception:
-            pass
+            except Exception:
+                pass
+        verify_configuration_route()
     words_path = deps["resolve_wordslist_path"](root, settings.wordslist_path)
     def read_words():
         return deps["read_noncomment_lines"](words_path) if words_path.exists() else []
