@@ -111,15 +111,34 @@ def fuse_detection_entries(
     # one-to-one. Without global assignment, one rejected row could enrich or
     # veto two adjacent ordinary boundaries on dense dictionary pages.
     latent_edges: list[tuple[int, int, int]] = []
-    for ordinary_index, (_ordinary, ordinary_col, _ordinary_u, ordinary_v) in enumerate(ordinary_rows):
-        if ordinary_index in ordinary_to_ocr:
-            continue
-        for latent_index, (_candidate, latent_col, latent_v) in enumerate(latent_rows):
-            if latent_col != ordinary_col:
+    if all(type(col) is int and type(v) is int for _, col, v in latent_rows):
+        # Cache insertion order is not reading order. Index exact canonical
+        # integer positions but retain the original candidate identity and
+        # edge enumeration; rank remapping below remains authoritative.
+        latent_columns = {}
+        for latent_index, (_candidate, col, v) in enumerate(latent_rows):
+            latent_columns.setdefault(col, []).append((v, latent_index))
+        for rows in latent_columns.values():
+            rows.sort()
+        for ordinary_index, (_ordinary, col, _u, v) in enumerate(ordinary_rows):
+            if ordinary_index in ordinary_to_ocr:
                 continue
-            delta = abs(int(latent_v) - int(ordinary_v))
-            if delta <= base_tolerance:
-                latent_edges.append((delta, ordinary_index, latent_index))
+            rows = latent_columns.get(col, ())
+            start = bisect_left(rows, (v - base_tolerance, -1))
+            end = bisect_right(rows, (v + base_tolerance, len(latent_rows)))
+            for latent_v, latent_index in sorted(rows[start:end], key=lambda row: row[1]):
+                latent_edges.append((abs(latent_v - v), ordinary_index, latent_index))
+    else:
+        # Preserve the historical conversion semantics of alternate callbacks.
+        for ordinary_index, (_ordinary, ordinary_col, _ordinary_u, ordinary_v) in enumerate(ordinary_rows):
+            if ordinary_index in ordinary_to_ocr:
+                continue
+            for latent_index, (_candidate, latent_col, latent_v) in enumerate(latent_rows):
+                if latent_col != ordinary_col:
+                    continue
+                delta = abs(int(latent_v) - int(ordinary_v))
+                if delta <= base_tolerance:
+                    latent_edges.append((delta, ordinary_index, latent_index))
     # Rejected OCR rows are collected in cache insertion order: sort them by
     # column and canonical reading V before matching, then remap indices.
     latent_order = sorted(range(len(latent_rows)), key=lambda i: (
