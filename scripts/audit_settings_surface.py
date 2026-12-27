@@ -447,7 +447,7 @@ def build_custom_control_rows() -> list[dict[str, str]]:
     perf_options = {
         "paddle_device": ( "推理设备", "radio", "auto", tuple(label for value, label in perf_constants["DRAW_DEVICE_OPTIONS"]), "auto / cpu / gpu", "Machine-local runtime device selection; Paddle disabled means no device probe."),
         "paddle_mkldnn": ("MKL-DNN（oneDNN）CPU 加速", "radio", "auto", tuple(label for value, label in perf_constants["MKLDNN_OPTIONS"]), "auto / on / off", "Auto attempts oneDNN and falls back on initialization incompatibility."),
-        "paddle_cpu_workers": ("CPU 页面并行进程数", "combobox", "auto", "auto or integer 1..os.cpu_count()", "Used by CPU-only ordinary-line experiment and multi-page refine; high values increase model memory pressure."),
+        "paddle_cpu_workers": ("CPU 页面并行进程数", "combobox", "auto", (), "auto or integer 1..os.cpu_count()", "Used by CPU-only ordinary-line experiment and multi-page refine; high values increase model memory pressure."),
     }
     for name, (label, control_kind, default, choices, rule, dependency) in perf_options.items():
         rows.append({
