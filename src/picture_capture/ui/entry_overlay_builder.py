@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from line_edit_lock import block_line_edit_if_locked
+from .line_edit_lock import block_line_edit_if_locked
 
 """Source-native entry overlay rendering isolated from the main GUI shell.
 
