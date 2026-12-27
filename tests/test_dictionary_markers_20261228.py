@@ -100,8 +100,10 @@ def test_stroke_heading_accepts_large_arabic_digit_recognition_and_overlapping_b
 def test_stroke_heading_normalizes_quoted_numeral_and_adjacent_section_label():
     records = [
         record("“一", (300, 1000, 420, 1060), 0.8),
+        record("一", (302, 1002, 418, 1062), 0.9),  # same glyph from the second OCR pass
         record("部", (430, 995, 500, 1060), 0.9),
         record("畫", (545, 1000, 650, 1070), 0.8),
+        record("画", (546, 1002, 649, 1072), 0.9),  # duplicate glyph from PSM 11
         # Unrelated body text outside the numeral/glyph pair must not suppress it.
         record("本", (760, 1000, 840, 1070), 0.8),
     ]

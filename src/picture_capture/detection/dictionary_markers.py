@@ -82,6 +82,14 @@ def _confidence(value: object) -> float:
     return max(0.0, min(1.0, result))
 
 
+def _overlaps_box(left: _TextBox, right: _TextBox, *, min_fraction: float = 0.35) -> bool:
+    overlap_width = max(0, min(left.x1, right.x1) - max(left.x0, right.x0))
+    overlap_height = max(0, min(left.y1, right.y1) - max(left.y0, right.y0))
+    overlap_area = overlap_width * overlap_height
+    min_area = min(left.width * left.height, right.width * right.height)
+    return min_area > 0 and overlap_area / min_area >= min_fraction
+
+
 def _boxes(records: Iterable[object]) -> list[_TextBox]:
     result: list[_TextBox] = []
     for record in records:
@@ -251,6 +259,7 @@ def detect_dictionary_stroke_headings(
                 extra_cjk = [
                     item for item in items
                     if item is not glyph and not any(item is n for n in number_boxes)
+                    and not any(_overlaps_box(item, target) for target in (*number_boxes, glyph))
                     and "部" not in item.text
                     and any("\u3400" <= char <= "\u9fff" for char in item.text)
                     and item.height >= 40
