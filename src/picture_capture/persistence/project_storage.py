@@ -409,6 +409,10 @@ def has_legacy_project_data(project_root: Path) -> bool:
     counts = dict.fromkeys((name.casefold() for name in fixed), 0)
     for path in root.iterdir() if root.is_dir() else ():
         folded = path.name.casefold()
+        if path.name.startswith(".settings-profile-publish-") and path.name.endswith(".json"):
+            # A crash may have moved both originals aside. This is not a new
+            # project even when no other legacy artifacts are present.
+            return True
         if folded in counts:
             counts[folded] += 1
         if path.suffix.lower() in {".pdic", ".ppp"} and path.is_file():

@@ -69,6 +69,8 @@ class ProjectController:
             return
         try:
             root = Path(chosen)
+            from ...persistence.configuration_scope import require_clear_configuration_routes
+            require_clear_configuration_routes(root)
             if is_managed_project(root) and not messagebox.askyesno(
                 "既有项目",
                 "此目录已经包含 Picture Capture 项目资料。是否作为既有项目打开？",

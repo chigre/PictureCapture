@@ -12,7 +12,9 @@ import os
 from pathlib import Path
 import stat
 
-from .configuration_scope import configuration_directory_scope, configuration_journals
+from .configuration_scope import (
+    configuration_directory_scope, configuration_journals, configuration_write_scope,
+)
 from .file_publication import _publish_temp_path, publish_file_transaction, recover_journal
 
 
@@ -106,7 +108,7 @@ def recover_profile_pair(directory, settings_name):
 def publish_profile_pair_coordinated(directory, settings_name, *, expected, payloads):
     """Use the same cooperative lock as the standard single-file writers."""
     targets = _targets(directory, settings_name)
-    with configuration_directory_scope(targets[0].parent):
+    with configuration_write_scope(targets[0]):
         return publish_profile_pair(targets[0].parent, settings_name,
                                     expected=expected, payloads=payloads)
 

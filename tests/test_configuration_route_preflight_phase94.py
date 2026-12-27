@@ -75,3 +75,24 @@ def test_migration_contention_does_not_create_managed_route(tmp_path):
             migrate_legacy_project(tmp_path, "test")
     assert old.read_bytes() == b"original"
     assert not storage_root(tmp_path).exists()
+
+
+def test_pending_legacy_marker_is_existing_project(tmp_path):
+    from picture_capture.persistence.project_storage import has_legacy_project_data
+    (tmp_path / ".settings-profile-publish-test.pending.json").write_bytes(b"pending")
+    assert has_legacy_project_data(tmp_path)
+
+
+def test_coordinated_pair_cannot_recreate_migrated_legacy_route(tmp_path):
+    from picture_capture.persistence.profile_pair_publication import publish_profile_pair_coordinated
+    old_settings = tmp_path / "picture_capture_settings.json"
+    old_profile = tmp_path / "dictionary_profile.json"
+    old_settings.write_bytes(b"old settings")
+    old_profile.write_bytes(b"old profile")
+    migrate_legacy_project(tmp_path, "test")
+    with pytest.raises(RuntimeError, match="route changed"):
+        publish_profile_pair_coordinated(tmp_path, old_settings.name,
+                                         expected=(None, None), payloads=(b"stale", b"stale"))
+    assert not old_settings.exists() and not old_profile.exists()
+    assert settings_path(tmp_path).read_bytes() == b"old settings"
+    assert profile_path(tmp_path).read_bytes() == b"old profile"
