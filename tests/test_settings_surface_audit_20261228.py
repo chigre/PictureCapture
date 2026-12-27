@@ -15,8 +15,8 @@ def test_settings_surface_inventory_covers_standard_custom_profile_and_quick_sur
         capture_output=True, text=True, check=False, timeout=90,
     )
     assert result.returncode == 0, (
-        f"settings surface audit failed (exit={result.returncode})\\n"
-        f"stdout:\\n{result.stdout}\\nstderr:\\n{result.stderr}"
+        f"settings surface audit failed (exit={result.returncode})\n"
+        f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
     )
     with (tmp_path / "settings_surface_inventory.csv").open(
         encoding="utf-8-sig", newline=""
