@@ -109,3 +109,16 @@ def test_stroke_heading_normalizes_quoted_numeral_and_adjacent_section_label():
     ]
     result = detect_dictionary_stroke_headings(records, Geometry(), character_height=84)
     assert [(item.column_index, item.stroke_count) for item in result] == [(0, 1)]
+
+
+def test_stroke_heading_accepts_narrow_ocr_box_for_one_character():
+    records = [
+        # The scan OCR may tightly crop 一; a neighbouring 一部 label is outside
+        # this numeral/glyph pair and must not suppress the actual 一画 heading.
+        record("一", (274, 605, 398, 660), 0.8),
+        record("部", (376, 587, 476, 687), 0.8),
+        record("“一", (493, 606, 523, 657), 0.8),
+        record("畫", (545, 587, 627, 687), 0.8),
+    ]
+    result = detect_dictionary_stroke_headings(records, Geometry(), character_height=84)
+    assert [(item.column_index, item.stroke_count) for item in result] == [(0, 1)]

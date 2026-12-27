@@ -227,7 +227,7 @@ def detect_dictionary_stroke_headings(
             if is_thin_one:
                 if number_right - number_left < 70:
                     continue
-            elif number_height < max(38, round(character_height * 0.42)) or number_right - number_left < 38:
+            elif number_height < max(38, round(character_height * 0.42)) or number_right - number_left < 24:
                 continue
 
             for glyph in items:
