@@ -251,7 +251,7 @@ def _analyse_dictionary_page(
                         "bottom_v": bottom_v,
                         "canonical_width": int(canonical_width),
                         "canonical_height": int(canonical_height),
-                        "layout_transform": geometry.transform,
+                        "layout_transform": geometry.transform.kind,
                         "path": canonical_path,
                         "expected": expected,
                         "expected_fallback": fallback,
