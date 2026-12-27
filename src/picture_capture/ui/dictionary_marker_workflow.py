@@ -280,7 +280,7 @@ def _analyse_dictionary_page(
                         "expected_fallback": fallback,
                         "label": section_heading.text,
                     }
-        # A full-width SECTION boundary already covers the middle-column X画
+        # A full-width SECTION boundary already covers any same-row X画
         # guide when both headings share the same header row. Avoid drawing
         # two nearly coincident lines over one another.
         section_candidate = result.get("section_candidate")
@@ -290,7 +290,7 @@ def _analyse_dictionary_page(
             tolerance = max(4, round(float(getattr(effective, "character_height", 84) or 84) * 0.08))
             kept = [
                 (line, meta) for line, meta in zip(additions, new_canonical)
-                if not (meta[0] == middle_column and abs(int(meta[1]) - section_top) <= tolerance)
+                if abs(int(meta[1]) - section_top) > tolerance
             ]
             additions = [line for line, _meta in kept]
             new_canonical = [meta for _line, meta in kept]
