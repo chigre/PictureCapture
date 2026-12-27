@@ -6,6 +6,8 @@ authoritative if optional evidence recording subsequently fails.
 """
 from __future__ import annotations
 
+from .line_edit_lock import block_line_edit_if_locked
+
 from collections import Counter
 from pathlib import Path
 import json
@@ -77,6 +79,8 @@ def _relocation_allowed(app, entry, target: tuple[int, int]) -> bool:
 
 def move_entry_via_dialog(app, entry):
     """One explicit user-owned movement in source pixels, with safe rollback."""
+    if block_line_edit_if_locked(app, "移动词条画线"):
+        return "break"
     project, page = getattr(app, "project", None), getattr(app, "current_page", None)
     status = getattr(app, "status_var", None)
     def report(message):

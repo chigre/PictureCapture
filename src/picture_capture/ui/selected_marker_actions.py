@@ -5,6 +5,8 @@ parent coordinator. OCR over existing markers preserves their count/coordinates
 and all manually chosen text. Do not import the Tk application shell.
 """
 from __future__ import annotations
+
+from .line_edit_lock import block_line_edit_if_locked
 from dataclasses import dataclass
 
 @dataclass(frozen=True)
@@ -29,6 +31,8 @@ class SelectedMarkerActionsDeps:
 
 def refine_lines_selected_scope(self, deps: SelectedMarkerActionsDeps, *, fixed_half_gutter: bool = False) -> None:
     """Align all saved PDIC markers near proven first-row ink without OCR."""
+    if block_line_edit_if_locked(self, "精修词条画线"):
+        return
     replace = deps.replace
     messagebox = deps.messagebox
     if not self.guard() or not self.apply_quick_settings(show_status=False):

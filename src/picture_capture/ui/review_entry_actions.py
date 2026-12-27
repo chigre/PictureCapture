@@ -4,6 +4,8 @@ No import of the heavyweight app module; original Tk callback signatures remain.
 """
 from __future__ import annotations
 
+from .line_edit_lock import block_line_edit_if_locked
+
 from dataclasses import dataclass
 from typing import Any, TYPE_CHECKING
 
@@ -139,6 +141,8 @@ def delete_review_entry(self, deps: ReviewEntryDeps, index: int) -> str:
     PDIC immediately and redraw both views; the grave/backtick shortcut uses
     the same path as the visible [X] button.
     """
+    if block_line_edit_if_locked(self.parent, "删除词条画线"):
+        return "break"
     read_pdic = deps.read_pdic
     pdic_path = deps.pdic_path
     row_entries = self._bound_row_entries()

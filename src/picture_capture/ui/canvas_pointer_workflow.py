@@ -4,6 +4,8 @@ Original PictureCaptureApp Tk callbacks remain on the class; this leaf owns
 their implementation and uses only dependencies captured at call time.
 """
 from __future__ import annotations
+
+from .line_edit_lock import block_line_edit_if_locked
 from .section_draft import persist_sections
 from ..proofreading.main_editor_sync import stage_main_only_editor_draft_for_view
 from dataclasses import dataclass
@@ -385,6 +387,8 @@ def canvas_left_click(self, deps: CanvasPointerDeps, event: tk.Event) -> None:
         self.new_polygon.append((x, y))
         self.redraw()
         return
+    if block_line_edit_if_locked(self, "新增词条画线"):
+        return "break"
     effective = self._current_effective_profile_settings()
     if not entry_allowed_by_page_template(
         x, y, self.image.size, effective, max(0, int(self.current_index)),

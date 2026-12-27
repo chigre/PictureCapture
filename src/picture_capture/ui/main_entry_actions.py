@@ -1,5 +1,7 @@
 """Physical owner of main-canvas entry editing, OCR menus and aligned deletion."""
 from __future__ import annotations
+
+from .line_edit_lock import block_line_edit_if_locked
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -570,6 +572,8 @@ def _delete_through_current_review(self, deps: MainEntryActionsDeps, entry: Word
 def delete_entry(self, deps: MainEntryActionsDeps, entry: WordEntry) -> str:
     tk = deps.tk
     if not any(other is entry for other in self.entries):
+        return "break"
+    if block_line_edit_if_locked(self, "删除词条画线"):
         return "break"
     if _delete_through_current_review(self, deps, entry):
         return "break"
