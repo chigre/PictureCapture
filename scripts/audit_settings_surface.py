@@ -308,8 +308,8 @@ def build_custom_control_rows() -> list[dict[str, str]]:
                 "See help text."
             ),
             "help_text": help_text,
-            "scope": "Project crop sidecar (_CropSettings.json); no-project mode persists only parallel_workers to AppSettings.",
-            "persistence_owner": "ui/settings/crop.py::save_integrated_crop_settings -> _CropSettings.json; crop/settings.py loads and normalizes.",
+            "scope": "Project crop sidecar (_CropSettings.json); no-project mode copies only parallel_workers into in-memory AppSettings.",
+            "persistence_owner": "ui/settings/crop.py::save_integrated_crop_settings -> _CropSettings.json when a project is open; no-project mode only mutates AppSettings.crop_parallel_workers in memory.",
             "application_timing": "Subsequent crop/export operation; not OCR recognition or Layout analysis.",
             "static_evidence_sites": "ui/settings/crop.py; crop/settings.py",
             "review_status": "Source-reviewed custom control; Tk save/reopen and real export parity still required.",
