@@ -5,6 +5,8 @@ Dependencies bind at each call, without importing heavyweight app.py.
 """
 from __future__ import annotations
 
+from .line_edit_lock import block_line_edit_if_locked
+
 from .section_draft import ready_for_transition
 from .settings.publication_guard import publish_page_bookmarks, publish_project_settings
 from .review_initial_priority import review_foreground_crop_pending
@@ -564,6 +566,8 @@ def _set_page_section_count(self, deps: PageIndexDeps, index: int, count: int) -
 
 def _edit_page_section_index(self, deps: PageIndexDeps, index: int) -> None:
     """Shared SECTION entry path for the 域 double-click and 区 shortcut."""
+    if block_line_edit_if_locked(self, "编辑Section线"):
+        return
     simpledialog = deps.simpledialog
     read_page_sections = deps.read_page_sections
     if self._preprocess_mode_active():

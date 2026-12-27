@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import tkinter as tk
 
+from .line_edit_lock import block_line_edit_if_locked
+
 from ..crop.auxiliary_lines import (
     AuxiliaryLine, AuxiliaryLineConflict, AuxiliaryLineEdits, AuxiliaryPublicationUnconfirmed,
     publish_auxiliary_edit, read_auxiliary_edit_source,
@@ -55,6 +57,8 @@ class AuxiliaryLineController:
 
     def toggle_mode(self):
         app = self.app
+        if block_line_edit_if_locked(app, "进入或退出辅助线编辑模式"):
+            return
         if app.auxiliary_mode_var.get() and (app.polygon_draw_var.get() or app._section_editing):
             app.auxiliary_mode_var.set(False)
             app.status_var.set("请先结束 PPP/SECTION 编辑，再启用辅助线模式")
@@ -126,6 +130,8 @@ class AuxiliaryLineController:
 
     def _apply_edit(self, operation, verb):
         app = self.app
+        if block_line_edit_if_locked(app, "修改辅助线"):
+            return
         project = vars(app).get("project")
         page = app.current_page
         image = vars(app).get("image")
@@ -197,6 +203,8 @@ class AuxiliaryLineController:
         self._apply_edit(lambda edits: edits.add(marker), "已添加")
 
     def click(self, x, y):
+        if block_line_edit_if_locked(self.app, "选择或新增辅助线"):
+            return
         if not self._editable():
             return
         app = self.app
@@ -234,6 +242,8 @@ class AuxiliaryLineController:
 
     def drag(self, x, y):
         app = self.app
+        if block_line_edit_if_locked(app, "移动辅助线"):
+            return
         active = app._auxiliary_drag
         if active is None:
             return
@@ -254,6 +264,9 @@ class AuxiliaryLineController:
 
     def release(self):
         app = self.app
+        if block_line_edit_if_locked(app, "移动辅助线"):
+            self._clear_drag()
+            return
         active = app._auxiliary_drag
         if active is None:
             self._clear_drag()
@@ -267,6 +280,8 @@ class AuxiliaryLineController:
         self._apply_edit(lambda edits: edits.move(active[0], active[1]), "已移动")
 
     def delete_at(self, x, y):
+        if block_line_edit_if_locked(self.app, "删除辅助线"):
+            return
         if not self._editable():
             return
         idx = self._nearest(x, y)

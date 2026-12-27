@@ -316,6 +316,9 @@ def auto_draw_dictionary_markers_selected_scope(app, *, mode: str) -> None:
     """OCR the selected page scope, preview the proposal count, then publish."""
     if mode not in {"auxiliary", "section", "both"}:
         raise ValueError(f"Unsupported dictionary marker mode: {mode}")
+    from .line_edit_lock import block_line_edit_if_locked
+    if block_line_edit_if_locked(app, "自动生成辅助线或Section线"):
+        return
     if not app.project or not app.project.images:
         app.status_var.set("请先打开词典项目")
         return

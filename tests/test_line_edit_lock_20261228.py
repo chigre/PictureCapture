@@ -24,3 +24,22 @@ def test_line_edit_lock_blocks_geometry_edits_but_explains_text_is_available():
     assert "删除词条画线" in app.status_var.value
     assert "文字仍可编辑" in app.status_var.value
     assert "【禁】" in app.status_var.value
+
+
+
+def test_line_lock_cannot_be_enabled_inside_an_active_line_editor():
+    from picture_capture.ui.line_edit_lock import toggle_line_edit_lock
+
+    class Mode:
+        def get(self):
+            return True
+
+    app = SimpleNamespace(
+        _line_edit_locked=False,
+        auxiliary_mode_var=Mode(),
+        _section_editing=False,
+        status_var=Status(),
+    )
+    toggle_line_edit_lock(app)
+    assert app._line_edit_locked is False
+    assert "先退出" in app.status_var.value
