@@ -84,6 +84,7 @@ def test_manual_entry_requires_confirmation(tmp_path, monkeypatch, answer):
     monkeypatch.setattr(ui.filedialog, "askdirectory", lambda **kw: str(tmp_path))
     def confirm(title, message, **kw):
         assert title == "恢复项目配置" and kw["default"] == "no"
+        assert "\n\n" in message
         assert marker.exists()
         return answer
     monkeypatch.setattr(ui.messagebox, "askyesno", confirm)
@@ -99,3 +100,28 @@ def test_live_project_cannot_be_recovered_from_selection(tmp_path):
     with pytest.raises(RuntimeError, match="重新启动"):
         ui.ProjectController(app).confirm_configuration_recovery(tmp_path)
     assert marker.exists()
+
+
+def test_other_open_project_does_not_block_explicit_recovery(tmp_path, monkeypatch):
+    target_root = tmp_path / "target"
+    target_root.mkdir()
+    targets, marker = interrupted(target_root)
+    active = SimpleNamespace(root=tmp_path / "other")
+    app = SimpleNamespace(project=active)
+    monkeypatch.setattr(ui.messagebox, "askyesno", lambda *a, **kw: True)
+    assert ui.ProjectController(app).confirm_configuration_recovery(target_root)
+    assert app.project is active
+    assert not marker.exists()
+    assert all(p.read_bytes() == b"old" for p in targets)
+
+
+def test_project_switch_during_confirmation_preserves_marker(tmp_path, monkeypatch):
+    targets, marker = interrupted(tmp_path)
+    app = SimpleNamespace(project=None)
+    def confirm(*args, **kwargs):
+        app.project = SimpleNamespace(root=tmp_path)
+        return True
+    monkeypatch.setattr(ui.messagebox, "askyesno", confirm)
+    with pytest.raises(RuntimeError, match="仍在使用"):
+        ui.ProjectController(app).confirm_configuration_recovery(tmp_path)
+    assert marker.exists() and all(p.read_bytes() == b"new" for p in targets)

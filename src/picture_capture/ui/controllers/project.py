@@ -72,12 +72,14 @@ class ProjectController:
         def ensure_idle():
             active = getattr(app, "project", None)
             busy = getattr(app, "_ui_worker_key_active", None)
-            if (active is not None
+            same_project = (active is not None and
+                            Path(active.root).expanduser().resolve() == root.expanduser().resolve())
+            if (same_project
                     or getattr(app, "_project_switch_committing", False)
                     or getattr(app, "_ui_close_requested", False)
                     or getattr(app, "_ui_worker_shutdown", False)
                     or (callable(busy) and busy("project-load"))):
-                raise RuntimeError("请先关闭当前程序并重新启动，再手动选择待恢复项目。")
+                raise RuntimeError("目标项目仍在使用或程序正在切换项目。请结束相关操作；必要时重新启动程序，再手动选择待恢复项目。")
         ensure_idle()
         plan = inspect_project_profile_recovery(root)
         if plan is None:
@@ -87,8 +89,8 @@ class ProjectController:
                   else "保留已提交的配置并清理事务残留")
         if not messagebox.askyesno(
             "恢复项目配置",
-            f"发现上次保存中断的 Settings/Profile 事务。\\n\\n"
-            f"项目：{root}\\n操作：{action}。\\n\\n"
+            f"发现上次保存中断的 Settings/Profile 事务。\n\n"
+            f"项目：{root}\n操作：{action}。\n\n"
             "请确认没有其他 Picture Capture 实例正在编辑此项目。"
             "建议先备份项目目录。只有事务记录和文件归属核验通过才会恢复。"
             "是否继续？",
