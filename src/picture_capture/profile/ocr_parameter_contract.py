@@ -166,6 +166,14 @@ def validate_refinement_input(name, value):
 # Explicitly reviewed input ranges from the visible Settings Center controls.
 # Some runtime paths clamp legacy values for compatibility; new edits must
 # not silently store values outside the documented control contract.
+QUICK_ONLY_INPUT_BOUNDS = {
+    # These controls exist in the compact task menus, not the Settings Center
+    # spinner schema. Their historical quick-form guards are now shared.
+    "page_section_width": (1, 20, True),
+    "crop_preview_font_size": (5, 200, True),
+}
+
+
 REVIEWED_INPUT_BOUNDS = {
     "columns": (1, 12, True),
     "guide_opacity": (0.0, 100.0, False),
@@ -207,9 +215,10 @@ REVIEWED_INPUT_BOUNDS = {
 
 def validate_reviewed_input(name, value):
     """Validate a newly edited value, never silently clamp existing storage."""
-    if name not in REVIEWED_INPUT_BOUNDS:
+    bounds = REVIEWED_INPUT_BOUNDS.get(name, QUICK_ONLY_INPUT_BOUNDS.get(name))
+    if bounds is None:
         return value
-    lower, upper, integer = REVIEWED_INPUT_BOUNDS[name]
+    lower, upper, integer = bounds
     try:
         numeric = float(value)
     except (ValueError, TypeError, OverflowError) as exc:

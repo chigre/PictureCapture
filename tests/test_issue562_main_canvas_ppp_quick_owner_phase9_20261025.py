@@ -89,3 +89,12 @@ def test_quick_settings_validate_reviewed_bounds_before_staging():
     staging = source.index("\n            stage(name, value)")
     assert validation < staging
     assert "REVIEWED_INPUT_BOUNDS" in source
+
+
+def test_quick_numeric_guards_have_one_shared_owner():
+    source = inspect.getsource(quick.apply_quick_settings)
+    assert "validate_reviewed_input(name, value)" in source
+    assert "QUICK_ONLY_INPUT_BOUNDS" not in source  # lookup stays in the contract owner
+    assert 'if name in {"illustration_outline_width", "illustration_label_border_width", "page_section_width"}' not in source
+    assert 'if name == "illustration_label_font_size"' not in source
+    assert 'if name == "crop_preview_font_size"' not in source

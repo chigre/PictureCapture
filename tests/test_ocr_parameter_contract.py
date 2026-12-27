@@ -189,3 +189,19 @@ def test_lens_timeout_help_and_save_validation_describe_same_floor():
     assert "低于10秒会被提升为10秒" in SETTING_HELP["paddle_lens_timeout"]
     source = Path(field_form_runtime.__file__).read_text(encoding="utf-8")
     assert "validate_lens_timeout(" in source
+
+
+@pytest.mark.parametrize("field,lower,upper", [
+    ("page_section_width", 1, 20),
+    ("crop_preview_font_size", 5, 200),
+])
+def test_quick_only_numeric_bounds_match_existing_compact_controls(field, lower, upper):
+    from picture_capture.profile.ocr_parameter_contract import (
+        QUICK_ONLY_INPUT_BOUNDS, validate_reviewed_input,
+    )
+    assert QUICK_ONLY_INPUT_BOUNDS[field] == (lower, upper, True)
+    assert validate_reviewed_input(field, lower) == lower
+    assert validate_reviewed_input(field, upper) == upper
+    for value in (lower - 1, upper + 1, lower + 0.5, "nan", "inf", ""):
+        with pytest.raises(ValueError):
+            validate_reviewed_input(field, value)

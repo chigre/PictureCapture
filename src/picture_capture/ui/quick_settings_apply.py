@@ -125,12 +125,6 @@ def apply_quick_settings(self, show_status: bool = True, persist: bool = False, 
                 if not 0 <= float(value) <= 125:
                     raise ValueError("词条文本框偏移必须在 0–125% 之间。")
                 value = percent_text_to_ratio(var.get())
-            if name in {"illustration_outline_width", "illustration_label_border_width", "page_section_width"} and not 1 <= int(value) <= 20:
-                raise ValueError("线条/外框粗细必须在 1–20 之间。")
-            if name == "illustration_label_font_size" and not 5 <= int(value) <= 200:
-                raise ValueError("插图标签字号必须在 5–200 之间。")
-            if name == "crop_preview_font_size" and not 5 <= int(value) <= 200:
-                raise ValueError("切图预览标签字号必须在 5–200 之间。")
             stage(name, value)
         for font_setting_name in (
             "main_entry_font_family",
