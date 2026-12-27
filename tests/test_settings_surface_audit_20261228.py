@@ -10,9 +10,13 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_settings_surface_inventory_covers_standard_custom_profile_and_quick_surfaces(tmp_path):
     script = ROOT / "scripts" / "audit_settings_surface.py"
-    subprocess.run(
+    result = subprocess.run(
         [sys.executable, str(script), "--out", str(tmp_path)],
-        capture_output=True, text=True, check=True, timeout=90,
+        capture_output=True, text=True, check=False, timeout=90,
+    )
+    assert result.returncode == 0, (
+        f"settings surface audit failed (exit={result.returncode})\\n"
+        f"stdout:\\n{result.stdout}\\nstderr:\\n{result.stderr}"
     )
     with (tmp_path / "settings_surface_inventory.csv").open(
         encoding="utf-8-sig", newline=""
