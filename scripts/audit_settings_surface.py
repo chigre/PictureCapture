@@ -23,11 +23,16 @@ import audit_settings_runtime as base  # noqa: E402
 def _assignments(tree: ast.Module) -> dict[str, ast.AST]:
     found: dict[str, ast.AST] = {}
     for node in tree.body:
-        if not isinstance(node, ast.Assign):
-            continue
-        for target in node.targets:
-            if isinstance(target, ast.Name):
-                found[target.id] = node.value
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    found[target.id] = node.value
+        elif (
+            isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            and node.value is not None
+        ):
+            found[node.target.id] = node.value
     return found
 
 
@@ -131,6 +136,38 @@ def _scope_note(name: str, triage: str, reviewed_note: str) -> str:
     return "AppSettings field; project/user/Profile/page scope and precedence require field-specific review."
 
 
+def _decision_candidate(surface: str, name: str, triage: str) -> str:
+    if triage == "machine_local_replacement":
+        return "Retain as machine-local; keep AppSettings compatibility copy non-authoritative."
+    if triage == "metadata_only":
+        return "Retain as project metadata; do not treat as an algorithm tuning control."
+    if triage == "migration_only":
+        return "Retain for migration/compatibility; do not expose as a routine user control."
+    if triage == "display_only":
+        return "Retain as display-only; keep separate from output geometry."
+    if triage == "compatibility_storage":
+        return "Retain for compatibility; verify current reader/writer before changing or removing."
+    if triage == "unproven_runtime_consumer":
+        return "Retain until dynamic consumers and legacy compatibility are checked; static absence is not deprecation evidence."
+    if triage == "diagnostic_only":
+        return "Retain under advanced/diagnostic workflow; do not present as an algorithm-quality threshold."
+    if triage == "experimental_runtime_control":
+        return "Retain as opt-in experimental control; keep default-off semantics and disclose prerequisites."
+    if triage == "workflow_control":
+        return "Retain as a workflow control; clarify its task and activation conditions."
+    if triage == "operational_control":
+        return "Retain as an operational control; explain timing and persistence."
+    if triage == "branch_specific_control":
+        return "Retain as branch-specific control; explain which action path consumes it."
+    if surface == "Main window":
+        return "Retain as task-context control; merge/remove duplicates only after equivalence is proven."
+    if surface == "Project Profile":
+        return "Retain as a Profile rule; verify preset seeding and project override behavior."
+    if surface == "Settings Center / custom control":
+        return "Retain pending custom-owner save/reopen and processing verification."
+    return "Retain pending field-specific validation, save/reopen and precedence evidence; no deletion/merge from AST alone."
+
+
 def _persistence_note(surface: str, name: str, triage: str) -> str:
     if triage == "machine_local_replacement":
         return "runtime_environment via save_runtime_setting; machine-local, not project settings."
@@ -189,6 +226,21 @@ def build_surface_rows(fields: dict[str, str]) -> list[dict[str, str]]:
                 "help_text": str(help_text),
                 "scope_candidate": _scope_note(name, triage, reviewed_note),
                 "dependencies_and_runtime_note": reviewed_note,
+                "range_review_status": (
+                    "Settings Center spinner range found; native validation owner still requires verification."
+                    if bounds else
+                    "No literal Settings Center spinner range; inspect the Profile/custom owner for effective validation."
+                ),
+                "help_review_status": (
+                    "Dedicated literal help text found."
+                    if help_text else
+                    "No dedicated literal Settings Center help entry found in the static schema."
+                ),
+                "decision_candidate": _decision_candidate(surface, name, triage),
+                "verification_evidence": (
+                    base.TARGETED_RUNTIME_TESTS.get(name, "")
+                    or "No field-specific runtime test mapped by the audit; manual verification required."
+                ),
                 "persistence_owner": _persistence_note(surface, name, triage),
                 "effective_precedence": "Not inferred from AST; manually trace Settings/Profile/page overrides.",
                 "application_timing": (
@@ -412,6 +464,40 @@ def build_custom_control_rows() -> list[dict[str, str]]:
             "review_status": "Source-reviewed machine-local control; verify engine recreation behavior on each platform.",
         })
 
+    for row in rows:
+        name = row["field"]
+        surface = row["surface"]
+        if name == "unlined_export_blank_ink_percent":
+            row["decision_candidate"] = "Deprecate as an active control; preserve the key until legacy project compatibility is verified."
+            row["verification_evidence"] = "tests/test_unlined_left_white_run_20261017.py; tests/test_unlined_line_export.py"
+        elif name == "special_pages":
+            row["decision_candidate"] = "Do not expose; preserve as legacy compatibility until historical project compatibility is reviewed."
+            row["verification_evidence"] = "No active runtime consumer established; historical project fixtures still require review."
+        elif name == "PageSection.boundaries":
+            row["decision_candidate"] = "Retain as a per-image geometry control; do not merge into the global crop sidecar."
+            row["verification_evidence"] = "tests/test_section_publish_retry.py; tests/test_section_verified_publication_phase101.py; tests/test_issue562_atomic_page_sections_20261022.py; tests/test_issue562_tk_section_round63_20261025.py"
+        elif surface == "Settings Center / machine-local performance":
+            row["decision_candidate"] = "Retain as machine-local; keep outside project Profile and project export settings."
+            row["verification_evidence"] = "tests/test_inference_performance.py"
+        elif surface == "Settings Center / crop":
+            if name in {
+                "single_line_crop_merge_by_page", "unlined_export_filter_enabled",
+                "unlined_export_filter_blank", "unlined_export_left_white_percent",
+            }:
+                row["decision_candidate"] = "Retain as an export-specific control; clarify parent/child dependency rather than merging into general OCR settings."
+                row["verification_evidence"] = "tests/test_single_line_merge_settings.py; tests/test_unlined_line_export.py; tests/test_unlined_left_white_run_20261017.py; tests/test_ui_unlined_export_controller.py"
+            else:
+                row["decision_candidate"] = "Retain as a project crop-sidecar control; do not merge into the general AppSettings store."
+                row["verification_evidence"] = "tests/test_ui_settings_crop.py; tests/test_issue562_crop_settings_owners.py; scripts/gui_project_roundtrip_smoke.py"
+        row["range_review_status"] = (
+            "Native owner range/enum rule documented."
+            if row.get("valid_range_or_rule") else
+            "No explicit range/enum rule recorded; owner review required."
+        )
+        row["help_review_status"] = (
+            "Dedicated help text recorded."
+            if row.get("help_text") else "No dedicated help text recorded."
+        )
     return rows
 
 
@@ -572,6 +658,12 @@ def main() -> None:
         "quick_controls_with_direct_type": len(_quick_control_types(set(fields))),
         "custom_controls_including_machine_local_and_page_overrides": len(custom_rows),
         "settings_precedence_layers": len(precedence_rows),
+        "surface_rows_without_literal_help": sum(not row["help_text"] for row in surface_rows),
+        "surface_rows_without_literal_spinner_range": sum(not row["spinner_bounds_step"] for row in surface_rows),
+        "surface_rows_with_unmapped_targeted_test": sum(
+            "No field-specific runtime test" in row["verification_evidence"]
+            for row in surface_rows
+        ),
         "custom_crop_controls_with_help": sum(row["surface"] == "Settings Center / crop" and bool(row["help_text"]) for row in custom_rows),
         "legacy_controls_not_visible": [row["field"] for row in custom_rows if row["surface"] == "Legacy storage / not a visible control"],
         "limitations": [

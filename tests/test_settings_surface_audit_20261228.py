@@ -28,6 +28,13 @@ def test_settings_surface_inventory_covers_standard_custom_profile_and_quick_sur
 
     assert rows
     assert summary["appsettings_fields"] > 150
+    assert all("decision_candidate" in row for row in rows)
+    assert all("verification_evidence" in row for row in rows)
+    assert all("range_review_status" in row for row in rows)
+    assert all("help_review_status" in row for row in rows)
+    assert summary["surface_rows_without_literal_help"] >= 0
+    assert summary["surface_rows_without_literal_spinner_range"] >= 0
+    assert summary["surface_rows_with_unmapped_targeted_test"] >= 0
     assert summary["surface_inventory_rows"] == len(rows)
     assert summary["custom_controls_including_machine_local_and_page_overrides"] == len(custom)
     assert summary["settings_precedence_layers"] >= 9
@@ -54,12 +61,18 @@ def test_settings_surface_inventory_covers_standard_custom_profile_and_quick_sur
     assert has("Settings Center / custom control", "paddle_device")
     assert has("Main window", "main_entry_font_size")
     assert has("Main window", "hide_overlays")
+    quick_columns = next(
+        row for row in rows
+        if row["surface"] == "Main window" and row["field"] == "columns"
+    )
+    assert quick_columns["control_kind"] == "typed quick field (int)"
     assert has("Project Profile", "profile_header_percent")
 
     device = next(row for row in rows if row["surface"] == "Settings Center / custom control"
                   and row["field"] == "paddle_device")
     assert "Machine-local" in device["scope_candidate"]
     assert "runtime_environment" in device["persistence_owner"]
+    assert "machine-local" in device["decision_candidate"]
 
     crop_fields = {row["field"] for row in custom}
     assert {
@@ -80,6 +93,12 @@ def test_settings_surface_inventory_covers_standard_custom_profile_and_quick_sur
     legacy = next(row for row in custom if row["field"] == "unlined_export_blank_ink_percent")
     assert legacy["surface"] == "Legacy storage / not a visible control"
     assert "removes this obsolete key" in legacy["dependency"] or "removes it on save" in legacy["dependency"] or "removes" in legacy["dependency"]
+    assert all("decision_candidate" in row for row in custom)
+    assert all("verification_evidence" in row for row in custom)
+    legacy_key = next(row for row in custom if row["field"] == "unlined_export_blank_ink_percent")
+    assert "Deprecate as an active control" in legacy_key["decision_candidate"]
+    section_decision = next(row for row in custom if row["field"] == "PageSection.boundaries")
+    assert "per-image geometry" in section_decision["decision_candidate"]
     workers = next(row for row in custom if row["field"] == "parallel_workers")
     assert "0–8" in workers["valid_range_or_rule"]
     assert "AppSettings.crop_parallel_workers" in workers["dependency"]

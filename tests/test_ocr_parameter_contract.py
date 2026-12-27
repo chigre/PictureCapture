@@ -205,3 +205,61 @@ def test_quick_only_numeric_bounds_match_existing_compact_controls(field, lower,
     for value in (lower - 1, upper + 1, lower + 0.5, "nan", "inf", ""):
         with pytest.raises(ValueError):
             validate_reviewed_input(field, value)
+
+
+@pytest.mark.parametrize(("field", "bad_value"), [
+    ("page_section_width", "21"),
+    ("crop_preview_font_size", "201"),
+])
+def test_quick_apply_enforces_quick_only_bounds_before_live_mutation(
+    monkeypatch, field, bad_value,
+):
+    from types import SimpleNamespace
+    import re
+    from picture_capture.ui import quick_settings_apply as quick
+
+    class Value:
+        def __init__(self, value):
+            self.value = value
+
+        def get(self):
+            return self.value
+
+    settings = AppSettings()
+    original = getattr(settings, field)
+    app = SimpleNamespace(
+        _batch_active=False,
+        settings=settings,
+        quick_vars={field: Value(bad_value)},
+        quick_field_casts={field: int},
+        _quick_trace_ready=False,
+        quick_pixel_vars={},
+        _quick_geometry_edit_source={},
+        quick_bool_vars={},
+        quick_color_vars={},
+        lens_mode_var=Value("off"),
+        hide_var=Value(False),
+        polygon_var=Value(False),
+        image=None,
+        autosave_var=Value(False),
+        status_var=SimpleNamespace(set=lambda *_args: None),
+        show_error=lambda *_args: None,
+        sync_quick_settings=lambda: None,
+        redraw=lambda: None,
+    )
+    monkeypatch.setattr(
+        quick, "stage_main_only_editor_draft_for_view", lambda _app: True,
+    )
+    deps = {
+        "LAYOUT_PERCENT_AXES": set(),
+        "_layout_percent_to_pixels": lambda *_args: 0,
+        "normalize_content_font_setting": lambda value: value,
+        "language_effective_settings": lambda *_args: {},
+        "LENS_MODE_VALUES": {"off": "off"},
+        "re": re,
+    }
+
+    assert quick.apply_quick_settings(
+        app, show_status=False, persist=False, silent_errors=True, deps=deps,
+    ) is False
+    assert getattr(settings, field) == original

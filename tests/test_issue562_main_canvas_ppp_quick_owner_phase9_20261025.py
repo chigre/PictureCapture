@@ -88,7 +88,8 @@ def test_quick_settings_validate_reviewed_bounds_before_staging():
     validation = source.index("validate_reviewed_input(name, value)")
     staging = source.index("\n            stage(name, value)")
     assert validation < staging
-    assert "REVIEWED_INPUT_BOUNDS" in source
+    assert "value = validate_reviewed_input(name, value)" in source
+    assert "if name in REVIEWED_INPUT_BOUNDS" not in source
 
 
 def test_quick_numeric_guards_have_one_shared_owner():
