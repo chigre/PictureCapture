@@ -163,10 +163,27 @@ def validate_refinement_input(name, value):
     return number
 
 
-# Bounds already enforced by Profile, by the legacy ordinary engine, or by
-# the definition of a normalized confidence/similarity. Do not infer an
-# algorithm's recommended operating range merely from a numeric type.
+# Explicitly reviewed input ranges from the visible Settings Center controls.
+# Some runtime paths clamp legacy values for compatibility; new edits must
+# not silently store values outside the documented control contract.
 REVIEWED_INPUT_BOUNDS = {
+    "columns": (1, 12, True),
+    "guide_opacity": (0.0, 100.0, False),
+    "headword_marker_opacity": (0.0, 100.0, False),
+    "illustration_fill_opacity": (0.0, 100.0, False),
+    "main_entry_font_size": (5, 200, True),
+    "ordinary_right_divisor": (1.0, 5.0, False),
+    "whitespace_adjustment": (0, 30, True),
+    "upward_ratio": (0.1, 10.0, False),
+    "column_track_radius": (0.5, 50.0, False),
+    "column_track_block_height": (0.5, 25.0, False),
+    "column_track_max_step": (0.5, 50.0, False),
+    "paddle_band_left_margin": (0, 5000, True),
+    "paddle_header_rule_margin": (0, 1000, True),
+    "batch_interval": (0.5, 3600, False),
+    "illustration_outline_width": (1, 20, True),
+    "illustration_label_border_width": (1, 20, True),
+    "illustration_label_font_size": (5, 200, True),
     "paddle_band_width_ratio": (1.0, 100.0, False),
     "paddle_height_ratio": (0.5, 3.0, False),
     "paddle_boldness_ratio": (0.5, 3.0, False),

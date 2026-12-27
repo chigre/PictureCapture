@@ -8,6 +8,7 @@ from copy import copy
 from .settings.ratio_text import percent_text_to_ratio
 from ..profile.ocr_parameter_contract import (
     validate_separator_safety_px, profile_validation_changed,
+    REVIEWED_INPUT_BOUNDS, validate_reviewed_input,
 )
 from .settings.parameter_validation import validate_shared_edited_settings
 from typing import Any
@@ -63,6 +64,10 @@ def apply_quick_settings(self, show_status: bool = True, persist: bool = False, 
                 value = int(round(float(self.quick_pixel_vars[name].get().strip())))
             else:
                 value = self.quick_field_casts[name](var.get())
+            # Validate the raw user value before AppSettings' compatibility
+            # setters normalize/clamp display values.
+            if name in REVIEWED_INPUT_BOUNDS:
+                value = validate_reviewed_input(name, value)
             if name in original_geometry:
                 if (
                     geometry_source != "pixel"

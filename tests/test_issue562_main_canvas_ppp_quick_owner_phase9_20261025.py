@@ -81,3 +81,11 @@ def test_edit_guard_still_blocks_preprocess_before_claiming_page():
         _batch_active=False,project=None,current_page=None,image=None)
     assert app.PictureCaptureApp.guard(stub) is False
     assert "预处理模式" in messages[0]
+
+
+def test_quick_settings_validate_reviewed_bounds_before_staging():
+    source = inspect.getsource(quick.apply_quick_settings)
+    validation = source.index("validate_reviewed_input(name, value)")
+    staging = source.index("stage(name, value)")
+    assert validation < staging
+    assert "REVIEWED_INPUT_BOUNDS" in source
