@@ -151,6 +151,22 @@ def test_section_source_path_switch_is_conflict_even_when_bytes_match(
     assert ocred.read_bytes() == before_ocred
 
 
+def _write_competing_section(page, sections, monkeypatch, real_read):
+    """Keep the writer's own readback separate from worker-read fault injection."""
+    writer_reads = []
+
+    def observe_writer_read(path):
+        writer_reads.append(path)
+        return real_read(path)
+
+    with monkeypatch.context() as writer_patch:
+        writer_patch.setattr(Path, "read_bytes", observe_writer_read)
+        target = write_page_sections(page, sections)
+    # The competing write must actually execute the new verification, not
+    # bypass it merely to retain the historical worker checkpoint count.
+    assert target in writer_reads
+
+
 def test_manual_ocred_edit_during_final_section_check_survives_rollback(
     tmp_path, monkeypatch,
 ):
@@ -171,7 +187,7 @@ def test_manual_ocred_edit_during_final_section_check_survives_rollback(
             # Round 100 rechecks SECTION after each slow image hash.
             if section_reads[0] == 7:
                 ocred.write_bytes(latest)
-                write_page_sections(page, [PageSection(10, 85)])
+                _write_competing_section(page, [PageSection(10, 85)], monkeypatch, real_read)
         return real_read(path)
 
     monkeypatch.setattr(Path, "read_bytes", interleaved_read)
@@ -206,7 +222,7 @@ def test_section_edit_at_final_pre_pdic_check_restores_only_batch_ocred(
         if path == section_path:
             section_reads[0] += 1
             if section_reads[0] == 7:
-                write_page_sections(page, [PageSection(21, 90)])
+                _write_competing_section(page, [PageSection(21, 90)], monkeypatch, real_read)
         return real_read(path)
 
     monkeypatch.setattr(Path, "read_bytes", edit_section_on_final_validation)
