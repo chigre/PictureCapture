@@ -79,16 +79,25 @@ def fuse_detection_entries(
 
     # Max-cardinality monotone pairing avoids stealing the only possible
     # OCR partner from a neighboring real headword on dense dictionary pages.
+    # Canonical rows are already sorted by column, V, then U. Index only
+    # candidates in the inclusive widest alignment window, and apply the
+    # original narrower tolerance to non-CJK heads. Keep original indices
+    # and enumeration order, including duplicate coordinates.
+    from bisect import bisect_left, bisect_right
+
+    ocr_columns = {}
+    for ocr_index, (_ocr, col, _u, v) in enumerate(ocr_rows):
+        ocr_columns.setdefault(col, []).append((v, ocr_index))
+    widest_tolerance = max(base_tolerance, round(line_height * 0.55))
     pair_edges: list[tuple[int, int, int]] = []
     for ordinary_index, (_ordinary, ordinary_col, _ordinary_u, ordinary_v) in enumerate(ordinary_rows):
-        for ocr_index, (ocr, ocr_col, _ocr_u, ocr_v) in enumerate(ocr_rows):
-            if ocr_col != ordinary_col:
-                continue
-            tolerance = base_tolerance
-            if _is_single_cjk_headword(ocr.word):
-                tolerance = max(tolerance, round(line_height * 0.55))
-            delta = abs(int(ocr_v) - int(ordinary_v))
-            if delta <= tolerance:
+        rows = ocr_columns.get(ordinary_col, ())
+        start = bisect_left(rows, (ordinary_v - widest_tolerance, -1))
+        end = bisect_right(rows, (ordinary_v + widest_tolerance, len(ocr_rows)))
+        for position in range(start, end):
+            ocr_v, ocr_index = rows[position]
+            delta = abs(ocr_v - ordinary_v)
+            if delta <= base_tolerance or _is_single_cjk_headword(ocr_rows[ocr_index][0].word):
                 pair_edges.append((delta, ordinary_index, ocr_index))
     from .ordered_marker_matching import match_ordered_markers
 
