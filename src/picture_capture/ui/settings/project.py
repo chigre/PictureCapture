@@ -127,7 +127,7 @@ def build_project_details_tab(
 
     ttk.Label(
         tab,
-        text="这些资料随当前项目保存在 _PictureCapture/settings.json 中。",
+        text="这些资料随当前项目保存；旧版项目使用原目录的设置文件，新版项目使用 _PictureCapture/settings.json。",
         foreground="#666666",
     ).grid(row=1, column=0, sticky="w", padx=18)
 
