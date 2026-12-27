@@ -10,6 +10,7 @@ def test_dictionary_marker_workflow_is_non_destructive_and_confirmed():
     assert "detect_dictionary_section_heading" in source
     assert "publish_auxiliary_edit" in source
     assert "write_page_sections" in source
+    assert 'if mode in {"auxiliary", "both"} and section_candidate and additions:' in source
     assert "full-width SECTION boundary already covers the middle-column X画" in source
     assert "messagebox.askyesno" in source
     assert "allow_pdic_edits=False" in source
