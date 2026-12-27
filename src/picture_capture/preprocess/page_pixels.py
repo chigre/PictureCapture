@@ -15,6 +15,21 @@ import numpy as np
 from PIL import ExifTags, Image, ImageFilter, ImageOps
 
 
+def _indexed_palette_proves_gray(image: Image.Image, palette) -> bool:
+    """Prove every decoded index maps to an equal-channel RGB palette entry."""
+    if (not palette or len(palette) % 3 or len(palette) > 768
+            or not all(palette[i] == palette[i + 1] == palette[i + 2]
+                       for i in range(0, len(palette), 3))):
+        return False
+    # A complete palette covers every possible byte. Short palettes require
+    # a bound on the actual indices; never infer the treatment of missing
+    # entries, or use samples to establish monochrome pixels.
+    try:
+        return len(palette) == 768 or image.getextrema()[1] < len(palette) // 3
+    except (OSError, ValueError, MemoryError, TypeError):
+        return False
+
+
 def _normalize_binary_transparent_indexed_png(image: Image.Image, *, owned_gray_proof=False) -> Image.Image | None:
     """Expand a white-backed binary transparent PNG without a page-sized RGBA.
 
@@ -42,18 +57,7 @@ def _normalize_binary_transparent_indexed_png(image: Image.Image, *, owned_gray_
             or transparency * 3 + 3 > len(palette)):
         return None
     palette[transparency * 3:transparency * 3 + 3] = [255, 255, 255]
-    gray = False
-    if owned_gray_proof and all(
-        palette[i] == palette[i + 1] == palette[i + 2]
-        for i in range(0, len(palette), 3)
-    ):
-        # A complete palette covers every possible byte. For short palettes
-        # prove the actual indices also lie in that palette; never assume a
-        # decoder's treatment of unspecified entries or infer gray by samples.
-        try:
-            gray = len(palette) == 768 or image.getextrema()[1] < len(palette) // 3
-        except (OSError, ValueError, MemoryError, TypeError):
-            pass
+    gray = owned_gray_proof and _indexed_palette_proves_gray(image, palette)
     # Only the owned decoder adapter requests owned_gray_proof. It closes
     # the decoder immediately after normalization. For a writable, unmapped
     # decoder we can update its palette without cloning a full index plane.
@@ -188,7 +192,17 @@ def _normalize_owned_opaque_indexed_png(opened: Image.Image) -> Image.Image | No
     # The owned decoder is retired by the adapter. RGB conversion detaches
     # pixels and copies metadata; the canonical unrotated path otherwise
     # copies the whole index plane before this conversion.
-    return opened.convert("RGB")
+    # The palette is much smaller than the expanded RGB page. Prove
+    # grayscale before conversion so startup/display need not scan the
+    # full RGB histogram again. This is an optional proof, not a filter.
+    gray = False
+    try:
+        gray = _indexed_palette_proves_gray(opened, opened.getpalette("RGB"))
+    except (OSError, ValueError, MemoryError, TypeError):
+        pass
+    result = opened.convert("RGB")
+    opened._pc_owned_indexed_gray = gray
+    return result
 
 
 def normalize_owned_decoder_rgb(opened: Image.Image, normalize_rgb_fn=normalize_page_rgb) -> Image.Image:
