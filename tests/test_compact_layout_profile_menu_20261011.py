@@ -133,7 +133,9 @@ def test_crop_width_lives_in_postproduction_and_reuses_live_float_setting():
     app = (BASE / "app.py").read_text(encoding="utf-8")
     quick_owner = (BASE / "ui/quick_settings_apply.py").read_text(encoding="utf-8")
     assert "_quick_settings_apply.apply_quick_settings(" in app
-    assert 'if name == "right_ratio" and not 1 <= float(value) <= 100:' in quick_owner
+    assert "validate_shared_edited_settings" in quick_owner
+    assert "validate_shared_edited_settings(candidate, changed_fields)" in quick_owner
+    assert 'if name == "right_ratio" and not 1 <= float(value) <= 100:' not in quick_owner
 
 
 def test_review_right_panel_opens_only_reference_list_by_default():

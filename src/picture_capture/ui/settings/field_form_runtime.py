@@ -17,8 +17,8 @@ from ...illustration.candidate_size import validate_illustration_edits
 from ...profile.ocr_parameter_contract import (
     validate_refinement_input, OCR_BACKEND_FIELDS, profile_validation_changed,
     REVIEWED_INPUT_BOUNDS, validate_reviewed_input, validate_white_threshold_order,
-    validate_shared_edited_settings,
 )
+from .parameter_validation import validate_shared_edited_settings
 if TYPE_CHECKING:
     import tkinter as tk
     import tkinter.ttk as ttk

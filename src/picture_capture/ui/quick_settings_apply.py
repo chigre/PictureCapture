@@ -7,8 +7,9 @@ from __future__ import annotations
 from copy import copy
 from .settings.ratio_text import percent_text_to_ratio
 from ..profile.ocr_parameter_contract import (
-    validate_separator_safety_px, profile_validation_changed, validate_shared_edited_settings,
+    validate_separator_safety_px, profile_validation_changed,
 )
+from .settings.parameter_validation import validate_shared_edited_settings
 from typing import Any
 import tkinter as tk
 from ..proofreading.main_editor_sync import stage_main_only_editor_draft_for_view

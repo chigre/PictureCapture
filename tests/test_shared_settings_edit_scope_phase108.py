@@ -8,8 +8,8 @@ from picture_capture.models import AppSettings
 from picture_capture.profile.ocr_parameter_contract import (
     OCR_BACKEND_FIELDS, profile_inputs_configured, profile_validation_changed,
     retained_backend_overrides, should_reseed_headword_preset,
-    validate_shared_edited_settings,
 )
+from picture_capture.ui.settings.parameter_validation import validate_shared_edited_settings
 
 
 @pytest.mark.parametrize("name,value", [
