@@ -106,7 +106,7 @@ Add `--text --tesseract-executable /absolute/path/to/tesseract --tessdata-dir /a
 only the existing production Tesseract marker-text enrichment channel,
 with no Lens, Paddle, replacement rules, project sidecars or truth access.
 The ordinary detector supplies coordinates; the text pass may reorder but
-must preserve their multiset. Empty recognized words count as text errors,
+must preserve the actual Entry objects, original coordinates and multiplicity. Empty recognized words count as text errors,
 not omitted markers. A page-level exception produces a failed page.
 The explicit executable and selected language files (and tsv config when
 present) are hashed before and after prediction. Model digest is not a

@@ -53,15 +53,20 @@ def test_reordered_recognition_retains_coordinates_and_blank_failures(adapter):
         dict(column=1, v=20, text=""), dict(column=0, v=90, text="café")]
 
 
-@pytest.mark.parametrize("fault", ["missing", "extra", "moved"])
+@pytest.mark.parametrize("fault", ["missing", "extra", "moved", "swapped", "replaced"])
 def test_marker_changes_are_rejected(adapter, fault):
     def enrich(image, entries, *_args, **_kwargs):
         if fault == "missing":
             entries.pop()
         elif fault == "extra":
             entries.append(entries[0])
-        else:
+        elif fault == "moved":
             entries[0].x += 1
+        elif fault == "swapped":
+            entries[0].x, entries[1].x = entries[1].x, entries[0].x
+            entries[0].y, entries[1].y = entries[1].y, entries[0].y
+        else:
+            entries[0] = SimpleNamespace(**vars(entries[0]))
         return entries, {}
     detect = adapter["ordinary_text_detector"](Settings(), _processing(enrich))
     with pytest.raises(RuntimeError, match="Marker identity"):

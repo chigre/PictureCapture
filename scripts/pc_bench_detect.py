@@ -55,17 +55,19 @@ def ordinary_text_detector(settings, processing):
                 opened, local, profile_page_index=0,
                 page_sections=None, source_image_path=None,
             )
-            # The enrichment owner may sort entries. Retain each marker's
-            # original XY and multiplicity, never join words by list index.
+            # The enrichment owner may sort entries. Retain each actual
+            # Entry object and original XY, never join words by list index
+            # or accept an XY swap between two distinct entries.
             from collections import Counter
-            before = Counter((int(e.x), int(e.y)) for e in entries)
+            originals = tuple(entries)
+            before = Counter((id(e), int(e.x), int(e.y)) for e in originals)
             if resolve_ocr_channel_plan(local).enabled_engines != ("tesseract",):
                 raise RuntimeError("OCR channel changed during detection")
             recognized, _stats = processing.ocr_existing_entry_words_from_markers(
                 opened, entries, local, [], profile_page_index=0,
                 page_sections=None, profile_path=None, only_blank=False,
             )
-            if Counter((int(e.x), int(e.y)) for e in recognized) != before:
+            if Counter((id(e), int(e.x), int(e.y)) for e in recognized) != before:
                 raise RuntimeError("Marker identity changed during text recognition")
             return [dict(
                 column=int(processing.column_index_for_click(int(e.x), geometry, int(e.y))),
