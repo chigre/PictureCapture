@@ -122,3 +122,14 @@ def test_stroke_heading_accepts_narrow_ocr_box_for_one_character():
     ]
     result = detect_dictionary_stroke_headings(records, Geometry(), character_height=84)
     assert [(item.column_index, item.stroke_count) for item in result] == [(0, 1)]
+
+
+def test_stroke_heading_rejects_leading_zero_page_number_and_same_center_duplicate():
+    records = [
+        record("07", (1650, 946, 1720, 1016), 0.9),
+        record("本", (2019, 946, 2106, 1033), 0.9),
+        # Two OCR interpretations of one glyph at nearly the same x-center.
+        record("三", (897, 2903, 959, 3044), 0.9),
+        record("三", (894, 2903, 957, 2966), 0.9),
+    ]
+    assert detect_dictionary_stroke_headings(records, Geometry(), character_height=84) == []

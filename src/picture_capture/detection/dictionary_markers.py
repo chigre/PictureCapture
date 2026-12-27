@@ -114,6 +114,8 @@ def _parse_chinese_number(text: str) -> int | None:
     if not text or any(char not in _NUMERAL_CHARS for char in text):
         return None
     if text.isdigit():
+        if text.startswith("0"):
+            return None
         value = int(text)
         return value if 1 <= value <= 14 else None
     if text in {"—", "－", "–"}:
@@ -242,7 +244,12 @@ def detect_dictionary_stroke_headings(
                 if gap < -0.6 * max(number_height, glyph_height) or gap > 1.8 * max(number_height, glyph_height):
                     continue
                 number_center_y = (number_top + number_bottom) / 2.0
+                number_center_x = (number_left + number_right) / 2.0
                 if abs(number_center_y - glyph.center_y) > 0.8 * max(number_height, glyph_height):
+                    continue
+                # The glyph must follow the numeral from left to right. OCR can
+                # return overlapping boxes, but same-center duplicates are not X画 pairs.
+                if glyph.center_x - number_center_x <= 0.15 * max(number_right - number_left, glyph.width):
                     continue
                 pair_center = (number_left + glyph.x1) / 2.0
                 relative_center = pair_center - float(starts[column])
