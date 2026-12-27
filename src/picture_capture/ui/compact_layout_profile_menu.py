@@ -70,6 +70,7 @@ def _divider(panel: ttk.Frame) -> None:
 def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
     panel = ttk.Frame(parent, padding=(4, 3, 4, 6))
     profile_vars: dict[str, tk.StringVar] = {}
+    profile_labels: dict[str, ttk.Label] = {}
     displayed_inputs: dict[str, str] = {}
     profile_buttons: dict[str, ttk.Widget] = {}
     auto_buttons: list[ttk.Checkbutton] = []
@@ -178,7 +179,8 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
 
     def choice(name: str, title: str, values: tuple[str, ...]) -> None:
         frame = row()
-        caption(frame, title, 15)
+        label_widget = caption(frame, title, 15)
+        profile_labels[name] = label_widget
         variable = tk.StringVar()
         profile_vars[name] = variable
         combo = ttk.Combobox(
@@ -452,12 +454,12 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
             if percent_name == "profile_header_percent":
                 app._attach_tooltip(
                     percent_caption,
-                    "仅当页眉模式选择“有”时可编辑；自动或无页眉模式下此值保留，但不参与页面模板计算。",
+                    "仅当页眉模式选择“有页眉，排除固定区域”时可编辑；自动或无页眉模式下此值保留，但不参与页面模板计算。",
                 )
             else:
                 app._attach_tooltip(
                     percent_caption,
-                    "仅当页尾模式选择“有”时可编辑；自动或无页尾模式下此值保留，但不参与页面模板计算。",
+                    "仅当页尾模式选择“有页尾，排除固定区域”时可编辑；自动或无页尾模式下此值保留，但不参与页面模板计算。",
                 )
             percent_var = tk.StringVar()
             profile_vars[percent_name] = percent_var
@@ -473,12 +475,12 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
         if name == "profile_side_percent":
             app._attach_tooltip(
                 side_caption,
-                "仅当页边内容模式选择“左”或“右”时可编辑；其他模式下保留该值但不参与当前页面模板。",
+                "仅当页边内容模式选择“左侧固定”或“右侧固定”时可编辑；其他模式下保留该值但不参与当前页面模板。",
             )
         else:
             app._attach_tooltip(
                 side_caption,
-                "仅当页边内容模式选择“外”或“内”时可编辑；其他模式下保留该值但不参与当前页面模板。",
+                "仅当页边内容模式选择“A/B 页外侧交替”或“A/B 页内侧交替”时可编辑；其他模式下保留该值但不参与当前页面模板。",
             )
         variable = tk.StringVar()
         profile_vars[name] = variable
@@ -489,7 +491,7 @@ def build_layout_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
         profile_buttons[name] = widget
     choice("profile_first_page_variant", "A/B起始页", ("A", "B"))
     app._attach_tooltip(
-        profile_buttons["profile_first_page_variant"],
+        profile_labels["profile_first_page_variant"],
         "仅当页面配对模式为 A/B 交替（alternate）时可编辑；其他模式下此值保留，但不参与页面模板选择。",
     )
 

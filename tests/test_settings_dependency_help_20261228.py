@@ -34,8 +34,9 @@ def test_compact_layout_menu_explains_dependent_control_states():
 
 def test_profile_percent_and_ab_controls_explain_their_activation_modes():
     source = (BASE / "ui" / "compact_layout_profile_menu.py").read_text(encoding="utf-8")
-    assert "仅当页眉模式选择“有”时可编辑" in source
-    assert "仅当页尾模式选择“有”时可编辑" in source
-    assert "页边内容模式选择“左”或“右”时可编辑" in source
-    assert "页边内容模式选择“外”或“内”时可编辑" in source
+    assert "仅当页眉模式选择“有页眉，排除固定区域”时可编辑" in source
+    assert "仅当页尾模式选择“有页尾，排除固定区域”时可编辑" in source
+    assert "页边内容模式选择“左侧固定”或“右侧固定”时可编辑" in source
+    assert "页边内容模式选择“A/B 页外侧交替”或“A/B 页内侧交替”时可编辑" in source
+    assert 'profile_labels["profile_first_page_variant"]' in source
     assert "页面配对模式为 A/B 交替（alternate）时可编辑" in source
