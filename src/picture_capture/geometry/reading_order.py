@@ -6,7 +6,7 @@ Historical processing_core functions inject current facade-patchable operations
 at each call; no persisted Entry/Geometry class is moved to this module.
 """
 
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections.abc import Callable
 from typing import Any, TypeAlias
 from ..models import Entry
@@ -36,7 +36,7 @@ def column_index_for_click(x: int, geometry: Geometry, y: int = 0) -> int:
     return _column_index_canonical(*geometry.source_to_canonical(int(x), int(y)), geometry)
 
 
-def _column_index_canonical(x: int, canonical_y: int, geometry: Geometry) -> int:
+def _column_index_canonical(x: int, canonical_y: int, geometry: Geometry, *, path_x_at=None) -> int:
     if not geometry.column_starts:
         return 0
     best_index = 0
@@ -45,7 +45,7 @@ def _column_index_canonical(x: int, canonical_y: int, geometry: Geometry) -> int
     for i, nominal_start in enumerate(geometry.column_starts):
         # Use the same Y-dependent path as drawing, OCR and cropping.
         start = (
-            int(geometry.x_at(i, int(canonical_y)))
+            int((geometry.x_at if path_x_at is None else path_x_at)(i, int(canonical_y)))
             if i < len(geometry.column_paths)
             else int(nominal_start)
         )
@@ -140,6 +140,66 @@ def _straight_column_lookup(entries, geometry):
     return lookup
 
 
+def _indexed_column_lookup(entries, geometry):
+    """Compile strictly ordered native path anchors for one synchronous sort.
+
+    Keep the historical interval classifier and interpolation arithmetic.
+    Duplicate, unordered or non-native anchors retain the original scan.
+    No index is cached on mutable Geometry or ColumnPath objects.
+    """
+    if (type(entries) is not list or len(entries) < 64
+            or type(geometry) is not _ConcreteGeometry
+            or _ConcreteGeometry.x_at is not _GEOMETRY_X_AT
+            or ColumnPath.x_at is not _COLUMN_PATH_X_AT
+            or _column_index_canonical is not _NATIVE_CANONICAL_CLASSIFIER):
+        return None
+    nominal, widths, paths = geometry.column_starts, geometry.column_widths, geometry.column_paths
+    if (type(paths) is not list or not paths
+            or type(nominal) is not list or type(widths) is not list
+            or len(paths) > len(nominal)
+            or any(type(n) is not int for n in (*nominal, *widths))
+            or any(type(path) is not ColumnPath or type(path.points) is not list for path in paths)
+            or not any(len(path.points) >= 16 for path in paths)):
+        return None
+    if any(type(entry) is not Entry or type(entry.x) is not int or type(entry.y) is not int
+           for entry in entries):
+        return None
+    source_size = geometry.source_size
+    if (type(source_size) is not tuple or len(source_size) != 2
+            or any(type(n) is not int for n in source_size)):
+        return None
+    indexed = []
+    for path in paths:
+        points = tuple(path.points)
+        levels = []
+        for point in points:
+            if (type(point) is not tuple or len(point) != 2
+                    or type(point[0]) is not int or type(point[1]) is not int
+                    or (levels and point[0] <= levels[-1])):
+                return None
+            levels.append(point[0])
+        indexed.append((points, tuple(levels)) if len(points) >= 16 else None)
+
+    def path_x_at(column, y):
+        index = indexed[column]
+        if index is None:
+            return geometry.x_at(column, y)
+        points, levels = index
+        if y <= levels[0]:
+            return points[0][1]
+        if y >= levels[-1]:
+            return points[-1][1]
+        # bisect_left selects the preceding segment at an exact interior
+        # anchor, including the historical rounding of its interpolation.
+        right = bisect_left(levels, y)
+        y0, x0 = points[right - 1]
+        y1, x1 = points[right]
+        ratio = (y - y0) / (y1 - y0)
+        return round(x0 + ratio * (x1 - x0))
+
+    return lambda u, v: _column_index_canonical(u, v, geometry, path_x_at=path_x_at)
+
+
 def entry_reading_order_key(
     entry: Entry,
     geometry: Geometry,
@@ -193,7 +253,8 @@ def sort_entries_reading_order(
     effective = normalize_fn(page_sections, geometry.top, geometry.bottom)
     section_lookup = _section_lookup(effective, geometry, section_fn, normalize_fn)
     reuse_canonical = _can_reuse_canonical(geometry, column_fn, section_fn, normalize_fn)
-    column_lookup = _straight_column_lookup(entries, geometry) if reuse_canonical else None
+    column_lookup = (_straight_column_lookup(entries, geometry)
+                     or _indexed_column_lookup(entries, geometry)) if reuse_canonical else None
 
     def key(entry: Entry) -> tuple[int, int, int, int]:
         u, v = geometry.source_to_canonical(int(entry.x), int(entry.y))
@@ -219,7 +280,8 @@ def sort_entries_column_y(
     effective = normalize_fn(page_sections, geometry.top, geometry.bottom)
     section_lookup = _section_lookup(effective, geometry, section_fn, normalize_fn)
     reuse_canonical = _can_reuse_canonical(geometry, column_fn, section_fn, normalize_fn)
-    column_lookup = _straight_column_lookup(entries, geometry) if reuse_canonical else None
+    column_lookup = (_straight_column_lookup(entries, geometry)
+                     or _indexed_column_lookup(entries, geometry)) if reuse_canonical else None
 
     def key(entry: Entry) -> tuple[int, int, int]:
         x, y = int(entry.x), int(entry.y)
