@@ -16,7 +16,6 @@ from ..dictionary_markers import (
     detect_dictionary_section_heading,
     detect_dictionary_stroke_headings,
 )
-from ..geometry.layout_transform import LayoutTransform
 from ..persistence.page_sections import (
     PageSection,
     SectionPublishRetry,
@@ -24,7 +23,6 @@ from ..persistence.page_sections import (
     write_page_sections,
 )
 from ..persistence.project_storage import (
-    migrated_page_sections_path_for_image,
     page_sections_path_for_image,
     page_sections_read_path_for_image,
 )
@@ -51,7 +49,7 @@ def _records_with_offset(records, x_offset: int, y_offset: int):
     return result
 
 
-def _run_dictionary_ocr(image, settings):
+def _run_dictionary_ocr(image, settings, geometry):
     session = OcrChannelSession(settings)
     records = []
     errors = []
@@ -62,10 +60,10 @@ def _run_dictionary_ocr(image, settings):
         records.extend(primary.records)
 
     headings = detect_dictionary_stroke_headings(
-        records, _run_dictionary_ocr.geometry,
+        records, geometry,
         character_height=float(getattr(settings, "character_height", 84) or 84),
     )
-    section = detect_dictionary_section_heading(records, _run_dictionary_ocr.geometry)
+    section = detect_dictionary_section_heading(records, geometry)
     if not headings or section is None:
         fallback = session.run_tesseract_records(image, psm=11)
         if fallback.error:
@@ -73,15 +71,15 @@ def _run_dictionary_ocr(image, settings):
         else:
             records.extend(fallback.records)
         headings = detect_dictionary_stroke_headings(
-            records, _run_dictionary_ocr.geometry,
+            records, geometry,
             character_height=float(getattr(settings, "character_height", 84) or 84),
         )
-        section = detect_dictionary_section_heading(records, _run_dictionary_ocr.geometry)
+        section = detect_dictionary_section_heading(records, geometry)
 
     # PSM 6 on a three-column page can miss a sparse heading in one column.
     # Retry only those columns with no candidate, using their canonical crop.
-    geometry = _run_dictionary_ocr.geometry
-    canonical = _run_dictionary_ocr.image
+    geometry = geometry
+    canonical = image
     starts = list(getattr(geometry, "column_starts", ()) or ())
     widths = list(getattr(geometry, "column_widths", ()) or ())
     missing_columns = [
@@ -164,15 +162,10 @@ def _analyse_dictionary_page(
                     pass
         canonical = geometry.transform.canonical_image_for_analysis(source)
         try:
-            _run_dictionary_ocr.geometry = geometry
-            _run_dictionary_ocr.image = canonical
-            headings, section_heading, ocr_errors = _run_dictionary_ocr(canonical, effective)
+            headings, section_heading, ocr_errors = _run_dictionary_ocr(
+                canonical, effective, geometry,
+            )
         finally:
-            for name in ("geometry", "image"):
-                try:
-                    delattr(_run_dictionary_ocr, name)
-                except AttributeError:
-                    pass
             canonical.close()
 
         result: dict[str, Any] = {
@@ -195,6 +188,7 @@ def _analyse_dictionary_page(
                     continue
                 existing_canonical.append((point[0], point[1]))
             additions = []
+            new_canonical: list[tuple[int, float]] = []
             for heading in headings:
                 gap = max(6, round(float(getattr(effective, "character_height", 84) or 84) * 0.12))
                 line_v = int(round(heading.top_v - gap))
@@ -216,10 +210,12 @@ def _analyse_dictionary_page(
                         break
                 if duplicate:
                     continue
+                tolerance = max(
+                    14, round(float(getattr(effective, "character_height", 84) or 84) * 0.35),
+                )
                 if any(
-                    abs(float(geometry.transform.source_to_canonical_point((item.x, item.y), source.size)[1]) - line_v)
-                    <= max(14, round(float(getattr(effective, "character_height", 84) or 84) * 0.35))
-                    for item in additions
+                    old_column == heading.column_index and abs(old_v - line_v) <= tolerance
+                    for old_column, old_v in new_canonical
                 ):
                     continue
                 source_point = geometry.transform.canonical_to_source_point(
@@ -228,6 +224,7 @@ def _analyse_dictionary_page(
                 additions.append(AuxiliaryLine(
                     int(round(source_point[0])), int(round(source_point[1])),
                 ))
+                new_canonical.append((heading.column_index, line_v))
             result["auxiliary_expected"] = expected
             result["auxiliary_lines"] = list(existing) + additions
             result["auxiliary_count"] = len(additions)
