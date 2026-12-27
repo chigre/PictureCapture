@@ -13,6 +13,7 @@ from ..io.formats import canonical_pdic_word
 from ..preprocess.page_pixels import normalize_owned_decoder_rgb, normalize_page_rgb as _native_normalize_page_rgb
 from PIL import Image as _PillowImage
 from ..proofreading.review_timing import ReviewTimingSession
+from ..proofreading.text_helpers import prepare_focused_candidate_matcher
 from ..proofreading.focused_pdic_updates import _exact_page_coordinate
 from ..proofreading.focused_visible_owner import unique_focused_visible_targets
 from .readonly_worker_launch import dispatch_readonly_ui_worker
@@ -424,6 +425,9 @@ def run_focused_filter(self, deps: FocusedFilterDeps) -> None:
         elif include_mismatch:
             missing_ocr = True
 
+        match_candidate = prepare_focused_candidate_matcher(
+            candidates, _candidate_for_entry_from_list, y_tolerance=y_tolerance,
+        )
         targets: list[dict] = []
         has_positive_filter = include_mismatch or include_chars
         for entry in entries:
@@ -433,9 +437,7 @@ def run_focused_filter(self, deps: FocusedFilterDeps) -> None:
             if exclude_reference and word in reference_words:
                 continue
 
-            candidate = _candidate_for_entry_from_list(
-                entry, candidates, y_tolerance=y_tolerance
-            )
+            candidate = match_candidate(entry)
             ocr_words = {
                 source: _candidate_word_for_ocr_source(candidate, source)
                 for source in ("fusion", "paddle", "tesseract", "lens")

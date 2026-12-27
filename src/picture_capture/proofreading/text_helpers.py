@@ -162,6 +162,49 @@ def _candidate_for_entry_from_list(
             nearby.append((dy + dx * 0.1, candidate))
     return min(nearby, key=lambda item: item[0])[1] if nearby else None
 
+_NATIVE_ENTRY_CANDIDATE_MATCHER = _candidate_for_entry_from_list
+
+
+def prepare_focused_candidate_matcher(candidates, matcher, *, y_tolerance):
+    """Reuse one private page index without changing the legacy match policy.
+
+    Only the native matcher and ordinary integer-coordinate JSON rows qualify.
+    The scan owns its candidate list for the lifetime of this callable. An
+    explicit candidate ID still selects the first original list occurrence,
+    even outside the geometry window. All other cases keep the old scan.
+    """
+    def fallback(entry):
+        return matcher(entry, candidates, y_tolerance=y_tolerance)
+
+    if matcher is not _NATIVE_ENTRY_CANDIDATE_MATCHER or type(y_tolerance) is not int:
+        return fallback
+    index = candidate_y_index(candidates)
+    if index is None:
+        return fallback
+    first_by_id = {}
+    for candidate in candidates:
+        cid = candidate.get("candidate_id", "")
+        if type(cid) is not str:
+            return fallback
+        if cid:
+            first_by_id.setdefault(cid, candidate)
+    tolerance = max(4, y_tolerance)
+
+    def match(entry):
+        if (candidate_source_xy is not _NATIVE_CANDIDATE_SOURCE_XY
+                or type(entry.x) is not int or type(entry.y) is not int
+                or type(entry.candidate_id) is not str):
+            return fallback(entry)
+        if entry.candidate_id in first_by_id:
+            return first_by_id[entry.candidate_id]
+        # Keep original candidate order and delegate all scoring, variant
+        # rejection and tie-breaking to the existing matcher.
+        nearby = list(candidates_in_y_range(index, entry.y, tolerance))
+        return matcher(entry, nearby, y_tolerance=y_tolerance)
+
+    return match
+
+
 def _candidate_word_for_ocr_source(candidate: dict | None, source: str) -> str:
     """Return the OCR lemma for one explicit review comparison source."""
     if not candidate:
