@@ -6,39 +6,10 @@ persistence class collaborators at invocation. No ColumnPath identity is moved.
 from __future__ import annotations
 from typing import Any, TYPE_CHECKING
 from PIL import Image
+from .column_tracking_math import _fill_missing_anchors
 if TYPE_CHECKING:
     from ..models import AppSettings
     from ..processing_core import ColumnPath
-
-
-def _fill_missing_anchors(raw_x: list[int | None], nominal_x: int) -> list[int]:
-    """Fill from the nearest reliable block, retaining the earlier tie.
-
-    Reliable indices are in increasing order. A monotone cursor identifies
-    the previous and following reliable blocks without rescanning the page
-    for every missing anchor. This does not change the smoothing policy.
-    """
-    reliable = [index for index, value in enumerate(raw_x) if value is not None]
-    if not reliable:
-        return [nominal_x for _ in raw_x]
-    if len(reliable) == len(raw_x):
-        return list(raw_x)  # type: ignore[arg-type]
-    filled: list[int] = []
-    right = 0
-    for index, value in enumerate(raw_x):
-        if value is not None:
-            filled.append(value)
-            right += 1
-            continue
-        if right == 0:
-            nearest = reliable[0]
-        elif right == len(reliable):
-            nearest = reliable[-1]
-        else:
-            previous, following = reliable[right - 1], reliable[right]
-            nearest = previous if index - previous <= following - index else following
-        filled.append(int(raw_x[nearest]))  # type: ignore[arg-type]
-    return filled
 
 
 def estimate_column_paths(
