@@ -18,7 +18,7 @@ from ..persistence.project_storage import (
     ocr_cache_root, page_sections_read_path_for_image, pdic_path_for_image,
 )
 from .review_risk_queue import ReviewRiskWitness
-from .review_section_provenance import section_key_for_source_point
+from .review_section_provenance import section_key_for_source_point, section_keys_for_source_points
 
 _FORMAT = "picture-capture-review-risk-origin-v1"
 
@@ -132,7 +132,7 @@ def publish_review_risk_witnesses(
     )
     pdic_counts = Counter((int(row.x), int(row.y)) for row in saved)
     saved_by_xy = {(int(row.x), int(row.y)): row for row in saved}
-    witnessed = []
+    eligible = []
     for row in candidates:
         cid = row.get("candidate_id")
         x, y = row.get("source_x"), row.get("source_y")
@@ -149,10 +149,18 @@ def publish_review_risk_witnesses(
             or row["word"].strip() != str(saved_by_xy[x, y].word).strip()
         ):
             continue
-        section_key = (
-            section_key_for_source_point(page, section, x, y)
-            if section_bytes is not None else "whole-page"
-        )
+        eligible.append((cid, x, y))
+    if not eligible:
+        return 0
+    # The strict page resolver already supports multiple original XY points.
+    # Decode and validate SECTION geometry once, not once per candidate.
+    section_keys = (
+        section_keys_for_source_points(page, section, [(x, y) for _, x, y in eligible])
+        if section_bytes is not None else None
+    )
+    witnessed = []
+    for cid, x, y in eligible:
+        section_key = section_keys.get((x, y)) if section_keys is not None else "whole-page"
         if section_key is None:
             continue
         witnessed.append({
