@@ -65,9 +65,12 @@ def _snapshot(
             cache.read_bytes(), pdic.read_bytes(), image.read_bytes()
         )
         section_bytes = section.read_bytes() if section.exists() else None
+        # These immutable page snapshots are shared by every candidate.
+        # Compute current hashes once; the independently recorded witness
+        # and the final byte-for-byte drift checks remain mandatory.
         if (
-            _sha(cache_bytes) != record.get("cache_sha256")
-            or _sha(pdic_bytes) != record.get("pdic_sha256")
+            (cache_sha256 := _sha(cache_bytes)) != record.get("cache_sha256")
+            or (pdic_sha256 := _sha(pdic_bytes)) != record.get("pdic_sha256")
             or _sha(image_bytes) != record.get("image_sha256")
             or (
                 _sha(section_bytes) if section_bytes is not None else None
@@ -144,10 +147,10 @@ def _snapshot(
                 section_key=sec, candidate_id=cid,
                 evidence_project_key=str(project), evidence_page_key=image.name,
                 evidence_section_key=sec,
-                evidence_cache_sha256=_sha(cache_bytes),
-                current_cache_sha256=_sha(cache_bytes),
-                evidence_pdic_sha256=_sha(pdic_bytes),
-                current_pdic_sha256=_sha(pdic_bytes),
+                evidence_cache_sha256=cache_sha256,
+                current_cache_sha256=cache_sha256,
+                evidence_pdic_sha256=pdic_sha256,
+                current_pdic_sha256=pdic_sha256,
                 unique_matches=1, pdic_source_x=x, pdic_source_y=y,
             )
             result[(x, y, str(saved_row.word).strip())] = (
