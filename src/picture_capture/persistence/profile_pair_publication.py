@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import stat
 
+from .configuration_scope import configuration_directory_scope, configuration_journals
 from .file_publication import _publish_temp_path, publish_file_transaction, recover_journal
 
 
@@ -36,7 +37,7 @@ def _read_regular(path):
 
 
 def _journals(directory):
-    return sorted(directory.glob(".settings-profile-publish-*.json"))
+    return configuration_journals(directory)
 
 
 def read_profile_pair(directory, settings_name):
@@ -100,3 +101,18 @@ def recover_profile_pair(directory, settings_name):
         recover_journal(journal, allowed_root=directory, expected_profile_targets=targets,
                         defer_committed_cleanup=True)
     return len(journals)
+
+
+def publish_profile_pair_coordinated(directory, settings_name, *, expected, payloads):
+    """Use the same cooperative lock as the standard single-file writers."""
+    targets = _targets(directory, settings_name)
+    with configuration_directory_scope(targets[0].parent):
+        return publish_profile_pair(targets[0].parent, settings_name,
+                                    expected=expected, payloads=payloads)
+
+
+def recover_profile_pair_coordinated(directory, settings_name):
+    """Explicit recovery under shared ownership; never called by normal writes."""
+    targets = _targets(directory, settings_name)
+    with configuration_directory_scope(targets[0].parent, recovery=True):
+        return recover_profile_pair(targets[0].parent, settings_name)

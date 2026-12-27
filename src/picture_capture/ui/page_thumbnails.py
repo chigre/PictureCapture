@@ -21,6 +21,7 @@ from typing import Any
 
 from PIL import Image, ImageTk
 
+from picture_capture.persistence.configuration_scope import configuration_write_scope
 from picture_capture.persistence.project_storage import settings_path
 from picture_capture.thumbnail.cache import DeferredThumbnailNames
 from picture_capture.thumbnail.tasks import ThumbnailResult, ThumbnailTasks, release_collected_thumbnail
@@ -260,13 +261,14 @@ class PageThumbnailController:
             try:
                 os.close(descriptor)
                 proposed.to_json(Path(temp_name))
-                if (vars(self.app).get("project") is not project
-                        or self.app.settings is not settings):
-                    raise RuntimeError("项目已变化；已取消缩略图设置保存。")
-                if warning := project_publication_warning(self.app):
-                    raise RuntimeError(warning)
-                replacing = True
-                os.replace(temp_name, destination)
+                with configuration_write_scope(destination):
+                    if (vars(self.app).get("project") is not project
+                            or self.app.settings is not settings):
+                        raise RuntimeError("项目已变化；已取消缩略图设置保存。")
+                    if warning := project_publication_warning(self.app):
+                        raise RuntimeError(warning)
+                    replacing = True
+                    os.replace(temp_name, destination)
             finally:
                 try:
                     Path(temp_name).unlink(missing_ok=True)

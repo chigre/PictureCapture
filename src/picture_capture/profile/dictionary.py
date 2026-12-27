@@ -863,27 +863,29 @@ def serialize_project_profile(settings: Any, key: str | None = None) -> str:
 def write_project_profile(
     path: Path, settings: Any, key: str | None = None, *, force: bool = False,
 ) -> None:
-    selected_profile, selected = _project_profile_selection(settings, key)
-    if path.exists() and not force:
+    from ..persistence.configuration_scope import configuration_write_scope
+    with configuration_write_scope(path):
+        selected_profile, selected = _project_profile_selection(settings, key)
+        if path.exists() and not force:
+            try:
+                existing = json.loads(path.read_text(encoding="utf-8-sig"))
+            except Exception:
+                existing = None
+            # Old v1 and v2 profiles are read-only compatibility inputs. Merely
+            # opening/saving a project must not silently migrate or rewrite them;
+            # an explicit Profile selection (force=True) creates v3 instead.
+            if isinstance(existing, dict) and existing.get("format") != PROFILE_FORMAT_V3:
+                return
+        serialized = _serialize_project_profile(settings, selected_profile, selected)
+        # Import at call time: formats depends on models/profile definitions.
+        # A partial Profile write must never truncate the previous configuration.
+        from ..io.formats import native_text_bytes, write_text_atomic
         try:
-            existing = json.loads(path.read_text(encoding="utf-8-sig"))
-        except Exception:
-            existing = None
-        # Old v1 and v2 profiles are read-only compatibility inputs. Merely
-        # opening/saving a project must not silently migrate or rewrite them;
-        # an explicit Profile selection (force=True) creates v3 instead.
-        if isinstance(existing, dict) and existing.get("format") != PROFILE_FORMAT_V3:
-            return
-    serialized = _serialize_project_profile(settings, selected_profile, selected)
-    # Import at call time: formats depends on models/profile definitions.
-    # A partial Profile write must never truncate the previous configuration.
-    from ..io.formats import native_text_bytes, write_text_atomic
-    try:
-        if not path.is_symlink() and path.read_bytes() == native_text_bytes(serialized):
-            return
-    except FileNotFoundError:
-        pass
-    write_text_atomic(path, serialized, encoding="utf-8")
+            if not path.is_symlink() and path.read_bytes() == native_text_bytes(serialized):
+                return
+        except FileNotFoundError:
+            pass
+        write_text_atomic(path, serialized, encoding="utf-8")
 
 
 def starts_with_internal_article_symbol(text: str, profile: DictionaryProfile) -> str:

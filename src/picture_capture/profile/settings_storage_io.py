@@ -8,6 +8,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from ..persistence.configuration_scope import configuration_write_scope
+
 
 def serialize_settings_json(self: Any, *, deps: dict[str, Any]) -> str:
     """Prepare the exact existing Settings payload without publishing a file."""
@@ -30,7 +32,7 @@ def write_settings_json(self: Any, path: Path, *, deps: dict[str, Any]) -> None:
     # Publish only fully written settings: interrupted writes must not
     # truncate an existing project configuration. A unique same-directory
     # temporary file also prevents parallel saves sharing a fixed .tmp.
-    with _APP_SETTINGS_SAVE_LOCK:
+    with configuration_write_scope(path), _APP_SETTINGS_SAVE_LOCK:
         # Match the bytes produced by the existing text-mode publisher,
         # including Windows line endings. Never skip replacing a symlink.
         expected = serialized.replace("\n", os.linesep).encode("utf-8")
