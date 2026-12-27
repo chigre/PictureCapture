@@ -86,6 +86,6 @@ def test_edit_guard_still_blocks_preprocess_before_claiming_page():
 def test_quick_settings_validate_reviewed_bounds_before_staging():
     source = inspect.getsource(quick.apply_quick_settings)
     validation = source.index("validate_reviewed_input(name, value)")
-    staging = source.index("stage(name, value)")
+    staging = source.index("\\n            stage(name, value)")
     assert validation < staging
     assert "REVIEWED_INPUT_BOUNDS" in source
