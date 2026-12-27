@@ -85,3 +85,27 @@ def test_commit_move_then_exception_does_not_roll_back(tmp_path, monkeypatch):
                                      rollback_failure="rollback failed")
     assert [target.read_bytes() for target in targets] == [b"new-0", b"new-1"]
     assert set(tmp_path.iterdir()) == set(targets)
+
+
+@pytest.mark.parametrize("fault", ["copied_marker", "foreign_marker"])
+def test_ambiguous_commit_retains_all_recovery_copies(tmp_path, monkeypatch, fault):
+    targets, stages = _fixture(tmp_path)
+    native = os.replace
+    def replace(source, target):
+        source, target = pub.Path(source), pub.Path(target)
+        if target.name.endswith(".committed.json"):
+            if fault == "copied_marker":
+                target.write_bytes(source.read_bytes())
+                return
+            native(source, target)
+            target.write_bytes(b"unverified marker")
+            return
+        native(source, target)
+    monkeypatch.setattr(pub.os, "replace", replace)
+    with pytest.raises(RuntimeError, match="Ambiguous publication"):
+        pub.publish_file_transaction(list(zip(stages, targets)), namespace="probe",
+                                     rollback_failure="rollback failed")
+    assert [target.read_bytes() for target in targets] == [b"new-0", b"new-1"]
+    assert sorted(path.read_bytes() for path in tmp_path.glob(".*.bak")) == [b"old-0", b"old-1"]
+    assert len(list(tmp_path.glob(".probe-publish-*.committed.json"))) == 1
+    assert len(list(tmp_path.glob(".probe-publish-*.pending.json"))) == (fault == "copied_marker")

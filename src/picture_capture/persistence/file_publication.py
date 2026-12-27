@@ -270,6 +270,7 @@ def publish_file_transaction(
     # Make journal paths absolute: reopening from another working directory is safe.
     journal.parent.mkdir(parents=True, exist_ok=True)
     _write_journal(journal, payload)
+    journal_bytes = journal.read_bytes()
     try:
         for target, backup, existed in originals:
             if existed:
@@ -288,5 +289,10 @@ def publish_file_transaction(
         raise
     finally:
         if committed.exists():
+            # A broken filesystem adapter can copy rather than move the marker,
+            # or return a different destination. Do not destroy rollback
+            # evidence when the commit state itself is ambiguous.
+            if journal.exists() or committed.read_bytes() != journal_bytes:
+                raise RuntimeError("Ambiguous publication commit marker; preserve recovery files")
             # Failed backup cleanup must leave the committed journal for recovery.
             recover_journal(committed, defer_committed_cleanup=defer_committed_cleanup)
