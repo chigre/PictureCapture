@@ -39,8 +39,18 @@ illustration detection rather than PNG crop export.
 
 General top/bottom crop coordinates are original-image pixels and apply only
 to Section=0 pages. A page with Section>0 uses its page-specific Section
-boundary. The nested special_pages map is therefore a page-level override,
-not another global crop threshold.
+boundary. The page-list Section editor is a separate per-image persistence
+contract: page_sections.py stores original-image X/Y boundary segments in a
+per-image sidecar, while runtime geometry uses canonical vertical coordinates.
+Changing the Section count preserves boundaries when the count is unchanged;
+a new count derives equal intervals from the effective page geometry.
+
+Do not confuse this with the nested special_pages map in _CropSettings.json.
+Repository-wide static search found that key only in the crop loader/payload
+preservation path, with no current runtime consumer or page-list writer. It is
+therefore classified as legacy compatibility storage, not an active
+per-page control. Preserve it until historical project compatibility has
+been checked; do not claim it stores current Section boundaries.
 
 ### Unlined export and single-line merge share the crop sidecar but have separate owners
 
@@ -76,3 +86,14 @@ misleading or duplicate controls, then add save/reopen, Profile round-trip,
 page override, reset/apply/cancel and real crop/OCR parity tests before changing
 UI structure. Cross-platform Tk, DPI, scrolling, keyboard focus, and
 startup-to-actionable measurements remain separate acceptance gates.
+
+
+## Corrected page-level scope finding
+
+Phase 113 initially grouped the crop sidecar special_pages map with the
+page-list Section editor. Source tracing corrected that: page-list Section
+boundaries are stored by persistence/page_sections.py in a per-image sidecar,
+with a dedicated conflict-aware, atomic writer. The special_pages map in
+_CropSettings.json is only loaded, normalized and preserved by the current
+crop UI path; no current processing consumer was found. The inventory now
+separates the active PageSection boundary editor from that legacy key.

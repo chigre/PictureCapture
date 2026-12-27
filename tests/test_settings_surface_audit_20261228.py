@@ -50,10 +50,17 @@ def test_settings_surface_inventory_covers_standard_custom_profile_and_quick_sur
         "general_top_y", "general_bottom_y", "parallel_workers",
         "entry_width_mode", "single_line_crop_merge_by_page",
         "unlined_export_filter_enabled", "unlined_export_filter_blank",
-        "unlined_export_left_white_percent", "special_pages[page]",
-        "unlined_export_blank_ink_percent", "paddle_device",
+        "unlined_export_left_white_percent", "special_pages",
+        "PageSection.boundaries", "unlined_export_blank_ink_percent", "paddle_device",
         "paddle_mkldnn", "paddle_cpu_workers",
     } <= crop_fields
+    section = next(row for row in custom if row["field"] == "PageSection.boundaries")
+    assert section["surface"] == "Main window / page list Section"
+    assert "page_sections_path_for_image" in section["persistence_owner"]
+    assert "0–10" in section["valid_range_or_rule"]
+    special = next(row for row in custom if row["field"] == "special_pages")
+    assert special["surface"] == "Legacy storage / not a visible control"
+    assert "not the page-list Section editor" in special["dependency"]
     legacy = next(row for row in custom if row["field"] == "unlined_export_blank_ink_percent")
     assert legacy["surface"] == "Legacy storage / not a visible control"
     assert "removes this obsolete key" in legacy["dependency"] or "removes it on save" in legacy["dependency"] or "removes" in legacy["dependency"]
