@@ -11,6 +11,7 @@ from collections.abc import Callable
 import json
 import logging
 import os
+import re
 import stat
 from pathlib import Path
 import uuid
@@ -124,10 +125,31 @@ def _validate_persisted_recovery(
             raise ValueError("Publication stage is not a temporary file")
 
 
+def _validate_profile_pair_roles(journal, originals, staged, targets):
+    """A profile-pair journal may touch only the two caller-owned targets."""
+    match = re.fullmatch(r"\.settings-profile-publish-([0-9a-f]{32})\.(?:pending|committed)\.json",
+                         journal.name)
+    if match is None or len(originals) != 2 or len(staged) != 2:
+        raise ValueError("Invalid Settings/Profile journal roles")
+    token = match.group(1)
+    if {target for target, _, _ in originals} != set(targets):
+        raise ValueError("Unexpected Settings/Profile target")
+    for target, backup, _ in originals:
+        if (target.parent != journal.parent
+                or backup != target.with_name(f".{target.name}.{token}.bak")):
+            raise ValueError("Unexpected Settings/Profile backup")
+    for temp, (target, _, _) in zip(staged, originals):
+        if temp.parent != target.parent or re.fullmatch(
+            re.escape(f".{target.name}.") + r"[0-9a-f]{32}\.tmp", temp.name
+        ) is None:
+            raise ValueError("Unexpected Settings/Profile stage")
+
+
 def recover_journal(
     journal: Path, *, allowed_root: Path | None = None,
     defer_committed_cleanup: bool = False,
     allow_hidden_crop_target: Callable[[Path], bool] | None = None,
+    expected_profile_targets: tuple[Path, Path] | None = None,
 ) -> None:
     journal = Path(journal)
     pending = journal.name.endswith(".pending.json")
@@ -155,6 +177,10 @@ def recover_journal(
     staged = [_recovery_path(path) for path in payload["staged"]]
     if allowed_root is not None:
         _validate_persisted_recovery(journal, originals, staged, boundary, allow_hidden_crop_target)
+    if expected_profile_targets is not None:
+        if allowed_root is None:
+            raise ValueError("Settings/Profile recovery requires a boundary")
+        _validate_profile_pair_roles(journal, originals, staged, expected_profile_targets)
     if pending:
         # Validate all original states before changing any file. Missing
         # originals and unexpected backups are not a completed rollback.
