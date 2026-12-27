@@ -415,6 +415,133 @@ def build_custom_control_rows() -> list[dict[str, str]]:
     return rows
 
 
+
+def build_precedence_rows() -> list[dict[str, str]]:
+    """Curated source-traced precedence/persistence contracts; not guessed from field names."""
+    return [
+        {
+            "layer": "Project AppSettings",
+            "storage": "settings.json (managed project) or legacy picture_capture_settings.json",
+            "scope": "project",
+            "priority_or_precedence": "Authoritative mutable project state when the settings file exists.",
+            "rule": "Project open reads AppSettings from settings.json. dictionary_profile.json does not overwrite an existing settings file. When settings.json is absent, a v3 Profile sidecar may bootstrap AppSettings.",
+            "writer_or_entrypoint": "Settings Center save; main-window quick save; project switch/close persistence.",
+            "reader_or_runtime_owner": "project/state_opening.py; profile/settings_storage_io.py; persistence/project_storage.py",
+            "activation_timing": "Project open and subsequent AppSettings-backed operations.",
+            "source_evidence": "project/state_opening.py; profile/settings_storage_io.py; persistence/project_storage.py",
+            "confidence": "source-traced",
+        },
+        {
+            "layer": "Project Profile sidecar",
+            "storage": "dictionary_profile.json",
+            "scope": "project semantic Profile",
+            "priority_or_precedence": "Fallback for profile selection when settings.json lacks dictionary_profile_id; does not override existing mutable settings. Dictionary grammar overrides are applied only when sidecar preset matches the selected preset.",
+            "rule": "v3 Profile components bootstrap settings only when settings.json is absent. With settings.json present, its dictionary_profile_id is authoritative; the sidecar contributes matching grammar/profile metadata, not a second mutable settings source.",
+            "writer_or_entrypoint": "Project Profile wizard; Settings Center save.",
+            "reader_or_runtime_owner": "profile/dictionary.py::load_dictionary_profile; project/state_opening.py::open_project_state; ocr/page_detection.py",
+            "activation_timing": "Project open and each OCR page detection/profile resolution.",
+            "source_evidence": "project/state_opening.py; profile/dictionary.py; ocr/page_detection.py",
+            "confidence": "source-traced",
+        },
+        {
+            "layer": "Main-window quick settings",
+            "storage": "Live AppSettings; explicit save writes project settings.json",
+            "scope": "current project",
+            "priority_or_precedence": "Mutates the active AppSettings object after candidate validation; does not publish dictionary_profile.json.",
+            "rule": "Quick edits are debounced for 450 ms; apply_quick_settings stages a private candidate, validates, then mutates the live object. persist=True calls save_settings, which writes settings.json only. Project switch flushes a pending quick-save.",
+            "writer_or_entrypoint": "ui/quick_settings_apply.py::_quick_parameter_changed; apply_quick_settings; main_pdic_persistence.py::save_settings; project_session_workflow.py",
+            "reader_or_runtime_owner": "The active project.settings object and consumers of AppSettings.",
+            "activation_timing": "After debounce/apply and immediate sync/redraw; disk persistence when persist=True.",
+            "source_evidence": "ui/quick_settings_apply.py; ui/main_pdic_persistence.py; ui/project_session_workflow.py",
+            "confidence": "source-traced",
+        },
+        {
+            "layer": "Settings Center save",
+            "storage": "Crop sidecar, settings.json, dictionary_profile.json, and optional rules file",
+            "scope": "current project",
+            "priority_or_precedence": "Multiple ordered publications; not one atomic transaction across all files.",
+            "rule": "When changed, integrated crop settings publish first; then settings.json; then dictionary_profile.json; then changed headword-filter rules. If a later publication fails after an earlier one committed, the UI marks the outcome uncertain and asks the user to verify disk state.",
+            "writer_or_entrypoint": "ui/settings/field_form_runtime.py::SettingsDialog.save",
+            "reader_or_runtime_owner": "ui/settings/lifecycle.py; project/state_opening.py; crop/settings.py; profile/dictionary.py",
+            "activation_timing": "On Settings Center save/autosave; each file becomes effective when its writer returns.",
+            "source_evidence": "ui/settings/field_form_runtime.py; ui/settings/lifecycle.py; crop/settings.py; profile/dictionary.py",
+            "confidence": "source-traced",
+        },
+        {
+            "layer": "Project Profile wizard",
+            "storage": "settings.json + dictionary_profile.json pair",
+            "scope": "current project",
+            "priority_or_precedence": "Publishes a paired candidate under the configuration writer lock; live settings are copied only after the disk transaction is verified.",
+            "rule": "Wizard step navigation saves recoverable drafts. Final confirmation sets the setup completion version and applies runtime settings. The pair writer prepares both payloads before touching disk and uses the profile-pair publication contract.",
+            "writer_or_entrypoint": "profile/wizard_persistence.py::persist_current_profile; publish_current_profile_pair",
+            "reader_or_runtime_owner": "project/state_opening.py; profile/dictionary.py",
+            "activation_timing": "On each explicit Wizard save point; final apply redraws after successful publication.",
+            "source_evidence": "profile/wizard_persistence.py; persistence/profile_pair_publication.py",
+            "confidence": "source-traced",
+        },
+        {
+            "layer": "Machine-local inference preferences",
+            "storage": "runtime_environment",
+            "scope": "machine, not project",
+            "priority_or_precedence": "Authoritative for device, oneDNN and CPU worker settings; AppSettings.paddle_device is compatibility storage, not the live UI preference.",
+            "rule": "The Settings Center performance panel reads/writes runtime_setting/save_runtime_setting. Saving clears relevant caches; only newly created OCR/TextDetection engines pick up the new values.",
+            "writer_or_entrypoint": "ui/settings/inference_performance.py::save_local",
+            "reader_or_runtime_owner": "runtime/environment.py; OCR and TextDetection engine lifecycle",
+            "activation_timing": "After save and engine recreation.",
+            "source_evidence": "ui/settings/inference_performance.py; runtime/environment.py; ocr/paddle_engine_lifecycle.py",
+            "confidence": "source-traced",
+        },
+        {
+            "layer": "Project crop sidecar",
+            "storage": "_CropSettings.json",
+            "scope": "project",
+            "priority_or_precedence": "Crop sidecar parallel_workers overrides AppSettings.crop_parallel_workers; AppSettings is the fallback/default source.",
+            "rule": "Project crop controls are not standard AppSettings fields. In no-project mode only parallel_workers is copied to AppSettings; the rest of the crop form is not a general user-preference store. Generic top/bottom apply to Section=0 pages.",
+            "writer_or_entrypoint": "ui/settings/crop.py::save_integrated_crop_settings; crop/single_line_merge_settings.py; crop/unlined_export_filter_settings.py",
+            "reader_or_runtime_owner": "crop/settings.py; crop export workflows",
+            "activation_timing": "Subsequent crop/export operations.",
+            "source_evidence": "ui/settings/crop.py; crop/settings.py; crop/single_line_merge_settings.py; crop/unlined_export_filter_settings.py",
+            "confidence": "source-traced",
+        },
+        {
+            "layer": "Per-image PageSection boundaries",
+            "storage": "Per-image page-sections sidecar",
+            "scope": "individual image/page",
+            "priority_or_precedence": "Section>0 page boundaries supersede generic crop top/bottom; Section=0 means whole page/generic crop bounds.",
+            "rule": "The page-list Section editor owns count 0–10 and drag boundaries. Existing bounds are preserved when count is unchanged; a changed count derives equal intervals from effective page geometry. Boundaries are serialized as original-image X/Y segments and converted to canonical vertical coordinates at read time.",
+            "writer_or_entrypoint": "ui/page_index_workflow.py::_set_page_section_count; persistence/page_sections.py::write_page_sections",
+            "reader_or_runtime_owner": "persistence/page_sections.py; geometry/reading-lane consumers; crop/page operations",
+            "activation_timing": "That page's next geometry/reading-lane/crop operation.",
+            "source_evidence": "ui/page_index_workflow.py; ui/section_draft.py; persistence/page_sections.py",
+            "confidence": "source-traced",
+        },
+        {
+            "layer": "Ordinary auto-layout",
+            "storage": "No persistent settings write; page-specific AppSettings copy",
+            "scope": "individual page/run",
+            "priority_or_precedence": "Selected detected fields override the project baseline only in the returned page-specific copy.",
+            "rule": "The function copies AppSettings, detects only when the master is enabled and selected switches exist, and applies selected estimates. It does not mutate or persist project settings; bottom_y is intentionally excluded.",
+            "writer_or_entrypoint": "ordinary/auto_layout_policy.py::ordinary_page_layout_settings",
+            "reader_or_runtime_owner": "Ordinary line-detection call path.",
+            "activation_timing": "Each eligible page/run.",
+            "source_evidence": "ordinary/auto_layout_policy.py",
+            "confidence": "source-traced",
+        },
+        {
+            "layer": "Legacy crop special_pages map",
+            "storage": "_CropSettings.json::special_pages",
+            "scope": "legacy compatibility only",
+            "priority_or_precedence": "No active runtime precedence established; current code loads and preserves the map but no processing consumer was found.",
+            "rule": "This key is not the page-list Section editor and must not be treated as an active per-page override. Preserve until old-project compatibility is reviewed.",
+            "writer_or_entrypoint": "ui/settings/crop.py payload preservation; crop/settings.py normalization",
+            "reader_or_runtime_owner": "No current runtime consumer established by repository-wide source search.",
+            "activation_timing": "No current effect established.",
+            "source_evidence": "ui/settings/crop.py; crop/settings.py",
+            "confidence": "static no-consumer candidate; historical compatibility review required",
+        },
+    ]
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", type=Path, default=ROOT / "build" / "settings-surface-audit")
@@ -423,10 +550,12 @@ def main() -> None:
     fields = base.field_defaults()
     surface_rows = build_surface_rows(fields)
     custom_rows = build_custom_control_rows()
+    precedence_rows = build_precedence_rows()
 
     for filename, rows in (
         ("settings_surface_inventory.csv", surface_rows),
         ("custom_control_inventory.csv", custom_rows),
+        ("settings_precedence_matrix.csv", precedence_rows),
     ):
         with (args.out / filename).open("w", encoding="utf-8-sig", newline="") as handle:
             writer = csv.DictWriter(handle, fieldnames=rows[0].keys())
@@ -442,6 +571,7 @@ def main() -> None:
         },
         "quick_controls_with_direct_type": len(_quick_control_types(set(fields))),
         "custom_controls_including_machine_local_and_page_overrides": len(custom_rows),
+        "settings_precedence_layers": len(precedence_rows),
         "custom_crop_controls_with_help": sum(row["surface"] == "Settings Center / crop" and bool(row["help_text"]) for row in custom_rows),
         "legacy_controls_not_visible": [row["field"] for row in custom_rows if row["surface"] == "Legacy storage / not a visible control"],
         "limitations": [

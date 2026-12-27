@@ -30,6 +30,22 @@ def test_settings_surface_inventory_covers_standard_custom_profile_and_quick_sur
     assert summary["appsettings_fields"] > 150
     assert summary["surface_inventory_rows"] == len(rows)
     assert summary["custom_controls_including_machine_local_and_page_overrides"] == len(custom)
+    assert summary["settings_precedence_layers"] >= 9
+    with (tmp_path / "settings_precedence_matrix.csv").open(
+        encoding="utf-8-sig", newline=""
+    ) as handle:
+        precedence = list(csv.DictReader(handle))
+    by_layer = {row["layer"]: row for row in precedence}
+    assert "settings.json" in by_layer["Project AppSettings"]["storage"]
+    assert "does not overwrite" in by_layer["Project Profile sidecar"]["rule"]
+    assert "persist=True" in by_layer["Main-window quick settings"]["rule"]
+    assert "not one atomic transaction" in by_layer["Settings Center save"]["priority_or_precedence"]
+    assert "profile-pair publication" in by_layer["Project Profile wizard"]["rule"]
+    assert "machine, not project" in by_layer["Machine-local inference preferences"]["scope"]
+    assert "overrides AppSettings.crop_parallel_workers" in by_layer["Project crop sidecar"]["priority_or_precedence"]
+    assert "Per-image" in by_layer["Per-image PageSection boundaries"]["storage"]
+    assert "does not mutate or persist" in by_layer["Ordinary auto-layout"]["rule"]
+    assert "No active runtime precedence" in by_layer["Legacy crop special_pages map"]["priority_or_precedence"]
 
     def has(surface, field):
         return any(row["surface"] == surface and row["field"] == field for row in rows)
