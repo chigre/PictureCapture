@@ -402,9 +402,9 @@ def auto_draw_dictionary_markers_selected_scope(app, *, mode: str) -> None:
                     detail += "；有 Section 候选"
                 detail_lines.append(detail)
         if detail_lines:
-            preview += "\\n\\n逐页候选（最多20页）：\\n" + "\\n".join(detail_lines[:20])
+            preview += "\n\n逐页候选（最多20页）：\n" + "\n".join(detail_lines[:20])
             if len(detail_lines) > 20:
-                preview += f"\\n……另有 {len(detail_lines) - 20} 页候选"
+                preview += f"\n……另有 {len(detail_lines) - 20} 页候选"
         if not proposals:
             app.status_var.set(f"{title}完成：没有可写入的候选")
             return
