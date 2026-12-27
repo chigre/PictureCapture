@@ -655,7 +655,7 @@ class ProjectProfileWizard(tk.Toplevel):
             "project_profile_path": project_profile_path,
             "publish_profile_pair": (
                 _wizard_persistence.publish_current_profile_pair
-                if type(self.parent.settings) is AppSettings
+                if type(getattr(vars(self).get("parent"), "settings", None)) is AppSettings
                 and AppSettings.to_json is _NATIVE_SETTINGS_TO_JSON
                 and write_project_profile is _NATIVE_WRITE_PROJECT_PROFILE
                 else None

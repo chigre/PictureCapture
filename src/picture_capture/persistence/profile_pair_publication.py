@@ -13,6 +13,7 @@ import stat
 
 from .configuration_scope import (
     configuration_directory_scope, configuration_journals, configuration_write_scope,
+    project_configuration_journals, require_clear_configuration_routes,
 )
 from .file_publication import _publish_temp_path, publish_file_transaction, recover_journal
 
@@ -121,3 +122,43 @@ def recover_profile_pair_coordinated(directory, settings_name):
     targets = _targets(directory, settings_name)
     with configuration_directory_scope(targets[0].parent, recovery=True):
         return recover_profile_pair(targets[0].parent, settings_name)
+
+
+def inspect_project_profile_recovery(project_root):
+    """Return one recoverable marker on the active route, or fail without writes."""
+    from .project_storage import settings_path, profile_path
+    root = Path(project_root).expanduser().resolve()
+    markers = project_configuration_journals(root)
+    if not markers:
+        return None
+    if len(markers) != 1:
+        raise RuntimeError("Multiple Settings/Profile journals; inspect before recovery")
+    marker = markers[0]
+    target, sidecar = settings_path(root), profile_path(root)
+    if target.parent != sidecar.parent or marker.parent != target.parent:
+        raise RuntimeError("Settings/Profile recovery route is ambiguous; preserve recovery files")
+    _targets(marker.parent, target.name)
+    info = marker.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise ValueError("Unsafe Settings/Profile recovery marker")
+    if not marker.name.endswith((".pending.json", ".committed.json")):
+        raise ValueError("Invalid Settings/Profile recovery marker state")
+    # Consent is specific to the observed marker version, not to future
+    # transactions that might appear while the confirmation dialog is open.
+    return (marker, target.name, marker.read_bytes())
+
+
+def recover_project_profile_configuration(project_root, expected):
+    """Explicit recovery of the confirmed marker, under shared writer ownership."""
+    root = Path(project_root).expanduser().resolve()
+    observed = inspect_project_profile_recovery(root)
+    if expected is None or observed != expected:
+        raise RuntimeError("Settings/Profile recovery marker changed; inspect again")
+    marker, settings_name, _ = observed
+    with configuration_directory_scope(marker.parent, recovery=True):
+        if inspect_project_profile_recovery(root) != expected:
+            raise RuntimeError("Settings/Profile recovery marker changed; inspect again")
+        recover_profile_pair(marker.parent, settings_name)
+        # Committed cleanup may be deferred on a denied unlink. Do not claim
+        # success or permit project opening while any recovery intent remains.
+        require_clear_configuration_routes(root)

@@ -61,6 +61,44 @@ class ProjectController:
             )
             initial = suffix
 
+    def confirm_configuration_recovery(self, root: Path) -> bool:
+        """Recover only through an explicit, inactive project selection."""
+        from ...persistence.profile_pair_publication import (
+            inspect_project_profile_recovery, recover_project_profile_configuration,
+        )
+        app = self.app
+        # Do not change files underneath an active project, including the
+        # project that owns a modal editor or a pending background load.
+        def ensure_idle():
+            active = getattr(app, "project", None)
+            busy = getattr(app, "_ui_worker_key_active", None)
+            if (active is not None
+                    or getattr(app, "_project_switch_committing", False)
+                    or getattr(app, "_ui_close_requested", False)
+                    or getattr(app, "_ui_worker_shutdown", False)
+                    or (callable(busy) and busy("project-load"))):
+                raise RuntimeError("请先关闭当前程序并重新启动，再手动选择待恢复项目。")
+        ensure_idle()
+        plan = inspect_project_profile_recovery(root)
+        if plan is None:
+            return True
+        marker = plan[0]
+        action = ("回滚未提交的配置更改" if marker.name.endswith(".pending.json")
+                  else "保留已提交的配置并清理事务残留")
+        if not messagebox.askyesno(
+            "恢复项目配置",
+            f"发现上次保存中断的 Settings/Profile 事务。\\n\\n"
+            f"项目：{root}\\n操作：{action}。\\n\\n"
+            "请确认没有其他 Picture Capture 实例正在编辑此项目。"
+            "建议先备份项目目录。只有事务记录和文件归属核验通过才会恢复。"
+            "是否继续？",
+            default="no", parent=app,
+        ):
+            return False
+        ensure_idle()
+        recover_project_profile_configuration(root, plan)
+        return True
+
     def open_project(self) -> None:
         """Choose a project directory and hand the resolved request to the loader."""
         app = self.app
@@ -70,7 +108,12 @@ class ProjectController:
         try:
             root = Path(chosen)
             from ...persistence.configuration_scope import require_clear_configuration_routes
-            require_clear_configuration_routes(root)
+            try:
+                require_clear_configuration_routes(root)
+            except RuntimeError:
+                if not self.confirm_configuration_recovery(root):
+                    return
+                require_clear_configuration_routes(root)
             if is_managed_project(root) and not messagebox.askyesno(
                 "既有项目",
                 "此目录已经包含 Picture Capture 项目资料。是否作为既有项目打开？",

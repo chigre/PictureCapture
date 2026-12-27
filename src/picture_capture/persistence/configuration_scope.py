@@ -51,6 +51,19 @@ def configuration_directory_scope(directory, *, recovery=False, timeout=1.0):
         yield
 
 
+def project_configuration_journals(project_root):
+    """Read-only inventory of both possible routes, without interpreting markers."""
+    from .project_storage import storage_root
+    root = Path(project_root)
+    found = []
+    for directory in (root, storage_root(root)):
+        try:
+            found.extend(configuration_journals(directory))
+        except FileNotFoundError:
+            continue
+    return tuple(found)
+
+
 def require_clear_configuration_routes(project_root):
     """Refuse to classify, migrate or open a project with unresolved pair intent.
 
@@ -58,15 +71,11 @@ def require_clear_configuration_routes(project_root):
     are temporarily absent. Read-only preflight: no lock file or directory is
     created, no recovery evidence is interpreted or removed.
     """
-    from .project_storage import storage_root
-    root = Path(project_root)
-    for directory in (root, storage_root(root)):
-        try:
-            journals = configuration_journals(directory)
-        except FileNotFoundError:
-            continue
-        if journals:
-            raise RuntimeError("Unresolved Settings/Profile publication; recover before opening or migrating")
+    if project_configuration_journals(project_root):
+        raise RuntimeError(
+            "Unresolved Settings/Profile publication; recover before opening or migrating. "
+            "请通过手动打开项目入口检查并恢复配置事务。"
+        )
 
 
 @contextmanager
