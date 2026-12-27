@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from ..line_edit_lock import block_line_edit_if_locked
+
 """User-action orchestration for text import/export and PicDic outputs.
 
 The controller owns only the stable UI action boundary. The ``.OCRed`` format
@@ -669,6 +671,8 @@ class ExportController:
         pages. Parsing and per-page commits run off the Tk thread.
         """
         app = self.app
+        if block_line_edit_if_locked(app, "从备份恢复词条画线"):
+            return
         if not app.project or not app.current_page or app.image is None:
             messagebox.showinfo(
                 "尚未打开", "请先打开包含扫描图片的项目目录。", parent=app,
