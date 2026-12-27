@@ -51,6 +51,24 @@ def configuration_directory_scope(directory, *, recovery=False, timeout=1.0):
         yield
 
 
+def require_clear_configuration_routes(project_root):
+    """Refuse to classify, migrate or open a project with unresolved pair intent.
+
+    Inspect both legacy and managed locations, even when both original files
+    are temporarily absent. Read-only preflight: no lock file or directory is
+    created, no recovery evidence is interpreted or removed.
+    """
+    from .project_storage import storage_root
+    root = Path(project_root)
+    for directory in (root, storage_root(root)):
+        try:
+            journals = configuration_journals(directory)
+        except FileNotFoundError:
+            continue
+        if journals:
+            raise RuntimeError("Unresolved Settings/Profile publication; recover before opening or migrating")
+
+
 @contextmanager
 def configuration_write_scope(path):
     """Coordinate known live filenames; private stages/exports stay independent."""
@@ -59,4 +77,11 @@ def configuration_write_scope(path):
         yield
         return
     with configuration_directory_scope(path.parent):
+        # A delayed cooperating legacy writer must not recreate an obsolete
+        # configuration after migration published the managed route. Check
+        # only historical root names, not arbitrary exported settings.json.
+        if path.name.casefold() in {"picture_capture_settings.json", "dictionary_profile.json"}:
+            from .project_storage import is_managed_project
+            if is_managed_project(path.parent):
+                raise RuntimeError("Project configuration route changed; reopen before saving")
         yield

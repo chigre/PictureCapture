@@ -464,6 +464,18 @@ def migrate_legacy_project(project_root: Path, software_version: str) -> Migrati
     copy leaves the legacy project intact.
     """
     root = Path(project_root).expanduser().resolve()
+    from .configuration_scope import configuration_directory_scope, require_clear_configuration_routes
+    # Coordinate cooperating legacy writers for the whole route change, not
+    # merely the final rename. No GUI dialog is held inside the scope.
+    require_clear_configuration_routes(root)
+    if not root.is_dir():
+        raise NotADirectoryError(root)
+    with configuration_directory_scope(root):
+        require_clear_configuration_routes(root)
+        return _migrate_legacy_project_locked(root, software_version)
+
+
+def _migrate_legacy_project_locked(root: Path, software_version: str) -> MigrationReport:
     final = storage_root(root)
     report = MigrationReport(project_root=root, storage_root=final)
     if is_managed_project(root):

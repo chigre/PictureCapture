@@ -21,6 +21,11 @@ def open_project_state(cls: type[Any], root: Path, *, deps: dict[str, Any], defe
     if not root.is_dir():
         raise NotADirectoryError(root)
 
+    from ..persistence.configuration_scope import require_clear_configuration_routes
+    # The old Settings/Profile files may be absent during an interrupted
+    # publication. Do not bootstrap new defaults or publish a storage route.
+    require_clear_configuration_routes(root)
+
     # Promotion can temporarily remove every working scan. Recover before the
     # page list and storage route are established.
     from ..preprocess.storage import recover_incomplete_preprocess_promotions
@@ -49,6 +54,7 @@ def open_project_state(cls: type[Any], root: Path, *, deps: dict[str, Any], defe
     recover_incomplete_crop_publications(root)
     from ..preprocess.storage import recover_incomplete_preprocess_publications
     recover_incomplete_preprocess_publications(root)
+    require_clear_configuration_routes(root)
     json_settings = active_settings_path(root)
     settings_has_profile = None
     if json_settings.exists():
