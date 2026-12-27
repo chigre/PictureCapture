@@ -78,11 +78,15 @@ def publish_profile_pair(directory, settings_name, *, expected, payloads):
                 raise RuntimeError("Settings/Profile stage verification failed")
         if read_profile_pair(directory, settings_name) != tuple(expected):
             raise RuntimeError("Settings/Profile changed during preparation")
+        def verify_payloads():
+            if tuple(_read_regular(path) for path in targets) != tuple(payloads):
+                raise RuntimeError("Settings/Profile publication could not be verified")
+
         publish_file_transaction(list(zip(stages, targets)), namespace="settings-profile",
                                  rollback_failure="Settings/Profile rollback failed",
-                                 defer_committed_cleanup=True)
-        if tuple(_read_regular(path) for path in targets) != tuple(payloads):
-            raise RuntimeError("Settings/Profile publication could not be verified")
+                                 defer_committed_cleanup=True,
+                                 verify_before_commit=verify_payloads)
+        verify_payloads()
         return True
     finally:
         # A surviving journal owns the stages. Never remove its recovery

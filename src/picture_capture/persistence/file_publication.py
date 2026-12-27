@@ -197,6 +197,16 @@ def recover_journal(
         if allowed_root is None:
             raise ValueError("Settings/Profile recovery requires a boundary")
         _validate_profile_pair_roles(journal, originals, staged, expected_profile_targets)
+        if committed:
+            # A committed pair must still contain both targets before we
+            # discard its backups. Missing files require manual inspection.
+            for target in expected_profile_targets:
+                try:
+                    mode = target.lstat().st_mode
+                except FileNotFoundError:
+                    raise ValueError("Committed Settings/Profile target is missing; preserve backups") from None
+                if not stat.S_ISREG(mode):
+                    raise ValueError("Committed Settings/Profile target is not a regular file")
     if pending:
         # Validate all original states before changing any file. Missing
         # originals and unexpected backups are not a completed rollback.
@@ -262,6 +272,7 @@ def publish_file_transaction(
     stale_paths: list[Path] | None = None,
     journal_directory: Path | None = None,
     defer_committed_cleanup: bool = False,
+    verify_before_commit: Callable[[], None] | None = None,
 ) -> None:
     """Publish one page of files, rollback on errors, recover on next project open."""
     pairs = [(Path(temp), Path(target)) for temp, target in replacements]
@@ -294,6 +305,10 @@ def publish_file_transaction(
         for temp, target in pairs:
             target.parent.mkdir(parents=True, exist_ok=True)
             _replace_verified(temp, target)
+        if verify_before_commit is not None:
+            # The caller's content check must run while rollback is still
+            # possible. Exceptions take the existing pending rollback path.
+            verify_before_commit()
         _replace_verified(journal, committed)
     except Exception:
         # Preserve the journal and backups for the next recovery if rollback fails.
