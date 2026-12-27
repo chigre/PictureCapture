@@ -286,7 +286,7 @@ def _analyse_dictionary_page(
         section_candidate = result.get("section_candidate")
         if mode in {"auxiliary", "both"} and section_candidate and additions:
             section_top = int(section_candidate["top_v"])
-            tolerance = max(4, round(float(getattr(effective, "character_height", 84) or 84) * 0.08))
+            tolerance = max(6, round(float(getattr(effective, "character_height", 84) or 84) * 0.18))
             kept = [
                 (line, meta) for line, meta in zip(additions, new_canonical)
                 if abs(int(meta[1]) - section_top) > tolerance
