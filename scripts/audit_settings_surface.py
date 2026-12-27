@@ -140,7 +140,7 @@ def _persistence_note(surface: str, name: str, triage: str) -> str:
     if surface == "Settings Center / custom control":
         if name == "crop_parallel_workers":
             return ("Custom crop editor: project _CropSettings.json parallel_workers overrides "
-                    "AppSettings.crop_parallel_workers; no-project save updates that AppSettings field.")
+                    "AppSettings.crop_parallel_workers; no-project mode mutates that field in memory only.")
         return "Dedicated custom panel owner; inspect the cited save/load function, not the generic field form."
     if surface == "Main window":
         return ("Compact task/display controls update the active AppSettings through quick apply; "
