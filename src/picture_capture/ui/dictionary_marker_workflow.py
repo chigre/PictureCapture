@@ -78,7 +78,6 @@ def _run_dictionary_ocr(image, settings, geometry):
 
     # PSM 6 on a three-column page can miss a sparse heading in one column.
     # Retry only those columns with no candidate, using their canonical crop.
-    geometry = geometry
     canonical = image
     starts = list(getattr(geometry, "column_starts", ()) or ())
     widths = list(getattr(geometry, "column_widths", ()) or ())
@@ -120,8 +119,7 @@ def _run_dictionary_ocr(image, settings, geometry):
             records.extend(_records_with_offset(retry.records, left, 0))
             section = detect_dictionary_section_heading(records, geometry)
 
-    # The function is used in a worker thread; the temporary attributes avoid
-    # passing a second geometry/image pair through every OCR fallback call.
+    # OCR fallbacks use the same canonical image and page geometry.
     return headings, section, errors
 
 

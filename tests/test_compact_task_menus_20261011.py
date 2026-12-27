@@ -124,7 +124,10 @@ def test_ocr_and_drawing_panels_keep_existing_handlers_in_requested_order():
     assert 'app._attach_tooltip(button, "画线/插图校对后再进行本操作！")' in actions
     assert '"编辑插图", "toggle_polygon_drawing"' in actions
     assert actions.index('"编辑插图", "toggle_polygon_drawing"') < actions.index('"插图关联", "associate_illustrations"')
-    assert '"辅助线模式"' in actions
+    assert '"手动辅助线模式"' in actions
+    assert '"自动辅助线"' in actions
+    assert '"自动Section线"' in actions
+    assert '"一键生成两类线"' in actions
     assert 'app._auxiliary_controller.undo' in actions
 
 

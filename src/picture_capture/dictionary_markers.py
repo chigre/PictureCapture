@@ -262,7 +262,7 @@ def detect_dictionary_stroke_headings(
                 ))
 
     result: list[DictionaryStrokeHeading] = []
-    for item in sorted(found, key=lambda value: (value.column_index, value.top_v, -value.confidence)):
+    for item in sorted(found, key=lambda value: (value.column_index, value.top_v, -value.confidence, -len(value.evidence))):
         duplicate = next((
             existing for existing in result
             if existing.column_index == item.column_index
@@ -270,7 +270,7 @@ def detect_dictionary_stroke_headings(
         ), None)
         if duplicate is None:
             result.append(item)
-        elif item.confidence > duplicate.confidence:
+        elif (item.confidence, len(item.evidence)) > (duplicate.confidence, len(duplicate.evidence)):
             result[result.index(duplicate)] = item
     return result
 

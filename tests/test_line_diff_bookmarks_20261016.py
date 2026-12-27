@@ -81,4 +81,4 @@ def test_ui_contract_and_pastel_save_color():
                for group in ACTION_GROUPS if group)
     assert not any(("保存当前页", "save_current_page") in group
                    for group in ACTION_GROUPS if group)
-    assert MACARON_ACTION_COLORS["存"]["light"][0] == "#FFF1B8"
+    assert MACARON_ACTION_COLORS["禁"]["light"][0] == "#E5E7EB"
