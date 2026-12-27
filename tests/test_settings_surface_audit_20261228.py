@@ -1,0 +1,65 @@
+"""Regression coverage for the supplemental Settings UI surface inventory."""
+import csv
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_settings_surface_inventory_covers_standard_custom_profile_and_quick_surfaces(tmp_path):
+    script = ROOT / "scripts" / "audit_settings_surface.py"
+    subprocess.run(
+        [sys.executable, str(script), "--out", str(tmp_path)],
+        capture_output=True, text=True, check=True, timeout=90,
+    )
+    with (tmp_path / "settings_surface_inventory.csv").open(
+        encoding="utf-8-sig", newline=""
+    ) as handle:
+        rows = list(csv.DictReader(handle))
+    with (tmp_path / "custom_control_inventory.csv").open(
+        encoding="utf-8-sig", newline=""
+    ) as handle:
+        custom = list(csv.DictReader(handle))
+    summary = json.loads(
+        (tmp_path / "settings_surface_summary.json").read_text(encoding="utf-8")
+    )
+
+    assert rows
+    assert summary["appsettings_fields"] > 150
+    assert summary["surface_inventory_rows"] == len(rows)
+    assert summary["custom_controls_including_machine_local_and_page_overrides"] == len(custom)
+
+    def has(surface, field):
+        return any(row["surface"] == surface and row["field"] == field for row in rows)
+
+    assert has("Settings Center / standard schema", "ref_match_threshold")
+    assert has("Settings Center / custom control", "paddle_device")
+    assert has("Main window", "main_entry_font_size")
+    assert has("Main window", "hide_overlays")
+    assert has("Project Profile", "profile_header_percent")
+
+    device = next(row for row in rows if row["surface"] == "Settings Center / custom control"
+                  and row["field"] == "paddle_device")
+    assert "Machine-local" in device["scope_candidate"]
+    assert "runtime_environment" in device["persistence_owner"]
+
+    crop_fields = {row["field"] for row in custom}
+    assert {
+        "general_top_y", "general_bottom_y", "parallel_workers",
+        "entry_width_mode", "single_line_crop_merge_by_page",
+        "unlined_export_filter_enabled", "unlined_export_filter_blank",
+        "unlined_export_left_white_percent", "special_pages[page]",
+        "unlined_export_blank_ink_percent", "paddle_device",
+        "paddle_mkldnn", "paddle_cpu_workers",
+    } <= crop_fields
+    legacy = next(row for row in custom if row["field"] == "unlined_export_blank_ink_percent")
+    assert legacy["surface"] == "Legacy storage / not a visible control"
+    assert "removes this obsolete key" in legacy["dependency"] or "removes it on save" in legacy["dependency"] or "removes" in legacy["dependency"]
+    workers = next(row for row in custom if row["field"] == "parallel_workers")
+    assert "0–8" in workers["valid_range_or_rule"]
+    assert "AppSettings.crop_parallel_workers" in workers["dependency"]
+    machine = next(row for row in custom if row["field"] == "paddle_cpu_workers")
+    assert "os.cpu_count()" in machine["valid_range_or_rule"]
+    assert "newly created OCR/TextDetection engines" in machine["application_timing"]

@@ -1,0 +1,448 @@
+"""Supplemental Settings Center / Profile / main-window surface inventory.
+
+This static AST audit complements audit_settings_runtime.py. It records
+entrypoint evidence and the separate custom crop / machine-local settings
+owners. It does not claim that a source reference proves a live widget or
+resolves every dynamic precedence path.
+"""
+from __future__ import annotations
+
+import argparse
+import ast
+import csv
+import json
+from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+PACKAGE = ROOT / "src" / "picture_capture"
+sys.path.insert(0, str(ROOT / "scripts"))
+import audit_settings_runtime as base  # noqa: E402
+
+
+def _assignments(tree: ast.Module) -> dict[str, ast.AST]:
+    found: dict[str, ast.AST] = {}
+    for node in tree.body:
+        if not isinstance(node, ast.Assign):
+            continue
+        for target in node.targets:
+            if isinstance(target, ast.Name):
+                found[target.id] = node.value
+    return found
+
+
+def _literal_constants(path: Path) -> dict[str, object]:
+    values: dict[str, object] = {}
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    for name, node in _assignments(tree).items():
+        try:
+            values[name] = ast.literal_eval(node)
+        except (ValueError, TypeError):
+            continue
+    return values
+
+
+def _quick_control_types(fields: set[str]) -> dict[str, str]:
+    path = PACKAGE / "ui" / "quick_state.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    result: dict[str, str] = {}
+    for name, node in _assignments(tree).items():
+        if name == "QUICK_FIELD_TYPES" and isinstance(node, ast.Dict):
+            for key, value in zip(node.keys, node.values):
+                if isinstance(key, ast.Constant) and isinstance(key.value, str):
+                    kind = value.id if isinstance(value, ast.Name) else "unknown"
+                    if key.value in fields:
+                        result[key.value] = "typed quick field (" + kind + ")"
+        elif name in {"QUICK_BOOLEAN_FIELDS", "QUICK_COLOR_FIELDS"} and isinstance(node, (ast.Tuple, ast.List)):
+            kind = "quick toggle" if name == "QUICK_BOOLEAN_FIELDS" else "quick color control"
+            for item in node.elts:
+                if isinstance(item, ast.Constant) and isinstance(item.value, str) and item.value in fields:
+                    result[item.value] = kind
+
+    # These controls are created outside QUICK_FIELD_TYPES but have explicit
+    # main-window widgets and a dedicated apply/persistence route.
+    extras = {
+        "paddle_lens_mode": "quick choice (Lens mode)",
+        "paddle_preprocessing": "dynamic quick choice (OCR preprocessing)",
+        "hide_overlays": "main-window display toggle",
+        "polygon_mode": "main-window illustration display toggle",
+    }
+    for name, kind in extras.items():
+        if name in fields:
+            result[name] = kind
+    return result
+
+
+def _surface_references(fields: set[str]) -> dict[str, dict[str, list[str]]]:
+    ui = PACKAGE / "ui"
+    profile = PACKAGE / "profile"
+    surfaces = {
+        "main_window": (
+            sorted(ui.glob("compact*.py"))
+            + sorted(ui.glob("quick_*.py"))
+        ),
+        "profile": (
+            sorted(profile.glob("wizard_*.py"))
+            + [profile / name for name in (
+                "parameter_help_ui.py", "ordinary_evidence_ui.py", "indent_ui.py",
+            )]
+            + [ui / name for name in (
+                "compact_layout_profile_menu.py", "compact_headword_profile_menu.py",
+                "compact_ordinary_evidence_menu.py",
+            )]
+        ),
+        "settings_center_custom": [
+            ui / "settings" / name for name in (
+                "dialog_initialization.py", "crop.py", "inference_performance.py",
+                "ref_box.py", "illustration.py",
+            )
+        ],
+    }
+    result = {name: {surface: [] for surface in surfaces} for name in fields}
+    for surface, paths in surfaces.items():
+        unique_paths = sorted({path for path in paths if path.is_file()})
+        for path in unique_paths:
+            relative = path.relative_to(PACKAGE).as_posix()
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                field_name = (
+                    node.attr if isinstance(node, ast.Attribute) else
+                    node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else
+                    None
+                )
+                if field_name in fields:
+                    result[field_name][surface].append(f"{relative}:{node.lineno}")
+    return result
+
+
+def _scope_note(name: str, triage: str, reviewed_note: str) -> str:
+    if triage == "machine_local_replacement":
+        return "Machine-local runtime preference; AppSettings copy is compatibility storage only."
+    if triage == "metadata_only":
+        return "Project/Profile metadata; not an OCR or layout decision threshold."
+    if triage == "migration_only":
+        return "Migration/version marker; not a routine processing control."
+    if triage == "display_only":
+        return "Display preference; does not directly alter stored OCR/crop geometry."
+    if triage == "compatibility_storage":
+        return "Legacy/compatibility storage; current user-facing behavior may be elsewhere."
+    if reviewed_note:
+        return reviewed_note
+    return "AppSettings field; project/user/Profile/page scope and precedence require field-specific review."
+
+
+def _persistence_note(surface: str, name: str, triage: str) -> str:
+    if triage == "machine_local_replacement":
+        return "runtime_environment via save_runtime_setting; machine-local, not project settings."
+    if surface == "Settings Center / standard schema":
+        return ("SettingsDialog.save in ui/settings/field_form_runtime.py; with an open project "
+                "writes project settings and Project Profile. No-project behavior is separate.")
+    if surface == "Settings Center / custom control":
+        if name == "crop_parallel_workers":
+            return ("Custom crop editor: project _CropSettings.json parallel_workers overrides "
+                    "AppSettings.crop_parallel_workers; no-project save updates that AppSettings field.")
+        return "Dedicated custom panel owner; inspect the cited save/load function, not the generic field form."
+    if surface == "Main window":
+        return ("Compact task/display controls update the active AppSettings through quick apply; "
+                "explicit persist and debounced autosave routes must be traced separately.")
+    if surface == "Project Profile":
+        return ("Profile wizard assembles an AppSettings candidate and uses wizard persistence; "
+                "preset seeding and project/page overrides need field-specific precedence review.")
+    return "No persistence owner established by this static entrypoint evidence."
+
+
+def build_surface_rows(fields: dict[str, str]) -> list[dict[str, str]]:
+    names = set(fields)
+    groups = base.schema_locations(names)
+    ui_refs = _surface_references(names)
+    metadata = base.literal_schema_metadata()
+    quick_types = _quick_control_types(names)
+    rows: list[dict[str, str]] = []
+
+    for name, default in fields.items():
+        refs = ui_refs[name]
+        reviewed = base.REVIEWED_OWNERS.get(name)
+        triage = reviewed[0] if reviewed else "manual_review_required"
+        reviewed_note = reviewed[1] if reviewed else ""
+        center_path, _status = base.user_ui_path(groups.get(name, ()), name)
+        center_custom = refs["settings_center_custom"]
+        main_refs = refs["main_window"]
+        profile_refs = refs["profile"]
+        label = metadata.get("SETTING_LABELS", {}).get(name, "")
+        help_text = metadata.get("SETTING_HELP", {}).get(
+            name, metadata.get("CHECK_HELP", {}).get(name, "")
+        )
+        unit = metadata.get("SETTING_UNITS", {}).get(name, "")
+        bounds = metadata.get("SETTING_SPIN", {}).get(name, "")
+
+        def add(surface: str, kind: str, location: str, evidence: list[str]) -> None:
+            rows.append({
+                "field": name,
+                "surface": surface,
+                "entrypoint_kind": kind,
+                "ui_location": location,
+                "control_kind": quick_types.get(name, kind),
+                "default_expression": default or "",
+                "label": label,
+                "unit": unit,
+                "spinner_bounds_step": str(bounds),
+                "help_text": str(help_text),
+                "scope_candidate": _scope_note(name, triage, reviewed_note),
+                "dependencies_and_runtime_note": reviewed_note,
+                "persistence_owner": _persistence_note(surface, name, triage),
+                "effective_precedence": "Not inferred from AST; manually trace Settings/Profile/page overrides.",
+                "application_timing": (
+                    "On Settings Center save; custom controls may publish separate files."
+                    if surface.startswith("Settings Center") else
+                    "On quick apply/redraw; disk persistence depends on persist/autosave route."
+                    if surface == "Main window" else
+                    "When the Profile wizard applies/completes; verify seed and override semantics."
+                ),
+                "static_evidence_sites": ";".join(sorted(set(evidence))),
+                "runtime_test": base.TARGETED_RUNTIME_TESTS.get(name, ""),
+                "triage": triage,
+                "review_status": "Static entrypoint evidence only; retain pending manual behavior/precedence review.",
+            })
+
+        if groups.get(name):
+            add(
+                "Settings Center / standard schema",
+                "schema field/check group",
+                center_path or ";".join(groups[name]),
+                [f"ui/settings/schema.py:{group}" for group in groups[name]],
+            )
+        if center_custom or (name in base.CUSTOM_CENTER_PATHS and not groups.get(name)):
+            add(
+                "Settings Center / custom control",
+                "custom panel / runtime setting reference",
+                base.CUSTOM_CENTER_PATHS.get(name, "Custom panel; inspect evidence sites"),
+                center_custom or [base.CUSTOM_CENTER_PATHS.get(name, "custom control")],
+            )
+        if main_refs:
+            add(
+                "Main window",
+                "compact task/display/context control reference",
+                "Main window / compact task, display and layout menus",
+                main_refs,
+            )
+        if profile_refs:
+            add(
+                "Project Profile",
+                "wizard / Profile assembly reference",
+                "Project Profile wizard and Profile-specific menus",
+                profile_refs,
+            )
+    return rows
+
+
+def _crop_defaults(tree: ast.Module) -> dict[str, str]:
+    result: dict[str, str] = {}
+    for node in tree.body:
+        if not isinstance(node, ast.FunctionDef) or node.name != "build_crop_settings_tab":
+            continue
+        for child in ast.walk(node):
+            if not isinstance(child, ast.Assign):
+                continue
+            if not any(isinstance(target, ast.Name) and target.id == "defaults" for target in child.targets):
+                continue
+            if isinstance(child.value, ast.Dict):
+                for key, value in zip(child.value.keys, child.value.values):
+                    if isinstance(key, ast.Constant) and isinstance(key.value, str):
+                        result[key.value] = ast.unparse(value)
+    return result
+
+
+def build_custom_control_rows() -> list[dict[str, str]]:
+    rows: list[dict[str, str]] = []
+    crop_ui_path = PACKAGE / "ui" / "settings" / "crop.py"
+    crop_settings_path = PACKAGE / "crop" / "settings.py"
+    crop_tree = ast.parse(crop_ui_path.read_text(encoding="utf-8"))
+    crop_constants = _assignments(crop_tree)
+    help_map = ast.literal_eval(crop_constants["CROP_CONTROL_HELP"])
+    defaults = _crop_defaults(crop_tree)
+    storage = _literal_constants(crop_settings_path)
+    crop_validation = {
+        "general_top_y": "Nonnegative integer; original-image Y; used only for Section=0 pages.",
+        "general_bottom_y": "Nonnegative integer; 0 means page bottom; otherwise must exceed general_top_y.",
+        "entry_left_padding_x": "Nonnegative integer; original-image pixels.",
+        "entry_right_padding_x": "Nonnegative integer; original-image pixels.",
+        "integrate_illustrations": "Boolean; only affects PPP participation in entry crop bounds/order.",
+        "polygon_margin": "Nonnegative integer; original-image pixels around PPP polygon ROI.",
+        "parallel_workers": "Integer 0–8; 0=auto, 1=serial; project sidecar overrides AppSettings default.",
+        "entry_width_mode": "Enum: off / auto / fixed.",
+        "entry_fixed_width": "Nonnegative integer; must be >=1 when entry_width_mode=fixed.",
+        "illustration_pad_to_entry_width": "Boolean; pad narrower illustration PNGs, never shrink wider output.",
+        "entry_transparent_background": "Boolean; pure-white entry PNG background to transparency.",
+        "illustration_transparent_background": "Boolean; polygon exterior and pure-white pixels to transparency.",
+    }
+    crop_units = {
+        "general_top_y": "original-image px (Y)",
+        "general_bottom_y": "original-image px (Y)",
+        "entry_left_padding_x": "original-image px (X)",
+        "entry_right_padding_x": "original-image px (X)",
+        "polygon_margin": "original-image px",
+        "parallel_workers": "processes",
+        "entry_fixed_width": "export PNG px",
+    }
+    for name, pair in help_map.items():
+        label, help_text = pair
+        rows.append({
+            "field": name,
+            "surface": "Settings Center / crop",
+            "control_kind": (
+                "choice" if name == "entry_width_mode" else
+                "toggle" if isinstance(defaults.get(name, ""), str) and defaults.get(name, "").startswith("bool(") else
+                "text/integer input"
+            ),
+            "label": label,
+            "default_expression": defaults.get(name, ""),
+            "unit": crop_units.get(name, "boolean / choice"),
+            "valid_range_or_rule": crop_validation.get(name, "See native crop_settings_payload validation."),
+            "dependency": (
+                "Section>0 pages use page-level Section boundaries instead of the generic top/bottom values."
+                if name in {"general_top_y", "general_bottom_y"} else
+                "Applies only when the corresponding width mode is selected."
+                if name == "entry_fixed_width" else
+                "Uses AppSettings.crop_parallel_workers as fallback; project sidecar value wins."
+                if name == "parallel_workers" else
+                "See help text."
+            ),
+            "help_text": help_text,
+            "scope": "Project crop sidecar (_CropSettings.json); no-project mode persists only parallel_workers to AppSettings.",
+            "persistence_owner": "ui/settings/crop.py::save_integrated_crop_settings -> _CropSettings.json; crop/settings.py loads and normalizes.",
+            "application_timing": "Subsequent crop/export operation; not OCR recognition or Layout analysis.",
+            "static_evidence_sites": "ui/settings/crop.py; crop/settings.py",
+            "review_status": "Source-reviewed custom control; Tk save/reopen and real export parity still required.",
+        })
+
+    merge_tree = ast.parse((PACKAGE / "crop" / "single_line_merge_settings.py").read_text(encoding="utf-8"))
+    merge = _literal_constants(PACKAGE / "crop" / "single_line_merge_settings.py")
+    filter_tree = ast.parse((PACKAGE / "crop" / "unlined_export_filter_settings.py").read_text(encoding="utf-8"))
+    filter_values = _literal_constants(PACKAGE / "crop" / "unlined_export_filter_settings.py")
+    merge_key = storage["SINGLE_LINE_MERGE_KEY"]
+    filter_enabled_key = storage["UNLINED_FILTER_ENABLED_KEY"]
+    filter_blank_key = storage["UNLINED_FILTER_BLANK_KEY"]
+    left_white_key = storage["UNLINED_LEFT_WHITE_PERCENT_KEY"]
+    extra = [
+        (merge_key, merge["MERGE_LABEL"], False, "boolean", "Boolean; enabled merges valid per-page single-line PNG slices in reading order.", merge["MERGE_HELP"], "load_merge_by_page/save_merge_by_page; project _CropSettings.json."),
+        (filter_enabled_key, filter_values["FILTER_LABEL"], False, "boolean", "Boolean master switch; only applies to Layout-restored rows with no PDIC line.", filter_values["FILTER_HELP"], "load_unlined_filter_settings/save_unlined_filter_settings; project _CropSettings.json."),
+        (filter_blank_key, filter_values["BLANK_LABEL"], False, "boolean", "Boolean child switch; requires filter master to be enabled.", filter_values["BLANK_HELP"], "load_unlined_filter_settings/save_unlined_filter_settings; project _CropSettings.json."),
+        (left_white_key, "左侧连续白色宽度阈值", 50.0, "%", "Number 0–100%; strict greater-than threshold on the continuous blank run from the slice's left edge.", filter_values["THRESHOLD_HELP"], "load_unlined_filter_settings/save_unlined_filter_settings; project _CropSettings.json."),
+    ]
+    for name, label, default, unit, rule, help_text, owner in extra:
+        rows.append({
+            "field": name, "surface": "Settings Center / crop",
+            "control_kind": "toggle" if unit == "boolean" else "numeric input",
+            "label": label, "default_expression": repr(default), "unit": unit,
+            "valid_range_or_rule": rule,
+            "dependency": "Created only when a project root is available; the filter child/threshold are disabled unless their parent options are active.",
+            "help_text": help_text,
+            "scope": "Project-specific _CropSettings.json sidecar.",
+            "persistence_owner": owner,
+            "application_timing": "Subsequent single-line crop or unlined-row export, as applicable.",
+            "static_evidence_sites": "ui/settings/crop.py; crop/single_line_merge_settings.py; crop/unlined_export_filter_settings.py",
+            "review_status": "Source-reviewed custom control; Tk save/reopen and real export parity still required.",
+        })
+
+    obsolete_key = storage["UNLINED_BLANK_INK_PERCENT_KEY"]
+    rows.append({
+        "field": obsolete_key, "surface": "Legacy storage / not a visible control",
+        "control_kind": "deprecated compatibility key", "label": "旧整体墨迹占比阈值（已弃用）",
+        "default_expression": str(storage["DEFAULT_UNLINED_BLANK_INK_PERCENT"]),
+        "unit": "%", "valid_range_or_rule": "Legacy 0–10%; no longer used by the current filter.",
+        "dependency": "The current filter uses continuous left-white width; save_unlined_filter_settings removes this obsolete key.",
+        "help_text": "Not exposed as a current user control.",
+        "scope": "Legacy project sidecar compatibility only.",
+        "persistence_owner": "crop/unlined_export_filter_settings.py removes this key on save.",
+        "application_timing": "No current runtime effect.",
+        "static_evidence_sites": "crop/settings.py; crop/unlined_export_filter_settings.py",
+        "review_status": "Keep as compatibility evidence; do not expose or migrate its numeric value.",
+    })
+    rows.append({
+        "field": "special_pages[page]", "surface": "Main window / page list Section",
+        "control_kind": "page-level boundary override",
+        "label": "特殊页面 Section 上/下边界",
+        "default_expression": "{}",
+        "unit": "original-image px",
+        "valid_range_or_rule": "Per-page top_y/bottom_y are nonnegative integers; Section=1/2+ controls the page-specific crop region.",
+        "dependency": "Page-list Section controls supersede generic crop top/bottom for pages with Section>0.",
+        "help_text": "Special pages are edited in the main window page list Section column, not in the Settings Center crop form.",
+        "scope": "Project-specific page-level overrides stored inside _CropSettings.json special_pages.",
+        "persistence_owner": "ui/settings/crop.py::crop_settings_payload -> special_pages; page-list Section editor updates this map.",
+        "application_timing": "Only the corresponding page's crop/export operation.",
+        "static_evidence_sites": "ui/settings/crop.py; crop/settings.py; ui/page_index_workflow.py",
+        "review_status": "Source-reviewed scope; verify page-list edit/undo/save round-trip separately.",
+    })
+
+    perf_path = PACKAGE / "ui" / "settings" / "inference_performance.py"
+    perf_tree = ast.parse(perf_path.read_text(encoding="utf-8"))
+    perf_constants = _literal_constants(perf_path)
+    perf_options = {
+        "paddle_device": ( "推理设备", "radio", "auto", tuple(label for value, label in perf_constants["DRAW_DEVICE_OPTIONS"]), "auto / cpu / gpu", "Machine-local runtime device selection; Paddle disabled means no device probe."),
+        "paddle_mkldnn": ("MKL-DNN（oneDNN）CPU 加速", "radio", "auto", tuple(label for value, label in perf_constants["MKLDNN_OPTIONS"]), "auto / on / off", "Auto attempts oneDNN and falls back on initialization incompatibility."),
+        "paddle_cpu_workers": ("CPU 页面并行进程数", "combobox", "auto", "auto or integer 1..os.cpu_count()", "Used by CPU-only ordinary-line experiment and multi-page refine; high values increase model memory pressure."),
+    }
+    for name, (label, control_kind, default, choices, rule, dependency) in perf_options.items():
+        rows.append({
+            "field": name, "surface": "Settings Center / machine-local performance",
+            "control_kind": control_kind, "label": label,
+            "default_expression": f'runtime_setting("{name}", "{default}")',
+            "unit": "none" if name != "paddle_cpu_workers" else "processes",
+            "valid_range_or_rule": rule, "dependency": dependency,
+            "help_text": "Only current-computer settings; not transferred with dictionary projects. Changes affect newly created OCR/TextDetection engines.",
+            "scope": "Machine-local runtime_environment; not project AppSettings.",
+            "persistence_owner": "ui/settings/inference_performance.py::save_local -> save_runtime_setting; clears OCR/TextDetection caches.",
+            "application_timing": "After save, newly created OCR/TextDetection engines use the new configuration.",
+            "static_evidence_sites": "ui/settings/inference_performance.py; runtime/environment.py",
+            "review_status": "Source-reviewed machine-local control; verify engine recreation behavior on each platform.",
+        })
+
+    return rows
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--out", type=Path, default=ROOT / "build" / "settings-surface-audit")
+    args = parser.parse_args()
+    args.out.mkdir(parents=True, exist_ok=True)
+    fields = base.field_defaults()
+    surface_rows = build_surface_rows(fields)
+    custom_rows = build_custom_control_rows()
+
+    for filename, rows in (
+        ("settings_surface_inventory.csv", surface_rows),
+        ("custom_control_inventory.csv", custom_rows),
+    ):
+        with (args.out / filename).open("w", encoding="utf-8-sig", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=rows[0].keys())
+            writer.writeheader()
+            writer.writerows(rows)
+
+    summary = {
+        "appsettings_fields": len(fields),
+        "surface_inventory_rows": len(surface_rows),
+        "surface_row_counts": {
+            name: sum(row["surface"] == name for row in surface_rows)
+            for name in sorted({row["surface"] for row in surface_rows})
+        },
+        "quick_controls_with_direct_type": len(_quick_control_types(set(fields))),
+        "custom_controls_including_machine_local_and_page_overrides": len(custom_rows),
+        "custom_crop_controls_with_help": sum(row["surface"] == "Settings Center / crop" and bool(row["help_text"]) for row in custom_rows),
+        "legacy_controls_not_visible": [row["field"] for row in custom_rows if row["surface"] == "Legacy storage / not a visible control"],
+        "limitations": [
+            "Static AST references are not proof of a visible or enabled widget.",
+            "Dynamic menu loops may create controls whose exact widget type is not statically enumerated.",
+            "The inventory does not resolve every Profile seed, project setting, page override or legacy precedence path.",
+            "Spinner ranges are presentation hints unless a native validation owner is also cited.",
+            "No GUI construction, save/reopen, DPI/scroll, or real export/PDIC parity test is executed by this script.",
+            "Review decisions are triage evidence only; no field is deleted or migrated by this inventory.",
+        ],
+    }
+    (args.out / "settings_surface_summary.json").write_text(
+        json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    print(json.dumps(summary, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()
