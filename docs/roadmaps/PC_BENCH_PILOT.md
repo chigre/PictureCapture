@@ -98,5 +98,21 @@ full-text report unchanged. Report P/R/F1 and coordinate errors, **not** CER
 or exact word accuracy for these predictions. Empty successful pages and explicit
 inference failures are distinct. Provenance faults or invalid adapter output
 abort the run. The generic producer accepts trusted local callbacks; it is
-not a sandbox or a network security boundary. No data are uploaded by this
-pilot. Real OCR and page-specific configuration adapters are future work.
+not a sandbox or a network security boundary. The built-in pilot does not upload scans. Page-specific configuration adapters remain future work.
+
+## Optional local Tesseract text pilot
+
+Add `--text --tesseract-executable /absolute/path/to/tesseract --tessdata-dir /absolute/path/to/tessdata --language eng` to the producer command. This selects
+only the existing production Tesseract marker-text enrichment channel,
+with no Lens, Paddle, replacement rules, project sidecars or truth access.
+The ordinary detector supplies coordinates; the text pass may reorder but
+must preserve their multiset. Empty recognized words count as text errors,
+not omitted markers. A page-level exception produces a failed page.
+The explicit executable and selected language files (and tsv config when
+present) are hashed before and after prediction. Model digest is not a
+complete native dependency inventory or an independently signed model;
+language order remains part of the settings digest. Use trusted local
+executables and immutable language data. The temporary process environment
+overrides are restored on exit. This mode is opt-in; the default geometry
+producer remains unchanged. Native OCR integration and real-scan accuracy
+require separately verified evaluation.
