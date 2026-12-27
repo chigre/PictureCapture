@@ -101,3 +101,59 @@ def test_sectionless_witness_never_decodes_geometry(tmp_path, monkeypatch):
     assert owner.publish_review_risk_witnesses(**args) == len(points)
     record = json.loads(owner.review_risk_witness_path(paths[1]).read_text("utf-8"))
     assert all(row["section_key"] == "whole-page" for row in record["witnesses"])
+
+
+@pytest.mark.parametrize("transform", ["identity", "mirror_x", "rotate_ccw90", "rotate_cw90"])
+def test_unchanged_readback_preserves_exact_owner(tmp_path, monkeypatch, transform):
+    args, paths, points = _fixture(tmp_path, monkeypatch, transform)
+    assert owner.publish_review_risk_witnesses(**args) == 20
+    origin = owner.review_risk_witness_path(paths[1])
+    before = [p.read_bytes() for p in (*paths, origin)]
+    result = owner.load_review_risk_witness(paths[1], "c0")
+    assert result is not None
+    assert (result.source_x, result.source_y) == points[0]
+    assert result.section_key == "section-1"
+    assert [p.read_bytes() for p in (*paths, origin)] == before
+
+
+@pytest.mark.parametrize("changed", ["image", "section", "origin", "cache", "pdic"])
+def test_change_during_geometry_rejects_witness(tmp_path, monkeypatch, changed):
+    args, paths, _ = _fixture(tmp_path, monkeypatch)
+    assert owner.publish_review_risk_witnesses(**args) == 20
+    origin = owner.review_risk_witness_path(paths[1])
+    path = dict(zip(("image", "cache", "pdic", "section", "origin"), (*paths, origin)))[changed]
+    native = owner.section_key_for_source_point
+    def mutate(*args):
+        result = native(*args)
+        if changed == "image":
+            with Image.new("RGB", (240, 320), "black") as replacement:
+                replacement.save(path)
+        else:
+            path.write_bytes(path.read_bytes() + b" ")
+        return result
+    monkeypatch.setattr(owner, "section_key_for_source_point", mutate)
+    assert owner.load_review_risk_witness(paths[1], "c0") is None
+
+
+def test_new_section_on_sectionless_page_rejects_witness(tmp_path, monkeypatch):
+    args, paths, _ = _fixture(tmp_path, monkeypatch)
+    section = paths[3]
+    data = section.read_bytes()
+    section.unlink()
+    assert owner.publish_review_risk_witnesses(**args) == 21
+    native = owner._snapshot
+    def mutate(*args):
+        result = native(*args)
+        section.write_bytes(data)
+        return result
+    monkeypatch.setattr(owner, "_snapshot", mutate)
+    assert owner.load_review_risk_witness(paths[1], "c0") is None
+
+
+def test_sectionless_current_witness_still_loads(tmp_path, monkeypatch):
+    args, paths, points = _fixture(tmp_path, monkeypatch)
+    paths[3].unlink()
+    assert owner.publish_review_risk_witnesses(**args) == 21
+    result = owner.load_review_risk_witness(paths[1], "c0")
+    assert result is not None and result.section_key == "whole-page"
+    assert (result.source_x, result.source_y) == points[0]

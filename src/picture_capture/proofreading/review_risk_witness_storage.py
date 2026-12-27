@@ -209,7 +209,9 @@ def load_review_risk_witness(
         return None
     cache = Path(cache_path)
     try:
-        record = json.loads(review_risk_witness_path(cache).read_text("utf-8"))
+        origin = review_risk_witness_path(cache)
+        origin_bytes = origin.read_bytes()
+        record = json.loads(origin_bytes.decode("utf-8"))
         if not isinstance(record, dict) or record.get("format") != _FORMAT:
             return None
         project_key = record.get("project_key")
@@ -225,12 +227,15 @@ def load_review_risk_witness(
         if cache.resolve() != (ocr_cache_root(project) / f"{page.stem}.json").resolve():
             return None
         section = page_sections_read_path_for_image(page)
-        if section.exists():
-            if _sha(section.read_bytes()) != record.get("section_sha256"):
-                return None
-        elif record.get("section_sha256") is not None:
-            return None
-        if _sha(page.read_bytes()) != record.get("image_sha256"):
+        # Retain the initially attested snapshots. A late reread must not
+        # silently become the comparison baseline for a changed source.
+        section_bytes = section.read_bytes() if section.exists() else None
+        image_bytes = page.read_bytes()
+        if (
+            (_sha(section_bytes) if section_bytes is not None else None)
+            != record.get("section_sha256")
+            or _sha(image_bytes) != record.get("image_sha256")
+        ):
             return None
         pdic = pdic_path_for_image(page)
         snapshot = _snapshot(cache, pdic)
@@ -252,16 +257,15 @@ def load_review_risk_witness(
         section_key = (
             section_key_for_source_point(
                 page, section, row["source_x"], row["source_y"]
-            ) if section.exists() else "whole-page"
+            ) if section_bytes is not None else "whole-page"
         )
         if section_key is None or section_key != row.get("section_key"):
             return None
         if not _sources_current(
             project_page=page, cache=cache, pdic=pdic, section=section,
             cache_pdic_snapshot=snapshot,
-            image_bytes=page.read_bytes(),
-            section_bytes=section.read_bytes() if section.exists() else None,
-        ):
+            image_bytes=image_bytes, section_bytes=section_bytes,
+        ) or origin.read_bytes() != origin_bytes:
             return None
         return ReviewRiskWitness(
             project_key=str(project), page_key=page_key,
