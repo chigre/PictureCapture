@@ -180,7 +180,7 @@ def _analyse_dictionary_page(
             for line in existing:
                 try:
                     point = geometry.transform.source_to_canonical_point(
-                        (line.x, line.y), source.size,
+                        line.x, line.y, source.size,
                     )
                 except (TypeError, ValueError, AttributeError):
                     continue
@@ -217,7 +217,7 @@ def _analyse_dictionary_page(
                 ):
                     continue
                 source_point = geometry.transform.canonical_to_source_point(
-                    (start_x, line_v), source.size,
+                    start_x, line_v, source.size,
                 )
                 additions.append(AuxiliaryLine(
                     int(round(source_point[0])), int(round(source_point[1])),
