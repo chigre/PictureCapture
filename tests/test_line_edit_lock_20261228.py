@@ -43,3 +43,18 @@ def test_line_lock_cannot_be_enabled_inside_an_active_line_editor():
     toggle_line_edit_lock(app)
     assert app._line_edit_locked is False
     assert "先退出" in app.status_var.value
+
+
+def test_line_lock_cannot_be_enabled_while_batch_is_running():
+    from picture_capture.ui.line_edit_lock import toggle_line_edit_lock
+
+    app = SimpleNamespace(
+        _line_edit_locked=False,
+        auxiliary_mode_var=SimpleNamespace(get=lambda: False),
+        _section_editing=False,
+        _batch_active=True,
+        status_var=Status(),
+    )
+    toggle_line_edit_lock(app)
+    assert app._line_edit_locked is False
+    assert "批处理结束" in app.status_var.value

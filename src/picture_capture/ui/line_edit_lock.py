@@ -22,11 +22,14 @@ def block_line_edit_if_locked(app, action: str = "修改词条画线") -> bool:
 def toggle_line_edit_lock(app) -> None:
     if not is_line_edit_locked(app):
         auxiliary_mode = getattr(app, "auxiliary_mode_var", None)
-        if ((auxiliary_mode is not None and bool(auxiliary_mode.get()))
-                or bool(getattr(app, "_section_editing", False))):
+        active_line_editor = (
+            (auxiliary_mode is not None and bool(auxiliary_mode.get()))
+            or bool(getattr(app, "_section_editing", False))
+        )
+        if active_line_editor or bool(getattr(app, "_batch_active", False)):
             status = getattr(app, "status_var", None)
             if status is not None:
-                status.set("请先退出手动辅助线或Section编辑模式，再启用【禁】。")
+                status.set("请先退出手动辅助线/Section编辑模式并等待批处理结束，再启用【禁】。")
             return
     app._line_edit_locked = not is_line_edit_locked(app)
     from .workspace_tools import refresh_macaron_action_buttons
