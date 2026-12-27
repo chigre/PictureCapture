@@ -107,3 +107,17 @@ def test_modal_confirmation_cannot_reenter_close_or_confirm(tmp_path):
     owner.close_without_save(w, deps=deps)
     assert calls.count("assemble") == calls.count("destroy") == len(prompts) == 1
     assert not vars(w).get("_profile_close_in_progress")
+
+
+def test_earlier_uncertain_publication_is_not_erased_by_validation_rejection(tmp_path):
+    w, deps, calls, prompts, settings, profile = fixture(tmp_path, fault="disk")
+    owner.close_without_save(w, deps=deps)
+    assert w._profile_publication_uncertain
+
+    def invalid():
+        raise ValueError("new invalid input")
+    w._settings_from_ui = invalid
+    owner.close_without_save(w, deps=deps)
+    assert w._profile_draft_rejected and w._profile_publication_uncertain
+    assert not prompts and "destroy" not in calls
+    assert settings.read_bytes() == b"3" and profile.read_bytes() == b"old profile"

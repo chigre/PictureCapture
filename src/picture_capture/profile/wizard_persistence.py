@@ -70,9 +70,12 @@ def save_profile_progress(
             finalize=finalize, apply_runtime=apply_runtime,
         )
         self.parent.status_var.set(status)
+        self._profile_publication_uncertain = False
         return True
     except Exception as exc:
         self._profile_draft_rejected = isinstance(exc, ProfileDraftRejected)
+        if not self._profile_draft_rejected:
+            self._profile_publication_uncertain = True
         messagebox.showerror(
             "Project Profile 保存失败", str(exc), parent=self,
         )
@@ -148,7 +151,8 @@ def close_without_save(self, *, deps) -> None:
             apply_runtime=True,
             status="Project Profile 当前内容已保存",
         ):
-            if not state.get("_profile_draft_rejected"):
+            if (not state.get("_profile_draft_rejected")
+                    or state.get("_profile_publication_uncertain")):
                 return
             if not messagebox.askyesno(
                 "放弃本次未保存的 Profile 输入？",
