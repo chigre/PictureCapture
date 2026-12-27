@@ -6,6 +6,10 @@ if TYPE_CHECKING:
     from ..models import AppSettings
 
 
+class ProfileDraftRejected(ValueError):
+    """The current save attempt stopped before touching live or disk settings."""
+
+
 def persist_current_profile(
     self, *, finalize: bool = False, apply_runtime: bool = False,
 
@@ -17,22 +21,25 @@ def persist_current_profile(
     write_project_profile = deps["write_project_profile"]
     project_profile_path = deps["project_profile_path"]
     """Write current Wizard fields so navigation/closing cannot lose work."""
-    if self.parent.project is not self.project:
-        raise ValueError("项目已经切换，拒绝保存旧 Profile。")
-    settings = self._settings_from_ui()
-    if not finalize:
-        # A partial Wizard save is a recoverable draft, not proof that a
-        # new-project Profile has completed the full setup workflow.
-        settings.profile_setup_version = int(
-            getattr(self.working, "profile_setup_version", 0) or 0
+    try:
+        if self.parent.project is not self.project:
+            raise ValueError("项目已经切换，拒绝保存旧 Profile。")
+        settings = self._settings_from_ui()
+        if not finalize:
+            # A partial Wizard save is a recoverable draft, not proof that a
+            # new-project Profile has completed the full setup workflow.
+            settings.profile_setup_version = int(
+                getattr(self.working, "profile_setup_version", 0) or 0
+            )
+        settings.profile_last_validated_pages = list(
+            getattr(self.working, "profile_last_validated_pages", []) or []
         )
-    settings.profile_last_validated_pages = list(
-        getattr(self.working, "profile_last_validated_pages", []) or []
-    )
-    # Catch effective input changes even if a Tk after-idle change callback
-    # has not run yet (for example Return followed immediately by Save).
-    if profile_validation_changed(self.working, settings):
-        settings.profile_last_validated_pages = []
+        # Catch effective input changes even if a Tk after-idle change callback
+        # has not run yet (for example Return followed immediately by Save).
+        if profile_validation_changed(self.working, settings):
+            settings.profile_last_validated_pages = []
+    except Exception as exc:
+        raise ProfileDraftRejected(str(exc)) from exc
     copy_settings(self.parent.settings, settings)
     self.parent.settings.to_json(settings_path(self.project.root))
     write_project_profile(
@@ -57,6 +64,7 @@ def save_profile_progress(
     deps,
 ) -> bool:
     messagebox = deps["messagebox"]
+    self._profile_draft_rejected = False
     try:
         self._persist_current_profile(
             finalize=finalize, apply_runtime=apply_runtime,
@@ -64,6 +72,7 @@ def save_profile_progress(
         self.parent.status_var.set(status)
         return True
     except Exception as exc:
+        self._profile_draft_rejected = isinstance(exc, ProfileDraftRejected)
         messagebox.showerror(
             "Project Profile 保存失败", str(exc), parent=self,
         )
@@ -86,6 +95,8 @@ def move_step(self, delta: int) -> None:
 
 def save_and_close(self, *, deps) -> None:
     messagebox = deps["messagebox"]
+    if vars(self).get("_closing") or vars(self).get("_profile_close_in_progress"):
+        return
     # The confirmation button saves immediately, even if the user chooses
     # to go back to validation instead of closing the Wizard.
     if not self._save_profile_progress(
@@ -125,28 +136,44 @@ def save_and_close(self, *, deps) -> None:
 def close_without_save(self, *, deps) -> None:
     messagebox = deps["messagebox"]
     PROFILE_SETUP_VERSION = deps["PROFILE_SETUP_VERSION"]
-    # 关闭也先保存当前页；因此误关窗口不会丢掉尚未切页的输入。
-    if not self._save_profile_progress(
-        finalize=False,
-        apply_runtime=True,
-        status="Project Profile 当前内容已保存",
-    ):
+    state = vars(self)
+    if state.get("_closing") or state.get("_profile_close_in_progress"):
         return
-    if self.new_project and int(
-        getattr(self.parent.settings, "profile_setup_version", 0) or 0
-    ) < PROFILE_SETUP_VERSION:
-        if not messagebox.askyesno(
-            "尚未完成 Project Profile",
-            "当前内容已经保存。项目 Profile 尚未完整确认，确定先关闭吗？"
-            "以后可从【项目Profile】继续。",
-            parent=self,
+    state["_profile_close_in_progress"] = True
+    try:
+        # Preserve normal draft saving. Only a proven prepublication rejection
+        # may offer discard; a disk or live publication failure is uncertain.
+        if not self._save_profile_progress(
+            finalize=False,
+            apply_runtime=True,
+            status="Project Profile 当前内容已保存",
         ):
+            if not state.get("_profile_draft_rejected"):
+                return
+            if not messagebox.askyesno(
+                "放弃本次未保存的 Profile 输入？",
+                "本次保存未进入配置写入步骤。是否放弃本次未保存的输入并关闭？"
+                "此前已经保存的内容不会因此被撤销。",
+                default="no", parent=self,
+            ):
+                return
+        elif self.new_project and int(
+            getattr(self.parent.settings, "profile_setup_version", 0) or 0
+        ) < PROFILE_SETUP_VERSION:
+            if not messagebox.askyesno(
+                "尚未完成 Project Profile",
+                "当前内容已经保存。项目 Profile 尚未完整确认，确定先关闭吗？"
+                "以后可从【项目Profile】继续。",
+                parent=self,
+            ):
+                return
+        self._closing = True
+        if self._validation_running:
+            self._validation_close_requested = True
+            self._validation_stop_event.set()
+            self.validation_status_var.set("正在安全结束当前测试页，完成后关闭…")
             return
-    self._closing = True
-    if self._validation_running:
-        self._validation_close_requested = True
-        self._validation_stop_event.set()
-        self.validation_status_var.set("正在安全结束当前测试页，完成后关闭…")
-        return
-    self.destroy()
+        self.destroy()
+    finally:
+        state.pop("_profile_close_in_progress", None)
 
