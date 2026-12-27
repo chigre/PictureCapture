@@ -6,6 +6,7 @@ implementations and obtains runtime-patchable globals from its caller.
 from __future__ import annotations
 from typing import Any, TYPE_CHECKING
 from copy import copy
+from dataclasses import fields
 from ...io.formats import write_text_atomic
 from .task_parameter_groups import validate_display_edits, review_zoom_steps
 from .publication_guard import (
@@ -16,6 +17,7 @@ from ...illustration.candidate_size import validate_illustration_edits
 from ...profile.ocr_parameter_contract import (
     validate_refinement_input, OCR_BACKEND_FIELDS, profile_validation_changed,
     REVIEWED_INPUT_BOUNDS, validate_reviewed_input, validate_white_threshold_order,
+    validate_shared_edited_settings,
 )
 if TYPE_CHECKING:
     import tkinter as tk
@@ -220,6 +222,7 @@ def save_settings(self, *, close: bool = True, show_errors: bool = True, deps: d
         return False
     publication_started = False
     publication_stage = ""
+    original_settings = None
     reload_wordslist = None
     if getattr(self, "_settings_wordslist_refresh_pending", False) and self.parent.project:
         reload_wordslist = lambda: self.parent._request_wordslist_reload(persist=False, redraw=False)
@@ -362,20 +365,7 @@ def save_settings(self, *, close: bool = True, show_errors: bool = True, deps: d
             self.parent.settings.review_zoom_percent = (
                 0.0 if review_zoom_percent == 0 else review_zoom_percent
             )
-        if not 0 <= int(self.parent.settings.crop_parallel_workers) <= 8:
-            raise ValueError("切图并行进程数必须为 0–8；0 表示自动，1 表示串行。")
-        if not 1.0 <= float(self.parent.settings.paddle_band_width_ratio) <= 100.0:
-            raise ValueError("候选带宽比例必须在 1–100 之间；100 即原候选带宽。")
-        if int(self.parent.settings.paddle_max_input_side) < 256:
-            raise ValueError("OCR输入最大长边必须至少为 256 px。")
-        if str(self.parent.settings.paddle_preprocessing) not in {
-            "original", "grayscale", "auto_contrast", "binary",
-        }:
-            raise ValueError("OCR图像预处理必须为 original/grayscale/auto_contrast/binary 之一。")
-        if not 10.0 <= float(self.parent.settings.paddle_separator_roi_width_ratio) <= 100.0:
-            raise ValueError("Y精修横向分析范围必须在 10–100% 之间。")
-        if not 1 <= float(self.parent.settings.right_ratio) <= 100:
-            raise ValueError("横线显示长度必须在 1–100% 之间。")
+        validate_shared_edited_settings(self.parent.settings, edited_fields)
         if self.parent.settings.headword_sort_mode == "custom":
             parse_custom_order(self.parent.settings.headword_custom_order)
         if not hasattr(self, "_settings_saved_inputs") or getattr(self, "_profile_selection_changed", False):
@@ -455,6 +445,14 @@ def save_settings(self, *, close: bool = True, show_errors: bool = True, deps: d
         self._profile_selection_changed = False
     except Exception as exc:
         self._last_settings_error = str(exc)
+        # save() also has direct callers (for example reusable defaults).
+        # Roll back live fields here, not only in the lifecycle wrapper.
+        # Preserve the shared settings object and never roll back disk blindly.
+        if original_settings is not None:
+            for field in fields(original_settings):
+                previous = getattr(original_settings, field.name)
+                if getattr(self.parent.settings, field.name) != previous:
+                    setattr(self.parent.settings, field.name, previous)
         if publication_started:
             # Earlier independent files may already be committed. Never claim
             # rollback of disk files or overwrite an intervening foreign edit.

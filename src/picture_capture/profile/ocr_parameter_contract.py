@@ -17,13 +17,24 @@ def validate_separator_safety_px(value):
     return int(number)
 
 
+def profile_inputs_configured(settings):
+    """An explicit parser draft is configured even before setup confirmation.
+
+    Reused project parameters and saved partial drafts may deliberately lack
+    the completion marker. Their explicit parser controls still distinguish
+    them from a fresh default or an unmigrated legacy Profile.
+    """
+    return bool(getattr(settings, "profile_setup_version", 0)
+                or getattr(settings, "profile_parser_controls_version", 0))
+
+
 def retained_backend_overrides(previous, current):
     """Retain configured backends on an unrelated edit of an existing Profile.
 
     A new Profile or changed language/orientation uses the usual mapping.
     Lens is deliberately excluded because it follows the headword language.
     """
-    if (not getattr(previous, "profile_setup_version", 0)
+    if (not profile_inputs_configured(previous)
             or previous.ocr_language != current.ocr_language
             or previous.layout_writing_mode != current.layout_writing_mode
             or previous.layout_text_direction != current.layout_text_direction):
@@ -73,6 +84,7 @@ VALIDATION_SENSITIVE_FIELDS = (
     "layout_writing_mode", "layout_text_direction", "layout_transform",
     "layout_columns_policy", "layout_column_separator_mode",
     "columns", "start_y", "bottom_y", "manual_x", "column_width", "gutter",
+    "column_start_offsets",
     "character_height", "row_padding", "body_indent", "horizontal_tolerance",
     "dictionary_body_page_range", "dictionary_profile_id",
     "profile_header_mode", "profile_header_percent",
@@ -194,7 +206,7 @@ def should_reseed_headword_preset(previous, current, profile_key, *, explicit=Fa
     overwrite expert recognition thresholds that are not on the wizard.
     """
     return (
-        explicit or not getattr(previous, "profile_setup_version", 0)
+        explicit or not profile_inputs_configured(previous)
         or previous.dictionary_profile_id != profile_key
         or previous.ocr_language != current.ocr_language
     )
@@ -221,3 +233,31 @@ def headword_dependency_notes(*, ordinary, numbered, marker, bracket, single,
     if not single or not right_context:
         notes.append("大字右侧检测宽度保留；未开启大字单字及右侧辅助检测时不生效。")
     return notes
+
+
+def validate_shared_edited_settings(settings, edited_fields):
+    """Check the existing common input contract only on explicit edits.
+
+    Historical values are not migrated just because another control changed.
+    Geometry-dependent validation and per-action OCR availability remain with
+    their existing owners.
+    """
+    if "crop_parallel_workers" in edited_fields:
+        if not 0 <= int(settings.crop_parallel_workers) <= 8:
+            raise ValueError("切图并行进程数必须为 0–8；0 表示自动，1 表示串行。")
+    if "paddle_band_width_ratio" in edited_fields:
+        if not 1.0 <= float(settings.paddle_band_width_ratio) <= 100.0:
+            raise ValueError("候选带宽比例必须在 1–100 之间；100 即原候选带宽。")
+    if "paddle_max_input_side" in edited_fields:
+        validate_reviewed_input("paddle_max_input_side", settings.paddle_max_input_side)
+    if "paddle_preprocessing" in edited_fields:
+        if str(settings.paddle_preprocessing) not in {
+            "original", "grayscale", "auto_contrast", "binary",
+        }:
+            raise ValueError("OCR图像预处理必须为 original/grayscale/auto_contrast/binary 之一。")
+    if "paddle_separator_roi_width_ratio" in edited_fields:
+        if not 10.0 <= float(settings.paddle_separator_roi_width_ratio) <= 100.0:
+            raise ValueError("Y精修横向分析范围必须在 10–100% 之间。")
+    if "right_ratio" in edited_fields:
+        if not 1 <= float(settings.right_ratio) <= 100:
+            raise ValueError("横线显示长度必须在 1–100% 之间。")
