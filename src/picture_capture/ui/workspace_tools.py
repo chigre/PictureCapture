@@ -49,7 +49,7 @@ TASK_GROUPS = (
 )
 
 
-# Approved pastel backgrounds and legible text for 普 / O / 校.
+# Approved pastel backgrounds and legible text for 普 / O / 校 / 禁.
 # Colours in each tuple: (background, foreground, hover/pressed background).
 # Classic Tk.Button avoids native ttk themes ignoring coloured backgrounds.
 MACARON_ACTION_COLORS = {
@@ -65,22 +65,30 @@ MACARON_ACTION_COLORS = {
         "light": ("#C4EAD8", "#245C47", "#AEDFC8"),
         "dark": ("#376A58", "#E9FFF3", "#477B65"),
     },
-    "存": {
-        "light": ("#FFF1B8", "#66501F", "#FFE69B"),
-        "dark": ("#6A5933", "#FFF4D2", "#806C40"),
+    "禁": {
+        "light": ("#E5E7EB", "#374151", "#D1D5DB"),
+        "dark": ("#4B5563", "#F3F4F6", "#5B6777"),
     },
 }
 
 
-def _macaron_action_colors(label: str, mode: str) -> tuple[str, str, str]:
-    return MACARON_ACTION_COLORS[label][
-        "dark" if str(mode).lower() == "dark" else "light"
-    ]
+LINE_LOCK_ACTIVE_COLORS = {
+    "light": ("#F4A6A6", "#6B1F1F", "#E98787"),
+    "dark": ("#8D3434", "#FFF1F1", "#A94747"),
+}
+
+
+def _macaron_action_colors(label: str, mode: str, *, locked: bool = False) -> tuple[str, str, str]:
+    theme = "dark" if str(mode).lower() == "dark" else "light"
+    if label == "禁" and locked:
+        return LINE_LOCK_ACTIVE_COLORS[theme]
+    return MACARON_ACTION_COLORS[label][theme]
 
 
 def _apply_macaron_button_appearance(button: tk.Button, mode: str) -> None:
     background, foreground, hovered = _macaron_action_colors(
         button._pc_macaron_label, mode,
+        locked=bool(getattr(button, "_pc_lock_active", False)),
     )
     button.configure(
         bg=hovered if button._pc_macaron_hovered else background,
@@ -93,6 +101,8 @@ def refresh_macaron_action_buttons(app: Any) -> None:
     for button in getattr(app, "workspace_macaron_buttons", ()):
         try:
             if button.winfo_exists():
+                if getattr(button, "_pc_macaron_label", "") == "禁":
+                    button._pc_lock_active = bool(getattr(app, "_line_edit_locked", False))
                 _apply_macaron_button_appearance(button, app.appearance_mode)
         except (AttributeError, tk.TclError):
             # A previous toolbar may have been destroyed during mode changes.
@@ -103,8 +113,9 @@ def _create_macaron_action_button(
     app: Any, parent: tk.Misc, label: str, command: Any,
 ) -> tk.Button:
     """Build a centred pastel shortcut with reliable native-Tk colours."""
+    locked = label == "禁" and bool(getattr(app, "_line_edit_locked", False))
     background, foreground, hovered = _macaron_action_colors(
-        label, app.appearance_mode,
+        label, app.appearance_mode, locked=locked,
     )
     button = tk.Button(
         parent, text=label, width=2, command=command,
@@ -118,6 +129,7 @@ def _create_macaron_action_button(
     button._pc_skip_classic_appearance = True
     button._pc_macaron_label = label
     button._pc_macaron_hovered = False
+    button._pc_lock_active = locked
 
     def set_hover(hovered: bool) -> None:
         button._pc_macaron_hovered = hovered
@@ -960,8 +972,8 @@ def enforce_header_min_width(app: Any) -> None:
 def _refresh_header_toolbar(app: Any, width: int) -> None:
     """Fill actually available space, never applying an arbitrary 650px cutoff.
 
-    With room for the whole toolbar, show zoom and 普/O/校/存. With less room,
-    show 普/O/校/存 alone rather than hiding them and leaving a large blank gap.
+    With room for the whole toolbar, show zoom and 普/O/校/禁. With less room,
+    show 普/O/校/禁 alone rather than hiding them and leaving a large blank gap.
     The four permanent left-hand text buttons and window presets never hide.
     """
     shortcuts = getattr(app, "workspace_header_shortcut_buttons", ())
@@ -1038,13 +1050,15 @@ def install_header_quick_controls(app: Any) -> None:
         ("普", app.run_normal_draw_action, "普通画线"),
         ("O", app.run_ocr_draw_action, "OCR画线"),
         ("校", app.open_review, "词条校对"),
-        ("存", app.save_current_page, "保存当前页"),
+        ("禁", app.toggle_line_edit_lock, "锁定/解除词条画线：锁定后禁止新增、删除和移动；文字仍可编辑。状态跨页面及重启保留。"),
     )
     from .illustrated_action_router import run_page_quick_action
     for label, callback, tooltip in shortcuts:
-        command = lambda normal=callback, role={"普": "open", "O": "ocr", "校": "open", "存": "save"}[label]: (
-            run_page_quick_action(app, role, normal)
-        )
+        if label == "禁":
+            command = callback
+        else:
+            role = {"普": "open", "O": "ocr", "校": "open"}[label]
+            command = lambda normal=callback, role=role: run_page_quick_action(app, role, normal)
         button = _create_macaron_action_button(app, host, label, command)
         button.pack(side="left", padx=(1, 0))
         app._attach_tooltip(button, tooltip)

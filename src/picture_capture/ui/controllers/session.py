@@ -65,6 +65,7 @@ class SessionController:
                 "appearance_mode": app.appearance_preference,
                 "workspace_mode": getattr(app, "workspace_mode", "最大"),
                 "section_expanded": dict(app.section_expanded),
+                "line_edit_locked": bool(getattr(app, "_line_edit_locked", False)),
             }
             rendered = json.dumps(state, ensure_ascii=False, indent=2)
             # Project open and layout restoration can request the same save

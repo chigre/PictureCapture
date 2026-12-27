@@ -357,6 +357,19 @@ def build_drawing_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
     illustrated = ttk.Frame(panel)
     from ..illustration.profile import effective_page_kind
     from .illustrated_dictionary_window import open_illustrated_dictionary_editor
+
+    guide_row = _row(ordinary)
+    _check(guide_row, "手动辅助线模式", app.auxiliary_mode_var, app.toggle_auxiliary_mode)
+    _button(guide_row, "撤销辅助线", app._auxiliary_controller.undo)
+    auto_row = _row(ordinary)
+    auxiliary_button = _button(auto_row, "自动辅助线", app.auto_draw_dictionary_auxiliary_lines)
+    section_button = _button(auto_row, "自动Section线", app.auto_draw_dictionary_section_lines)
+    app._attach_tooltip(auxiliary_button, "识别每栏X画标题，在标题上方添加辅助线；与PDIC词条线分开保存，重复执行会去重。")
+    app._attach_tooltip(section_button, "定位中间栏第一处X部标签，在其上方添加本页Section起始线；已有手工Section不会被覆盖。")
+    auto_both_row = _row(ordinary)
+    both_button = _button(auto_both_row, "一键生成两类线", app.auto_draw_dictionary_markers)
+    _button(auto_both_row, "编辑当前Section", app.toggle_current_page_section_editing)
+    app._attach_tooltip(both_button, "一次OCR同时生成各栏X画辅助线和中间栏X部Section线；写入前显示候选数量并征求确认。")
     for group in ACTION_GROUPS:
         if group is None:
             _separator(ordinary)
@@ -391,10 +404,6 @@ def build_drawing_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
                     button.configure(text="结束编辑'REF'", style="PC.EditActive.TButton")
     from .ocr_detection_inspector import show_ocr_decision_inspector
     _button(_row(ordinary), "OCR／融合画线决策可视化（只读）", lambda: show_ocr_decision_inspector(app))
-    row = _row(ordinary)
-    _check(row, "辅助线模式", app.auxiliary_mode_var, app.toggle_auxiliary_mode)
-    _button(row, "撤销辅助线", app._auxiliary_controller.undo)
-
     # Spatial pages have their own operations and never invoke PDIC separator
     # drawing by accident. Traditional controls remain intact and reversible.
     row = _row(illustrated)

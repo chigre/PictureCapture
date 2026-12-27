@@ -147,6 +147,8 @@ from .ui import main_display_cache as _main_display_cache
 from .ui import main_pdic_persistence as _main_pdic_persistence
 from .ui import main_dialog_lifecycle as _main_dialog_lifecycle
 from .ui import canvas_pointer_workflow as _canvas_pointer
+from .ui import dictionary_marker_workflow as _dictionary_marker_workflow
+from .ui.line_edit_lock import toggle_line_edit_lock as _toggle_line_edit_lock
 from .ui import main_appearance_policy as _main_appearance_policy
 from .ui import main_sidebar_sections as _sidebar_sections
 from .ui import review_crop_geometry as _review_crop_geometry
@@ -2788,6 +2790,18 @@ class PictureCaptureApp(tk.Tk):
         if self.ref_box_controller.pointer_active:
             self.ref_box_controller.stop_edit()
         self._auxiliary_controller.toggle_mode()
+
+    def toggle_line_edit_lock(self) -> None:
+        return _toggle_line_edit_lock(self)
+
+    def auto_draw_dictionary_auxiliary_lines(self) -> None:
+        return _dictionary_marker_workflow.auto_draw_dictionary_markers_selected_scope(self, mode="auxiliary")
+
+    def auto_draw_dictionary_section_lines(self) -> None:
+        return _dictionary_marker_workflow.auto_draw_dictionary_markers_selected_scope(self, mode="section")
+
+    def auto_draw_dictionary_markers(self) -> None:
+        return _dictionary_marker_workflow.auto_draw_dictionary_markers_selected_scope(self, mode="both")
 
     def toggle_ref_box_edit(self) -> None:
         self.ref_box_controller.toggle_edit()

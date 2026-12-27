@@ -295,6 +295,7 @@ def initialize_main_app(self, *, deps) -> None:
     self.session_controller = SessionController(self)
     self._session_path = self._default_session_state_path()
     self._last_session = self._read_session_state()
+    self._line_edit_locked = self._last_session.get("line_edit_locked") is True
     stored_mode = self._last_session.get("workspace_mode", "最大")
     self.workspace_mode = (
         "紧凑" if stored_mode in {"最简", "简单"} else stored_mode
