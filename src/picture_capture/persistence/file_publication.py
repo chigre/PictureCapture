@@ -30,6 +30,28 @@ def journal_path(parent: Path, token: str, state: str = "pending", *, namespace:
     return parent / f".{namespace}-publish-{token}.{state}.json"
 
 
+def _replace_verified(source: Path, target: Path) -> None:
+    """Verify a same-filesystem rename before advancing the journal state.
+
+    Metadata identity is a bounded-cost move witness, not a content hash or
+    protection against concurrent uncooperative writers. A no-op adapter
+    must never count as publication or successful rollback.
+    """
+    before = source.lstat()
+    os.replace(source, target)
+    try:
+        source.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        raise RuntimeError(f"Publication rename left its source in place: {source.name}")
+    after = target.lstat()
+    if (not stat.S_ISREG(after.st_mode)
+            or (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
+            != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)):
+        raise RuntimeError(f"Publication rename identity could not be verified: {target.name}")
+
+
 def _write_journal(path: Path, payload: dict) -> None:
     temp = _publish_temp_path(path)
     try:
@@ -37,7 +59,7 @@ def _write_journal(path: Path, payload: dict) -> None:
             json.dump(payload, stream, ensure_ascii=False)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temp, path)
+        _replace_verified(temp, path)
     finally:
         temp.unlink(missing_ok=True)
 
@@ -144,7 +166,7 @@ def recover_journal(
         # Roll back a transaction that never received the durable commit marker.
         for target, backup, existed in reversed(originals):
             if backup.exists():
-                os.replace(backup, target)
+                _replace_verified(backup, target)
             elif not existed:
                 target.unlink(missing_ok=True)
     # Once committed, these are only transaction-owned cleanup files. Leave
@@ -225,17 +247,18 @@ def publish_file_transaction(
     try:
         for target, backup, existed in originals:
             if existed:
-                os.replace(target, backup)
+                _replace_verified(target, backup)
         for temp, target in pairs:
             target.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(temp, target)
-        os.replace(journal, committed)
+            _replace_verified(temp, target)
+        _replace_verified(journal, committed)
     except Exception:
         # Preserve the journal and backups for the next recovery if rollback fails.
-        try:
-            recover_journal(journal)
-        except Exception as restore_exc:
-            raise RuntimeError(rollback_failure) from restore_exc
+        if not committed.exists():
+            try:
+                recover_journal(journal)
+            except Exception as restore_exc:
+                raise RuntimeError(rollback_failure) from restore_exc
         raise
     finally:
         if committed.exists():
