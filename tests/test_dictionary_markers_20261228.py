@@ -20,6 +20,8 @@ def test_stroke_heading_detects_thin_one_and_common_tesseract_glyph_confusions()
         # "一画": Tesseract sees the horizontal 一 and misreads 画 as 本.
         record("一", (489, 2245, 609, 2260), 0.95),
         record("本", (705, 2221, 817, 2316), 0.40),
+        # A same-row X部 label may share the header band; it is not body text.
+        record("部", (600, 2224, 660, 2310), 0.90),
         # Arabic stroke metadata must not become an auxiliary line.
         record("3", (500, 2400, 530, 2415), 0.95),
         record("画", (540, 2400, 590, 2415), 0.95),

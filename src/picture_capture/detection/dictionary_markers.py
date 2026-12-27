@@ -248,6 +248,7 @@ def detect_dictionary_stroke_headings(
                 extra_cjk = [
                     item for item in items
                     if item is not glyph and not any(item is n for n in number_boxes)
+                    and "部" not in item.text
                     and any("\u3400" <= char <= "\u9fff" for char in item.text)
                     and item.height >= 40
                     and abs(item.center_y - glyph.center_y) <= 0.55 * max(number_height, glyph_height)
