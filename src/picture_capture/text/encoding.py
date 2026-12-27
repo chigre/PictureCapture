@@ -176,15 +176,26 @@ def _read_noncomment_blocks(handle, *, chunk_size=262144):
         if len(lines) == 1:
             parts.append(chunk)
             continue
+        # ASCII proof excludes every non-LF str.strip whitespace character
+        # and apostrophe; empty records are filtered below. A carried line
+        # may contain earlier Unicode/whitespace, so check it separately.
+        canonical = chunk.isascii() and not any(c in chunk for c in " \t\r\v\f\x1c\x1d\x1e\x1f'")
         if parts:
             parts.append(lines[0])
             lines[0] = "".join(parts)
             parts.clear()
+            if canonical:
+                if (line := lines[0].strip()) and not line.startswith("'"):
+                    result.append(line)
+                del lines[0]
         tail = lines.pop()
         if tail:
             parts.append(tail)
-        result.extend([line for raw in lines
-                       if (line := raw.strip()) and not line.startswith("'")])
+        if canonical:
+            result.extend(filter(None, lines))
+        else:
+            result.extend([line for raw in lines
+                           if (line := raw.strip()) and not line.startswith("'")])
     if parts and (line := "".join(parts).strip()) and not line.startswith("'"):
         result.append(line)
     return result
