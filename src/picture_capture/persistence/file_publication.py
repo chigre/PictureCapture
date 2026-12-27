@@ -8,6 +8,7 @@ without guessing which of several output files is authoritative.
 """
 
 from collections.abc import Callable
+import errno
 import json
 import logging
 import os
@@ -51,6 +52,16 @@ def _replace_verified(source: Path, target: Path) -> None:
             or (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
             != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)):
         raise RuntimeError(f"Publication rename identity could not be verified: {target.name}")
+
+
+def _unlink_verified(path: Path) -> None:
+    """Confirm removal before retiring any recovery intent."""
+    path.unlink(missing_ok=True)
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return
+    raise OSError(errno.EIO, "Publication removal could not be verified", str(path))
 
 
 def _write_journal(path: Path, payload: dict) -> None:
@@ -199,14 +210,14 @@ def recover_journal(
             if backup.exists():
                 _replace_verified(backup, target)
             elif not existed:
-                target.unlink(missing_ok=True)
+                _unlink_verified(target)
     # Once committed, these are only transaction-owned cleanup files. Leave
     # the marker in place if removing one fails, so a later open can retry.
     # Validation and pending rollback failures never take this path.
     cleanup = [backup for _, backup, _ in originals] if committed else []
     try:
         for path in (*cleanup, *staged, journal):
-            path.unlink(missing_ok=True)
+            _unlink_verified(path)
     except OSError as exc:
         if pending or not defer_committed_cleanup:
             raise
