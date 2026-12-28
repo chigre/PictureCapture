@@ -18,7 +18,7 @@ from ..persistence.dictionary_patterns import read_patterns
 from ..persistence.page_sections import (
     PageSection,
     SectionPublishRetry,
-    read_page_sections,
+    parse_page_sections_bytes,
     write_page_sections,
 )
 from ..persistence.project_storage import (
@@ -50,6 +50,32 @@ def _image_revision(page: Path) -> tuple[int, int, int, int, int]:
     return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
 
 
+def _anchor_column(geometry, x, y, *, edge_only=False):
+    """Classify a source anchor against the live per-row geometry.
+
+    Prefer the nearest column start when an anchor lies close to its edge.
+    For hand-drawn auxiliary lines also permit in-column anchor positions.
+    Never assign a gutter/outside anchor to a distant column by default.
+    """
+    starts = [float(geometry.x_at(i, y)) for i in range(len(geometry.column_starts))]
+    widths = list(getattr(geometry, "column_widths", ()))
+    if not starts:
+        return None
+    nearest = min(range(len(starts)), key=lambda i: abs(starts[i]-x))
+    width = float(widths[nearest]) if nearest < len(widths) else 0.
+    # At least 12 pixels for manually placed points on the edge; scaled
+    # tolerance accounts for page size and the existing left-side drift.
+    edge_tolerance = max(12., .10*width)
+    if abs(starts[nearest]-x) <= edge_tolerance:
+        return nearest
+    if edge_only:
+        return None
+    for col,(start,col_width) in enumerate(zip(starts,widths)):
+        if start <= x <= start+float(col_width):
+            return col
+    return None
+
+
 def _ordinary_line_conflicts(entries, markers, geometry, source_size):
     """Report nearby ordinary PDIC anchors, without mutating any line layer."""
     result = []
@@ -57,10 +83,9 @@ def _ordinary_line_conflicts(entries, markers, geometry, source_size):
         if not (0 <= entry.x < source_size[0] and 0 <= entry.y < source_size[1]):
             continue
         x, y = geometry.transform.source_to_canonical_point(entry.x, entry.y, source_size)
-        starts = [float(geometry.x_at(i,y)) for i in range(len(geometry.column_starts))]
-        if not starts:
+        column = _anchor_column(geometry, x, y, edge_only=True)
+        if column is None:
             continue
-        column = min(range(len(starts)), key=lambda i: abs(starts[i]-x))
         for marker in markers:
             if column != marker["column"]:
                 continue
@@ -166,11 +191,7 @@ def _analyse_dictionary_page(
                 start_x = max(0.0, min(float(canonical_width-1), float(geometry.x_at(heading.column_index, line_v))))
                 duplicate = False
                 for old_x, old_v in existing_canonical:
-                    old_column = None
-                    for col, (col_start, col_width) in enumerate(zip(geometry.column_starts, geometry.column_widths)):
-                        if float(col_start) - 2 <= old_x <= float(col_start) + float(col_width) + 2:
-                            old_column = col
-                            break
+                    old_column = _anchor_column(geometry, old_x, old_v)
                     if old_column == heading.column_index and abs(old_v - line_v) <= max(
                         14, round(float(getattr(effective, "character_height", 84) or 84) * 0.35),
                     ):
@@ -205,8 +226,8 @@ def _analyse_dictionary_page(
             result["auxiliary_total"] = len(existing) + len(additions)
 
         if mode in {"section", "both"}:
-            existing_sections = read_page_sections(page)
             canonical_path, expected, fallback, source_bytes = _page_section_retry_state(page)
+            existing_sections = parse_page_sections_bytes(page, source_bytes, source_size=source.size)
             if existing_sections:
                 result["section_skip"] = "existing"
                 result["existing_section_preview"] = [

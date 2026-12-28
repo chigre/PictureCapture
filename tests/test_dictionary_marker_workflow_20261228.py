@@ -147,3 +147,18 @@ def test_diagnostic_pages_remain_reviewable_without_new_lines():
     ]
     assert diagnostic_indices(rows)=={0,1,2}
     assert not proposal_keys(rows[0])
+
+
+def test_anchor_column_uses_dynamic_edge_and_rejects_distant_body_anchor():
+    from types import SimpleNamespace
+    from picture_capture.ui.dictionary_marker_workflow import _anchor_column
+
+    geo=SimpleNamespace(column_starts=[55,1345,2635],column_widths=[1170]*3,
+                        x_at=lambda col,y:[55,1345,2635][col]-round(y*.04))
+    # Dynamic lane starts 135 pixels earlier at this row; old static test
+    # would fail to recognize its own previously saved auxiliary line.
+    assert _anchor_column(geo,1210,3375)==1
+    assert _anchor_column(geo,1210,3375,edge_only=True)==1
+    assert _anchor_column(geo,1800,3375)==1
+    assert _anchor_column(geo,1800,3375,edge_only=True) is None
+    assert _anchor_column(geo,3900,3375) is None

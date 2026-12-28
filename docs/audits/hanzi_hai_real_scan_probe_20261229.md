@@ -64,3 +64,40 @@ baseline agreement is not a full manual audit of semantic entry accuracy.
 Additional accessible export PNG_training_20261105_175617_052174.zip
 contains three 世纪汉英 pages, not Hanzi Hai. The original scan archives and
 derived image overlays remain private; only the audit findings are committed.
+
+
+## Five-template robustness probe, December 29 follow-up
+
+Archive SHA-256: af514071aa29ab719a0989036de5e47ba41311d05549dd6ab30b3603f5d89581.
+Same seven original scans and verified detector blob
+61ab9793e19e39fbdbae5ba8aa488a50dd4d128f; fixed exported geometry and
+equivalent Otsu helper. Five tight glyph crops (九画, 十画, 十一画, 十四画,
+十五画) were individually used with column-relative position calibration
+and extraction threshold .78. All 35 detector calls completed. The
+following table summarizes five target similarities per template:
+
+| Template | 九画 | 十画 | 十一画 | 十四画 | 十五画 | Other six pages |
+|---|---:|---:|---:|---:|---:|---:|
+| 九画 | .971 | .953 | .894 | .970 | .979 | 0 |
+| 十画 | .983 | .933 | .895 | .951 | .965 | 0 |
+| 十一画 | .985 | .922 | .920 | .943 | .954 | 0 |
+| 十四画 | .908 | .957 | .953 | .982 | .973 | 0 |
+| 十五画 | .969 | .925 | .870 | .952 | .983 | 0 |
+
+All 25 same-page target/template combinations survive .82 and .86; 22
+survive .90. Excluding each template's own glyph leaves 20 cross-instance
+matches at .82, still from the same development page, not independent
+positive-page validation. Lower threshold extraction produced zero
+candidates on the other six pages, not a general false-positive guarantee.
+Do not change .82 default or claim a measured benefit of column calibration
+without independent cross-page validation. The uncalibrated comparison did
+not finish and is excluded.
+
+The HZH2197 ordinary anchors are all X=44. Its first physical lane start
+is X=55. Conflict inspection now uses the live row-dependent column start
+and a bounded near-edge tolerance; this retains the observed 11-pixel
+offset without assigning distant body anchors to arbitrary columns.
+Existing auxiliary anchors use the same dynamic geometry so a previously
+saved line on a curved lane remains recognized on repeated runs. Review
+remains available for conflicts/warnings even when existing-sidecar
+suppression leaves zero new candidates. No automatic PDIC deletion.
