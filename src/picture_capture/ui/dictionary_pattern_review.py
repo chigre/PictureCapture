@@ -66,11 +66,13 @@ def diagnostic_indices(rows):
                  or row.get("pattern_warnings"))}
 
 
-def review_dictionary_proposals(app, results, *, title):
+def review_dictionary_proposals(app, results, *, title, read_only=False):
     from .dictionary_marker_workflow import _image_revision
 
     rows = [row for row in results if row and "index" in row]
     eligible = set().union(*(proposal_keys(row) for row in rows))
+    if read_only:
+        eligible.clear()
     checked = set(eligible)
     diagnostics = diagnostic_indices(rows)
     accepted = None
@@ -81,7 +83,9 @@ def review_dictionary_proposals(app, results, *, title):
     win.grab_set()
     host = ttk.Frame(win)
     host.pack(fill="both",expand=True)
-    ttk.Label(win,text="红色：新增辅助线；蓝色：新增Section；虚框：匹配到的字形。点击画线或匹配框可单独取消/恢复；双击左侧切换整页。灰色虚线为不写入；绿/青色为已有线；橙色十字为普通线冲突。").pack(fill="x")
+    legend = ("紫色虚框及短线：原始图案匹配；绿/青色：已有线；橙色十字：普通线冲突。只读检查，不写入。" if read_only else
+              "红色：新增辅助线；蓝色：新增Section；虚框：匹配到的字形。点击画线或匹配框可单独取消/恢复；双击左侧切换整页。灰色虚线为不写入；绿/青色为已有线；橙色十字为普通线冲突。")
+    ttk.Label(win,text=legend,wraplength=1080).pack(fill="x")
     sidebar = ttk.Frame(host)
     sidebar.pack(side="left",fill="y")
     table = ttk.Treeview(sidebar,columns=("approve","page","aux","sec","diagnostic"),show="headings",height=20,selectmode="browse")
@@ -112,11 +116,14 @@ def review_dictionary_proposals(app, results, *, title):
         index=int(row["index"])
         keys = proposal_keys(row) & eligible
         active = keys & checked
-        mark = "—" if not keys else "✓" if active == keys else "◩" if active else "□"
+        mark = "只读" if read_only else "—" if not keys else "✓" if active == keys else "◩" if active else "□"
         aux = sum(k[1] == "auxiliary" for k in active)
         sec = sum(k[1] == "section" for k in active)
-        return (mark, Path(row["page"]).name, f"{aux}/{row.get('auxiliary_count',0)}",
-                f"{sec}/1" if row.get("section_candidate") else "—",
+        if read_only:
+            aux = sum(item["role"] == "auxiliary" for item in row.get("raw_matches", []))
+            sec = sum(item["role"] == "section" for item in row.get("raw_matches", []))
+        return (mark, Path(row["page"]).name, str(aux) if read_only else f"{aux}/{row.get('auxiliary_count',0)}",
+                str(sec) if read_only else f"{sec}/1" if row.get("section_candidate") else "—",
                 f"冲突 {len(row.get('ordinary_conflicts', []))}" if row.get("ordinary_conflicts") else
                 "失败" if row.get("status") != "ok" else "警告" if row.get("pattern_warnings") else "—")
     for key,row in by_id.items():
@@ -156,11 +163,18 @@ def review_dictionary_proposals(app, results, *, title):
                     canvas.create_text(bx0,by0,anchor="sw",text=f"{'✓' if active else '×'} {score:.1%}",fill=color,tags=(tag,))
                 canvas.tag_bind(tag,"<Button-1>",lambda _event,k=key:toggle_candidate(k))
             index=int(row["index"])
-            for i,item in enumerate(row.get("review_auxiliary",[])):
+            if read_only:
+                for item in row.get("raw_matches", []):
+                    x0,y0,x1,y1=(v*scale for v in item["glyph_box"])
+                    canvas.create_rectangle(x0,y0,x1,y1,outline="#9254bd",dash=(4,2),width=2)
+                    canvas.create_text(x0,y0,anchor="sw",text=f"{item['score']:.1%}",fill="#9254bd")
+                    y=item["top_v"]*scale
+                    canvas.create_line(x0-8,y,x1+8,y,fill="#9254bd",width=2)
+            for i,item in enumerate([] if read_only else row.get("review_auxiliary",[])):
                 draw_candidate((index,"auxiliary",i),item["glyph_box"],item["score"],"#dc0035",
                                item["x0"]*scale,item["x1"]*scale,item["top_v"]*scale)
             sec=row.get("section_candidate")
-            if sec:
+            if sec and not read_only:
                 draw_candidate((index,"section",0),sec.get("glyph_box"),sec.get("score",0.),
                                "#1468c4",0,w,sec["top_v"]*scale)
             # Previously persisted lines are read-only reference overlays.
@@ -251,14 +265,18 @@ def review_dictionary_proposals(app, results, *, title):
     table.bind("<space>",toggle)
     bottom=ttk.Frame(win)
     bottom.pack(fill="x")
-    ttk.Button(bottom,text="切换当前页勾选",command=toggle).pack(side="left")
-    ttk.Button(bottom,text="全选",command=lambda:set_all(True)).pack(side="left")
-    ttk.Button(bottom,text="全不选",command=lambda:set_all(False)).pack(side="left")
+    if not read_only:
+        ttk.Button(bottom,text="切换当前页勾选",command=toggle).pack(side="left")
+        ttk.Button(bottom,text="全选",command=lambda:set_all(True)).pack(side="left")
+        ttk.Button(bottom,text="全不选",command=lambda:set_all(False)).pack(side="left")
     ttk.Button(bottom,text="下一处冲突/警告",command=next_diagnostic).pack(side="left")
     ttk.Button(bottom,text="适应宽度",command=lambda:zoom(None)).pack(side="left")
     ttk.Button(bottom,text="100%",command=lambda:zoom(1.)).pack(side="left")
-    ttk.Button(bottom,text="确认勾选页面",command=confirm).pack(side="right")
-    ttk.Button(bottom,text="取消全部写入",command=win.destroy).pack(side="right")
+    if read_only:
+        ttk.Button(bottom,text="关闭只读检查",command=win.destroy).pack(side="right")
+    else:
+        ttk.Button(bottom,text="确认勾选页面",command=confirm).pack(side="right")
+        ttk.Button(bottom,text="取消全部写入",command=win.destroy).pack(side="right")
     if rows:
         first=str(min(diagnostics)) if diagnostics else next((str(i[0]) for i in sorted(eligible)),str(rows[0]["index"]))
         table.selection_set(first)

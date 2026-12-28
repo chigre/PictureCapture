@@ -162,3 +162,34 @@ def test_anchor_column_uses_dynamic_edge_and_rejects_distant_body_anchor():
     assert _anchor_column(geo,1800,3375)==1
     assert _anchor_column(geo,1800,3375,edge_only=True) is None
     assert _anchor_column(geo,3900,3375) is None
+
+
+def test_read_only_batch_can_review_while_locked_without_saving(tmp_path, monkeypatch):
+    from dataclasses import dataclass
+    from types import SimpleNamespace
+    from picture_capture.ui import dictionary_marker_workflow as workflow
+    from picture_capture.ui import dictionary_pattern_review as review
+
+    @dataclass
+    class Settings:
+        character_height: int = 80
+    project = SimpleNamespace(root=tmp_path, images=[tmp_path/"1.png"])
+    status=[]
+    calls=[]
+    sample=[{"role":"auxiliary"}]
+    monkeypatch.setattr(workflow,"read_patterns",lambda root:(sample,.82))
+    monkeypatch.setattr(workflow,"_analyse_dictionary_page",lambda *a,**k:{"status":"ok","index":0,"page":project.images[0]})
+    monkeypatch.setattr(review,"review_dictionary_proposals",lambda app,rows,**kw:calls.append(kw))
+    monkeypatch.setattr(workflow,"_write_dictionary_marker_proposals",lambda *a,**k: __import__("pytest").fail("audit published"))
+    def start(title,indices,worker,done,**kw):
+        assert kw["flush_deferred_save"] is False
+        assert kw["foreground_page_edit"] is False
+        assert kw["allow_pdic_edits"] is False
+        done(1,1,False,[worker(0,1,1)],None)
+    app=SimpleNamespace(project=project,settings=Settings(),_line_edit_locked=True,
+                        status_var=SimpleNamespace(set=status.append),
+                        selected_page_indices=lambda:[0],winfo_exists=lambda:True,
+                        _start_batch_task=start)
+    workflow.auto_draw_dictionary_markers_selected_scope(app,mode="auxiliary",audit_only=True)
+    assert calls and calls[0]["read_only"] is True
+    assert "未写入" in status[-1]

@@ -356,12 +356,12 @@ def _validate_marker_batch_snapshot(app, project, pages, settings, samples, thre
     return None
 
 
-def auto_draw_dictionary_markers_selected_scope(app, *, mode: str) -> None:
-    """Match selected pages visually, preview the proposal count, then publish."""
+def auto_draw_dictionary_markers_selected_scope(app, *, mode: str, audit_only: bool = False) -> None:
+    """Match selected pages visually, or inspect them without any publication."""
     if mode not in {"auxiliary", "section", "both"}:
         raise ValueError(f"Unsupported dictionary marker mode: {mode}")
     from .line_edit_lock import block_line_edit_if_locked
-    if block_line_edit_if_locked(app, "自动生成辅助线或Section线"):
+    if not audit_only and block_line_edit_if_locked(app, "自动生成辅助线或Section线"):
         return
     if not app.project or not app.project.images:
         app.status_var.set("请先打开词典项目")
@@ -396,6 +396,8 @@ def auto_draw_dictionary_markers_selected_scope(app, *, mode: str) -> None:
         "section": "自动Section线",
         "both": "自动辅助线 + Section线",
     }[mode]
+    if audit_only:
+        title = "只读检查：" + title
 
     def worker(index: int, position: int, total: int):
         return _analyse_dictionary_page(
@@ -442,6 +444,12 @@ def auto_draw_dictionary_markers_selected_scope(app, *, mode: str) -> None:
             if len(detail_lines) > 20:
                 preview += f"\n……另有 {len(detail_lines) - 20} 页候选"
         conflict_count = sum(len(row.get("ordinary_conflicts", [])) for row in proposals)
+        if audit_only:
+            if app.winfo_exists():
+                from .dictionary_pattern_review import review_dictionary_proposals
+                review_dictionary_proposals(app, results, title=title, read_only=True)
+            app.status_var.set(f"{title}：检查 {completed}/{total} 页，普通线冲突 {conflict_count} 处，失败 {len(failures)} 页；未写入任何画线")
+            return
         if not auxiliary_count and not section_count and not conflict_count and not pattern_warnings and not failures:
             app.status_var.set(f"{title}完成：没有可写入的候选；图案匹配有警告 {pattern_warnings} 页，失败 {len(failures)} 页")
             return
@@ -494,6 +502,14 @@ def auto_draw_dictionary_markers_selected_scope(app, *, mode: str) -> None:
         if publish_errors:
             messagebox.showwarning(title, "\n".join(publish_errors[:12]), parent=app)
 
+    if audit_only:
+        app._start_batch_task(
+            title, indices, worker, done,
+            item_label=lambda index: Path(pages[int(index)]).name,
+            foreground_page_edit=False, allow_page_navigation=False,
+            allow_pdic_edits=False, refresh_page_quality=False, flush_deferred_save=False,
+        )
+        return
     app._start_batch_task(
         title,
         indices,

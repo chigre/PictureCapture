@@ -373,6 +373,10 @@ def build_drawing_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
     both_button = _button(auto_both_row, "一键生成两类线", app.auto_draw_dictionary_markers)
     _button(auto_both_row, "编辑当前Section", app.toggle_current_page_section_editing)
     app._attach_tooltip(both_button, "无需OCR，按图案匹配生成各栏辅助线和中间栏Section线；写入前显示候选数量并征求确认。")
+    from .dictionary_marker_workflow import auto_draw_dictionary_markers_selected_scope
+    audit_row = _row(ordinary)
+    _button(audit_row, "只读查辅助线", lambda: auto_draw_dictionary_markers_selected_scope(app, mode="auxiliary", audit_only=True))
+    _button(audit_row, "只读查Section", lambda: auto_draw_dictionary_markers_selected_scope(app, mode="section", audit_only=True))
     for group in ACTION_GROUPS:
         if group is None:
             _separator(ordinary)
