@@ -498,8 +498,10 @@ def set_candidate_selected(self, deps: ReviewSelectionDeps, cand: dict, selected
         if selected and group and row is not cand and isinstance(row, dict)
         and str(row.get("position_group_id", "")) == group
     ]
-    lock_app = getattr(self, "parent", self)
-    if bool(getattr(lock_app, "_line_edit_locked", False)):
+    # Tk delegates missing attributes to its interpreter; use Python instance
+    # state so root windows and not-yet-initialized test roots cannot recurse.
+    lock_app = self.__dict__.get("parent") or self
+    if bool(vars(lock_app).get("_line_edit_locked", False)):
         try:
             existing_entry = _owned_entry_for_candidate(self, cand)
             sibling_entries = [_owned_entry_for_candidate(self, row) for row in siblings]
@@ -736,8 +738,10 @@ def apply_candidate_choice(
     except RuntimeError as exc:
         self.status_var.set(f"候选未更改：{exc}")
         return
-    lock_app = getattr(self, "parent", self)
-    if bool(getattr(lock_app, "_line_edit_locked", False)) and (
+    # Tk delegates missing attributes to its interpreter; use Python instance
+    # state so root windows and not-yet-initialized test roots cannot recurse.
+    lock_app = self.__dict__.get("parent") or self
+    if bool(vars(lock_app).get("_line_edit_locked", False)) and (
         old_entry is None
         or (int(new_entry.x), int(new_entry.y)) != (int(old_entry.x), int(old_entry.y))
     ):
