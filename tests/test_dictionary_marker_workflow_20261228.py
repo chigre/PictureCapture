@@ -80,3 +80,24 @@ def test_graphical_review_only_offers_pages_with_valid_proposals():
         {"index":3,"status":"error","auxiliary_count":1},
     ]
     assert eligible_indices(rows)=={0,1}
+
+
+def test_batch_snapshot_rejects_changed_pattern_config_and_settings(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from picture_capture.ui import dictionary_marker_workflow as workflow
+
+    project=SimpleNamespace(root=tmp_path,images=[tmp_path/"1.png"])
+    settings={"character_height":80}
+    app=SimpleNamespace(project=project,settings=dict(settings))
+    samples=[{"role":"auxiliary"}]
+    monkeypatch.setattr(workflow,"read_patterns",lambda root:(samples,.82))
+    args=(app,project,tuple(project.images),settings,samples,.82)
+    assert workflow._validate_marker_batch_snapshot(*args) is None
+    app.settings["character_height"]=90
+    assert "项目参数" in workflow._validate_marker_batch_snapshot(*args)
+    app.settings=dict(settings)
+    monkeypatch.setattr(workflow,"read_patterns",lambda root:(samples,.9))
+    assert "相似度" in workflow._validate_marker_batch_snapshot(*args)
+    monkeypatch.setattr(workflow,"read_patterns",lambda root:(samples,.82))
+    app._batch_close_after_stop=True
+    assert "关闭" in workflow._validate_marker_batch_snapshot(*args)

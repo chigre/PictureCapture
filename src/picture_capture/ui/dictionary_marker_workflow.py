@@ -264,6 +264,23 @@ def _write_dictionary_marker_proposals(app, mode: str, results: list[dict[str, A
     return outcome
 
 
+def _validate_marker_batch_snapshot(app, project, pages, settings, samples, threshold):
+    """Fail closed when a pending proposal no longer represents the active project."""
+    if app.project is not project or tuple(project.images) != pages:
+        return "项目或页序已改变"
+    if app.settings != settings:
+        return "项目参数已改变"
+    try:
+        current = read_patterns(Path(project.root))
+    except (OSError, ValueError, TypeError, KeyError, OverflowError) as exc:
+        return f"图案配置无法重新核对：{exc}"
+    if current != (samples, threshold):
+        return "图案样本或相似度已改变"
+    if getattr(app, "_ui_close_requested", False) or getattr(app, "_batch_close_after_stop", False):
+        return "程序正在关闭"
+    return None
+
+
 def auto_draw_dictionary_markers_selected_scope(app, *, mode: str) -> None:
     """Match selected pages visually, preview the proposal count, then publish."""
     if mode not in {"auxiliary", "section", "both"}:
@@ -281,7 +298,7 @@ def auto_draw_dictionary_markers_selected_scope(app, *, mode: str) -> None:
     if auxiliary_mode is not None and bool(auxiliary_mode.get()):
         app.status_var.set("请先退出手动辅助线模式，再执行自动生成")
         return
-    indices = list(app.selected_page_indices())
+    indices = list(dict.fromkeys(int(i) for i in app.selected_page_indices()))
     if not indices:
         app.status_var.set("当前没有选中的页面范围")
         return
@@ -311,6 +328,10 @@ def auto_draw_dictionary_markers_selected_scope(app, *, mode: str) -> None:
         )
 
     def done(completed, total, stopped, results, error):
+        invalid = _validate_marker_batch_snapshot(app, project, pages, settings_snapshot, samples, threshold)
+        if invalid:
+            app.status_var.set(f"{title}：{invalid}，已取消写入")
+            return
         proposals = [row for row in results if row and row.get("status") == "ok"]
         failures = [row for row in results if row and row.get("status") != "ok"]
         auxiliary_count = sum(int(row.get("auxiliary_count", 0)) for row in proposals)
@@ -367,8 +388,9 @@ def auto_draw_dictionary_markers_selected_scope(app, *, mode: str) -> None:
         if not messagebox.askyesno(title, preview, parent=app):
             app.status_var.set(f"{title}：已取消写入")
             return
-        if app.project is not project or tuple(project.images) != pages:
-            app.status_var.set(f"{title}：项目或页序已改变，已取消写入，请重新识别")
+        invalid = _validate_marker_batch_snapshot(app, project, pages, settings_snapshot, samples, threshold)
+        if invalid:
+            app.status_var.set(f"{title}：{invalid}，已取消写入，请重新匹配")
             return
         if block_line_edit_if_locked(app, "写入自动辅助线或Section线"):
             return
