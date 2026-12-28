@@ -41,3 +41,29 @@ def test_read_only_threshold_capture_keeps_failed_attempts(tmp_path,monkeypatch)
     assert json.loads((tmp_path/"output"/"report.json").read_text(encoding="utf-8"))["thresholds"]==[.82,.9]
     with pytest.raises(ValueError):
         capture.run(project,settings,project/"report",revision="fixture",limit=3,mode="auxiliary")
+
+
+def test_evaluate_independent_reference_not_new_line_counts():
+    spec=importlib.util.spec_from_file_location("evaluate_dictionary_patterns",
+        Path(__file__).resolve().parents[1]/"scripts/evaluate_dictionary_patterns.py")
+    evaluate=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(evaluate)
+    markers=[{"role":"auxiliary","column":0,"top_v":40},
+             {"role":"auxiliary","column":0,"top_v":80},
+             {"role":"section","column":1,"top_v":110}]
+    run={"threshold":.82,"status":"ok","canonical_size":[300,500],"layout_transform":"identity",
+         "raw_matches":[dict(markers[0],top_v=42),dict(markers[0],top_v=44),markers[2]],
+         "auxiliary_count":0,"section":None}
+    capture_doc={"format":"picture-capture-visual-marker-capture-v1","complete":True,"project":"fixture",
+                 "mode":"both","thresholds":[.82],"pages":[{"page":"1.png","image_sha256":"fixture","runs":[run]}]}
+    ref_page={"page":"1.png","image_sha256":"fixture","canonical_size":[300,500],
+              "layout_transform":"identity","complete_page_reviewed":True,"markers":markers}
+    ref={"format":"picture-capture-visual-marker-reference-v1","project":"fixture","mode":"both",
+         "split":"development","reviewer":"reviewer-1","label_source":"independent_manual_review",
+         "pages":[ref_page]}
+    result=evaluate.evaluate(capture_doc,ref,tolerance=5)["configurations"][0]
+    assert result["overall"]["TP"]==2 and result["overall"]["FP"]==1 and result["overall"]["FN"]==1
+    assert result["by_role"]["section"]["F1"]==1.
+    ref_page["complete_page_reviewed"]=False
+    with pytest.raises(ValueError):
+        evaluate.evaluate(capture_doc,ref,tolerance=5)

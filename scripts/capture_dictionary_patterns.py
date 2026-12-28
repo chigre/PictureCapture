@@ -33,6 +33,8 @@ def summarize(row):
                     if section else None),
         "section_skip": row.get("section_skip"),
         "layout_transform": row.get("layout_transform"),
+        "canonical_size": row.get("canonical_size"),
+        "raw_matches": row.get("raw_matches"),
     }
 
 
@@ -91,6 +93,7 @@ def run(project: Path, settings_path: Path, output: Path, *, revision: str,
                     row["auxiliary_count"]=0
                     row["auxiliary"]=[]
                     row["section"]=None
+                    row["raw_matches"]=None
         report["pages"].append(page_result)
     report["complete"]=(len(pages)==limit and all(
         row["status"]=="ok" for p in report["pages"] for row in p["runs"]))

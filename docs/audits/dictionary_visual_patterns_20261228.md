@@ -73,3 +73,25 @@ The command does not publish any lines or modify the original project.
 Compare only identical input pages and configuration snapshots. Do not
 select a threshold based only on counts or claim performance without
 independent real-page review. No real 100-page experiment was executed here.
+
+
+Raw accepted matches before existing-sidecar suppression are now also captured.
+For independent evaluation, prepare a JSON reference with format
+picture-capture-visual-marker-reference-v1, project, mode, split
+(development/validation), reviewer, label_source=independent_manual_review,
+and pages. Each page must have page, image_sha256, canonical_size,
+layout_transform, complete_page_reviewed=true, and markers consisting of
+role (auxiliary/section), zero-based physical column, and intended line top_v
+in canonical pixels. Record only the first true middle-column SECTION.
+Review actual scans independently before viewing predictions; the reference
+must include pages with zero targets. Freeze the pixel tolerance in advance.
+
+```sh
+python scripts/evaluate_dictionary_patterns.py report.json independent-reference.json --tolerance-px 6 --output evaluation.json
+```
+
+Six pixels is illustrative, not an optimized tolerance. The evaluator uses
+the shared one-to-one ordered matching owner, reports TP/FP/FN separately
+by role and threshold, signed Y errors and missed/extra coordinates, and
+rejects incomplete pages or inconsistent images/geometries. It does not
+select a threshold or equate saved-line additions with detection accuracy.

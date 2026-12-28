@@ -82,6 +82,16 @@ def _analyse_dictionary_page(
         finally:
             canonical.close()
 
+        def raw_marker(hit, role):
+            gap = max(2, round(hit.height * (0.12 if role == "auxiliary" else 0.15)))
+            return {"role": role, "column": hit.column_index,
+                    "top_v": max(1, min(canonical_height-1, hit.top_v-gap)),
+                    "glyph_box": [hit.x,hit.top_v,hit.x+hit.width,hit.top_v+hit.height],
+                    "score": hit.score}
+
+        raw_matches = [raw_marker(hit, "auxiliary") for hit in headings]
+        if section_heading is not None:
+            raw_matches.append(raw_marker(section_heading, "section"))
         result: dict[str, Any] = {
             "status": "ok",
             "page": page,
@@ -92,6 +102,8 @@ def _analyse_dictionary_page(
             "pattern_warnings": tuple(pattern_warnings),
             "layout_transform": geometry.transform.kind,
             "review_auxiliary": [],
+            "raw_matches": raw_matches,
+            "canonical_size": [canonical_width, canonical_height],
         }
         if mode in {"auxiliary", "both"}:
             expected, existing = read_auxiliary_edit_source(page, strict=True)
