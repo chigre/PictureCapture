@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+import hashlib
 from pathlib import Path
 from typing import Any
 
@@ -95,7 +96,25 @@ def _ordinary_line_conflicts(entries, markers, geometry, source_size):
                 result.append({"entry_index":entry_index, "source_x":entry.x,
                                "source_y":entry.y, "canonical_x":x,"canonical_y":y,
                                "column":column, "role":marker["role"],
-                               "proposed_top_v":marker["top_v"], "word":str(entry.word or "")})
+                               "proposed_top_v":marker["top_v"], "word":str(entry.word or ""),
+                               "glyph_box":list(marker["glyph_box"]),
+                               "score":marker.get("score"),
+                               "line_delta_v":float(y-marker["top_v"]),
+                               "glyph_delta_v":float(y-top),
+                               "tolerance_px":tolerance})
+    # Preserve all links: a nearby line is not permission to delete.
+    entry_counts = {}
+    marker_counts = {}
+    for item in result:
+        key = (item["role"],item["column"],item["proposed_top_v"])
+        marker_counts[key] = marker_counts.get(key,0)+1
+        index = item["entry_index"]
+        entry_counts[index] = entry_counts.get(index,0)+1
+    for item in result:
+        key = (item["role"],item["column"],item["proposed_top_v"])
+        item["ambiguous"] = entry_counts[item["entry_index"]]>1 or marker_counts[key]>1
+        item["review_class"] = ("ambiguous" if item["ambiguous"] else
+                                "named_entry" if item["word"].strip() else "unnamed_overlap")
     return result
 
 
@@ -163,7 +182,9 @@ def _analyse_dictionary_page(
             try:
                 pdic = pdic_path(page)
                 if pdic.exists():
-                    entries = parse_pdic_bytes(pdic, pdic.read_bytes())
+                    pdic_bytes = pdic.read_bytes()
+                    entries = parse_pdic_bytes(pdic, pdic_bytes)
+                    result["ordinary_pdic_sha256"] = hashlib.sha256(pdic_bytes).hexdigest()
                     result["ordinary_conflicts"] = _ordinary_line_conflicts(entries, raw_matches, geometry, source.size)
             except (OSError, ValueError, TypeError, OverflowError) as exc:
                 result["pattern_warnings"] += (f"普通PDIC冲突检查失败：{exc}",)

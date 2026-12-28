@@ -109,7 +109,7 @@ def review_dictionary_proposals(app, results, *, title, read_only=False):
     ys.grid(row=0,column=1,sticky="ns")
     panel.rowconfigure(0,weight=1)
     panel.columnconfigure(0,weight=1)
-    state={"photo":None,"scale":None}
+    state={"photo":None,"scale":None,"render_scale":1.,"conflict_cursor":-1,"page_key":None}
     by_id={str(row["index"]):row for row in rows}
 
     def values(row):
@@ -134,6 +134,9 @@ def review_dictionary_proposals(app, results, *, title, read_only=False):
         if not sel:
             return
         row=by_id[sel[0]]
+        if state["page_key"]!=sel[0]:
+            state["page_key"]=sel[0]
+            state["conflict_cursor"]=-1
         canvas.delete("all")
         state["photo"]=None
         if row.get("status")!="ok":
@@ -150,6 +153,7 @@ def review_dictionary_proposals(app, results, *, title, read_only=False):
                 w,h=max(1,round(width*scale)),max(1,round(height*scale))
                 with canonical.resize((w,h),Image.Resampling.LANCZOS) as resized:
                     state["photo"]=ImageTk.PhotoImage(resized,master=win)
+            state["render_scale"]=scale
             canvas.create_image(0,0,anchor="nw",image=state["photo"])
             canvas.configure(scrollregion=(0,0,w,h))
             def draw_candidate(key, box, score, color, x0, x1, y):
@@ -183,10 +187,13 @@ def review_dictionary_proposals(app, results, *, title, read_only=False):
             for top,_bottom in row.get("existing_section_preview", []):
                 canvas.create_line(0,top*scale,w,top*scale,fill="#508987",dash=(4,3),width=2)
             conflicts = row.get("ordinary_conflicts", [])
-            for conflict in conflicts:
+            for i,conflict in enumerate(conflicts):
                 x,y=conflict["canonical_x"]*scale,conflict["canonical_y"]*scale
-                canvas.create_line(x,y-7,x,y+7,fill="#b06a00",width=3)
-                canvas.create_line(x-4,y,x+26,y,fill="#b06a00",width=3)
+                color="#a30024" if conflict.get("ambiguous") or conflict.get("word","").strip() else "#b06a00"
+                tag=f"ordinary_conflict_{i}"
+                canvas.create_line(x,y-7,x,y+7,fill=color,width=3,tags=(tag,))
+                canvas.create_line(x-4,y,x+26,y,fill=color,width=3,tags=(tag,))
+                canvas.tag_bind(tag,"<Button-1>",lambda _event,j=i:focus_conflict(j))
             warnings="；".join(row.get("pattern_warnings",[]))
             if conflicts:
                 warnings += f"；附近已有普通PDIC线 {len(conflicts)} 处（橙色十字；仅提示，不删除）"
@@ -240,6 +247,34 @@ def review_dictionary_proposals(app, results, *, title, read_only=False):
             table.item(key,values=values(row))
         refresh_selection()
 
+    def focus_conflict(index):
+        sel=table.selection()
+        if not sel:
+            return
+        row=by_id[sel[0]]
+        conflicts=row.get("ordinary_conflicts",[])
+        if not conflicts:
+            info.set("本页没有普通词条线冲突")
+            return
+        index=index%len(conflicts)
+        state["conflict_cursor"]=index
+        item=conflicts[index]
+        scale=state["render_scale"]
+        region=canvas.cget("scrollregion").split()
+        if len(region)==4:
+            width,height=float(region[2]),float(region[3])
+            if height>0 and width>0:
+                canvas.yview_moveto(max(0.,(item["canonical_y"]*scale-canvas.winfo_height()/2)/height))
+                canvas.xview_moveto(max(0.,(item["canonical_x"]*scale-35)/width))
+        canvas.delete("conflict_focus")
+        x,y=item["canonical_x"]*scale,item["canonical_y"]*scale
+        canvas.create_oval(x-10,y-10,x+10,y+10,outline="#a30024",width=3,tags="conflict_focus")
+        info.set(f"冲突 {index+1}/{len(conflicts)} · 普通线序号 {item['entry_index']+1} · "
+                 f"原图 ({item['source_x']}, {item['source_y']}) · "
+                 f"文字：{item.get('word') or '（空）'} · "
+                 f"距离候选线 {item.get('line_delta_v',0):+.1f}px · "
+                 f"{'多重匹配' if item.get('ambiguous') else '单一邻近匹配'}；仅供人工检查，不自动删除")
+
     def next_diagnostic():
         if not diagnostics:
             info.set("当前批次没有冲突或警告")
@@ -269,7 +304,8 @@ def review_dictionary_proposals(app, results, *, title, read_only=False):
         ttk.Button(bottom,text="切换当前页勾选",command=toggle).pack(side="left")
         ttk.Button(bottom,text="全选",command=lambda:set_all(True)).pack(side="left")
         ttk.Button(bottom,text="全不选",command=lambda:set_all(False)).pack(side="left")
-    ttk.Button(bottom,text="下一处冲突/警告",command=next_diagnostic).pack(side="left")
+    ttk.Button(bottom,text="下一冲突页",command=next_diagnostic).pack(side="left")
+    ttk.Button(bottom,text="本页下一冲突",command=lambda:focus_conflict(state["conflict_cursor"]+1)).pack(side="left")
     ttk.Button(bottom,text="适应宽度",command=lambda:zoom(None)).pack(side="left")
     ttk.Button(bottom,text="100%",command=lambda:zoom(1.)).pack(side="left")
     if read_only:

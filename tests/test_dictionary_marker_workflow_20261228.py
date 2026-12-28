@@ -193,3 +193,24 @@ def test_read_only_batch_can_review_while_locked_without_saving(tmp_path, monkey
     workflow.auto_draw_dictionary_markers_selected_scope(app,mode="auxiliary",audit_only=True)
     assert calls and calls[0]["read_only"] is True
     assert "未写入" in status[-1]
+
+
+def test_conflict_evidence_distinguishes_named_and_ambiguous_entries():
+    from types import SimpleNamespace
+    from picture_capture.geometry.layout_transform import LayoutTransform
+    from picture_capture.ui.dictionary_marker_workflow import _ordinary_line_conflicts
+    geo=SimpleNamespace(column_starts=[55,1345,2635],column_widths=[1170]*3,
+                        transform=LayoutTransform("identity"),
+                        x_at=lambda col,y:[55,1345,2635][col])
+    entries=[SimpleNamespace(x=44,y=903,word=""),
+             SimpleNamespace(x=44,y=910,word="真实词条"),
+             SimpleNamespace(x=44,y=1625,word="实际文本")]
+    markers=[{"column":0,"role":"auxiliary","top_v":897,"glyph_box":[694,911,806,1026],"score":.97},
+             {"column":0,"role":"auxiliary","top_v":1618,"glyph_box":[694,1632,806,1746],"score":.95}]
+    found=_ordinary_line_conflicts(entries,markers,geo,(3840,5551))
+    assert len(found)==3
+    assert found[0]["ambiguous"] and found[1]["ambiguous"]
+    assert found[0]["line_delta_v"]==6 and found[0]["glyph_delta_v"]==-8
+    assert found[2]["review_class"]=="named_entry"
+    assert found[2]["score"]==.95 and not found[2]["ambiguous"]
+    assert entries[1].word=="真实词条"

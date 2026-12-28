@@ -37,6 +37,7 @@ def summarize(row):
         "canonical_size": row.get("canonical_size"),
         "raw_matches": row.get("raw_matches"),
         "ordinary_conflicts": list(row.get("ordinary_conflicts", [])),
+        "ordinary_pdic_sha256": row.get("ordinary_pdic_sha256"),
     }
 
 
@@ -103,6 +104,8 @@ def run(project: Path, settings_path: Path, output: Path, *, revision: str,
                     row["auxiliary"]=[]
                     row["section"]=None
                     row["raw_matches"]=None
+                    row["ordinary_conflicts"]=[]
+                    row["ordinary_pdic_sha256"]=None
         report["pages"].append(page_result)
     report["complete"]=(len(pages)==limit and all(
         row["status"]=="ok" for p in report["pages"] for row in p["runs"]))
