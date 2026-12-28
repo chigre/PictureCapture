@@ -153,7 +153,14 @@ def review_dictionary_proposals(app, results, *, title):
             if sec:
                 draw_candidate((index,"section",0),sec.get("glyph_box"),sec.get("score",0.),
                                "#1468c4",0,w,sec["top_v"]*scale)
+            conflicts = row.get("ordinary_conflicts", [])
+            for conflict in conflicts:
+                x,y=conflict["canonical_x"]*scale,conflict["canonical_y"]*scale
+                canvas.create_line(x,y-7,x,y+7,fill="#b06a00",width=3)
+                canvas.create_line(x-4,y,x+26,y,fill="#b06a00",width=3)
             warnings="；".join(row.get("pattern_warnings",[]))
+            if conflicts:
+                warnings += f"；附近已有普通PDIC线 {len(conflicts)} 处（橙色十字；仅提示，不删除）"
             info.set(f"{Path(row['page']).name} · 辅助线 {row.get('auxiliary_count',0)} 条 · "
                      f"Section {'有候选' if sec else row.get('section_skip','无候选')} · "
                      f"已勾选 {len(checked)} 条候选"+("；"+warnings if warnings else ""))

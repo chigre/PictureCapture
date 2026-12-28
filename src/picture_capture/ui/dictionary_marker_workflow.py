@@ -13,6 +13,7 @@ from ..crop.auxiliary_lines import (
     read_auxiliary_edit_source,
 )
 from ..detection.dictionary_patterns import match_dictionary_patterns
+from ..io.formats import parse_pdic_bytes, pdic_path
 from ..persistence.dictionary_patterns import read_patterns
 from ..persistence.page_sections import (
     PageSection,
@@ -47,6 +48,30 @@ def _page_section_retry_state(page: Path):
 def _image_revision(page: Path) -> tuple[int, int, int, int, int]:
     stat = page.stat()
     return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+
+def _ordinary_line_conflicts(entries, markers, geometry, source_size):
+    """Report nearby ordinary PDIC anchors, without mutating any line layer."""
+    result = []
+    for entry_index, entry in enumerate(entries):
+        if not (0 <= entry.x < source_size[0] and 0 <= entry.y < source_size[1]):
+            continue
+        x, y = geometry.transform.source_to_canonical_point(entry.x, entry.y, source_size)
+        starts = [float(geometry.x_at(i,y)) for i in range(len(geometry.column_starts))]
+        if not starts:
+            continue
+        column = min(range(len(starts)), key=lambda i: abs(starts[i]-x))
+        for marker in markers:
+            if column != marker["column"]:
+                continue
+            _, top, _, bottom = marker["glyph_box"]
+            tolerance = max(12, round((bottom-top)*.35))
+            if min(abs(y-top), abs(y-marker["top_v"])) <= tolerance:
+                result.append({"entry_index":entry_index, "source_x":entry.x,
+                               "source_y":entry.y, "canonical_x":x,"canonical_y":y,
+                               "column":column, "role":marker["role"],
+                               "proposed_top_v":marker["top_v"], "word":str(entry.word or "")})
+    return result
 
 
 def _analyse_dictionary_page(
@@ -104,7 +129,18 @@ def _analyse_dictionary_page(
             "review_auxiliary": [],
             "raw_matches": raw_matches,
             "canonical_size": [canonical_width, canonical_height],
+            "ordinary_conflicts": [],
         }
+        # Diagnostic only: do not infer a deletion from visual similarity.
+        if raw_matches:
+            try:
+                pdic = pdic_path(page)
+                if pdic.exists():
+                    entries = parse_pdic_bytes(pdic, pdic.read_bytes())
+                    result["ordinary_conflicts"] = _ordinary_line_conflicts(entries, raw_matches, geometry, source.size)
+            except (OSError, ValueError, TypeError, OverflowError) as exc:
+                result["pattern_warnings"] += (f"普通PDIC冲突检查失败：{exc}",)
+
         if mode in {"auxiliary", "both"}:
             expected, existing = read_auxiliary_edit_source(page, strict=True)
             existing_canonical = []

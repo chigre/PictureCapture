@@ -35,6 +35,7 @@ def summarize(row):
         "layout_transform": row.get("layout_transform"),
         "canonical_size": row.get("canonical_size"),
         "raw_matches": row.get("raw_matches"),
+        "ordinary_conflicts": list(row.get("ordinary_conflicts", [])),
     }
 
 

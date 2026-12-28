@@ -1,0 +1,34 @@
+# Hanzi Hai archive: seven real scans, initial visual probe
+
+Source: user-uploaded 汉字海测试_training_20261220_164827_965348(1).zip
+(training-v3, December 20). Archive contains seven pages, not the first
+100: HZH0007, 0012, 0447, 0448, 1888, 1889, 2197. The 109-page
+08PNG_training_20261016_175239_320162.zip is a different dictionary
+(汉语大词典08), not Hanzi Hai.
+
+An isolated local numerical reproduction of the current five-scale NCC
+algorithm (SciPy FFT, exported fixed column geometry, not full GUI or
+exact checked-out implementation) used the actual HZH2197 九画 glyph,
+source crop [686,902,814,1034], tight size 113×116 px, relative lane
+center .594. Default threshold .82. No OCR. All five visible stroke
+headings on 2197 matched; no hits on the other six pages (at .76
+candidate extraction as well). Scores, top coordinates before ink
+refinement: 910/.971, 1632/.953, 2081/.894, 2799/.970, 3249/.979.
+This is a development probe with the sample page included, not an
+independent accuracy estimate. There is no verified positive middle
+column 部 heading in these seven scans. Section recall remains unknown.
+
+The export's historical ordinary baseline and saved PDIC agree on 199
+markers across seven pages (28,32,30,31,33,33,12). This agreement is not
+semantic accuracy. Visual review of HZH2197 shows 9 actual entry
+headwords and five centered stroke headings; the saved PDIC has 12
+anchors. Three ordinary anchors at Y=903,1625,2073 coincide with
+stroke headings, which should be separate auxiliary lines. The other
+two title rows had no ordinary anchors. Do not silently delete them:
+add a diagnostic overlap warning in graphical review and capture reports.
+The original archive is unchanged and no scan or PDIC is committed.
+
+Next acceptance: independently review all real pages, obtain the first
+100 scans and a true middle-column 部 sample, compare on fixed
+development/validation splits. Do not substitute the unrelated 109-page
+archive or claim full-product accuracy from the isolated reproduction.

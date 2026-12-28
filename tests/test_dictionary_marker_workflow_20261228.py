@@ -121,3 +121,17 @@ def test_individual_candidate_review_preserves_existing_auxiliary_lines():
     assert result["auxiliary_lines"] == [old] and result["auxiliary_count"] == 0
     assert result["section_candidate"] == original["section_candidate"]
     assert filter_reviewed_proposals([original], set()) == []
+
+
+def test_ordinary_pdic_conflicts_are_read_only_and_column_specific():
+    from types import SimpleNamespace
+    from picture_capture.geometry.layout_transform import LayoutTransform
+    from picture_capture.ui.dictionary_marker_workflow import _ordinary_line_conflicts
+    geo=SimpleNamespace(column_starts=[55,1345,2635], transform=LayoutTransform("identity"),
+                        x_at=lambda col,y:[55,1345,2635][col])
+    entries=[SimpleNamespace(x=44,y=903,word=""),SimpleNamespace(x=44,y=1073,word=""),
+             SimpleNamespace(x=1345,y=903,word="")]
+    marker={"column":0,"role":"auxiliary","top_v":896,"glyph_box":[694,910,807,1026]}
+    found=_ordinary_line_conflicts(entries,[marker],geo,(3840,5551))
+    assert len(found)==1 and found[0]["source_y"]==903
+    assert len(entries)==3 and entries[0].y==903
