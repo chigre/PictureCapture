@@ -32,3 +32,35 @@ Next acceptance: independently review all real pages, obtain the first
 100 scans and a true middle-column 部 sample, compare on fixed
 development/validation splits. Do not substitute the unrelated 109-page
 archive or claim full-product accuracy from the isolated reproduction.
+
+
+## Follow-up: exact detector module
+
+The current dictionary_patterns.py was copied into an isolated local package
+and verified with git hash-object against the repository blob
+61ab9793e19e39fbdbae5ba8aa488a50dd4d128f. The Otsu helper reproduced
+the repository computation using NumPy bincount (identical small-crop
+histogram path); the fixed column geometry came from the export
+(column starts 55, 1345, 2635; widths 1170; bottom 5390; identity).
+This is an exact detector-module test, not a full project/GUI execution.
+Seven real images × four thresholds = 28 actual detector calls.
+
+| Threshold | HZH2197 hits | Other six pages hits |
+|---|---:|---:|
+| .78 | 5 | 0 |
+| .82 | 5 | 0 |
+| .86 | 5 | 0 |
+| .90 | 4 | 0 |
+
+At .82 the refined glyph top / score / line Y:
+911/.9706/897; 1632/.9530/1618; 2081/.8940/2067;
+2799/.9695/2785; 3249/.9787/3235.
+The .90 threshold misses 十一画. Keep .82 provisionally; no independent
+positive test-page estimate. The template page was used during development.
+The three PDIC collisions are at Y=903,1625,2073, each within six or
+seven pixels of a proposed line. The other six pages' historical ordinary
+baseline agreement is not a full manual audit of semantic entry accuracy.
+
+Additional accessible export PNG_training_20261105_175617_052174.zip
+contains three 世纪汉英 pages, not Hanzi Hai. The original scan archives and
+derived image overlays remain private; only the audit findings are committed.
