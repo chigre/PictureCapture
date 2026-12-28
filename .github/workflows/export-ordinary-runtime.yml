@@ -1,0 +1,68 @@
+name: Export locked Linux ordinary-layout runtime
+on:
+  push:
+    branches: [audit/ordinary-engine-source-export-20261229]
+    paths:
+      - ".github/workflows/export-ordinary-runtime.yml"
+permissions:
+  contents: read
+jobs:
+  runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    env:
+      PICTURE_CAPTURE_PADDLE_DEVICE: cpu
+      PICTURE_CAPTURE_PADDLE_MKLDNN: "off"
+      PICTURE_CAPTURE_PADDLE_CPU_THREADS: "2"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: f8d045e2c14c2d1a5e604af36c1bb4e187ada6ab
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          download-from-astral-mirror: "false"
+          require-checksums: "true"
+          prune-cache: "true"
+          version: "0.13.5"
+          python-version: "3.13"
+          enable-cache: true
+      - run: uv run --no-project --python 3.13 python scripts/build_locked_wheel.py --github-env
+      - run: uv sync --locked --no-dev --extra paddleocr
+      - name: Initialize exact TextDetection model on synthetic pixels
+        run: |
+          uv run --no-sync python - <<'PY'
+          import numpy as np
+          from PIL import Image, ImageDraw, ImageFont
+          from picture_capture.layout.detector_legacy import _get_text_detector
+          from picture_capture.models import AppSettings
+          a=Image.new("RGB",(640,360),"white")
+          d=ImageDraw.Draw(a)
+          font=ImageFont.load_default(size=36)
+          d.text((40,60),"SYNTHETIC TEST ONLY",fill="black",font=font)
+          result=list(_get_text_detector(AppSettings()).predict(np.asarray(a),batch_size=1,limit_side_len=2400))
+          assert result
+          PY
+      - name: Archive installed public packages and model files only
+        shell: bash
+        run: |
+          set -euo pipefail
+          SITE="$(uv run --no-sync python -c 'import sysconfig;print(sysconfig.get_paths()["purelib"])')"
+          mkdir -p "$RUNNER_TEMP/runtime_bundle"
+          tar -czf "$RUNNER_TEMP/runtime_bundle/site-packages.tar.gz" -C "$SITE" .
+          if [ -d "$HOME/.paddlex/official_models" ]; then
+            tar -czf "$RUNNER_TEMP/runtime_bundle/models.tar.gz" -C "$HOME/.paddlex" official_models
+          else
+            echo "No model directory produced"; exit 1
+          fi
+          cd "$RUNNER_TEMP/runtime_bundle"
+          sha256sum *.tar.gz > SHA256SUMS
+          for f in *.tar.gz; do split -b 45m -d -a 3 "$f" "$f.part-"; rm "$f"; done
+          ls -lh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ordinary-linux-runtime
+          path: ${{ runner.temp }}/runtime_bundle/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
