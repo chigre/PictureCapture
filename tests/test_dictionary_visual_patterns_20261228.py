@@ -176,3 +176,18 @@ def test_both_mode_uses_independent_role_thresholds(monkeypatch):
         geo=SimpleNamespace(column_starts=[0,300,600],column_widths=[300]*3)
         match_dictionary_patterns(page,geo,samples,mode="both",threshold={"auxiliary":.82,"section":.94})
     assert calls==[("auxiliary",0,.82),("auxiliary",1,.82),("auxiliary",2,.82),("section",1,.94)]
+
+
+def test_section_calibration_covers_wide_variant_heading_without_widening_auxiliary():
+    """Real HZH0038: a variant heading moves 部 from .619 to .853 of its lane."""
+    geo=SimpleNamespace(column_starts=[0,300,600],column_widths=[300]*3,bottom=500)
+    with glyph("section") as section,glyph("auxiliary") as aux,Image.new("L",(900,500),255) as page:
+        section_sample=make_pattern(section,900,"section",column_center=.6195)
+        aux_sample=make_pattern(aux,900,"auxiliary",column_center=.6195)
+        page.paste(section,(541,100))  # center .853; beyond old .8395 upper bound
+        page.paste(section,(241,200))  # not the middle lane
+        page.paste(aux,(241,300))      # auxiliary must retain tighter bound
+        heads,sec,warnings=match_dictionary_patterns(page,geo,[section_sample,aux_sample],mode="both")
+        assert sec is not None and sec.column_index==1 and abs(sec.top_v-102)<=4
+        assert not heads
+        assert not warnings

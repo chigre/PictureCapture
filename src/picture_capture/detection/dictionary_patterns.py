@@ -269,7 +269,9 @@ def match_dictionary_patterns(image: Image.Image, geometry, samples, *,
                 # Only constrain position when the user deliberately captured
                 # a column-relative sample. Legacy samples remain broad.
                 center = float(sample["column_center"])
-                lo,hi = max(0.,center-0.22),min(1.,center+0.22)
+                # SECTION titles may include a wider radical variant in parentheses.
+                radius = 0.32 if role=="section" else 0.22
+                lo,hi = max(0.,center-radius),min(1.,center+radius)
             bounds = (start+lo*width,start+hi*width)
             # Search a halo so a glyph centered at the edge of the permitted
             # band is not clipped by the crop, but accept only in-band centers.

@@ -120,3 +120,66 @@ The reviewer now sees the analogous canonical patch and dark fraction
 alongside candidate score and signed coordinate offset. Named or ambiguous
 overlaps are flagged; no automatic removal, no global ink cutoff and no
 ordinary detector retraining. The first-100-page claim remains unverified.
+
+
+## Complete first-100-page archive, December 29 follow-up
+
+User supplied 正文_纯黑白_背透_training_20261228_044259_677904.zip.
+SHA-256 83947c6ab90d4f395b460b6918bcf944270e8e313c5e1225df391c1708505ba7.
+This is the actual consecutive HZH0001–HZH0100 corpus (100 PNGs, all
+100 captured_at_automatic_draw baselines, software 2.14.2). It replaces
+the previous data-availability limitation for these 100 pages.
+
+For all 100 pages, verified original image dimensions, saved PDIC and
+baseline PDIC coordinates against annotation/baseline JSON, and correction
+counts. Historical ordinary drawing: 4,689 automatic anchors, 4,632
+human-confirmed saved anchors, 4,603 unchanged, 29 added, 86 deleted,
+0 moved; 50 pages contain corrections. Against saved PDIC: precision
+98.1659%, recall 99.3739%, F1 98.7662%. These are historical, not a
+rerun of the current ordinary detector. HZH0001 (11 additions) and
+HZH0036 (13 additions) account for 24/29 omissions. All 115 correction
+crops were visually inspected. The omissions are sparse/thin genuine
+headwords, and false detections are predominantly body/definition
+continuations or additional lines inside an existing entry. Export-time
+nearest same-column diagnostic candidates (49 px vertical, 3 line heights
+horizontal) for omissions: 11 absent, 11 rejected_row_front/body,
+5 size_or_density/body, 2 accepted/entry; all 86 deletions associated
+with accepted/entry and historical source ordinary_layout_role.
+Export diagnostics are evidence, not guaranteed historical causal traces.
+Left-ink cutoff .10 would eliminate 17/86 deleted anchors but also
+22/4603 unchanged anchors; do not promote that diagnostic into an automatic
+deletion rule.
+
+### Exact visual marker detector and regression fix
+
+Isolated copy of the exact current dictionary_patterns.py blob
+199401b4d9eb2fb53d735a133c42ee846abf661a (git hash-object verified),
+with equivalent Otsu histogram helper and exported diagnostic column
+bounds, not full-product geometry derivation or GUI. Real template
+crops from HZH0001: 画 [690,2180,840,2330], 部 [1990,210,2190,415],
+relative centers .601695 and .619492. Both thresholds .82; no OCR.
+Ran 100/100 pages successfully, producing 245 auxiliary and 11 SECTION
+candidates. All 256 candidate crops visually verified as target headings.
+An independent whitespace/row-isolation review generated 255 proposals,
+all covered by the matches; it is not exhaustive independent ground truth.
+The exact _match_band full-lane diagnostic sweep at .74 found the same
+245 auxiliary and 12 SECTION headings (all middle-column matches).
+One additional true radical heading on HZH0038 (variant in parentheses):
+glyph top 2395, x2286, w150, h155, center .85339, broad score .91683.
+The prior calibrated section bound .83949 excluded it despite sufficient
+similarity. The broad candidate was visually verified.
+
+Patch changes only SECTION calibrated position radius from .22 to .32
+of the lane. Auxiliary remains .22, score thresholds stay .82.
+Patched detector blob cae54107129e35ab0e964dfa2fae653ad6b2e3de was
+rerun on all 100 pages: 245 auxiliary predictions exactly identical;
+12 SECTION candidates, no original section lost, all prior section
+top coordinates unchanged; HZH0038 recovered at top 2395, score .90059,
+line Y2372. Existing section match scores can change slightly due to
+band resizing. All 12 were visually verified in baseline/broad crops.
+Observed candidate-union coverage is 245/245 and 12/12 after the fix;
+not an independent full-page recall guarantee. The development corpus
+includes template page and influenced the patch. Keep the .82 thresholds
+and do not claim performance on other dictionaries or unseen pages.
+No source scans/PDIC or private review images committed. Complete
+reports and contact sheets provided separately to the user.
