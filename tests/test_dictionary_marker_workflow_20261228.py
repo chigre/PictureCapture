@@ -214,3 +214,17 @@ def test_conflict_evidence_distinguishes_named_and_ambiguous_entries():
     assert found[2]["review_class"]=="named_entry"
     assert found[2]["score"]==.95 and not found[2]["ambiguous"]
     assert entries[1].word=="真实词条"
+
+
+def test_left_ink_evidence_measures_pixels_without_mutating_image():
+    from PIL import Image, ImageDraw
+    from picture_capture.ui.dictionary_marker_workflow import _left_ink_evidence
+    with Image.new("L",(300,200),255) as page:
+        draw=ImageDraw.Draw(page)
+        draw.rectangle((20,100,159,169),fill=0)
+        assert _left_ink_evidence(page,10,20,70)["dark_fraction"]==0
+        evidence=_left_ink_evidence(page,10,100,70)
+        assert evidence["box"]==[20,100,160,170]
+        assert evidence["dark_fraction"]==1
+        assert _left_ink_evidence(page,400,100,70) is None
+        assert page.getpixel((20,100))==0

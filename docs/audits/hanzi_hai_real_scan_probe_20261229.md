@@ -101,3 +101,22 @@ Existing auxiliary anchors use the same dynamic geometry so a previously
 saved line on a curved lane remains recognized on repeated runs. Review
 remains available for conflicts/warnings even when existing-sidecar
 suppression leaves zero new candidates. No automatic PDIC deletion.
+
+
+## Left-headword ink evidence, follow-up
+
+Reopened all seven original archive PNGs and the 199 saved PDIC annotation
+anchors. For each, measured dark pixels (gray <128) in the source-coordinate
+rectangle x+10 through x+150, y through y+70 (exclusive). These dimensions
+correspond to the exported character_height=70 and identity transform.
+No detector rerun is claimed for this particular measurement.
+
+The three known HZH2197 title overlaps at Y=903,1625,2073 each have zero
+dark pixels in the left patch. The other 196 saved anchors have minimum
+dark fraction 0.1643877551; on HZH2197 the other nine range
+0.3446938776 to 0.4520408163. These are descriptive measurements on the
+existing export, not an independently adjudicated universal separation rule.
+The reviewer now sees the analogous canonical patch and dark fraction
+alongside candidate score and signed coordinate offset. Named or ambiguous
+overlaps are flagged; no automatic removal, no global ink cutoff and no
+ordinary detector retraining. The first-100-page claim remains unverified.

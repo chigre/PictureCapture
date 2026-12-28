@@ -118,6 +118,22 @@ def _ordinary_line_conflicts(entries, markers, geometry, source_size):
     return result
 
 
+def _left_ink_evidence(canonical, x, y, character_height):
+    """Measure a small canonical headword patch, never classify/delete from it."""
+    height = max(1, round(float(character_height)))
+    left = round(x)+max(1,round(height/7))
+    top = round(y)
+    right = left+2*height
+    bottom = top+height
+    box = (max(0,left),max(0,top),min(canonical.width,right),min(canonical.height,bottom))
+    if box[2]<=box[0] or box[3]<=box[1]:
+        return None
+    with canonical.crop(box) as patch, patch.convert("L") as gray:
+        histogram=gray.histogram()
+    return {"box":list(box),"dark_fraction":sum(histogram[:128])/((box[2]-box[0])*(box[3]-box[1])),
+            "gray_cutoff":128,"character_height_px":height}
+
+
 def _analyse_dictionary_page(
     page: Path,
     settings,
@@ -127,7 +143,7 @@ def _analyse_dictionary_page(
     threshold: float,
 ) -> dict[str, Any]:
     """Match local visual templates and return a non-published proposal."""
-    source = None
+    source = canonical = None
     try:
         revision = _image_revision(page)
         with Image.open(page) as opened:
@@ -144,12 +160,9 @@ def _analyse_dictionary_page(
                     pass
         canonical_width, canonical_height = geometry.transform.canonical_size(source.size)
         canonical = geometry.transform.canonical_image_for_analysis(source)
-        try:
-            headings, section_heading, pattern_warnings = match_dictionary_patterns(
-                canonical, geometry, samples, mode=mode, threshold=threshold,
-            )
-        finally:
-            canonical.close()
+        headings, section_heading, pattern_warnings = match_dictionary_patterns(
+            canonical, geometry, samples, mode=mode, threshold=threshold,
+        )
 
         def raw_marker(hit, role):
             gap = max(2, round(hit.height * (0.12 if role == "auxiliary" else 0.15)))
@@ -186,6 +199,11 @@ def _analyse_dictionary_page(
                     entries = parse_pdic_bytes(pdic, pdic_bytes)
                     result["ordinary_pdic_sha256"] = hashlib.sha256(pdic_bytes).hexdigest()
                     result["ordinary_conflicts"] = _ordinary_line_conflicts(entries, raw_matches, geometry, source.size)
+                    for conflict in result["ordinary_conflicts"]:
+                        conflict["left_ink"] = _left_ink_evidence(
+                            canonical, conflict["canonical_x"], conflict["canonical_y"],
+                            getattr(effective,"character_height",84) or 84,
+                        )
             except (OSError, ValueError, TypeError, OverflowError) as exc:
                 result["pattern_warnings"] += (f"普通PDIC冲突检查失败：{exc}",)
 
@@ -294,6 +312,8 @@ def _analyse_dictionary_page(
             "error": f"{type(exc).__name__}: {exc}",
         }
     finally:
+        if canonical is not None and canonical is not source:
+            canonical.close()
         if source is not None:
             source.close()
 

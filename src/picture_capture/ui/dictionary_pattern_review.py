@@ -269,10 +269,15 @@ def review_dictionary_proposals(app, results, *, title, read_only=False):
         canvas.delete("conflict_focus")
         x,y=item["canonical_x"]*scale,item["canonical_y"]*scale
         canvas.create_oval(x-10,y-10,x+10,y+10,outline="#a30024",width=3,tags="conflict_focus")
+        ink=item.get("left_ink")
+        ink_label=f" · 左侧墨迹 {ink['dark_fraction']:.1%}" if ink else ""
+        if ink:
+            bx0,by0,bx1,by1=(v*scale for v in ink["box"])
+            canvas.create_rectangle(bx0,by0,bx1,by1,outline="#a30024",dash=(3,2),width=2,tags="conflict_focus")
         info.set(f"冲突 {index+1}/{len(conflicts)} · 普通线序号 {item['entry_index']+1} · "
                  f"原图 ({item['source_x']}, {item['source_y']}) · "
                  f"文字：{item.get('word') or '（空）'} · "
-                 f"距离候选线 {item.get('line_delta_v',0):+.1f}px · "
+                 f"距离候选线 {item.get('line_delta_v',0):+.1f}px{ink_label} · "
                  f"{'多重匹配' if item.get('ambiguous') else '单一邻近匹配'}；仅供人工检查，不自动删除")
 
     def next_diagnostic():
