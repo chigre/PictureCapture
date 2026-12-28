@@ -102,7 +102,8 @@ def test_header_footer_use_same_palette_and_keep_their_callbacks():
     assert footer.count("app.run_ocr_draw_action") == 1
     assert footer.count("app.open_review") == 1
     assert "save_current_page" not in footer
-    assert header.count("app.save_current_page") == 1
+    assert header.count("app.save_current_page") == 0
+    assert header.count("app.toggle_line_edit_lock") == 1
     for command in ("app.run_normal_draw_action", "app.run_ocr_draw_action", "app.open_review"):
         assert command in source
     assert 'button._pc_skip_classic_appearance = True' in source

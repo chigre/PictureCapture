@@ -117,13 +117,13 @@ def test_settings_surface_inventory_covers_standard_custom_profile_and_quick_sur
     assert display_color["settings_value_type"] == "str"
     assert display_color["numeric_scalar"] == "False"
     assert display_color["numeric_range_applicability"].startswith("Not applicable")
-    float_geometry = next(
+    integer_geometry = next(
         row for row in rows
         if row["surface"] == "Settings Center / standard schema" and row["field"] == "manual_x"
     )
-    assert float_geometry["settings_value_type"] == "float"
-    assert float_geometry["numeric_scalar"] == "True"
-    assert "Explicit Settings Center spinner" in float_geometry["numeric_range_applicability"]
+    assert integer_geometry["settings_value_type"] == "int"
+    assert integer_geometry["numeric_scalar"] == "True"
+    assert "Explicit Settings Center spinner" in integer_geometry["numeric_range_applicability"]
     quick_columns = next(
         row for row in rows
         if row["surface"] == "Main window" and row["field"] == "columns"
@@ -142,6 +142,8 @@ def test_settings_surface_inventory_covers_standard_custom_profile_and_quick_sur
         row for row in rows
         if row["surface"] == "Main window" and row["field"] == "profile_header_percent"
     )
+    assert profile_header["settings_value_type"] == "float"
+    assert profile_header["numeric_scalar"] == "True"
     assert profile_header["help_source"] == "Compact menu tooltip"
     assert "有页眉，排除固定区域" in profile_header["help_text"]
     profile_side = next(

@@ -5603,7 +5603,9 @@ def test_auxiliary_overlay_defaults_and_label_style_controls():
     assert 'text="[X]"' in shared_delete
     assert 'bg=("#9d042f" if kind == "entry" else "#f5b83d")' in shared_delete
     assert 'activebackground=("#9d042f" if kind == "entry" else "#e9a820")' in shared_delete
-    assert 'tooltip="点击删除该画线!"' in overlay
+    assert '"点击删除该画线!"' in overlay
+    assert '"画线已锁定；点击主界面【禁】解除后可删除。" if line_locked' in overlay
+    assert 'if processing_readonly or line_locked:' in overlay
     # The marker-owned [X] now occupies the resolved column end, rather
     # than borrowing the index label's screen position. The dedicated
     # runtime overlay test checks pixel geometry and four visibility states.
