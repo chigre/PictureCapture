@@ -12,10 +12,8 @@ from ..crop.auxiliary_lines import (
     publish_auxiliary_edit,
     read_auxiliary_edit_source,
 )
-from ..detection.dictionary_markers import (
-    detect_dictionary_section_heading,
-    detect_dictionary_stroke_headings,
-)
+from ..detection.dictionary_patterns import match_dictionary_patterns
+from ..persistence.dictionary_patterns import read_patterns
 from ..persistence.page_sections import (
     PageSection,
     SectionPublishRetry,
@@ -29,117 +27,6 @@ from ..persistence.project_storage import (
 from ..preprocess.analysis_image import normalize_page_rgb
 from ..profile.semantics import effective_page_settings, page_template_analysis_image
 from ..processing import derive_geometry
-from ..ocr_channel import OcrChannelSession
-
-
-def _records_with_offset(records, x_offset: int, y_offset: int):
-    from types import SimpleNamespace
-
-    result = []
-    for record in records:
-        x0, y0, x1, y1 = record.box
-        result.append(SimpleNamespace(
-            text=record.text,
-            confidence=record.confidence,
-            box=(
-                int(x0) + x_offset, int(y0) + y_offset,
-                int(x1) + x_offset, int(y1) + y_offset,
-            ),
-        ))
-    return result
-
-
-def _run_dictionary_ocr(image, settings, geometry):
-    session = OcrChannelSession(settings)
-    records = []
-    errors = []
-    primary = session.run_tesseract_records(image, psm=6)
-    if primary.error:
-        errors.append(str(primary.error))
-    else:
-        records.extend(primary.records)
-
-    # Always combine sparse-text segmentation with block-text segmentation:
-    # individual X画 labels can be missed even when another label was found.
-    fallback = session.run_tesseract_records(image, psm=11)
-    if fallback.error:
-        errors.append(str(fallback.error))
-    else:
-        records.extend(fallback.records)
-    # Run sparse-text OCR on each physical column as well. A full-page pass
-    # may find one X画 label and still miss later labels in that same column.
-    canonical = image
-    starts = list(getattr(geometry, "column_starts", ()) or ())
-    widths = list(getattr(geometry, "column_widths", ()) or ())
-    for column in range(min(len(starts), len(widths))):
-        left = max(0, int(round(float(starts[column]) - 12)))
-        right = min(canonical.width, int(round(float(starts[column]) + float(widths[column]) + 12)))
-        if right <= left:
-            continue
-        crop = canonical.crop((left, 0, right, canonical.height))
-        try:
-            retry = session.run_tesseract_records(crop, psm=11)
-        finally:
-            crop.close()
-        if retry.error:
-            errors.append(str(retry.error))
-            continue
-        records.extend(_records_with_offset(retry.records, left, 0))
-    headings = detect_dictionary_stroke_headings(
-        records, geometry,
-        character_height=float(getattr(settings, "character_height", 84) or 84),
-    )
-    section = detect_dictionary_section_heading(records, geometry)
-
-    # PSM 6 on a three-column page can miss a sparse heading in one column.
-    # Retry only those columns with no candidate, using their canonical crop.
-    missing_columns = [
-        column for column in range(min(len(starts), len(widths)))
-        if not any(item.column_index == column for item in headings)
-    ]
-    retried_columns = set()
-    for column in missing_columns:
-        left = max(0, int(round(float(starts[column]) - 12)))
-        right = min(canonical.width, int(round(float(starts[column]) + float(widths[column]) + 12)))
-        if right <= left:
-            continue
-        retried_columns.add(column)
-        crop = canonical.crop((left, 0, right, canonical.height))
-        try:
-            retry = session.run_tesseract_records(crop, psm=6)
-        finally:
-            crop.close()
-        if retry.error:
-            errors.append(str(retry.error))
-            continue
-        records.extend(_records_with_offset(retry.records, left, 0))
-
-    section = detect_dictionary_section_heading(records, geometry)
-    middle = min(len(starts), len(widths)) // 2
-    if section is None and len(starts) > 1 and middle not in retried_columns:
-        left = max(0, int(round(float(starts[middle]) - 12)))
-        right = min(canonical.width, int(round(float(starts[middle]) + float(widths[middle]) + 12)))
-        if right > left:
-            crop = canonical.crop((left, 0, right, canonical.height))
-            try:
-                retry = session.run_tesseract_records(crop, psm=6)
-            finally:
-                crop.close()
-            if retry.error:
-                errors.append(str(retry.error))
-            else:
-                records.extend(_records_with_offset(retry.records, left, 0))
-
-    # Every fallback contributes to both detectors, independent of which
-    # marker type triggered the retry.
-    if not records and errors:
-        raise RuntimeError("OCR未返回可用文字：" + "; ".join(errors[:3]))
-    headings = detect_dictionary_stroke_headings(
-        records, geometry,
-        character_height=float(getattr(settings, "character_height", 84) or 84),
-    )
-    section = detect_dictionary_section_heading(records, geometry)
-    return headings, section, errors
 
 
 def _page_section_retry_state(page: Path):
@@ -167,8 +54,10 @@ def _analyse_dictionary_page(
     settings,
     index: int,
     mode: str,
+    samples,
+    threshold: float,
 ) -> dict[str, Any]:
-    """Read/OCR one page and return a non-published proposal."""
+    """Match local visual templates and return a non-published proposal."""
     source = None
     try:
         revision = _image_revision(page)
@@ -187,8 +76,8 @@ def _analyse_dictionary_page(
         canonical_width, canonical_height = geometry.transform.canonical_size(source.size)
         canonical = geometry.transform.canonical_image_for_analysis(source)
         try:
-            headings, section_heading, ocr_errors = _run_dictionary_ocr(
-                canonical, effective, geometry,
+            headings, section_heading, pattern_warnings = match_dictionary_patterns(
+                canonical, geometry, samples, mode=mode, threshold=threshold,
             )
         finally:
             canonical.close()
@@ -200,7 +89,7 @@ def _analyse_dictionary_page(
             "image_revision": revision,
             "auxiliary_count": 0,
             "section_candidate": None,
-            "ocr_errors": tuple(ocr_errors),
+            "pattern_warnings": tuple(pattern_warnings),
         }
         if mode in {"auxiliary", "both"}:
             expected, existing = read_auxiliary_edit_source(page, strict=True)
@@ -320,7 +209,7 @@ def _write_dictionary_marker_proposals(app, mode: str, results: list[dict[str, A
         return outcome
     for result in results:
         if result.get("status") != "ok":
-            errors.append(f"{Path(result.get('page', '?')).name}: {result.get('error', 'OCR failed')}")
+            errors.append(f"{Path(result.get('page', '?')).name}: {result.get('error', 'pattern matching failed')}")
             continue
         page = Path(result["page"])
         try:
@@ -365,7 +254,7 @@ def _write_dictionary_marker_proposals(app, mode: str, results: list[dict[str, A
 
 
 def auto_draw_dictionary_markers_selected_scope(app, *, mode: str) -> None:
-    """OCR the selected page scope, preview the proposal count, then publish."""
+    """Match selected pages visually, preview the proposal count, then publish."""
     if mode not in {"auxiliary", "section", "both"}:
         raise ValueError(f"Unsupported dictionary marker mode: {mode}")
     from .line_edit_lock import block_line_edit_if_locked
@@ -388,6 +277,17 @@ def auto_draw_dictionary_markers_selected_scope(app, *, mode: str) -> None:
     project = app.project
     pages = tuple(project.images)
     settings_snapshot = replace(app.settings)
+    from tkinter import messagebox
+    try:
+        samples, threshold = read_patterns(Path(project.root))
+        required = {"auxiliary", "section"} if mode == "both" else {mode}
+        if not required.issubset({s["role"] for s in samples}):
+            app.status_var.set("请先在【画线】菜单的【图案样本】中框选画/部字形；不会回退到OCR")
+            messagebox.showinfo("自动画线", "请先设置所需的图案样本（画/畫、部）。", parent=app)
+            return
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        messagebox.showerror("图案设置", str(exc), parent=app)
+        return
     title = {
         "auxiliary": "自动辅助线",
         "section": "自动Section线",
@@ -396,7 +296,7 @@ def auto_draw_dictionary_markers_selected_scope(app, *, mode: str) -> None:
 
     def worker(index: int, position: int, total: int):
         return _analyse_dictionary_page(
-            Path(pages[int(index)]), settings_snapshot, int(index), mode,
+            Path(pages[int(index)]), settings_snapshot, int(index), mode, samples, threshold,
         )
 
     def done(completed, total, stopped, results, error):
@@ -409,16 +309,16 @@ def auto_draw_dictionary_markers_selected_scope(app, *, mode: str) -> None:
             row.get("section_skip") in {"not_found", "existing_empty_or_invalid", "invalid_geometry"}
             for row in proposals
         )
-        ocr_warnings = sum(bool(row.get("ocr_errors")) for row in proposals)
+        pattern_warnings = sum(bool(row.get("pattern_warnings")) for row in proposals)
         preview = (
             f"已检查 {completed}/{total} 页。\n"
             f"辅助线候选：{auxiliary_count} 条（合并现有辅助线，不重复添加）\n"
-            f"Section候选：{section_count} 页（仅取中间栏第一处 X部；已有Section不会覆盖）\n"
+            f"Section候选：{section_count} 页（仅取中间栏第一处部图案；已有Section不会覆盖）\n"
             f"已有Section跳过：{existing_sections} 页；未识别/无效跳过：{skipped_sections} 页\n"
-            f"OCR有警告：{ocr_warnings} 页；失败：{len(failures)} 页。\n\n"
+            f"图案匹配有警告：{pattern_warnings} 页；失败：{len(failures)} 页。\n\n"
             "自动线会写入独立辅助线/Section数据，不修改PDIC词条和文字。\n"
             "建议写入后抽查页面，确认线位于目标文字上方。\n\n"
-            "是否写入以上识别结果？"
+            "是否写入以上图案匹配结果？"
         )
         detail_lines = []
         for row in proposals:
@@ -435,7 +335,7 @@ def auto_draw_dictionary_markers_selected_scope(app, *, mode: str) -> None:
             if len(detail_lines) > 20:
                 preview += f"\n……另有 {len(detail_lines) - 20} 页候选"
         if not auxiliary_count and not section_count:
-            app.status_var.set(f"{title}完成：没有可写入的候选；OCR有警告 {ocr_warnings} 页，失败 {len(failures)} 页")
+            app.status_var.set(f"{title}完成：没有可写入的候选；图案匹配有警告 {pattern_warnings} 页，失败 {len(failures)} 页")
             return
         if not app.winfo_exists():
             return

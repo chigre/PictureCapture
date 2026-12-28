@@ -1,0 +1,179 @@
+"""Local visual matching of dictionary heading glyphs; no text recognition."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import math
+
+import numpy as np
+from PIL import Image
+
+from ..visual.marker_templates import _otsu_threshold
+
+
+ROLES = ("auxiliary", "section")
+DEFAULT_THRESHOLD = 0.82
+MAX_SAMPLES = 8
+
+
+@dataclass(frozen=True, slots=True)
+class PatternHit:
+    column_index: int
+    top_v: int
+    x: int
+    width: int
+    height: int
+    score: float
+    text: str
+
+
+def make_pattern(crop: Image.Image, page_width: int, role: str) -> dict:
+    """Keep every ink component of one tightly selected printed glyph."""
+    if role not in ROLES or page_width < 1:
+        raise ValueError("invalid pattern role or page width")
+    with crop.convert("L") as gray:
+        pixels = np.asarray(gray)
+        mask = pixels <= min(235, _otsu_threshold(pixels))
+        ys, xs = np.nonzero(mask)
+        if len(xs) < 12:
+            raise ValueError("选区没有足够墨迹，请框选一个完整字形")
+        x0, x1, y0, y1 = int(xs.min()), int(xs.max())+1, int(ys.min()), int(ys.max())+1
+        w, h = x1-x0, y1-y0
+        if not (0.35 <= w / h <= 2.5 and 0.003 <= h / page_width <= 0.15):
+            raise ValueError("请仅框选一个清晰、完整的标题字形")
+        if not 0.04 <= float(mask[y0:y1, x0:x1].mean()) <= 0.92:
+            raise ValueError("选区不是清晰的白底墨迹字形")
+        with Image.fromarray(mask[y0:y1, x0:x1].astype(np.uint8)*255) as ink:
+            tw = max(8, min(64, round(48*w/max(w,h))))
+            th = max(8, min(64, round(48*h/max(w,h))))
+            with ink.resize((tw, th), Image.Resampling.LANCZOS) as normalized:
+                bitmap = np.asarray(normalized, dtype=np.uint8).tobytes().hex()
+    return {"role": role, "width_ratio": w/page_width, "height_ratio": h/page_width,
+            "size": [tw, th], "bitmap": bitmap}
+
+
+def validate_pattern(sample: dict) -> None:
+    if not isinstance(sample, dict) or sample.get("role") not in ROLES:
+        raise ValueError("invalid pattern role")
+    w, h = sample["size"]
+    if type(w) is not int or type(h) is not int or not (8 <= w <= 64 and 8 <= h <= 64):
+        raise ValueError("invalid pattern size")
+    wr, hr = float(sample["width_ratio"]), float(sample["height_ratio"])
+    if not (0.003 <= hr <= 0.15 and 0.35 <= wr/hr <= 2.5):
+        raise ValueError("invalid physical pattern size")
+    raw = bytes.fromhex(sample["bitmap"])
+    if len(raw) != w*h or np.std(np.frombuffer(raw, dtype=np.uint8)) < 5:
+        raise ValueError("invalid pattern bitmap")
+
+
+def _window_sum(a: np.ndarray, h: int, w: int) -> np.ndarray:
+    integ = np.pad(a.cumsum(0, dtype=np.float64).cumsum(1, dtype=np.float64), ((1,0),(1,0)))
+    return integ[h:,w:] - integ[:-h,w:] - integ[h:,:-w] + integ[:-h,:-w]
+
+
+def normalized_correlation(image: np.ndarray, template: np.ndarray) -> np.ndarray:
+    """Zero-mean normalized cross-correlation, valid windows only, via FFT."""
+    h, w = template.shape
+    ih, iw = image.shape
+    if ih < h or iw < w:
+        return np.empty((0,0))
+    centered = template.astype(np.float64) - float(template.mean())
+    energy = float(np.square(centered).sum())
+    if energy < 1e-9:
+        return np.zeros((ih-h+1,iw-w+1))
+    shape = (ih+h-1, iw+w-1)
+    corr = np.fft.irfft2(np.fft.rfft2(image, s=shape, axes=(0,1)) *
+                         np.fft.rfft2(centered[::-1,::-1], s=shape, axes=(0,1)),
+                         s=shape, axes=(0,1))[h-1:ih,w-1:iw]
+    sums = _window_sum(image,h,w)
+    variances = np.maximum(0.,_window_sum(image*image,h,w)-sums*sums/(h*w))
+    denom = np.sqrt(variances*energy)
+    return np.clip(np.divide(corr, denom, out=np.zeros_like(corr), where=denom>1e-8),-1.,1.)
+
+
+def _match_band(image: Image.Image, sample: dict, left: int, right: int,
+                column: int, threshold: float) -> list[PatternHit]:
+    nominal_h = float(sample["height_ratio"])*image.width
+    nominal_w = float(sample["width_ratio"])*image.width
+    # Downsample to ~32 pixels per glyph, preserving enough fine strokes and
+    # avoiding full-resolution sliding windows on large dictionary scans.
+    factor = min(1., 32./nominal_h)
+    sw, sh = max(1,round((right-left)*factor)), max(1,round(image.height*factor))
+    if sw*sh > 4_000_000:
+        raise ValueError("图案搜索区域过大；请使用合理的标题字形样本")
+    with image.crop((left,0,right,image.height)) as band:
+        with band.convert("L") as gray:
+            with gray.resize((sw,sh),Image.Resampling.LANCZOS) as reduced:
+                a = 1.-np.asarray(reduced,dtype=np.float32)/255.
+    sx, sy = sw/(right-left), sh/image.height
+    tw, th = sample["size"]
+    raw = bytes.fromhex(sample["bitmap"])
+    result = []
+    with Image.frombytes("L",(tw,th),raw) as glyph:
+        for scale in (0.85,1.,1.15):
+            w,h = max(8,round(nominal_w*sx*scale)),max(8,round(nominal_h*sy*scale))
+            with glyph.resize((w,h),Image.Resampling.LANCZOS) as resized:
+                t = np.asarray(resized,dtype=np.float32)/255.
+            scores = normalized_correlation(a,t)
+            if not scores.size:
+                continue
+            # Extract local maxima with bounded work. Refuse overly ambiguous
+            # samples instead of silently truncating large candidate sets.
+            for _ in range(201):
+                y,x = np.unravel_index(int(np.argmax(scores)),scores.shape)
+                score = float(scores[y,x])
+                if score < threshold:
+                    break
+                if _ == 200:
+                    raise ValueError("匹配候选过多，请提高相似度阈值或重新框选标题字形")
+                result.append(PatternHit(column,round(y/sy),left+round(x/sx),
+                                         round(w/sx),round(h/sy),score,
+                                         "画图案" if sample["role"]=="auxiliary" else "部图案"))
+                scores[max(0,y-h//2):y+h//2+1,max(0,x-w//2):x+w//2+1] = -1.
+    return result
+
+
+def match_dictionary_patterns(image: Image.Image, geometry, samples, *,
+                              mode: str, threshold: float = DEFAULT_THRESHOLD):
+    if mode not in {"auxiliary","section","both"} or not math.isfinite(threshold) or not 0.60 <= threshold <= 0.99:
+        raise ValueError("invalid pattern matching configuration")
+    roles = set(ROLES if mode=="both" else (mode,))
+    chosen = [s for s in samples if s.get("role") in roles]
+    for sample in chosen:
+        validate_pattern(sample)
+    if not roles.issubset({s["role"] for s in chosen}):
+        raise ValueError("请先设置所需的画/部图案样本")
+    if any(sum(s["role"]==role for s in chosen)>MAX_SAMPLES for role in roles):
+        raise ValueError("too many pattern samples")
+    starts = list(geometry.column_starts)
+    widths = list(geometry.column_widths)
+    count = min(len(starts),len(widths))
+    if not count:
+        raise ValueError("无法确定分栏")
+    warnings = []
+    auxiliary, sections = [], []
+    for sample in chosen:
+        role = sample["role"]
+        if role=="section" and count%2==0:
+            if "没有唯一中间栏" not in warnings:
+                warnings.append("没有唯一中间栏")
+            continue
+        for column in range(count):
+            if role=="section" and column!=count//2:
+                continue
+            start,width = float(starts[column]),float(widths[column])
+            lo,hi = (0.18,0.90) if role=="auxiliary" else (0.05,0.95)
+            left,right = max(0,math.floor(start+lo*width)),min(image.width,math.ceil(start+hi*width))
+            if right<=left:
+                continue
+            hits = _match_band(image,sample,left,right,column,threshold)
+            (auxiliary if role=="auxiliary" else sections).extend(hits)
+    def dedup(hits):
+        kept = []
+        for hit in sorted(hits,key=lambda h:(-h.score,h.top_v,h.x)):
+            if any(old.column_index==hit.column_index and
+                   abs(old.top_v-hit.top_v)<=0.6*max(old.height,hit.height) for old in kept):
+                continue
+            kept.append(hit)
+        return sorted(kept,key=lambda h:(h.column_index,h.top_v,h.x))
+    auxiliary,sections = dedup(auxiliary),dedup(sections)
+    return auxiliary,sections[0] if sections else None,warnings
