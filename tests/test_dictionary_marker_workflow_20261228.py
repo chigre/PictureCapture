@@ -68,3 +68,15 @@ def test_publication_refuses_stale_original_and_locked_app(tmp_path, monkeypatch
     page.write_bytes(b"changed image")
     stale = workflow._write_dictionary_marker_proposals(SimpleNamespace(), "auxiliary", [proposal])
     assert stale.auxiliary_lines == 0 and stale.errors and not calls
+
+
+def test_graphical_review_only_offers_pages_with_valid_proposals():
+    from picture_capture.ui.dictionary_pattern_review import eligible_indices
+    rows = [
+        None,
+        {"index":0,"status":"ok","auxiliary_count":1},
+        {"index":1,"status":"ok","section_candidate":{"top_v":30}},
+        {"index":2,"status":"ok","auxiliary_count":0},
+        {"index":3,"status":"error","auxiliary_count":1},
+    ]
+    assert eligible_indices(rows)=={0,1}

@@ -90,6 +90,8 @@ def _analyse_dictionary_page(
             "auxiliary_count": 0,
             "section_candidate": None,
             "pattern_warnings": tuple(pattern_warnings),
+            "layout_transform": geometry.transform.kind,
+            "review_auxiliary": [],
         }
         if mode in {"auxiliary", "both"}:
             expected, existing = read_auxiliary_edit_source(page, strict=True)
@@ -140,6 +142,12 @@ def _analyse_dictionary_page(
                     int(round(source_point[0])), int(round(source_point[1])),
                 ))
                 new_canonical.append((heading.column_index, line_v))
+                result["review_auxiliary"].append({
+                    "column": heading.column_index, "top_v": line_v,
+                    "x0": start_x, "x1": min(canonical_width, start_x+float(geometry.column_widths[heading.column_index])),
+                    "glyph_box": [heading.x, heading.top_v, heading.x+heading.width, heading.top_v+heading.height],
+                    "score": heading.score,
+                })
             result["auxiliary_expected"] = expected
             result["auxiliary_lines"] = list(existing) + additions
             result["auxiliary_count"] = len(additions)
@@ -172,6 +180,9 @@ def _analyse_dictionary_page(
                         "expected": expected,
                         "expected_fallback": fallback,
                         "label": section_heading.text,
+                        "score": section_heading.score,
+                        "glyph_box": [section_heading.x, section_heading.top_v,
+                                      section_heading.x+section_heading.width, section_heading.top_v+section_heading.height],
                     }
         # Auxiliary and SECTION are independent persisted layers. In both
         # mode, a coincident SECTION must not erase a valid X画 auxiliary
@@ -340,6 +351,19 @@ def auto_draw_dictionary_markers_selected_scope(app, *, mode: str) -> None:
         if not app.winfo_exists():
             return
         from tkinter import messagebox
+        from .dictionary_pattern_review import review_dictionary_proposals
+        selected = review_dictionary_proposals(app, results, title=title)
+        if selected is None:
+            app.status_var.set(f"{title}：已取消写入")
+            return
+        proposals = [row for row in proposals if int(row["index"]) in selected]
+        approved_aux = sum(int(row.get("auxiliary_count", 0)) for row in proposals)
+        approved_section = sum(bool(row.get("section_candidate")) for row in proposals)
+        if not approved_aux and not approved_section:
+            app.status_var.set(f"{title}：没有选中可写入的候选")
+            return
+        preview += (f"\n\n本次实际勾选 {len(proposals)} 页：辅助线 {approved_aux} 条，"
+                    f"Section {approved_section} 页。仅写入勾选页面。")
         if not messagebox.askyesno(title, preview, parent=app):
             app.status_var.set(f"{title}：已取消写入")
             return
