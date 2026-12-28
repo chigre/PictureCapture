@@ -103,3 +103,19 @@ def test_visual_match_at_search_band_boundary():
         page.paste(sample,(42,100))
         hits,_,_=match_dictionary_patterns(page,geo,[make_pattern(sample,900,"auxiliary")],mode="auxiliary")
         assert len(hits)==1 and abs(hits[0].top_v-102)<=4
+
+
+def test_pattern_settings_reject_malformed_payload_and_position(tmp_path):
+    import json
+    from picture_capture.persistence.dictionary_patterns import FILENAME
+    path=tmp_path/FILENAME
+    path.write_text("[]",encoding="utf-8")
+    with pytest.raises(ValueError):
+        read_patterns(tmp_path)
+    with glyph("section") as sample:
+        with pytest.raises(ValueError):
+            make_pattern(sample,900,"section",column_center=1.1)
+        valid=make_pattern(sample,900,"section",column_center=.57)
+    save_patterns(tmp_path,[valid],.9)
+    assert read_patterns(tmp_path)==([valid],.9)
+    assert json.loads(path.read_text(encoding="utf-8"))["version"]==1
