@@ -1,0 +1,26 @@
+name: Export exact ordinary-engine source for local audit
+on:
+  push:
+    branches: [audit/ordinary-engine-source-export-20261229]
+permissions:
+  contents: read
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: f8d045e2c14c2d1a5e604af36c1bb4e187ada6ab
+      - name: Archive fixed source commit only
+        run: |
+          test "$(git rev-parse HEAD)" = "f8d045e2c14c2d1a5e604af36c1bb4e187ada6ab"
+          git archive --format=zip --output="$RUNNER_TEMP/picturecapture-source.zip" HEAD
+          sha256sum "$RUNNER_TEMP/picturecapture-source.zip"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: picturecapture-exact-source
+          path: ${{ runner.temp }}/picturecapture-source.zip
+          if-no-files-found: error
+          retention-days: 1
