@@ -19,6 +19,25 @@ TILE_ROWS = 768
 MIN_INK_STD = 0.035
 
 
+def role_thresholds(value):
+    """Normalize old scalar thresholds and new independent role thresholds."""
+    if isinstance(value, dict):
+        if set(value) != set(ROLES):
+            raise ValueError("both role thresholds are required")
+        raw = value
+    else:
+        raw = dict.fromkeys(ROLES, value)
+    result = {}
+    for role, score in raw.items():
+        if isinstance(score, bool):
+            raise ValueError("invalid pattern similarity")
+        number = float(score)
+        if not math.isfinite(number) or not .60 <= number <= .99:
+            raise ValueError("相似度应在0.60至0.99之间")
+        result[role] = number
+    return result
+
+
 @dataclass(frozen=True, slots=True)
 class PatternHit:
     column_index: int
@@ -207,9 +226,10 @@ def _match_band(image: Image.Image, sample: dict, left: int, right: int,
 
 
 def match_dictionary_patterns(image: Image.Image, geometry, samples, *,
-                              mode: str, threshold: float = DEFAULT_THRESHOLD):
-    if mode not in {"auxiliary","section","both"} or not math.isfinite(threshold) or not 0.60 <= threshold <= 0.99:
+                              mode: str, threshold: float | dict[str, float] = DEFAULT_THRESHOLD):
+    if mode not in {"auxiliary","section","both"}:
         raise ValueError("invalid pattern matching configuration")
+    thresholds = role_thresholds(threshold)
     roles = set(ROLES if mode=="both" else (mode,))
     all_samples = list(samples)
     for sample in all_samples:
@@ -258,7 +278,7 @@ def match_dictionary_patterns(image: Image.Image, geometry, samples, *,
             right = min(image.width,math.ceil(min(start+width,bounds[1]+halo)))
             if right<=left:
                 continue
-            hits = _match_band(image,sample,left,right,column,threshold,center_bounds=bounds)
+            hits = _match_band(image,sample,left,right,column,thresholds[role],center_bounds=bounds)
             (auxiliary if role=="auxiliary" else sections).extend(
                 hit for hit in hits if hit.top_v+hit.height/2 < bottom
             )

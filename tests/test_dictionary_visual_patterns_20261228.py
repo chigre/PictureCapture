@@ -141,3 +141,38 @@ def test_refine_match_box_only_trims_internal_whitespace():
         refined=_refine_hit_box(page,hit)
         assert (refined.x,refined.top_v,refined.width,refined.height)==(22,32,26,28)
         assert refined.score==hit.score
+
+
+def test_independent_thresholds_persist_and_legacy_compatible(tmp_path):
+    from picture_capture.detection.dictionary_patterns import role_thresholds
+    from picture_capture.persistence.dictionary_patterns import FILENAME
+    with glyph("auxiliary") as sample:
+        patterns=[make_pattern(sample,900,"auxiliary")]
+    save_patterns(tmp_path,patterns,.82)
+    old=read_patterns(tmp_path)
+    assert old==(patterns,.82)
+    thresholds={"auxiliary":.82,"section":.94}
+    save_patterns(tmp_path,patterns,thresholds,expected=old)
+    assert read_patterns(tmp_path)==(patterns,thresholds)
+    before=(tmp_path/FILENAME).read_bytes()
+    with pytest.raises(RuntimeError):
+        save_patterns(tmp_path,patterns,.9,expected=old)
+    assert (tmp_path/FILENAME).read_bytes()==before
+    with pytest.raises(ValueError):
+        role_thresholds({"auxiliary":.82})
+    with pytest.raises(ValueError):
+        role_thresholds({"auxiliary":.82,"section":float("nan")})
+
+
+def test_both_mode_uses_independent_role_thresholds(monkeypatch):
+    from picture_capture.detection import dictionary_patterns as patterns
+    calls=[]
+    def match_band(image,sample,left,right,column,threshold,**kw):
+        calls.append((sample["role"],column,threshold))
+        return []
+    monkeypatch.setattr(patterns,"_match_band",match_band)
+    with glyph("auxiliary") as a,glyph("section") as b,Image.new("L",(900,500),255) as page:
+        samples=[make_pattern(a,900,"auxiliary"),make_pattern(b,900,"section")]
+        geo=SimpleNamespace(column_starts=[0,300,600],column_widths=[300]*3)
+        match_dictionary_patterns(page,geo,samples,mode="both",threshold={"auxiliary":.82,"section":.94})
+    assert calls==[("auxiliary",0,.82),("auxiliary",1,.82),("auxiliary",2,.82),("section",1,.94)]

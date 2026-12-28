@@ -67,3 +67,26 @@ def test_evaluate_independent_reference_not_new_line_counts():
     ref_page["complete_page_reviewed"]=False
     with pytest.raises(ValueError):
         evaluate.evaluate(capture_doc,ref,tolerance=5)
+
+
+def test_capture_independent_threshold_baseline(tmp_path,monkeypatch):
+    project=tmp_path/"dictionary"
+    project.mkdir()
+    with Image.new("L",(100,200),255) as image:
+        image.save(project/"page1.png")
+    settings=tmp_path/"settings.json"
+    settings.write_text("{}",encoding="utf-8")
+    (project/capture.FILENAME).write_text("fixture",encoding="utf-8")
+    baseline={"auxiliary":.82,"section":.93}
+    monkeypatch.setattr(capture,"read_patterns",lambda root:([{"role":"auxiliary"},{"role":"section"}],baseline))
+    monkeypatch.setattr(capture,"AppSettings",type("Settings",(),{"from_json":staticmethod(lambda path:object())}))
+    calls=[]
+    def analyse(page,config,index,mode,samples,threshold):
+        calls.append(threshold)
+        return {"status":"ok"}
+    monkeypatch.setattr(capture,"_analyse_dictionary_page",analyse)
+    result=capture.run(project,settings,tmp_path/"output",revision="fixture",limit=1,thresholds=[.85])
+    assert calls==[baseline,.85] and result["thresholds"]==[baseline,.85]
+    calls.clear()
+    capture.run(project,settings,tmp_path/"output2",revision="fixture",limit=1,mode="section")
+    assert calls==[.93]

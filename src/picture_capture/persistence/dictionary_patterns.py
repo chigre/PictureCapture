@@ -4,41 +4,70 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from ..detection.dictionary_patterns import DEFAULT_THRESHOLD, MAX_SAMPLES, ROLES, validate_pattern
+from ..detection.dictionary_patterns import DEFAULT_THRESHOLD, MAX_SAMPLES, ROLES, role_thresholds, validate_pattern
 from ..io.formats import write_text_atomic
+from .file_lock import exclusive_file_lock
 
 FILENAME = "picture_capture_dictionary_patterns.json"
+_UNCHECKED = object()
 
 
-def read_patterns(root: Path):
-    path = Path(root)/FILENAME
+def _snapshot(path):
     try:
-        raw = path.read_bytes()
+        with path.open("rb") as stream:
+            raw = stream.read(300_001)
     except FileNotFoundError:
-        return [], DEFAULT_THRESHOLD
+        if path.is_symlink():
+            raise
+        return None
     if len(raw)>300_000:
         raise ValueError("图案配置文件过大")
+    return raw
+
+
+def _parse(raw):
+    if raw is None:
+        return [], DEFAULT_THRESHOLD
     data = json.loads(raw)
-    if not isinstance(data,dict) or data.get("version")!=1 or not isinstance(data.get("samples"),list):
+    if not isinstance(data,dict) or type(data.get("version")) is not int or data["version"] not in (1,2) or not isinstance(data.get("samples"),list):
         raise ValueError("图案配置格式无效")
     samples = data["samples"]
-    threshold = float(data["threshold"])
-    if not 0.60<=threshold<=0.99:
-        raise ValueError("图案相似度阈值无效")
+    threshold = data["threshold"] if data["version"] == 1 else data["thresholds"]
+    normalized = role_thresholds(threshold)
+    if data["version"] == 1 and isinstance(threshold,dict):
+        raise ValueError("invalid v1 threshold")
+    if data["version"] == 2 and not isinstance(threshold,dict):
+        raise ValueError("invalid v2 thresholds")
     for sample in samples:
         validate_pattern(sample)
     if any(sum(s["role"]==r for s in samples)>MAX_SAMPLES for r in ROLES):
         raise ValueError("图案样本过多")
-    return samples,threshold
+    return samples, normalized if data["version"] == 2 else normalized["auxiliary"]
 
 
-def save_patterns(root: Path,samples,threshold):
-    if not 0.60<=float(threshold)<=0.99:
-        raise ValueError("相似度应在0.60至0.99之间")
+def read_patterns(root: Path):
+    return _parse(_snapshot(Path(root)/FILENAME))
+
+
+def save_patterns(root: Path,samples,threshold,*,expected=_UNCHECKED):
+    thresholds = role_thresholds(threshold)
+    samples = list(samples)
     for sample in samples:
         validate_pattern(sample)
     if any(sum(s["role"]==r for s in samples)>MAX_SAMPLES for r in ROLES):
         raise ValueError("每类最多8个样本")
-    write_text_atomic(Path(root)/FILENAME,json.dumps(
-        {"version":1,"threshold":float(threshold),"samples":samples},
-        ensure_ascii=False,indent=2,allow_nan=False)+"\n")
+    # Preserve scalar v1 files for existing callers; explicit independent
+    # settings use v2 even if the two chosen values happen to be identical.
+    payload = ({"version":2,"thresholds":thresholds,"samples":samples}
+               if isinstance(threshold,dict) else
+               {"version":1,"threshold":thresholds["auxiliary"],"samples":samples})
+    serialized = json.dumps(payload,ensure_ascii=False,indent=2,allow_nan=False)+"\n"
+    if len(serialized.encode("utf-8"))>300_000:
+        raise ValueError("图案配置文件过大")
+    path = Path(root)/FILENAME
+    with exclusive_file_lock(path.with_name(".dictionary-patterns.lock"),busy_message="图案配置正在保存",timeout=1.0):
+        if expected is not _UNCHECKED and _parse(_snapshot(path)) != expected:
+            raise RuntimeError("图案配置已被其他窗口修改，请重新打开")
+        write_text_atomic(path,serialized)
+        if _parse(_snapshot(path)) != _parse(serialized.encode("utf-8")):
+            raise RuntimeError("图案配置写入未确认")

@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 from time import perf_counter
 
+from picture_capture.detection.dictionary_patterns import role_thresholds
 from picture_capture.models import AppSettings, project_page_images
 from picture_capture.persistence.dictionary_patterns import FILENAME, read_patterns
 from picture_capture.ui.dictionary_marker_workflow import _analyse_dictionary_page
@@ -55,9 +56,16 @@ def run(project: Path, settings_path: Path, output: Path, *, revision: str,
     required = {"auxiliary","section"} if mode == "both" else {mode}
     if not required.issubset({s["role"] for s in samples}):
         raise ValueError("missing required glyph samples")
-    values = list(dict.fromkeys([baseline,*map(float, thresholds)]))
-    if len(values)>9 or any(not .60 <= value <= .99 for value in values):
-        raise ValueError("at most nine thresholds between .60 and .99")
+    role_thresholds(baseline)
+    if isinstance(baseline,dict) and mode != "both":
+        baseline = baseline[mode]
+    values = [baseline]
+    for value in map(float, thresholds):
+        role_thresholds(value)
+        if value not in values:
+            values.append(value)
+    if len(values)>9:
+        raise ValueError("at most nine threshold configurations")
     if digest(settings_path)!=settings_hash or digest(config_path)!=config_hash:
         raise RuntimeError("configuration changed while loading")
     pages = project_page_images(project)[:limit]

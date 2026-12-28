@@ -7,7 +7,7 @@ from tkinter import messagebox, ttk
 
 from PIL import Image, ImageTk
 
-from ..detection.dictionary_patterns import MAX_SAMPLES, make_pattern, match_dictionary_patterns
+from ..detection.dictionary_patterns import MAX_SAMPLES, make_pattern, match_dictionary_patterns, role_thresholds
 from ..persistence.dictionary_patterns import read_patterns, save_patterns
 from ..preprocess.analysis_image import normalize_page_rgb
 from ..processing import derive_geometry
@@ -56,9 +56,11 @@ def open_dictionary_pattern_dialog(app):
     ttk.Radiobutton(top,text="部 → Section线",variable=role,value="section").pack(side="left")
     position_var = tk.BooleanVar(value=True)
     ttk.Checkbutton(top,text="参考样本栏内位置",variable=position_var).pack(side="left",padx=6)
-    ttk.Label(top,text="相似度").pack(side="left",padx=(12,2))
-    threshold_var=tk.StringVar(value=str(threshold))
-    ttk.Entry(top,textvariable=threshold_var,width=6).pack(side="left")
+    threshold_vars = {}
+    for kind,label in (("auxiliary","辅助线阈值"),("section","Section阈值")):
+        ttk.Label(top,text=label).pack(side="left",padx=(8,2))
+        threshold_vars[kind]=tk.StringVar(value=str(role_thresholds(threshold)[kind]))
+        ttk.Entry(top,textvariable=threshold_vars[kind],width=5).pack(side="left")
     host=ttk.Frame(win)
     host.pack(fill="both",expand=True)
     canvas=tk.Canvas(host,background="#eeeeee")
@@ -175,11 +177,8 @@ def open_dictionary_pattern_dialog(app):
                 del new[indices[0]]
             # Compare the previously loaded settings before publishing.
             # Never silently replace an externally edited project sample list.
-            current=read_patterns(root)
-            if current!=(samples,state["saved_threshold"]):
-                raise ValueError("图案配置已在其他窗口修改，请关闭并重新打开")
-            new_threshold=float(threshold_var.get())
-            save_patterns(root,new,new_threshold)
+            new_threshold=role_thresholds({k:v.get() for k,v in threshold_vars.items()})
+            save_patterns(root,new,new_threshold,expected=(samples,state["saved_threshold"]))
             state["saved_threshold"]=new_threshold
             samples[:]=new
             canvas.delete("match_preview")
@@ -189,7 +188,7 @@ def open_dictionary_pattern_dialog(app):
     def preview():
         try:
             requested=role.get()
-            threshold=float(threshold_var.get())
+            threshold=role_thresholds({k:v.get() for k,v in threshold_vars.items()})[requested]
             # Preview is read-only; use current unsaved threshold and samples.
             canvas.delete("match_preview")
             win.configure(cursor="watch")
