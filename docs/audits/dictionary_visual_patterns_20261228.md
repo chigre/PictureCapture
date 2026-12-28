@@ -46,3 +46,30 @@ publication still verifies source revisions and companion sidecar versions.
 This preview shows proposed boundaries, not a guarantee of display renderer
 pixel equivalence. Real-page performance and false-positive rates remain
 unmeasured.
+
+
+## Individual approval and offline threshold capture
+
+In the batch preview, click a proposed line or glyph rectangle to reject or
+restore only that candidate. A partially selected page is indicated in the
+page list. Existing auxiliary lines remain unchanged; auxiliary and SECTION
+proposals may be selected independently.
+
+For the first 100 real pages, use the project’s captured glyph samples and
+a copy of the exact active settings:
+
+```sh
+python scripts/capture_dictionary_patterns.py /path/to/dictionary --settings /path/to/settings-copy.json --output /path/to/new-report --revision EXACT_CHECKOUT_SHA --limit 100 --threshold 0.78 --threshold 0.86
+```
+
+This calls the same read-only page proposal owner as the GUI, using the
+project's stored threshold plus optional alternative thresholds. It records
+the actual proposed additions, coordinates and scores, warnings, per-attempt
+timing and image/settings/template hashes. Existing lines may suppress
+duplicate proposals; counts do not represent all detected headings. Failed
+attempts and short input batches remain explicit. The CSV leaves manual
+missed/extra counts blank until a reviewer checks the original images.
+The command does not publish any lines or modify the original project.
+Compare only identical input pages and configuration snapshots. Do not
+select a threshold based only on counts or claim performance without
+independent real-page review. No real 100-page experiment was executed here.
