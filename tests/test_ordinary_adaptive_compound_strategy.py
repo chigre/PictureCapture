@@ -286,3 +286,50 @@ def test_shape_recovery_does_not_authorize_routing_or_replace_strict_rows(monkey
         no_authority = compound.CompoundPageProbe()
         assert compound._recover_observed_shapes(no_authority, None, configured) is no_authority
         assert not no_authority.shape_recoveries
+
+
+@pytest.mark.parametrize("case", ["sparse_repeated", "unmatched", "one_peer", "missing_lane"])
+def test_sparse_page_additive_gate_requires_independent_repeated_lanes(case):
+    # Long definitions dilute the first lane's density. Each lane contains
+    # a sparse but valid strict candidate, so old local coverage/height
+    # gates do not authorize a recovery.
+    counts = (7, 13, 15) if case != "one_peer" else (7, 7, 15)
+    if case == "missing_lane":
+        counts = (0, 13, 15)
+    probe = compound.CompoundPageProbe(reference=70)
+    for index, (count, total) in enumerate(zip(counts, (54, 49, 44))):
+        lines = [NS(y0=i*150, y1=i*150+70, role="body") for i in range(total)]
+        boxes = [(10, i*150, 120, i*150+(84 if i==0 else 120)) for i in range(count)]
+        matches = list(zip(lines[:count], boxes))
+        if case == "unmatched" and index == 0:
+            boxes.append((10, 9000, 120, 9120))
+        probe.columns.append((index, NS(lines=lines), boxes, matches))
+    result = compound._evaluate_probe(probe)
+    assert not result.selected
+    if case == "sparse_repeated":
+        assert result.supplemental_columns == (0, 1, 2)
+        assert result.statistics["sparse_page_additive_recovery"] is True
+    else:
+        assert not result.statistics.get("sparse_page_additive_recovery")
+        assert not result.supplemental_columns
+
+
+@pytest.mark.parametrize("scale", [1, 2])
+@pytest.mark.parametrize("case", ["attributes", "clipped_prose", "short_spacing", "tall_prose"])
+def test_sparse_pair_witness_distinguishes_adjacent_prose(scale, case):
+    ink = np.zeros((320, 900), dtype=bool)
+    box = (45, 50, 150, 170)
+    bands = [(52,94), (119,171)]
+    if case == "clipped_prose":
+        bands = [(26,36), (50,120)]
+    elif case == "short_spacing":
+        bands = [(52,76), (90,132)]
+    elif case == "tall_prose":
+        bands = [(25,99), (106,177)]
+    for a,b in bands:
+        ink[a:b, 240:430] = True
+    scaled = ink.repeat(scale, axis=0).repeat(scale, axis=1)
+    assert compound._coherent_attribute_pair(
+        scaled, 40*scale, 850*scale, tuple(v*scale for v in box),
+        70*scale, 2.0,
+    ) is (case == "attributes")

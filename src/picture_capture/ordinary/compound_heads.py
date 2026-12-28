@@ -219,6 +219,55 @@ def _recover_attribute_aligned_shapes(
     return result
 
 
+def _coherent_attribute_pair(ink, left, right, box, reference, lane_width_ratio):
+    """Reject clipped/overlapping prose rows masquerading as attribute pairs.
+
+    A compound has two distinct adjacent bands in the right-hand context.
+    The upper band begins near the glyph top and has nontrivial height;
+    the separation is approximately one ordinary line. Only measurements
+    on ink pixels are used, not text or the saved PDIC.
+    """
+    r = float(reference)
+    _, start, _, end = box
+    cl = max(0, left + round(r * max(2.30, lane_width_ratio + .30)))
+    cr = min(ink.shape[1], right, left + round(r * 8.0))
+    y0 = max(0, start - round(r * .35))
+    y1 = min(ink.shape[0], end + round(r * .15))
+    if cr <= cl or y1 <= y0:
+        return False
+    context = ink[y0:y1, cl:cr]
+    bands = [(y0+a, y0+b) for a,b in _ink_runs(
+        np.count_nonzero(context, axis=1) >= max(3, round(r * .042)),
+        max(1, round(r * .05)),
+    ) if b-a >= r * .12]
+    if len(bands) != 2:
+        return False
+    (u,v),(w,t) = bands
+    return bool(.65*r <= w-u <= 1.20*r
+                and .28*r <= v-u <= 1.00*r
+                and .20*r <= t-w <= 1.05*r
+                and v <= w)
+
+
+def _filter_sparse_page_pairs(probe, ink, settings):
+    """Apply the stricter witness only to the new sparse-page rescue."""
+    if not probe.statistics.get("sparse_page_additive_recovery"):
+        return probe
+    updated = []
+    rejected = 0
+    for position,column,boxes,matches in probe.columns:
+        kept = [(row,box) for row,box in matches if _coherent_attribute_pair(
+            ink, int(column.left), int(column.right), box, probe.reference,
+            settings.ordinary_compound_head_lane_width_ratio,
+        )]
+        rejected += len(matches)-len(kept)
+        kept_boxes = {box for _,box in kept}
+        updated.append((position,column,[box for box in boxes if box in kept_boxes],kept))
+    probe.columns = updated
+    probe.statistics["sparse_attribute_pair_rejected"] = rejected
+    return probe
+
+
 def _recover_observed_shapes(probe, ink, settings):
     """Add only row-anchored hypotheses in independently authorized columns."""
     if not probe.selected and not probe.supplemental_columns:
@@ -396,7 +445,9 @@ def select_compound_head_strategy(image: Image.Image, layout: Any, settings: Any
         ink = np.asarray(gray)[top:bottom] < 128
     primary = _evaluate_probe(_observe_page(image, layout, settings, ink=ink))
     if primary.selected or primary.supplemental_columns:
-        return _recover_observed_shapes(primary, ink, settings)
+        return _filter_sparse_page_pairs(
+            _recover_observed_shapes(primary, ink, settings), ink, settings,
+        )
     alternate_reference = _independent_reference(layout)
     if alternate_reference is None:
         return primary
@@ -498,6 +549,26 @@ def _evaluate_probe(probe: CompoundPageProbe) -> CompoundPageProbe:
         probe.supplemental_columns = tuple(sorted([*supported, *sparse]))
         if probe.supplemental_columns:
             probe.reason = "local_compound_support"
+
+        # Long definitions dilute headword/row coverage even when both
+        # attribute bands and the row alignment are consistently proven.
+        # Do not switch to exclusive routing. A second independent lane
+        # witness plus repeated compounds in every populated lane permits
+        # additive recovery only, with existing entries protected.
+        populated = [c for c in counts if c["physical_rows"] >= 8]
+        if (not probe.supplemental_columns
+                and len(populated) >= 2 and matched >= 16
+                and alignment == 1.0 and .12 <= coverage <= .60
+                and median_height >= 1.55
+                and all(c["matched"] >= 3 and c["matched"] == c["candidates"]
+                        for c in populated)
+                and sum(c["matched"] >= 8 for c in populated) >= 2
+                and all(c["matched"] == c["candidates"] for c in counts)):
+            probe.supplemental_columns = tuple(sorted(
+                set(probe.supplemental_columns) | {c["column"] for c in populated}
+            ))
+            probe.reason = "repeated_sparse_compound_support"
+            probe.statistics["sparse_page_additive_recovery"] = True
     return probe
 
 
