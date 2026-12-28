@@ -19,7 +19,7 @@ def read_patterns(root: Path):
     if len(raw)>300_000:
         raise ValueError("图案配置文件过大")
     data = json.loads(raw)
-    if data.get("version")!=1 or not isinstance(data.get("samples"),list):
+    if not isinstance(data,dict) or data.get("version")!=1 or not isinstance(data.get("samples"),list):
         raise ValueError("图案配置格式无效")
     samples = data["samples"]
     threshold = float(data["threshold"])

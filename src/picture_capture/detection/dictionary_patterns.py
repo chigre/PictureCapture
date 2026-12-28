@@ -13,6 +13,10 @@ from ..visual.marker_templates import _otsu_threshold
 ROLES = ("auxiliary", "section")
 DEFAULT_THRESHOLD = 0.82
 MAX_SAMPLES = 8
+MATCH_SCALES = (0.82, 0.91, 1.0, 1.10, 1.21)
+MAX_BAND_PIXELS = 4_000_000
+TILE_ROWS = 768
+MIN_INK_STD = 0.035
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,7 +30,8 @@ class PatternHit:
     text: str
 
 
-def make_pattern(crop: Image.Image, page_width: int, role: str) -> dict:
+def make_pattern(crop: Image.Image, page_width: int, role: str, *,
+                 column_center: float | None = None) -> dict:
     """Keep every ink component of one tightly selected printed glyph."""
     if role not in ROLES or page_width < 1:
         raise ValueError("invalid pattern role or page width")
@@ -47,8 +52,12 @@ def make_pattern(crop: Image.Image, page_width: int, role: str) -> dict:
             th = max(8, min(64, round(48*h/max(w,h))))
             with ink.resize((tw, th), Image.Resampling.LANCZOS) as normalized:
                 bitmap = np.asarray(normalized, dtype=np.uint8).tobytes().hex()
-    return {"role": role, "width_ratio": w/page_width, "height_ratio": h/page_width,
-            "size": [tw, th], "bitmap": bitmap}
+    sample = {"role": role, "width_ratio": w/page_width, "height_ratio": h/page_width,
+              "size": [tw, th], "bitmap": bitmap}
+    if column_center is not None:
+        sample["column_center"] = float(column_center)
+    validate_pattern(sample)
+    return sample
 
 
 def validate_pattern(sample: dict) -> None:
@@ -60,6 +69,10 @@ def validate_pattern(sample: dict) -> None:
     wr, hr = float(sample["width_ratio"]), float(sample["height_ratio"])
     if not (0.003 <= hr <= 0.15 and 0.35 <= wr/hr <= 2.5):
         raise ValueError("invalid physical pattern size")
+    if "column_center" in sample:
+        center = float(sample["column_center"])
+        if not math.isfinite(center) or not 0 <= center <= 1:
+            raise ValueError("invalid sample position")
     raw = bytes.fromhex(sample["bitmap"])
     if len(raw) != w*h or np.std(np.frombuffer(raw, dtype=np.uint8)) < 5:
         raise ValueError("invalid pattern bitmap")
@@ -70,7 +83,21 @@ def _window_sum(a: np.ndarray, h: int, w: int) -> np.ndarray:
     return integ[h:,w:] - integ[:-h,w:] - integ[h:,:-w] + integ[:-h,:-w]
 
 
-def normalized_correlation(image: np.ndarray, template: np.ndarray) -> np.ndarray:
+def _fast_fft_size(n: int) -> int:
+    """Small 2/3/5-smooth padding; avoid expensive prime FFT dimensions."""
+    candidate = n
+    while True:
+        remainder = candidate
+        for factor in (2, 3, 5):
+            while remainder % factor == 0:
+                remainder //= factor
+        if remainder == 1:
+            return candidate
+        candidate += 1
+
+
+def normalized_correlation(image: np.ndarray, template: np.ndarray, *,
+                           min_std: float = 0.0) -> np.ndarray:
     """Zero-mean normalized cross-correlation, valid windows only, via FFT."""
     h, w = template.shape
     ih, iw = image.shape
@@ -80,25 +107,42 @@ def normalized_correlation(image: np.ndarray, template: np.ndarray) -> np.ndarra
     energy = float(np.square(centered).sum())
     if energy < 1e-9:
         return np.zeros((ih-h+1,iw-w+1))
-    shape = (ih+h-1, iw+w-1)
+    shape = (_fast_fft_size(ih+h-1), _fast_fft_size(iw+w-1))
     corr = np.fft.irfft2(np.fft.rfft2(image, s=shape, axes=(0,1)) *
                          np.fft.rfft2(centered[::-1,::-1], s=shape, axes=(0,1)),
                          s=shape, axes=(0,1))[h-1:ih,w-1:iw]
     sums = _window_sum(image,h,w)
     variances = np.maximum(0.,_window_sum(image*image,h,w)-sums*sums/(h*w))
     denom = np.sqrt(variances*energy)
-    return np.clip(np.divide(corr, denom, out=np.zeros_like(corr), where=denom>1e-8),-1.,1.)
+    valid = (denom > 1e-8) & (variances >= h*w*min_std**2)
+    return np.clip(np.divide(corr, denom, out=np.zeros_like(corr), where=valid),-1.,1.)
+
+
+def _tiled_correlation(image: np.ndarray, template: np.ndarray) -> np.ndarray:
+    """Disjoint output rows, overlapping input; no lost tile-boundary matches."""
+    h, w = template.shape
+    rows, cols = image.shape[0]-h+1, image.shape[1]-w+1
+    if rows <= 0 or cols <= 0:
+        return np.empty((0, 0))
+    out = np.empty((rows, cols), dtype=np.float32)
+    for start in range(0, rows, TILE_ROWS):
+        end = min(rows, start+TILE_ROWS)
+        out[start:end] = normalized_correlation(
+            image[start:end+h-1], template, min_std=MIN_INK_STD,
+        )
+    return out
 
 
 def _match_band(image: Image.Image, sample: dict, left: int, right: int,
-                column: int, threshold: float) -> list[PatternHit]:
+                column: int, threshold: float, *,
+                center_bounds: tuple[float, float] | None = None) -> list[PatternHit]:
     nominal_h = float(sample["height_ratio"])*image.width
     nominal_w = float(sample["width_ratio"])*image.width
     # Downsample to ~32 pixels per glyph, preserving enough fine strokes and
     # avoiding full-resolution sliding windows on large dictionary scans.
     factor = min(1., 32./nominal_h)
     sw, sh = max(1,round((right-left)*factor)), max(1,round(image.height*factor))
-    if sw*sh > 4_000_000:
+    if sw*sh > MAX_BAND_PIXELS:
         raise ValueError("图案搜索区域过大；请使用合理的标题字形样本")
     with image.crop((left,0,right,image.height)) as band:
         with band.convert("L") as gray:
@@ -109,13 +153,16 @@ def _match_band(image: Image.Image, sample: dict, left: int, right: int,
     raw = bytes.fromhex(sample["bitmap"])
     result = []
     with Image.frombytes("L",(tw,th),raw) as glyph:
-        for scale in (0.85,1.,1.15):
+        for scale in MATCH_SCALES:
             w,h = max(8,round(nominal_w*sx*scale)),max(8,round(nominal_h*sy*scale))
             with glyph.resize((w,h),Image.Resampling.LANCZOS) as resized:
                 t = np.asarray(resized,dtype=np.float32)/255.
-            scores = normalized_correlation(a,t)
+            scores = _tiled_correlation(a,t)
             if not scores.size:
                 continue
+            if center_bounds is not None:
+                centers = left + (np.arange(scores.shape[1])+w/2)/sx
+                scores[:, (centers < center_bounds[0]) | (centers > center_bounds[1])] = -1.
             # Extract local maxima with bounded work. Refuse overly ambiguous
             # samples instead of silently truncating large candidate sets.
             for _ in range(201):
@@ -137,9 +184,10 @@ def match_dictionary_patterns(image: Image.Image, geometry, samples, *,
     if mode not in {"auxiliary","section","both"} or not math.isfinite(threshold) or not 0.60 <= threshold <= 0.99:
         raise ValueError("invalid pattern matching configuration")
     roles = set(ROLES if mode=="both" else (mode,))
-    chosen = [s for s in samples if s.get("role") in roles]
-    for sample in chosen:
+    all_samples = list(samples)
+    for sample in all_samples:
         validate_pattern(sample)
+    chosen = [s for s in all_samples if s["role"] in roles]
     if not roles.issubset({s["role"] for s in chosen}):
         raise ValueError("请先设置所需的画/部图案样本")
     if any(sum(s["role"]==role for s in chosen)>MAX_SAMPLES for role in roles):
@@ -161,11 +209,23 @@ def match_dictionary_patterns(image: Image.Image, geometry, samples, *,
             if role=="section" and column!=count//2:
                 continue
             start,width = float(starts[column]),float(widths[column])
+            if not math.isfinite(start) or not math.isfinite(width) or width <= 0:
+                raise ValueError("无效分栏几何")
             lo,hi = (0.18,0.90) if role=="auxiliary" else (0.05,0.95)
-            left,right = max(0,math.floor(start+lo*width)),min(image.width,math.ceil(start+hi*width))
+            if "column_center" in sample:
+                # Only constrain position when the user deliberately captured
+                # a column-relative sample. Legacy samples remain broad.
+                center = float(sample["column_center"])
+                lo,hi = max(0.,center-0.22),min(1.,center+0.22)
+            bounds = (start+lo*width,start+hi*width)
+            # Search a halo so a glyph centered at the edge of the permitted
+            # band is not clipped by the crop, but accept only in-band centers.
+            halo = float(sample["width_ratio"])*image.width*max(MATCH_SCALES)/2+2
+            left = max(0,math.floor(max(start,bounds[0]-halo)))
+            right = min(image.width,math.ceil(min(start+width,bounds[1]+halo)))
             if right<=left:
                 continue
-            hits = _match_band(image,sample,left,right,column,threshold)
+            hits = _match_band(image,sample,left,right,column,threshold,center_bounds=bounds)
             (auxiliary if role=="auxiliary" else sections).extend(hits)
     def dedup(hits):
         kept = []
