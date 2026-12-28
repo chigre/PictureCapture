@@ -7,6 +7,7 @@ label in the middle column) are used as anchors.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 import re
 import unicodedata
 from typing import Iterable
@@ -81,6 +82,8 @@ def _confidence(value: object) -> float:
     try:
         result = float(value)
     except (TypeError, ValueError, OverflowError):
+        return 0.0
+    if not math.isfinite(result):
         return 0.0
     if result > 1.0:
         result /= 100.0
@@ -190,8 +193,8 @@ def _looks_like_stroke_glyph(item: _TextBox) -> bool:
     lowered = text.lower()
     if not text or "部" in text or len(text) > 3:
         return False
-    if any(char in text for char in ("画", "点")):
-        return True
+    # A literal glyph or a known single-glyph OCR confusion, not arbitrary
+    # prose containing 画/点 (e.g. 画法 or 点画).
     return lowered in _STROKE_GLYPH_ALIASES
 
 
@@ -224,6 +227,40 @@ def detect_dictionary_stroke_headings(
     found: list[DictionaryStrokeHeading] = []
     for column, items in by_column.items():
         column_width = float(widths[column])
+        # OCR can return the complete heading as a single word. Handle it
+        # before pairing separate boxes; enforce the same central-band and
+        # glyph-size constraints, and reject inline body-entry metadata.
+        for item in items:
+            if not item.text.endswith("画"):
+                continue
+            number_text = item.text[:-1]
+            stroke_count = _parse_chinese_number(number_text)
+            if stroke_count is None:
+                continue
+            if (item.height < max(52, round(character_height * 0.62))
+                    or item.width < max(90, round(character_height * 1.1))
+                    or item.width > 4.5 * max(item.height, character_height)):
+                continue
+            relative = item.center_x - float(starts[column])
+            if not (0.28 * column_width <= relative <= 0.75 * column_width):
+                continue
+            if _has_entry_index(items, item.center_y, item.height):
+                continue
+            if any(
+                other is not item and not _overlaps_box(other, item)
+                and "部" not in other.text
+                and any("\u3400" <= char <= "\u9fff" for char in other.text)
+                and other.height >= max(40, round(character_height * 0.48))
+                and abs(other.center_y - item.center_y) <= 0.55 * item.height
+                and item.x0 - 0.25 * item.height <= other.center_x
+                <= item.x1 + 0.25 * item.height
+                for other in items
+            ):
+                continue
+            found.append(DictionaryStrokeHeading(
+                column, stroke_count, item.y0,
+                max(0.55, min(0.98, item.confidence)), item.text,
+            ))
         for number_text, number_boxes, stroke_count in _numeral_groups(items):
             number_left = min(item.x0 for item in number_boxes)
             number_right = max(item.x1 for item in number_boxes)
@@ -312,7 +349,26 @@ def detect_dictionary_stroke_headings(
             result.append(item)
         elif heading_rank(item) > heading_rank(duplicate):
             result[result.index(duplicate)] = item
-    return result
+    return sorted(result, key=lambda item: (item.column_index, item.top_v))
+
+
+# Canonical Kangxi radicals and commonly printed simplified/variant forms.
+# A bare 部 or prose such as 总部/南部 must not become a SECTION boundary.
+_SECTION_RADICALS = frozenset(
+    "一丨丶丿乙亅二亠人儿入八冂冖冫几凵刀力勹匕匚匸十卜卩厂厶又"
+    "口囗土士夂夊夕大女子宀寸小尢尸屮山巛工己巾干幺广廴廾弋弓彐彡彳"
+    "心戈戶手支攴文斗斤方无日曰月木欠止歹殳毋比毛氏气水火爪父爻爿片牙牛犬"
+    "玄玉瓜瓦甘生用田疋疒癶白皮皿目矛矢石示禸禾穴立竹米糸缶网羊羽老而耒耳聿"
+    "肉臣自至臼舌舛舟艮色艸虍虫血行衣襾見角言谷豆豕豸貝赤走足身車辛辰辵邑酉釆里"
+    "金長門阜隶隹雨靑非面革韋韭音頁風飛食首香馬骨高髟鬥鬯鬲鬼魚鳥鹵鹿麥麻黃黍黑"
+    "黹黽鼎鼓鼠鼻齊齒龍龜龠亻刂忄扌氵灬犭礻衤艹辶阝钅纟讠饣门马车贝见长页风飞"
+    "鱼鸟卤麦黄黾齐齿龙龟户旡尣巜彑攵母罒耂西覀青镸髙斗釆采王⺮"
+)
+
+
+def _valid_section_prefix(text: str) -> bool:
+    return (len(text) == 1 and text in _SECTION_RADICALS
+            or _parse_chinese_number(text) is not None)
 
 
 def detect_dictionary_section_heading(records: Iterable[object], geometry) -> DictionarySectionHeading | None:
@@ -323,36 +379,47 @@ def detect_dictionary_section_heading(records: Iterable[object], geometry) -> Di
     if not starts or not widths:
         return None
     middle = min(len(starts), len(widths)) // 2
-    candidates: list[_TextBox] = []
-    for item in boxes:
-        if _column_for_x(geometry, item.center_x) != middle:
-            continue
-        text = item.text
-        if text in _SECTION_BODY_WORDS or not text.endswith("部"):
-            continue
-        if len(text) > 3 or item.height < 32 or item.confidence < 0.05:
+    # An even number of columns has no unique middle column. Do not guess.
+    if min(len(starts), len(widths)) % 2 == 0:
+        return None
+    middle_boxes = [
+        item for item in boxes if _column_for_x(geometry, item.center_x) == middle
+    ]
+    candidates: list[DictionarySectionHeading] = []
+    for item in middle_boxes:
+        if item.height < 32 or item.confidence < 0.05:
             continue
         relative = item.center_x - float(starts[middle])
         if not (0.08 * float(widths[middle]) <= relative <= 0.88 * float(widths[middle])):
             continue
-        candidates.append(item)
-    if not candidates:
-        return None
-    first = min(candidates, key=lambda item: (item.y0, item.x0))
-    # OCR may split the X and 部 glyphs. Place the SECTION line above the
-    # entire phrase, not merely above the right-hand 部 token.
-    prefix_numbers = [
-        item for item in boxes
-        if item is not first
-        and _column_for_x(geometry, item.center_x) == middle
-        and _parse_chinese_number(item.text) is not None
-        and item.x0 < first.x0
-        and -0.6 * max(item.height, first.height) <= first.x0 - item.x1
-        <= 1.8 * max(item.height, first.height)
-        and abs(item.center_y - first.center_y) <= 0.8 * max(item.height, first.height)
-    ]
-    prefix = (min(prefix_numbers, key=lambda item: abs(first.x0 - item.x1), default=None)
-              if first.text == "部" else None)
-    top_v = min(first.y0, prefix.y0) if prefix is not None else first.y0
-    evidence = f"{prefix.text}{first.text}" if prefix is not None else first.text
-    return DictionarySectionHeading(top_v, evidence, max(0.55, first.confidence))
+        text = item.text
+        if text in _SECTION_BODY_WORDS or not text.endswith("部"):
+            continue
+        if text != "部":
+            if _valid_section_prefix(text[:-1]):
+                candidates.append(DictionarySectionHeading(
+                    item.y0, text, max(0.55, item.confidence),
+                ))
+            continue
+        # A split radical may be non-numeric (木部, 水部, etc.).
+        # Never accept a standalone 部 without a plausible preceding glyph.
+        prefixes = [
+            prefix for prefix in middle_boxes
+            if prefix is not item
+            and _valid_section_prefix(prefix.text)
+            and prefix.confidence >= 0.05
+            and prefix.height >= 0.16 * item.height
+            and prefix.x0 < item.x0
+            and prefix.center_x < item.center_x - 0.15 * max(prefix.width, item.width)
+            and -0.6 * max(prefix.height, item.height) <= item.x0 - prefix.x1
+            <= 1.8 * max(prefix.height, item.height)
+            and abs(prefix.center_y - item.center_y) <= 0.8 * max(prefix.height, item.height)
+        ]
+        prefix = min(prefixes, key=lambda p: (abs(item.x0 - p.x1), -p.confidence), default=None)
+        if prefix is None:
+            continue
+        candidates.append(DictionarySectionHeading(
+            min(item.y0, prefix.y0), prefix.text + text,
+            max(0.55, min(prefix.confidence, item.confidence)),
+        ))
+    return min(candidates, key=lambda item: (item.top_v, -item.confidence, item.text), default=None)

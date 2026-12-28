@@ -144,3 +144,46 @@ def test_section_heading_uses_top_of_split_numeral_and_bu_glyphs():
     assert result is not None
     assert result.top_v == 230
     assert result.evidence == "一部"
+
+
+def test_stroke_heading_accepts_complete_ocr_tokens_and_deduplicates_split_pass():
+    records = [
+        record("十四畫", (1680, 2000, 2030, 2092), 0.97),
+        record("十", (1680, 2000, 1760, 2090), 0.9),
+        record("四", (1770, 2000, 1850, 2090), 0.9),
+        record("畫", (1940, 2001, 2030, 2092), 0.9),
+        record("三画", (400, 1100, 590, 1190), 0.91),
+        record("3画", (400, 1400, 450, 1420), 0.95),
+        record("一画法", (480, 1700, 760, 1790), 0.9),
+    ]
+    result = detect_dictionary_stroke_headings(records, Geometry())
+    assert [(item.column_index, item.stroke_count) for item in result] == [(0, 3), (1, 14)]
+
+
+def test_section_rejects_lone_bu_and_prose_then_accepts_split_radical():
+    records = [
+        record("部", (1600, 100, 1670, 180), 0.99),
+        record("总部", (1600, 200, 1760, 280), 0.99),
+        record("木", (1650, 330, 1730, 420), 0.9),
+        record("部", (1740, 340, 1820, 420), 0.9),
+        record("水部", (1650, 700, 1830, 790), 0.95),
+    ]
+    result = detect_dictionary_section_heading(records, Geometry())
+    assert (result.text, result.top_v) == ("木部", 330)
+
+
+def test_section_never_uses_lone_bu_or_guesses_even_column_middle():
+    records = [record("部", (1600, 100, 1670, 180), 0.99)]
+    assert detect_dictionary_section_heading(records, Geometry()) is None
+    geometry = SimpleNamespace(column_starts=[50, 1354], column_widths=[1200, 1200])
+    assert detect_dictionary_section_heading(
+        [record("木部", (1600, 100, 1770, 180), 0.99)], geometry,
+    ) is None
+
+
+def test_stroke_rejects_body_word_containing_hua():
+    result = detect_dictionary_stroke_headings([
+        record("三", (480, 1000, 600, 1090), 0.95),
+        record("画法", (620, 1000, 800, 1090), 0.95),
+    ], Geometry())
+    assert result == []
