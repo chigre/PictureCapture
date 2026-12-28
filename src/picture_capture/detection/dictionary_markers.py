@@ -27,6 +27,11 @@ class DictionarySectionHeading:
     text: str
     confidence: float
 
+    @property
+    def evidence(self) -> str:
+        """OCR anchor text, matching the stroke heading evidence API."""
+        return self.text
+
 
 @dataclass(frozen=True, slots=True)
 class _TextBox:
@@ -289,6 +294,13 @@ def detect_dictionary_stroke_headings(
                     f"{number_text}{glyph.text}",
                 ))
 
+    def heading_rank(item: DictionaryStrokeHeading) -> tuple[bool, int, float, int]:
+        # An actual 画/畫 glyph takes precedence over a lookalike; when OCR
+        # splits 十四, prefer the complete numeral before the same literal glyph.
+        literal = item.evidence.endswith("画")
+        return (literal, len(item.evidence[:-1]) if literal else 0,
+                item.confidence, len(item.evidence))
+
     result: list[DictionaryStrokeHeading] = []
     for item in sorted(found, key=lambda value: (value.column_index, value.top_v, -value.confidence, -len(value.evidence))):
         duplicate = next((
@@ -298,7 +310,7 @@ def detect_dictionary_stroke_headings(
         ), None)
         if duplicate is None:
             result.append(item)
-        elif (item.confidence, len(item.evidence)) > (duplicate.confidence, len(duplicate.evidence)):
+        elif heading_rank(item) > heading_rank(duplicate):
             result[result.index(duplicate)] = item
     return result
 
@@ -339,7 +351,8 @@ def detect_dictionary_section_heading(records: Iterable[object], geometry) -> Di
         <= 1.8 * max(item.height, first.height)
         and abs(item.center_y - first.center_y) <= 0.8 * max(item.height, first.height)
     ]
-    prefix = min(prefix_numbers, key=lambda item: abs(first.x0 - item.x1), default=None)
+    prefix = (min(prefix_numbers, key=lambda item: abs(first.x0 - item.x1), default=None)
+              if first.text == "部" else None)
     top_v = min(first.y0, prefix.y0) if prefix is not None else first.y0
     evidence = f"{prefix.text}{first.text}" if prefix is not None else first.text
     return DictionarySectionHeading(top_v, evidence, max(0.55, first.confidence))
