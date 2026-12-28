@@ -372,12 +372,12 @@ def auto_draw_dictionary_markers_selected_scope(app, *, mode: str) -> None:
         if not app.winfo_exists():
             return
         from tkinter import messagebox
-        from .dictionary_pattern_review import review_dictionary_proposals
+        from .dictionary_pattern_review import filter_reviewed_proposals, review_dictionary_proposals
         selected = review_dictionary_proposals(app, results, title=title)
         if selected is None:
             app.status_var.set(f"{title}：已取消写入")
             return
-        proposals = [row for row in proposals if int(row["index"]) in selected]
+        proposals = filter_reviewed_proposals(proposals, selected)
         approved_aux = sum(int(row.get("auxiliary_count", 0)) for row in proposals)
         approved_section = sum(bool(row.get("section_candidate")) for row in proposals)
         if not approved_aux and not approved_section:

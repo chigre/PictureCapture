@@ -101,3 +101,23 @@ def test_batch_snapshot_rejects_changed_pattern_config_and_settings(tmp_path, mo
     monkeypatch.setattr(workflow,"read_patterns",lambda root:(samples,.82))
     app._batch_close_after_stop=True
     assert "关闭" in workflow._validate_marker_batch_snapshot(*args)
+
+
+def test_individual_candidate_review_preserves_existing_auxiliary_lines():
+    from picture_capture.ui.dictionary_pattern_review import filter_reviewed_proposals, proposal_keys
+    old, first, second = object(), object(), object()
+    original = {
+        "index": 7, "status": "ok", "auxiliary_count": 2,
+        "auxiliary_lines": [old, first, second],
+        "review_auxiliary": [{"score": .91}, {"score": .83}],
+        "section_candidate": {"top_v": 20},
+    }
+    assert proposal_keys(original) == {(7,"auxiliary",0),(7,"auxiliary",1),(7,"section",0)}
+    result, = filter_reviewed_proposals([original], {(7,"auxiliary",0)})
+    assert result["auxiliary_lines"] == [old, first]
+    assert result["auxiliary_count"] == 1 and result["section_candidate"] is None
+    assert original["auxiliary_lines"] == [old, first, second]
+    result, = filter_reviewed_proposals([original], {(7,"section",0)})
+    assert result["auxiliary_lines"] == [old] and result["auxiliary_count"] == 0
+    assert result["section_candidate"] == original["section_candidate"]
+    assert filter_reviewed_proposals([original], set()) == []

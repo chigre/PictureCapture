@@ -18,11 +18,52 @@ def eligible_indices(rows):
             and (row.get("auxiliary_count",0) or row.get("section_candidate"))}
 
 
+def proposal_keys(row):
+    """Stable identities within one frozen proposal, never persisted IDs."""
+    if not row or row.get("status") != "ok":
+        return set()
+    index = int(row["index"])
+    keys = {(index, "auxiliary", i) for i in range(len(row.get("review_auxiliary", [])))}
+    if row.get("section_candidate"):
+        keys.add((index, "section", 0))
+    return keys
+
+
+def filter_reviewed_proposals(rows, approved):
+    """Keep existing sidecars intact; select only explicitly approved additions."""
+    approved = set(approved)
+    selected = []
+    for row in rows:
+        if not row or row.get("status") != "ok":
+            continue
+        keys = proposal_keys(row) & approved
+        if not keys:
+            continue
+        result = dict(row)
+        index = int(row["index"])
+        items = row.get("review_auxiliary", [])
+        count = int(row.get("auxiliary_count", 0))
+        if count:
+            lines = row["auxiliary_lines"]
+            if len(items) != count or len(lines) < count:
+                raise ValueError("候选辅助线与预览不一致，已拒绝写入")
+            keep = [i for i in range(count) if (index, "auxiliary", i) in keys]
+            result["auxiliary_lines"] = list(lines[:-count]) + [lines[len(lines)-count+i] for i in keep]
+            result["review_auxiliary"] = [items[i] for i in keep]
+            result["auxiliary_count"] = len(keep)
+            result["auxiliary_total"] = len(result["auxiliary_lines"])
+        if (index, "section", 0) not in keys:
+            result["section_candidate"] = None
+        if result.get("auxiliary_count", 0) or result.get("section_candidate"):
+            selected.append(result)
+    return selected
+
+
 def review_dictionary_proposals(app, results, *, title):
     from .dictionary_marker_workflow import _image_revision
 
     rows = [row for row in results if row and "index" in row]
-    eligible = eligible_indices(rows)
+    eligible = set().union(*(proposal_keys(row) for row in rows))
     checked = set(eligible)
     accepted = None
     win = tk.Toplevel(app)
@@ -32,7 +73,7 @@ def review_dictionary_proposals(app, results, *, title):
     win.grab_set()
     host = ttk.Frame(win)
     host.pack(fill="both",expand=True)
-    ttk.Label(win,text="红色：新增辅助线；蓝色：新增Section；虚框：匹配到的字形。取消勾选可跳过误匹配页面；未修改源文件。").pack(fill="x")
+    ttk.Label(win,text="红色：新增辅助线；蓝色：新增Section；虚框：匹配到的字形。点击画线或匹配框可单独取消/恢复；双击左侧切换整页。灰色虚线为不写入。").pack(fill="x")
     sidebar = ttk.Frame(host)
     sidebar.pack(side="left",fill="y")
     table = ttk.Treeview(sidebar,columns=("approve","page","aux","sec"),show="headings",height=20,selectmode="browse")
@@ -61,9 +102,13 @@ def review_dictionary_proposals(app, results, *, title):
 
     def values(row):
         index=int(row["index"])
-        return ("✓" if index in checked else "—" if index not in eligible else "□",
-                Path(row["page"]).name,row.get("auxiliary_count",0),
-                "1" if row.get("section_candidate") else "—")
+        keys = proposal_keys(row) & eligible
+        active = keys & checked
+        mark = "—" if not keys else "✓" if active == keys else "◩" if active else "□"
+        aux = sum(k[1] == "auxiliary" for k in active)
+        sec = sum(k[1] == "section" for k in active)
+        return (mark, Path(row["page"]).name, f"{aux}/{row.get('auxiliary_count',0)}",
+                f"{sec}/1" if row.get("section_candidate") else "—")
     for key,row in by_id.items():
         table.insert("","end",iid=key,values=values(row))
 
@@ -90,30 +135,34 @@ def review_dictionary_proposals(app, results, *, title):
                     state["photo"]=ImageTk.PhotoImage(resized,master=win)
             canvas.create_image(0,0,anchor="nw",image=state["photo"])
             canvas.configure(scrollregion=(0,0,w,h))
-            def glyph(box,score,color):
-                if not box:
-                    return
-                x0,y0,x1,y1=(v*scale for v in box)
-                canvas.create_rectangle(x0,y0,x1,y1,outline=color,dash=(4,2),width=2)
-                canvas.create_text(x0,y0,anchor="sw",text=f"{score:.1%}",fill=color)
-            for item in row.get("review_auxiliary",[]):
-                y=item["top_v"]*scale
-                canvas.create_line(item["x0"]*scale,y,item["x1"]*scale,y,fill="#dc0035",width=2)
-                glyph(item["glyph_box"],item["score"],"#dc0035")
+            def draw_candidate(key, box, score, color, x0, x1, y):
+                tag = f"candidate_{key[1]}_{key[2]}"
+                active = key in checked
+                color = color if active else "#777777"
+                canvas.create_line(x0,y,x1,y,fill=color,width=3,dash=() if active else (5,3),tags=(tag,))
+                if box:
+                    bx0,by0,bx1,by1=(v*scale for v in box)
+                    canvas.create_rectangle(bx0,by0,bx1,by1,outline=color,dash=(4,2),width=2,tags=(tag,))
+                    canvas.create_text(bx0,by0,anchor="sw",text=f"{'✓' if active else '×'} {score:.1%}",fill=color,tags=(tag,))
+                canvas.tag_bind(tag,"<Button-1>",lambda _event,k=key:toggle_candidate(k))
+            index=int(row["index"])
+            for i,item in enumerate(row.get("review_auxiliary",[])):
+                draw_candidate((index,"auxiliary",i),item["glyph_box"],item["score"],"#dc0035",
+                               item["x0"]*scale,item["x1"]*scale,item["top_v"]*scale)
             sec=row.get("section_candidate")
             if sec:
-                y=sec["top_v"]*scale
-                canvas.create_line(0,y,w,y,fill="#1468c4",width=2)
-                glyph(sec.get("glyph_box"),sec.get("score",0.),"#1468c4")
+                draw_candidate((index,"section",0),sec.get("glyph_box"),sec.get("score",0.),
+                               "#1468c4",0,w,sec["top_v"]*scale)
             warnings="；".join(row.get("pattern_warnings",[]))
             info.set(f"{Path(row['page']).name} · 辅助线 {row.get('auxiliary_count',0)} 条 · "
                      f"Section {'有候选' if sec else row.get('section_skip','无候选')} · "
-                     f"已勾选 {len(checked)} 页"+("；"+warnings if warnings else ""))
+                     f"已勾选 {len(checked)} 条候选"+("；"+warnings if warnings else ""))
             canvas.xview_moveto(0)
             canvas.yview_moveto(0)
         except (OSError,ValueError,TypeError,KeyError,RuntimeError) as exc:
-            checked.discard(int(row["index"]))
-            eligible.discard(int(row["index"]))
+            keys = proposal_keys(row)
+            checked.difference_update(keys)
+            eligible.difference_update(keys)
             table.item(sel[0],values=values(row))
             info.set(f"预览失败，已取消该页写入：{exc}")
 
@@ -121,15 +170,31 @@ def review_dictionary_proposals(app, results, *, title):
         sel=table.selection()
         if not sel:
             return
-        index=int(sel[0])
-        if index not in eligible:
+        keys = proposal_keys(by_id[sel[0]]) & eligible
+        if not keys:
             return
-        if index in checked:
-            checked.remove(index)
+        if keys <= checked:
+            checked.difference_update(keys)
         else:
-            checked.add(index)
+            checked.update(keys)
         table.item(sel[0],values=values(by_id[sel[0]]))
-        info.set(f"当前已勾选 {len(checked)} 页")
+        refresh_selection()
+
+    def refresh_selection():
+        x, y = canvas.xview()[0], canvas.yview()[0]
+        render()
+        canvas.xview_moveto(x)
+        canvas.yview_moveto(y)
+
+    def toggle_candidate(key):
+        if key not in eligible:
+            return
+        if key in checked:
+            checked.remove(key)
+        else:
+            checked.add(key)
+        table.item(str(key[0]),values=values(by_id[str(key[0])]))
+        refresh_selection()
 
     def set_all(value):
         checked.clear()
@@ -137,7 +202,7 @@ def review_dictionary_proposals(app, results, *, title):
             checked.update(eligible)
         for key,row in by_id.items():
             table.item(key,values=values(row))
-        info.set(f"当前已勾选 {len(checked)} 页")
+        refresh_selection()
 
     def zoom(value):
         state["scale"]=value
@@ -161,7 +226,7 @@ def review_dictionary_proposals(app, results, *, title):
     ttk.Button(bottom,text="确认勾选页面",command=confirm).pack(side="right")
     ttk.Button(bottom,text="取消全部写入",command=win.destroy).pack(side="right")
     if rows:
-        first=next((str(i) for i in sorted(eligible)),str(rows[0]["index"]))
+        first=next((str(i[0]) for i in sorted(eligible)),str(rows[0]["index"]))
         table.selection_set(first)
         table.see(first)
     win.wait_window()
