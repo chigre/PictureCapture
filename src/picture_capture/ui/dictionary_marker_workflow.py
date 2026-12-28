@@ -107,12 +107,12 @@ def _analyse_dictionary_page(
             additions = []
             new_canonical: list[tuple[int, float]] = []
             for heading in headings:
-                gap = max(6, round(float(getattr(effective, "character_height", 84) or 84) * 0.12))
+                gap = max(2, round(heading.height * 0.12))
                 line_v = int(round(heading.top_v - gap))
                 line_v = max(1, min(int(canonical_height) - 1, line_v))
                 if not (0 < line_v < min(int(canonical_height), int(round(geometry.bottom)))):
                     continue
-                start_x = float(geometry.x_at(heading.column_index, line_v))
+                start_x = max(0.0, min(float(canonical_width-1), float(geometry.x_at(heading.column_index, line_v))))
                 duplicate = False
                 for old_x, old_v in existing_canonical:
                     old_column = None
@@ -164,7 +164,7 @@ def _analyse_dictionary_page(
             elif section_heading is None:
                 result["section_skip"] = "not_found"
             else:
-                gap = max(8, round(float(getattr(effective, "character_height", 84) or 84) * 0.15))
+                gap = max(2, round(section_heading.height * 0.15))
                 top_v = max(1, int(round(section_heading.top_v - gap)))
                 bottom_v = min(int(canonical_height), int(round(geometry.bottom)))
                 if bottom_v - top_v <= 1:

@@ -119,3 +119,25 @@ def test_pattern_settings_reject_malformed_payload_and_position(tmp_path):
     save_patterns(tmp_path,[valid],.9)
     assert read_patterns(tmp_path)==([valid],.9)
     assert json.loads(path.read_text(encoding="utf-8"))["version"]==1
+
+
+def test_header_matches_allowed_but_footer_excluded():
+    geo = SimpleNamespace(column_starts=[0,300,600],column_widths=[300]*3,top=100,bottom=400)
+    with glyph("section") as sample, Image.new("L",(900,500),255) as page:
+        page.paste(sample,(430,440))
+        patterns=[make_pattern(sample,900,"section")]
+        _,sec,_=match_dictionary_patterns(page,geo,patterns,mode="section")
+        assert sec is None
+        page.paste(sample,(430,20))
+        _,sec,_=match_dictionary_patterns(page,geo,patterns,mode="section")
+        assert sec is not None and abs(sec.top_v-22)<=4
+
+
+def test_refine_match_box_only_trims_internal_whitespace():
+    from picture_capture.detection.dictionary_patterns import PatternHit, _refine_hit_box
+    with glyph("auxiliary") as sample, Image.new("L",(100,100),255) as page:
+        page.paste(sample,(20,30))
+        hit=PatternHit(0,30,20,30,32,.93,"画图案")
+        refined=_refine_hit_box(page,hit)
+        assert (refined.x,refined.top_v,refined.width,refined.height)==(22,32,26,28)
+        assert refined.score==hit.score

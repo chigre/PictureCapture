@@ -133,6 +133,33 @@ def _tiled_correlation(image: np.ndarray, template: np.ndarray) -> np.ndarray:
     return out
 
 
+def _refine_hit_box(image: Image.Image, hit: PatternHit) -> PatternHit:
+    """Snap a downsampled match to the visible ink of its own glyph.
+
+    Refine only within its predicted rectangle; never absorb adjacent
+    characters or change the score used for acceptance.
+    """
+    x0, y0 = max(0, hit.x), max(0, hit.top_v)
+    x1, y1 = min(image.width, hit.x+hit.width), min(image.height, hit.top_v+hit.height)
+    if x1 <= x0 or y1 <= y0:
+        return hit
+    with image.crop((x0,y0,x1,y1)) as crop, crop.convert("L") as gray:
+        pixels = np.asarray(gray)
+        ink = pixels <= min(210, _otsu_threshold(pixels))
+        # Ignore sparse isolated dots, preserving the visible strokes of
+        # disconnected glyph components instead of taking the largest one.
+        min_row = max(1, round(ink.shape[1]*.025))
+        min_col = max(1, round(ink.shape[0]*.025))
+        rows = np.flatnonzero(ink.sum(axis=1) >= min_row)
+        cols = np.flatnonzero(ink.sum(axis=0) >= min_col)
+    if not rows.size or not cols.size:
+        return hit
+    top,bottom,left,right = int(rows[0]),int(rows[-1])+1,int(cols[0]),int(cols[-1])+1
+    if bottom-top < .70*hit.height or right-left < .70*hit.width:
+        return hit
+    return PatternHit(hit.column_index,y0+top,x0+left,right-left,bottom-top,hit.score,hit.text)
+
+
 def _match_band(image: Image.Image, sample: dict, left: int, right: int,
                 column: int, threshold: float, *,
                 center_bounds: tuple[float, float] | None = None) -> list[PatternHit]:
@@ -194,6 +221,12 @@ def match_dictionary_patterns(image: Image.Image, geometry, samples, *,
         raise ValueError("too many pattern samples")
     starts = list(geometry.column_starts)
     widths = list(geometry.column_widths)
+    # Header anchors may be above geometry.top. The configured bottom is
+    # different: footer glyphs cannot define a SECTION or a body guide.
+    raw_bottom = getattr(geometry, "bottom", image.height)
+    if not math.isfinite(float(raw_bottom)) or float(raw_bottom) <= 0:
+        raise ValueError("无效页面底部边界")
+    bottom = min(image.height, float(raw_bottom))
     count = min(len(starts),len(widths))
     if not count:
         raise ValueError("无法确定分栏")
@@ -226,7 +259,9 @@ def match_dictionary_patterns(image: Image.Image, geometry, samples, *,
             if right<=left:
                 continue
             hits = _match_band(image,sample,left,right,column,threshold,center_bounds=bounds)
-            (auxiliary if role=="auxiliary" else sections).extend(hits)
+            (auxiliary if role=="auxiliary" else sections).extend(
+                hit for hit in hits if hit.top_v+hit.height/2 < bottom
+            )
     def dedup(hits):
         kept = []
         for hit in sorted(hits,key=lambda h:(-h.score,h.top_v,h.x)):
@@ -236,4 +271,6 @@ def match_dictionary_patterns(image: Image.Image, geometry, samples, *,
             kept.append(hit)
         return sorted(kept,key=lambda h:(h.column_index,h.top_v,h.x))
     auxiliary,sections = dedup(auxiliary),dedup(sections)
-    return auxiliary,sections[0] if sections else None,warnings
+    auxiliary = [_refine_hit_box(image, hit) for hit in auxiliary]
+    section = _refine_hit_box(image, sections[0]) if sections else None
+    return auxiliary,section,warnings
