@@ -26,7 +26,8 @@ def toggle_line_edit_lock(app) -> None:
             (auxiliary_mode is not None and bool(auxiliary_mode.get()))
             or bool(getattr(app, "_section_editing", False))
         )
-        if active_line_editor or bool(getattr(app, "_batch_active", False)):
+        if (active_line_editor or bool(getattr(app, "_batch_active", False))
+                or bool(getattr(app, "_batch_finishing", False))):
             status = getattr(app, "status_var", None)
             if status is not None:
                 status.set("请先退出手动辅助线/Section编辑模式并等待批处理结束，再启用【禁】。")

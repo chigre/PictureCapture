@@ -10,8 +10,7 @@ def test_dictionary_marker_workflow_is_non_destructive_and_confirmed():
     assert "detect_dictionary_section_heading" in source
     assert "publish_auxiliary_edit" in source
     assert "write_page_sections" in source
-    assert 'if mode in {"auxiliary", "both"} and section_candidate and additions:' in source
-    assert "full-width SECTION boundary already covers any same-row X画" in source
+    assert "Auxiliary and SECTION are independent persisted layers" in source
     assert "messagebox.askyesno" in source
     assert "allow_pdic_edits=False" in source
     assert "for column in range(min(len(starts), len(widths)))" in source
@@ -23,3 +22,49 @@ def test_dictionary_marker_detector_does_not_use_pdic_entry_lines_as_targets():
     source = (ROOT / "detection" / "dictionary_markers.py").read_text(encoding="utf-8")
     assert "Arabic 3画 metadata" in source
     assert "detect_dictionary_section_heading" in source
+
+
+def _proposal(workflow, page, index=0):
+    return {
+        "status": "ok", "page": page, "index": index,
+        "image_revision": workflow._image_revision(page),
+        "auxiliary_count": 2, "auxiliary_lines": [object(), object()],
+        "auxiliary_expected": None,
+        "section_candidate": None,
+    }
+
+
+def test_publication_counts_only_successful_writes(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from picture_capture.ui import dictionary_marker_workflow as workflow
+
+    first, second = tmp_path / "first.png", tmp_path / "second.png"
+    first.write_bytes(b"first")
+    second.write_bytes(b"second")
+    def publish(page, lines, expected):
+        if page == second:
+            raise OSError("simulated publication failure")
+    monkeypatch.setattr(workflow, "publish_auxiliary_edit", publish)
+    outcome = workflow._write_dictionary_marker_proposals(
+        SimpleNamespace(), "auxiliary", [_proposal(workflow, first), _proposal(workflow, second, 1)],
+    )
+    assert (outcome.auxiliary_pages, outcome.auxiliary_lines, outcome.changed_indices) == (1, 2, {0})
+    assert len(outcome.errors) == 1 and "second.png" in outcome.errors[0]
+
+
+def test_publication_refuses_stale_original_and_locked_app(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from picture_capture.ui import dictionary_marker_workflow as workflow
+
+    page = tmp_path / "page.png"
+    page.write_bytes(b"original")
+    proposal = _proposal(workflow, page)
+    calls = []
+    monkeypatch.setattr(workflow, "publish_auxiliary_edit", lambda *a, **kw: calls.append(a))
+    locked = workflow._write_dictionary_marker_proposals(
+        SimpleNamespace(_line_edit_locked=True), "auxiliary", [proposal],
+    )
+    assert locked.auxiliary_lines == 0 and locked.errors and not calls
+    page.write_bytes(b"changed image")
+    stale = workflow._write_dictionary_marker_proposals(SimpleNamespace(), "auxiliary", [proposal])
+    assert stale.auxiliary_lines == 0 and stale.errors and not calls
