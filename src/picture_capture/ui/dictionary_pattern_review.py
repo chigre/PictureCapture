@@ -59,12 +59,20 @@ def filter_reviewed_proposals(rows, approved):
     return selected
 
 
+def diagnostic_indices(rows):
+    """Include pages where review is useful even after duplicate suppression."""
+    return {int(row["index"]) for row in rows if row and "index" in row
+            and (row.get("status") != "ok" or row.get("ordinary_conflicts")
+                 or row.get("pattern_warnings"))}
+
+
 def review_dictionary_proposals(app, results, *, title):
     from .dictionary_marker_workflow import _image_revision
 
     rows = [row for row in results if row and "index" in row]
     eligible = set().union(*(proposal_keys(row) for row in rows))
     checked = set(eligible)
+    diagnostics = diagnostic_indices(rows)
     accepted = None
     win = tk.Toplevel(app)
     win.title(title+" · 逐页图案审核")
@@ -73,11 +81,11 @@ def review_dictionary_proposals(app, results, *, title):
     win.grab_set()
     host = ttk.Frame(win)
     host.pack(fill="both",expand=True)
-    ttk.Label(win,text="红色：新增辅助线；蓝色：新增Section；虚框：匹配到的字形。点击画线或匹配框可单独取消/恢复；双击左侧切换整页。灰色虚线为不写入。").pack(fill="x")
+    ttk.Label(win,text="红色：新增辅助线；蓝色：新增Section；虚框：匹配到的字形。点击画线或匹配框可单独取消/恢复；双击左侧切换整页。灰色虚线为不写入；绿/青色为已有线；橙色十字为普通线冲突。").pack(fill="x")
     sidebar = ttk.Frame(host)
     sidebar.pack(side="left",fill="y")
-    table = ttk.Treeview(sidebar,columns=("approve","page","aux","sec"),show="headings",height=20,selectmode="browse")
-    for key,label,width in (("approve","写入",55),("page","页面",135),("aux","辅助线",65),("sec","Section",60)):
+    table = ttk.Treeview(sidebar,columns=("approve","page","aux","sec","diagnostic"),show="headings",height=20,selectmode="browse")
+    for key,label,width in (("approve","写入",55),("page","页面",135),("aux","辅助线",65),("sec","Section",60),("diagnostic","检查",65)):
         table.heading(key,text=label)
         table.column(key,width=width,stretch=key=="page")
     bar=ttk.Scrollbar(sidebar,orient="vertical",command=table.yview)
@@ -108,7 +116,9 @@ def review_dictionary_proposals(app, results, *, title):
         aux = sum(k[1] == "auxiliary" for k in active)
         sec = sum(k[1] == "section" for k in active)
         return (mark, Path(row["page"]).name, f"{aux}/{row.get('auxiliary_count',0)}",
-                f"{sec}/1" if row.get("section_candidate") else "—")
+                f"{sec}/1" if row.get("section_candidate") else "—",
+                f"冲突 {len(row.get('ordinary_conflicts', []))}" if row.get("ordinary_conflicts") else
+                "失败" if row.get("status") != "ok" else "警告" if row.get("pattern_warnings") else "—")
     for key,row in by_id.items():
         table.insert("","end",iid=key,values=values(row))
 
@@ -153,6 +163,11 @@ def review_dictionary_proposals(app, results, *, title):
             if sec:
                 draw_candidate((index,"section",0),sec.get("glyph_box"),sec.get("score",0.),
                                "#1468c4",0,w,sec["top_v"]*scale)
+            # Previously persisted lines are read-only reference overlays.
+            for x,y in row.get("existing_auxiliary_preview", []):
+                canvas.create_line(x*scale,y*scale,x*scale+22,y*scale,fill="#468c50",width=2)
+            for top,_bottom in row.get("existing_section_preview", []):
+                canvas.create_line(0,top*scale,w,top*scale,fill="#508987",dash=(4,3),width=2)
             conflicts = row.get("ordinary_conflicts", [])
             for conflict in conflicts:
                 x,y=conflict["canonical_x"]*scale,conflict["canonical_y"]*scale
@@ -211,6 +226,17 @@ def review_dictionary_proposals(app, results, *, title):
             table.item(key,values=values(row))
         refresh_selection()
 
+    def next_diagnostic():
+        if not diagnostics:
+            info.set("当前批次没有冲突或警告")
+            return
+        current=table.selection()
+        index=int(current[0]) if current else -1
+        ordered=sorted(diagnostics)
+        target=next((item for item in ordered if item>index),ordered[0])
+        table.selection_set(str(target))
+        table.see(str(target))
+
     def zoom(value):
         state["scale"]=value
         render()
@@ -228,12 +254,13 @@ def review_dictionary_proposals(app, results, *, title):
     ttk.Button(bottom,text="切换当前页勾选",command=toggle).pack(side="left")
     ttk.Button(bottom,text="全选",command=lambda:set_all(True)).pack(side="left")
     ttk.Button(bottom,text="全不选",command=lambda:set_all(False)).pack(side="left")
+    ttk.Button(bottom,text="下一处冲突/警告",command=next_diagnostic).pack(side="left")
     ttk.Button(bottom,text="适应宽度",command=lambda:zoom(None)).pack(side="left")
     ttk.Button(bottom,text="100%",command=lambda:zoom(1.)).pack(side="left")
     ttk.Button(bottom,text="确认勾选页面",command=confirm).pack(side="right")
     ttk.Button(bottom,text="取消全部写入",command=win.destroy).pack(side="right")
     if rows:
-        first=next((str(i[0]) for i in sorted(eligible)),str(rows[0]["index"]))
+        first=str(min(diagnostics)) if diagnostics else next((str(i[0]) for i in sorted(eligible)),str(rows[0]["index"]))
         table.selection_set(first)
         table.see(first)
     win.wait_window()

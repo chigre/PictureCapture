@@ -130,6 +130,8 @@ def _analyse_dictionary_page(
             "raw_matches": raw_matches,
             "canonical_size": [canonical_width, canonical_height],
             "ordinary_conflicts": [],
+            "existing_auxiliary_preview": [],
+            "existing_section_preview": [],
         }
         # Diagnostic only: do not infer a deletion from visual similarity.
         if raw_matches:
@@ -152,6 +154,7 @@ def _analyse_dictionary_page(
                 except (TypeError, ValueError, AttributeError):
                     continue
                 existing_canonical.append((point[0], point[1]))
+                result["existing_auxiliary_preview"].append([point[0],point[1]])
             additions = []
             new_canonical: list[tuple[int, float]] = []
             for heading in headings:
@@ -206,6 +209,9 @@ def _analyse_dictionary_page(
             canonical_path, expected, fallback, source_bytes = _page_section_retry_state(page)
             if existing_sections:
                 result["section_skip"] = "existing"
+                result["existing_section_preview"] = [
+                    [section.top_v, section.bottom_v] for section in existing_sections
+                ]
             elif source_bytes is not None:
                 # A present but empty/unreadable sidecar is not silently replaced.
                 result["section_skip"] = "existing_empty_or_invalid"
@@ -414,7 +420,8 @@ def auto_draw_dictionary_markers_selected_scope(app, *, mode: str) -> None:
             preview += "\n\n逐页候选（最多20页）：\n" + "\n".join(detail_lines[:20])
             if len(detail_lines) > 20:
                 preview += f"\n……另有 {len(detail_lines) - 20} 页候选"
-        if not auxiliary_count and not section_count:
+        conflict_count = sum(len(row.get("ordinary_conflicts", [])) for row in proposals)
+        if not auxiliary_count and not section_count and not conflict_count and not pattern_warnings and not failures:
             app.status_var.set(f"{title}完成：没有可写入的候选；图案匹配有警告 {pattern_warnings} 页，失败 {len(failures)} 页")
             return
         if not app.winfo_exists():
@@ -429,7 +436,7 @@ def auto_draw_dictionary_markers_selected_scope(app, *, mode: str) -> None:
         approved_aux = sum(int(row.get("auxiliary_count", 0)) for row in proposals)
         approved_section = sum(bool(row.get("section_candidate")) for row in proposals)
         if not approved_aux and not approved_section:
-            app.status_var.set(f"{title}：没有选中可写入的候选")
+            app.status_var.set(f"{title}：没有选中可写入的候选；发现普通线冲突 {conflict_count} 处（未修改PDIC）")
             return
         preview += (f"\n\n本次实际勾选 {len(proposals)} 页：辅助线 {approved_aux} 条，"
                     f"Section {approved_section} 页。仅写入勾选页面。")

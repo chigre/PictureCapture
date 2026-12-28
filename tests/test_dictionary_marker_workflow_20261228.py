@@ -135,3 +135,15 @@ def test_ordinary_pdic_conflicts_are_read_only_and_column_specific():
     found=_ordinary_line_conflicts(entries,[marker],geo,(3840,5551))
     assert len(found)==1 and found[0]["source_y"]==903
     assert len(entries)==3 and entries[0].y==903
+
+
+def test_diagnostic_pages_remain_reviewable_without_new_lines():
+    from picture_capture.ui.dictionary_pattern_review import diagnostic_indices, proposal_keys
+    rows=[
+        {"index":0,"status":"ok","auxiliary_count":0,"ordinary_conflicts":[{"source_y":903}]},
+        {"index":1,"status":"ok","auxiliary_count":0,"pattern_warnings":["bad sidecar"]},
+        {"index":2,"status":"error","error":"failed"},
+        {"index":3,"status":"ok","auxiliary_count":0},
+    ]
+    assert diagnostic_indices(rows)=={0,1,2}
+    assert not proposal_keys(rows[0])
