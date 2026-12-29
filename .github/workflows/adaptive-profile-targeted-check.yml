@@ -14,7 +14,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          ref: 0ae39f73eaf1c035a4b8ac9f1a935a1ed3079904
+          ref: 3464f7f8a92011d00cb25849befbe237888e925c
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
           download-from-astral-mirror: "false"
@@ -26,9 +26,9 @@ jobs:
       - run: uv run --no-project --python 3.13 python scripts/build_locked_wheel.py --github-env
       - run: uv sync --locked --group dev
       - name: Verify exact tested revision
-        run: test "$(git rev-parse HEAD)" = "0ae39f73eaf1c035a4b8ac9f1a935a1ed3079904"
+        run: test "$(git rev-parse HEAD)" = "3464f7f8a92011d00cb25849befbe237888e925c"
       - name: Targeted adaptive and ordinary regression
-        run: uv run --locked pytest -q tests/test_adaptive_visual.py tests/test_adaptive_row_features.py tests/test_adaptive_single_anchor.py tests/test_adaptive_single_study.py tests/test_adaptive_bundle.py tests/test_adaptive_import.py tests/test_adaptive_review.py tests/test_adaptive_project_audit.py tests/test_ordinary_attribute_pair_layout.py tests/test_ordinary_attribute_pair_workflow.py tests/test_attribute_pair_project_controls.py
+        run: uv run --locked pytest -q tests/test_adaptive_visual.py tests/test_adaptive_row_features.py tests/test_adaptive_single_anchor.py tests/test_adaptive_single_study.py tests/test_adaptive_bundle.py tests/test_adaptive_import.py tests/test_adaptive_review.py tests/test_adaptive_project_audit.py tests/test_adaptive_learning_session.py tests/test_adaptive_study_io.py tests/test_ordinary_attribute_pair_layout.py tests/test_ordinary_attribute_pair_workflow.py tests/test_attribute_pair_project_controls.py
       - name: Architecture and compile check
         run: |
           uv run --locked python scripts/architecture_guard.py
