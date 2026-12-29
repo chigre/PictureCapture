@@ -379,6 +379,8 @@ def build_drawing_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
     _button(audit_row, "只读查辅助线", lambda: auto_draw_dictionary_markers_selected_scope(app, mode="auxiliary", audit_only=True))
     _button(audit_row, "只读查Section", lambda: auto_draw_dictionary_markers_selected_scope(app, mode="section", audit_only=True))
     _button(_row(ordinary), "词条版式（双图案）", lambda: open_attribute_pair_dialog(app))
+    from .adaptive_profile_review_dialog import open_adaptive_profile_review
+    _button(_row(ordinary), "智能Profile（只读核对）", lambda: open_adaptive_profile_review(app))
     for group in ACTION_GROUPS:
         if group is None:
             _separator(ordinary)
