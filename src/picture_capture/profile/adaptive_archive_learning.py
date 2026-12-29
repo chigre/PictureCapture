@@ -61,7 +61,7 @@ def read_manifest(path):
             raise ValueError("manifest exceeds size limit")
         with z.open(info) as stream:
             manifest=strict_json(stream.read(MAX_JSON+1),limit=MAX_JSON)
-    if manifest.get("format")!="picture-capture-training-v3":
+    if not isinstance(manifest,dict) or manifest.get("format")!="picture-capture-training-v3":
         raise ValueError("需要 PictureCapture training-v3 ZIP")
     records=manifest["page_records"]
     if (not isinstance(records,list) or not MIN_PAGES<=len(records)<=MAX_MEMBERS

@@ -22,6 +22,10 @@ def run_project_learning(app,selected,destination,*,tall_head_recovery=False):
         raise FileExistsError("报告已存在")
     session=ProjectLearningSession(project.images,selected,app.settings,
                                    tall_head_recovery=tall_head_recovery)
+    return _run_learning_session(app,session,target)
+
+
+def _run_learning_session(app,session,target):
     stages={"preflight":"核验已保存样本","sample":"采集视觉结构","discover":"学习结构",
             "calibrate":"比较候选模型","freeze":"冻结校准结果","holdout":"留出页验证","finish":"核验快照"}
     def label(task):
@@ -140,3 +144,42 @@ def open_adaptive_learning(app):
     ttk.Button(buttons,text="开始学习与验证",command=run).pack(side="left",padx=4)
     ttk.Button(buttons,text="关闭",command=win.destroy).pack(side="right",padx=4)
     win.grab_set()
+
+
+def open_adaptive_archive_learning(app):
+    """Choose an existing verified training ZIP; do not restore a project."""
+    if getattr(app,"_batch_active",False) or getattr(app,"_batch_finishing",False):
+        app.status_var.set("批处理结束后再学习")
+        return
+    try:
+        from ..profile.adaptive_archive_learning import ArchiveLearningSession
+        import zipfile
+        source=filedialog.askopenfilename(parent=app,title="选择已人工确认的 training-v3 ZIP",
+                                           filetypes=[("ZIP","*.zip")])
+        if not source:
+            return
+        session=ArchiveLearningSession(source)
+        selected=sorted(i for group in session.splits.values() for i in group)
+        labels="\n".join(session.pages[i].name for i in selected)
+        if not messagebox.askyesno("训练包学习",
+            f"均匀选取 {len(selected)} 张归档页面，确认这些标注确实经过人工校对？\n"
+            "本操作只读取ZIP；使用归档时的原始页号及Profile配置。"
+            "\n旧版训练包不含可回放的Section文件，因此结果仅作探索性审核。\n\n"
+            +labels,parent=app):
+            return
+        if messagebox.askyesno("超高词头寻隙","允许双图案模型使用扩展寻隙？",parent=app):
+            session.tall_head_recovery=True
+        name=filedialog.asksaveasfilename(parent=app,title="保存训练包学习报告",
+            defaultextension=".zip",filetypes=[("ZIP","*.zip")])
+        if not name:
+            return
+        target=Path(name).resolve()
+        if target.exists() or target.is_symlink():
+            raise FileExistsError("报告已存在，请使用新文件名")
+        if app.project:
+            root=Path(app.project.root).resolve()
+            if target==root or root in target.parents:
+                raise ValueError("请选择当前词典项目之外的位置")
+        _run_learning_session(app,session,target)
+    except (OSError,ValueError,TypeError,KeyError,RuntimeError,zipfile.BadZipFile) as exc:
+        messagebox.showerror("训练包学习",str(exc),parent=app)

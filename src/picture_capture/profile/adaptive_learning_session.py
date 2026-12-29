@@ -345,12 +345,17 @@ class ProjectLearningSession:
         if complete and self.phase=="complete" and _gate(holdout):
             # Preserve the full evidence separately; the bundle points to the
             # immutable study content, not to claimed independent truth.
+            source=self.source_description()
             evidence=digest({"splits":self.splits,"pages":self.holdout,
-                             "calibration":self.best["summary"],"model":self.best["bundle"]})
-            recommended=create_bundle([make_model(m["kind"],m["payload"],origin={
-                "study_evidence_sha256":evidence,"evaluation":holdout,
-                "reference_semantics":self.source_description()["reference_semantics"]
-            }) for m in self.best["bundle"]["models"]])
+                             "snapshots":[v[0] for _,v in sorted(self.snapshots.items())],
+                             "calibration":self.best["summary"],"model":self.best["bundle"],
+                             "settings_sha256":digest(asdict(self.settings)),"source":source})
+            origin={"study_evidence_sha256":evidence,"evaluation":holdout,
+                    "reference_semantics":source["reference_semantics"]}
+            if source.get("archive_sha256"):
+                origin["archive_sha256"]=source["archive_sha256"]
+            recommended=create_bundle([make_model(m["kind"],m["payload"],origin=origin)
+                                        for m in self.best["bundle"]["models"]])
         return {"format":"picture-capture-adaptive-live-study-v1",
                 "complete":complete,"stopped":bool(stopped),"error":str(error) if error else None,
                 "phase":self.phase,"reason":self.reason,"splits":self.splits,
