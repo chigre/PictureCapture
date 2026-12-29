@@ -210,8 +210,49 @@ class AttributePairSeparator:
     coarse_ink_count: int
 
 
+def _tall_head_upper_gap(pixels, hit, x0, x1, nominal, *, lower_bound):
+    """Conservative second pass for a tall head plus short aligned upper label.
+
+    The first empty three-row band above the coarse separator must be close,
+    and the intervening ink must have two aligned front regions and a blank
+    trailing region. Never search past the first gap or a preceding head.
+    A normal full-width prose line is not evidence for this exception.
+    """
+    y=hit.y
+    start=max(1,lower_bound,y-round(.65*nominal))
+    if start>=y:
+        return None
+    band=np.count_nonzero(pixels[start-1:y+2,x0:x1]<128,axis=1)
+    gaps=[v for v in range(start,y) if not band[v-start:v-start+3].any()]
+    if not gaps:
+        return None
+    candidate=max(gaps)
+    # Relative to the first lower attribute marker: left display glyph,
+    # short upper attribute/number, then empty space, not a body line.
+    split=hit.first_x-round(1.4*nominal)
+    label_end=hit.first_x+round(3.*nominal)
+    if not x0<split<label_end<x1:
+        return None
+    top=candidate+2
+    if top>=y+2:
+        return None
+    ink=pixels[top:y+2,x0:x1]<128
+    left=ink[:,:split-x0].any(axis=1)
+    label=ink[:,split-x0:label_end-x0].any(axis=1)
+    if (not left.any() or not label.any()
+            or left.mean()<.80 or label.mean()<.60
+            or ink[:,label_end-x0:].any()):
+        return None
+    left_on=int(np.argmax(left))
+    label_on=int(np.argmax(label))
+    if left_on>round(.10*nominal) or abs(left_on-label_on)>round(.20*nominal):
+        return None
+    return candidate
+
+
 def refine_attribute_pair_separators(image: Image.Image, hits, column_widths,
-                                     profile: dict[str, Any]) -> list[AttributePairSeparator]:
+                                     profile: dict[str, Any], *,
+                                     allow_tall_head_recovery=False) -> list[AttributePairSeparator]:
     """Find a three-row empty ink band close to the learned anchor.
 
     Never turn an unresolved proposal into a certified separator. The caller
@@ -226,6 +267,7 @@ def refine_attribute_pair_separators(image: Image.Image, hits, column_widths,
     with image.convert("L") as gray:
         pixels=np.asarray(gray)
     result=[]
+    hits=list(hits)
     for hit in hits:
         if not 0<=hit.column<len(widths) or not 0<=hit.y<image.height:
             raise ValueError("invalid hit geometry")
@@ -243,5 +285,13 @@ def refine_attribute_pair_separators(image: Image.Image, hits, column_widths,
         band=np.count_nonzero(pixels[y0-1:y1+1,x0:x1]<128,axis=1)
         possible=[yy for yy in range(y0,y1) if not band[yy-y0:yy-y0+3].any()]
         refined=min(possible,key=lambda yy:(abs(yy-y),yy)) if possible else None
+        if refined is None and allow_tall_head_recovery:
+            # Do not cross the previous detected attribute pair. A generous
+            # upper search is allowed only for the independently witnessed
+            # tall-head/short-label structure, never for ordinary prose.
+            previous=max((old.first_y for old in hits
+                          if old.column==hit.column and old.y<hit.y),default=0)
+            refined=_tall_head_upper_gap(pixels,hit,x0,x1,nominal,
+                                         lower_bound=previous+1)
         result.append(AttributePairSeparator(hit,refined,coarse))
     return result
