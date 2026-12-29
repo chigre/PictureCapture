@@ -9,7 +9,9 @@ from tkinter import messagebox
 
 from ..io.formats import pdic_path
 from ..preprocess.analysis_image import normalize_page_rgb
-from ..ordinary.attribute_pair_workflow import read_attribute_pair_config, draw_attribute_pair_page
+from ..ordinary.attribute_pair_workflow import (
+    read_attribute_pair_config, draw_attribute_pair_page, page_input_revision,
+)
 
 
 def run_attribute_pair_batch(app, indices, config):
@@ -44,15 +46,15 @@ def run_attribute_pair_batch(app, indices, config):
                 raise RuntimeError("版式配置已变更，停止本页；不会退回旧画线")
             from ..bootstrap.worker import build_worker_services
             services=build_worker_services()
-            before=Path(page).stat()
+            before=page_input_revision(page)
             with Image.open(page) as opened:
                 image=normalize_page_rgb(opened)
             try:
-                after=Path(page).stat()
-                if (before.st_size,before.st_mtime_ns,before.st_ino)!=(after.st_size,after.st_mtime_ns,after.st_ino):
+                if before!=page_input_revision(page):
                     raise RuntimeError("扫描图在读取时改变")
                 count=draw_attribute_pair_page(page,image,settings,page_tokens[index],
-                                                index,frozen,services=services)
+                                                index,frozen,services=services,
+                                                expected_input=before,verify_config=True)
             finally:
                 image.close()
             return {"index":index,"count":count,"status":"published"}

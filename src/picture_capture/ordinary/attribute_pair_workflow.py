@@ -6,6 +6,8 @@ with unresolved separator proposals is review-only, not a partial success.
 from __future__ import annotations
 
 from dataclasses import asdict
+from contextlib import nullcontext
+from copy import deepcopy
 import json
 import math
 import os
@@ -13,7 +15,11 @@ from pathlib import Path
 import tempfile
 
 from ..models import Entry
-from ..persistence.project_storage import profile_path, note_page_artifact_edit
+from ..persistence.project_storage import (
+    profile_path, note_page_artifact_edit, page_sections_path_for_image,
+    page_sections_read_path_for_image,
+)
+from ..persistence.file_lock import exclusive_file_lock
 from .attribute_pair_layout import (
     match_attribute_pair_layout, refine_attribute_pair_separators,
     validate_attribute_pair_profile,
@@ -96,7 +102,35 @@ def propose_attribute_pair_entries(image, settings, config, *, core,
         "proposals":[asdict(q) for q in proposals]}
 
 
-def publish_new_pdic(path, payload):
+def _file_revision(path):
+    """Cheap revision witness including replacement and restored mtime."""
+    path = Path(path)
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        if path.is_symlink():
+            raise
+        return None
+    return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+
+def page_input_revision(page):
+    page = Path(page)
+    source = _file_revision(page)
+    if source is None:
+        raise FileNotFoundError(page)
+    canonical = page_sections_path_for_image(page)
+    read_path = page_sections_read_path_for_image(page)
+    return (source, str(canonical), _file_revision(canonical),
+            str(read_path), _file_revision(read_path))
+
+
+def _require_page_revision(page, expected):
+    if expected is not None and page_input_revision(page) != expected:
+        raise RuntimeError("扫描图或Section在检测期间改变，整页未写入")
+
+
+def publish_new_pdic(path, payload, *, verify=None):
     """Atomic create-only publication; never replace an existing target.
 
     Hard-link the fully fsynced temporary file on the same filesystem.
@@ -118,6 +152,8 @@ def publish_new_pdic(path, payload):
             stream.write(payload)
             stream.flush()
             os.fsync(stream.fileno())
+        if verify is not None:
+            verify()
         os.link(temp,path)
         if path.read_bytes()!=payload:
             raise RuntimeError("新PDIC写入未确认")
@@ -127,7 +163,8 @@ def publish_new_pdic(path, payload):
             temp.unlink(missing_ok=True)
 
 
-def draw_attribute_pair_page(page, image, settings, pages, page_index, config, *, services):
+def draw_attribute_pair_page(page, image, settings, pages, page_index, config, *, services,
+                             expected_input=None, verify_config=False):
     """Production ordinary worker's opt-in branch: create new safe pages only."""
     core=services.processing._core
     formats=services.formats
@@ -138,13 +175,28 @@ def draw_attribute_pair_page(page, image, settings, pages, page_index, config, *
         pass
     else:
         raise RuntimeError("双图案模式保护已有PDIC；请先在项目副本试跑，原标注不会被覆盖")
+    _require_page_revision(page,expected_input)
     sections=core.read_page_sections(page)
+    frozen=deepcopy(config)
     entries,_,report=propose_attribute_pair_entries(
-        image,settings,config,core=core,page_index=page_index,sections=sections)
+        image,settings,frozen,core=core,page_index=page_index,sections=sections)
     if report["review"] or not entries:
         raise RuntimeError(f"双图案模式需人工复核：安全候选 {len(entries)} 条，待审核 {len(report['review'])} 条；整页未写入")
     payload=formats.native_text_bytes(formats.serialize_pdic_text(entries,image.width,pages))
-    publish_new_pdic(pdic,payload)
+    root=Path(page).parent
+    config_path=profile_path(root).with_name(FILENAME)
+    def verify():
+        _require_page_revision(page,expected_input)
+        if verify_config and (profile_path(root).with_name(FILENAME)!=config_path
+                              or read_attribute_pair_config(root)!=frozen):
+            raise RuntimeError("版式配置在检测期间改变，整页未写入")
+    # Serialize with the project's cooperating config writer only during the
+    # final compare-and-publish, not the expensive pixel matching. The
+    # create-only hard link independently protects any concurrent PDIC writer.
+    scope=exclusive_file_lock(config_path.with_name(".attribute-pair-config.lock"),
+                              busy_message="词条版式配置正在修改",timeout=1.0) if verify_config else nullcontext()
+    with scope:
+        publish_new_pdic(pdic,payload,verify=verify)
     # Baseline is recorded only after successful create-only publication.
     services.save_automatic_baseline(pdic,entries,image.width,pages)
     return len(entries)

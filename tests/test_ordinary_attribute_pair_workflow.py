@@ -118,3 +118,44 @@ def test_worker_refuses_existing_annotations_and_unresolved_page(tmp_path):
                 other,image,None,("other","@","next"),0,config(profile),services=svc)
         assert not other.with_suffix(".pdic").exists()
         assert len(baseline)==1
+
+
+@pytest.mark.parametrize("changed", ["source","config","section","concurrent_pdic"])
+def test_publish_rechecks_frozen_inputs_and_never_overwrites(tmp_path,monkeypatch,changed):
+    from picture_capture.persistence.project_storage import page_sections_path_for_image
+    image,profile=fixture()
+    core,_=core_fixture()
+    baseline=[]
+    svc=NS(processing=NS(_core=core),formats=formats,
+           save_automatic_baseline=lambda *args:baseline.append(args))
+    page=tmp_path/"page.png"
+    image.save(page)
+    cfg=config(profile)
+    config_path=tmp_path/workflow.FILENAME
+    config_path.write_text(json.dumps(cfg))
+    expected=workflow.page_input_revision(page)
+    real=workflow.propose_attribute_pair_entries
+    target=page.with_suffix(".pdic")
+    def changed_during_detection(*args,**kwargs):
+        result=real(*args,**kwargs)
+        if changed=="source":
+            page.write_bytes(b"replaced")
+        elif changed=="config":
+            config_path.write_text(json.dumps(dict(cfg,enabled=False)))
+        elif changed=="section":
+            section=page_sections_path_for_image(page)
+            section.parent.mkdir(parents=True,exist_ok=True)
+            section.write_text("{}")
+        else:
+            target.write_bytes(b"manual annotation")
+        return result
+    monkeypatch.setattr(workflow,"propose_attribute_pair_entries",changed_during_detection)
+    with image,pytest.raises((RuntimeError,FileExistsError)):
+        workflow.draw_attribute_pair_page(page,image,None,("page","@","next"),
+            0,cfg,services=svc,expected_input=expected,verify_config=True)
+    assert not baseline
+    if changed=="concurrent_pdic":
+        assert target.read_bytes()==b"manual annotation"
+    else:
+        assert not target.exists()
+    assert not list(tmp_path.glob(".attribute-pair-*"))
