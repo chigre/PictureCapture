@@ -66,6 +66,11 @@ def capture_attribute_pair_profile(image: Image.Image, *,
                                 "width_ratio":w/image.width,"height_ratio":h/image.width,
                                 "column_center":((x0+x1)/2-lane_left)/lane_width})
     a,b=samples
+    separation=b["column_center"]-a["column_center"]
+    if not .04<=separation<=.70:
+        raise ValueError("两个图案须按从左到右顺序框选，且距离合理")
+    separation_range = ([.09,.255] if .09<=separation<=.255 else
+                        [max(.02,separation*.72),min(.75,separation*1.28)])
     ay=(first_box[1]+first_box[3])/2
     by=(second_box[1]+second_box[3])/2
     if abs(ay-by)>max(first_box[3]-first_box[1],second_box[3]-second_box[1])*.25:
@@ -73,7 +78,7 @@ def capture_attribute_pair_profile(image: Image.Image, *,
     profile={"version":1,"samples":samples,
              "anchor_offset_ratio":(ay-anchor_y)/image.width,
              "center_radii":[.11,.14],
-             "separation_range":[.09,.255]}
+             "separation_range":separation_range}
     validate_attribute_pair_profile(profile)
     return profile
 

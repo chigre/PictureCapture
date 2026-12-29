@@ -21,7 +21,7 @@ from ..persistence.project_storage import (
 )
 from ..persistence.file_lock import exclusive_file_lock
 from .attribute_pair_layout import (
-    match_attribute_pair_layout, refine_attribute_pair_separators,
+    capture_attribute_pair_profile, match_attribute_pair_layout, refine_attribute_pair_separators,
     validate_attribute_pair_profile,
 )
 
@@ -53,9 +53,8 @@ def read_attribute_pair_config(root):
     return value
 
 
-def propose_attribute_pair_entries(image, settings, config, *, core,
-                                   page_index=0, sections=None):
-    """Use live fixed-column Profile geometry and ordinary exclusion rules."""
+def attribute_pair_geometry(image, settings, *, core, page_index=0):
+    """Share the exact live lane geometry between sample capture and drawing."""
     effective = core.effective_page_settings(settings,image.size,page_index)
     if (effective.layout_transform!="identity"
             or effective.layout_columns_policy!="fixed"
@@ -71,6 +70,41 @@ def propose_attribute_pair_entries(image, settings, config, *, core,
             any(w<=0 or x<0 or x+w>image.width for x,w in zip(starts,widths)) or
             any(x+w>nx for x,w,nx in zip(starts,widths,starts[1:]))):
         raise ValueError("双图案词条分栏无效")
+    return effective, geometry, starts, widths
+
+
+def capture_page_attribute_profile(image, settings, *, core, page_index,
+                                   first_box, second_box, anchor):
+    """Create an unsaved sample from two real glyphs in one live lane."""
+    _, geometry, starts, widths = attribute_pair_geometry(
+        image, settings, core=core, page_index=page_index)
+    return capture_attribute_profile_in_lanes(
+        image, starts, widths, geometry.top, geometry.bottom,
+        first_box=first_box, second_box=second_box, anchor=anchor)
+
+
+def capture_attribute_profile_in_lanes(image, starts, widths, top, bottom, *,
+                                       first_box, second_box, anchor):
+    x, y = anchor
+    if not top <= y < bottom:
+        raise ValueError("起始线应位于当前页正文范围")
+    lanes = [(left, width) for left,width in zip(starts,widths)
+             if left <= x < left+width
+             and all(left <= box[0] < box[2] <= left+width
+                     and top <= box[1] < box[3] <= bottom
+                     for box in (first_box,second_box))]
+    if len(lanes)!=1:
+        raise ValueError("两个图案和起始线必须位于同一正文栏")
+    left,width = lanes[0]
+    return capture_attribute_pair_profile(image,lane_left=left,lane_width=width,
+        anchor_y=y,first_box=first_box,second_box=second_box)
+
+
+def propose_attribute_pair_entries(image, settings, config, *, core,
+                                   page_index=0, sections=None):
+    """Use live fixed-column Profile geometry and ordinary exclusion rules."""
+    effective,geometry,starts,widths=attribute_pair_geometry(
+        image,settings,core=core,page_index=page_index)
     hits=match_attribute_pair_layout(
         image,starts,widths,config["profile"],threshold=config["threshold"],
         bottom=int(geometry.bottom),

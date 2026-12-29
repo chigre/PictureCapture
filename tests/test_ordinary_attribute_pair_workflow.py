@@ -159,3 +159,37 @@ def test_publish_rechecks_frozen_inputs_and_never_overwrites(tmp_path,monkeypatc
     else:
         assert not target.exists()
     assert not list(tmp_path.glob(".attribute-pair-*"))
+
+
+def test_capture_uses_same_live_lanes_as_worker_and_rejects_mixed_columns():
+    image,profile=fixture()
+    core,effective=core_fixture()
+    kwargs=dict(core=core,page_index=0,first_box=(80,110,110,140),
+                second_box=(132,110,162,140),anchor=(5,80))
+    with image:
+        captured=workflow.capture_page_attribute_profile(image,None,**kwargs)
+        assert captured==profile
+        entries,_,report=workflow.propose_attribute_pair_entries(
+            image,None,config(captured),core=core)
+        assert len(entries)==3 and not report["review"]
+        with pytest.raises(ValueError):
+            workflow.capture_page_attribute_profile(image,None,**dict(kwargs,anchor=(305,80)))
+        with pytest.raises(ValueError):
+            workflow.capture_page_attribute_profile(image,None,**dict(kwargs,second_box=(432,210,462,240)))
+        effective.follow_column_deformation=True
+        with pytest.raises(ValueError):
+            workflow.capture_page_attribute_profile(image,None,**kwargs)
+
+
+def test_capture_new_dictionary_relative_separation_not_hanzi_hai_fixed():
+    image,profile=fixture()
+    from picture_capture.ordinary.attribute_pair_layout import capture_attribute_pair_profile
+    with image:
+        # Reuse real test glyph pixels, but place second glyph farther right.
+        with image.crop((132,110,162,140)) as second:
+            image.paste(second,(210,110))
+        new=capture_attribute_pair_profile(image,lane_left=0,lane_width=300,anchor_y=80,
+            first_box=(80,110,110,140),second_box=(210,110,240,140))
+        lo,hi=new["separation_range"]
+        assert lo<130/300<hi and hi>.255
+        assert profile["separation_range"]==[.09,.255]

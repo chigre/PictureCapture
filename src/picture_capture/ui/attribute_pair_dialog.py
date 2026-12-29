@@ -34,12 +34,12 @@ def open_attribute_pair_dialog(app):
         return
     win=tk.Toplevel(app)
     win.title("词条版式 · 双图案（无OCR）")
-    win.geometry("620x270")
+    win.geometry("780x300")
     win.transient(app)
     status=tk.StringVar()
     threshold=tk.StringVar()
     tall=tk.BooleanVar()
-    ttk.Label(win,text="导入项目专属双图案配置，先试匹配，再明确启用。\n"
+    ttk.Label(win,text="从原图采集或导入项目专属双图案配置，先试匹配，再明确启用。\n"
         "普通画线仅新建PDIC；已有词条、人工分段及文字不会被覆盖。",
         wraplength=570,justify="left").pack(anchor="w",padx=12,pady=8)
     ttk.Label(win,textvariable=status,wraplength=570).pack(anchor="w",padx=12,pady=6)
@@ -80,6 +80,20 @@ def open_attribute_pair_dialog(app):
             status.set("已导入（尚未保存）；请先试匹配或启用")
         except (OSError,ValueError,TypeError,KeyError,RuntimeError) as exc:
             messagebox.showerror("导入版式",str(exc),parent=win)
+    def capture_profile():
+        try:
+            guard()
+            from .attribute_pair_capture import capture_attribute_pair_dialog
+            candidate=capture_attribute_pair_dialog(win,page,deepcopy(app.settings),index)
+            if candidate is None:
+                return
+            guard()
+            # A sample is never implicitly published or enabled.
+            state["config"]={"version":1,"enabled":False,"threshold":.76,"profile":candidate}
+            sync()
+            status.set("已从原图采集双图案（尚未保存）；请先试匹配")
+        except (OSError,ValueError,TypeError,KeyError,RuntimeError) as exc:
+            messagebox.showerror("采集版式",str(exc),parent=win)
     def save(enabled):
         try:
             guard()
@@ -151,7 +165,7 @@ def open_attribute_pair_dialog(app):
         except (OSError,ValueError,TypeError,KeyError,RuntimeError) as exc:
             messagebox.showerror("试匹配",str(exc),parent=win)
     row=ttk.Frame(win);row.pack(fill="x",padx=12,pady=14)
-    for text,command in (("导入图案配置",import_profile),("当前页只读预览",preview),
+    for text,command in (("原图采集",capture_profile),("导入图案配置",import_profile),("当前页只读预览",preview),
                          ("保存并启用",lambda:save(True)),("停用",lambda:save(False))):
         ttk.Button(row,text=text,command=command).pack(side="left",padx=3,expand=True)
     ttk.Button(win,text="关闭",command=win.destroy).pack(anchor="e",padx=12)
