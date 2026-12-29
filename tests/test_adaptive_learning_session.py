@@ -40,3 +40,82 @@ def test_freeze_before_holdout_and_no_recommendation_on_stop(tmp_path,monkeypatc
     assert session.step(session.plan[0])["status"]=="skipped"
     with pytest.raises(RuntimeError):
         session.step(session.plan[0])
+
+
+def _synthetic_project(tmp_path):
+    from PIL import Image,ImageDraw
+    from picture_capture.io.formats import serialize_pdic_text,pdic_path
+    from picture_capture.models import Entry
+    from test_ordinary_attribute_pair_workflow import core_fixture
+    core,effective=core_fixture()
+    effective.column_width=590
+    effective.character_height=32
+    from types import SimpleNamespace as NS
+    geometry=NS(column_starts=[0,590],column_widths=[590,590],top=0,bottom=1510)
+    core.derive_geometry=lambda *args:geometry
+    paths=[]
+    for i in range(9):
+        page=tmp_path/f"page{i:02d}.png"
+        entries=[]
+        with Image.new("L",(1180,1530),255) as image:
+            draw=ImageDraw.Draw(image)
+            for left in (0,590):
+                for k in range(6):
+                    y=70+k*230
+                    entries.append(Entry(word=f"word{k}",x=left,y=y))
+                    x=left+16
+                    draw.ellipse((x,y+12,x+20,y+32),outline=0,width=3)
+                    draw.line((x+5,y+22,x+15,y+22),fill=0,width=3)
+                    x=left+140
+                    draw.rectangle((x,y+42,x+28,y+70),outline=0,width=3)
+                    draw.line((x,y+52,x+28,y+52),fill=0,width=3)
+                    draw.line((x+12,y+42,x+12,y+70),fill=0,width=3)
+                    x=left+235
+                    draw.ellipse((x,y+42,x+28,y+70),outline=0,width=3)
+                    draw.line((x+6,y+63,x+14,y+46,x+23,y+63),fill=0,width=3)
+                    for x in range(left+40,left+510,38):
+                        draw.rectangle((x,y+110,x+20,y+128),fill=0)
+            # Distinct files, outside body geometry.
+            draw.point((i,1525),fill=0)
+            image.save(page)
+        pdic_path(page).write_text(serialize_pdic_text(entries,1180,
+            (page.stem,"@","@")),encoding="utf-8")
+        paths.append(page)
+    return paths,core
+
+
+def test_live_learning_end_to_end_recommends_only_after_holdout(tmp_path):
+    from picture_capture.io.formats import pdic_path
+    pages,core=_synthetic_project(tmp_path)
+    original={p:p.read_bytes() for page in pages for p in (page,pdic_path(page))}
+    session=ProjectLearningSession(pages,range(9),Settings())
+    session.core=core
+    for task in session.tasks():
+        if task[0]=="holdout":
+            assert session.report()["recommended_bundle"] is None
+        session.step(task)
+    report=session.report()
+    assert report["complete"]
+    assert report["discovery"]["attribute_pair"]["status"]=="candidate"
+    assert report["frozen_bundle"] is not None
+    assert report["recommended_bundle"] is not None
+    assert report["holdout_summary"]["tp"]==36
+    assert report["holdout_summary"]["fp"]==report["holdout_summary"]["fn"]==0
+    assert not report["publication_authorized"]
+    assert len(report["snapshots"])==9
+    assert all(p.read_bytes()==raw for p,raw in original.items())
+
+
+def test_changed_confirmed_pdic_stops_before_learning(tmp_path):
+    from picture_capture.io.formats import pdic_path
+    pages,core=_synthetic_project(tmp_path)
+    session=ProjectLearningSession(pages,range(9),Settings())
+    session.core=core
+    for task in session.tasks()[:9]:
+        session.step(task)
+    target=pdic_path(pages[0])
+    target.write_bytes(target.read_bytes()+b"\n")
+    with pytest.raises(RuntimeError):
+        session.step(("sample",0))
+    report=session.report(error="changed reference")
+    assert not report["complete"] and report["recommended_bundle"] is None
