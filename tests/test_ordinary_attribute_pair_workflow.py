@@ -158,7 +158,9 @@ def test_publish_rechecks_frozen_inputs_and_never_overwrites(tmp_path,monkeypatc
         assert target.read_bytes()==b"manual annotation"
     else:
         assert not target.exists()
-    assert not list(tmp_path.glob(".attribute-pair-*"))
+    # The advisory lock file must persist after release; only staged
+    # payloads are removed. Deleting a lock path could split cooperating writers.
+    assert {p.name for p in tmp_path.glob(".attribute-pair-*")}=={".attribute-pair-config.lock"}
 
 
 def test_capture_uses_same_live_lanes_as_worker_and_rejects_mixed_columns():
