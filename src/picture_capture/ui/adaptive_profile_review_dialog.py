@@ -10,6 +10,7 @@ from tkinter import filedialog,messagebox,ttk
 from ..profile.adaptive_bundle import create_bundle
 from ..profile.adaptive_import import MAX_REPORT_BYTES,import_models
 from ..profile.adaptive_project_audit import audit_adaptive_page,write_adaptive_review
+from ..profile.adaptive_study_io import list_review_versions,save_review_version
 
 
 def run_adaptive_project_review(app,bundle,destination):
@@ -108,6 +109,55 @@ def open_adaptive_profile_review(app):
         for key in table.selection():
             state.pop(key,None)
         refresh()
+    def save_version():
+        try:
+            guard()
+            bundle=create_bundle(state.values())
+            if not messagebox.askyesno("保存审核版本","保存为新的独立候选版本，不启用画线、不覆盖旧配置？",parent=win):
+                return
+            path=save_review_version(project.root,bundle)
+            status.set("已保存只读版本 "+path.stem[:16])
+        except (OSError,ValueError,TypeError,KeyError,RuntimeError) as exc:
+            messagebox.showerror("保存审核版本",str(exc),parent=win)
+    def load_version():
+        try:
+            guard()
+            records=list_review_versions(project.root)
+            valid=[r for r in records if r["status"]=="ok"]
+            if not valid:
+                messagebox.showinfo("审核版本库","没有有效候选版本",parent=win)
+                return
+            picker=tk.Toplevel(win)
+            picker.title("选择历史只读版本")
+            picker.geometry("760x380")
+            picker.transient(win)
+            box=tk.Listbox(picker,exportselection=False)
+            box.pack(fill="both",expand=True,padx=8,pady=8)
+            for record in valid:
+                bundle=record["bundle"]
+                box.insert("end",bundle["sha256"][:16]+" · "+", ".join(m["kind"] for m in bundle["models"]))
+            ttk.Label(picker,text=f"有效版本 {len(valid)}；无效版本 {len(records)-len(valid)}").pack()
+            def choose():
+                selection=box.curselection()
+                if not selection:
+                    return
+                try:
+                    guard()
+                    if state and not messagebox.askyesno("加载历史版本","替换当前未保存的审核模型列表？原配置不变。",parent=picker):
+                        return
+                    bundle=valid[selection[0]]["bundle"]
+                    state.clear();state.update({m["id"]:m for m in bundle["models"]})
+                    refresh()
+                    picker.destroy()
+                except (OSError,ValueError,RuntimeError) as exc:
+                    messagebox.showerror("加载审核版本",str(exc),parent=picker)
+            ttk.Button(picker,text="加载至审核列表",command=choose).pack(pady=5)
+            picker.grab_set()
+            win.wait_window(picker)
+            if win.winfo_exists():
+                win.grab_set()
+        except (OSError,ValueError,TypeError,KeyError,RuntimeError) as exc:
+            messagebox.showerror("历史版本库",str(exc),parent=win)
     def run():
         try:
             guard()
@@ -125,6 +175,7 @@ def open_adaptive_profile_review(app):
             messagebox.showerror("智能Profile核对",str(exc),parent=win)
     buttons=ttk.Frame(win);buttons.pack(fill="x",padx=10,pady=10)
     for label,command in (("导入学习报告",load),("移除选中模型",remove),
+                          ("保存候选版本",save_version),("加载历史版本",load_version),
                           ("全项目只读核对",run),("关闭",win.destroy)):
         ttk.Button(buttons,text=label,command=command).pack(side="left",padx=5)
     win.grab_set()

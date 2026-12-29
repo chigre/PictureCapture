@@ -381,6 +381,8 @@ def build_drawing_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
     _button(_row(ordinary), "词条版式（双图案）", lambda: open_attribute_pair_dialog(app))
     from .adaptive_profile_review_dialog import open_adaptive_profile_review
     _button(_row(ordinary), "智能Profile（只读核对）", lambda: open_adaptive_profile_review(app))
+    from .adaptive_learning_dialog import open_adaptive_learning
+    _button(_row(ordinary), "智能Profile（学习与验证）", lambda: open_adaptive_learning(app))
     for group in ACTION_GROUPS:
         if group is None:
             _separator(ordinary)
