@@ -358,6 +358,7 @@ def build_drawing_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
     from ..illustration.profile import effective_page_kind
     from .illustrated_dictionary_window import open_illustrated_dictionary_editor
     from .dictionary_pattern_dialog import open_dictionary_pattern_dialog
+    from .attribute_pair_dialog import open_attribute_pair_dialog
 
     guide_row = _row(ordinary)
     _check(guide_row, "手动辅助线模式", app.auxiliary_mode_var, app.toggle_auxiliary_mode)
@@ -377,6 +378,7 @@ def build_drawing_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
     audit_row = _row(ordinary)
     _button(audit_row, "只读查辅助线", lambda: auto_draw_dictionary_markers_selected_scope(app, mode="auxiliary", audit_only=True))
     _button(audit_row, "只读查Section", lambda: auto_draw_dictionary_markers_selected_scope(app, mode="section", audit_only=True))
+    _button(_row(ordinary), "词条版式（双图案）", lambda: open_attribute_pair_dialog(app))
     for group in ACTION_GROUPS:
         if group is None:
             _separator(ordinary)

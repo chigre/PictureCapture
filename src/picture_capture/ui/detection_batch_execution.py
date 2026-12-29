@@ -37,6 +37,17 @@ def detect_pages(self, indices: list[int], *, method: str, force_refresh: bool, 
         self.status_var.set("没有需要处理的页面"); return
     if not self._guard_transformed_geometry("批量画线"):
         return
+    if method == "left_edge":
+        from ..ordinary.attribute_pair_workflow import read_attribute_pair_config
+        try:
+            attribute_config = read_attribute_pair_config(self.project.root)
+        except (OSError,ValueError,TypeError,KeyError,RuntimeError) as exc:
+            messagebox.showerror("词条版式配置",str(exc),parent=self)
+            return
+        if attribute_config is not None:
+            from .attribute_pair_batch import run_attribute_pair_batch
+            run_attribute_pair_batch(self,indices,attribute_config)
+            return
     label = {
         "combined": "融合画线",
         "paddleocr": "OCR画线",

@@ -402,6 +402,7 @@ def has_legacy_project_data(project_root: Path) -> bool:
     fixed = (
         LEGACY_SETTINGS_FILENAME, LEGACY_INI_FILENAME, PROFILE_FILENAME,
         "_Replace.txt", "headword_filter_rules.txt", "QT", "TrainingExports",
+        "attribute_pair_profile.json",
     )
     # Preserve exact-name priority on case-insensitive filesystems as well.
     if any((root / name).exists() for name in fixed):
@@ -529,6 +530,7 @@ def _migrate_legacy_project_locked(root: Path, software_version: str) -> Migrati
         # Core project metadata/settings.
         copy_file(case_insensitive_child(root, LEGACY_SETTINGS_FILENAME) or (root / LEGACY_SETTINGS_FILENAME), stage / SETTINGS_FILENAME)
         copy_file(case_insensitive_child(root, PROFILE_FILENAME) or (root / PROFILE_FILENAME), stage / PROFILE_FILENAME)
+        copy_file(case_insensitive_child(root, "attribute_pair_profile.json") or (root / "attribute_pair_profile.json"), stage / "attribute_pair_profile.json")
         copy_file(case_insensitive_child(root, "_Replace.txt") or (root / "_Replace.txt"), stage / "rules" / "_Replace.txt")
         copy_file(case_insensitive_child(root, "headword_filter_rules.txt") or (root / "headword_filter_rules.txt"), stage / "rules" / "headword_filter_rules.txt")
         copy_file(case_insensitive_child(root, LEGACY_INI_FILENAME) or (root / LEGACY_INI_FILENAME), stage / "legacy" / LEGACY_INI_FILENAME)

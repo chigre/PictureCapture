@@ -32,6 +32,7 @@ def copy_project_context(project_root: Path, staging_root: Path) -> list[str]:
         (settings_path(project_root), "picture_capture_settings.json"),
         (project_root / "wordslist.txt", "wordslist.txt"),
         (profile_path(project_root), "dictionary_profile.json"),
+        (profile_path(project_root).with_name("attribute_pair_profile.json"), "attribute_pair_profile.json"),
         (replace_rules_path(project_root), "_Replace.txt"),
         (headword_filter_rules_path(project_root), "headword_filter_rules.txt"),
     ]
