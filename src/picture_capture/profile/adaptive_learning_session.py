@@ -225,16 +225,23 @@ class ProjectLearningSession:
             raise RuntimeError(f"{page.name} 的扫描图、Section或PDIC已变更")
         self.snapshots[index]=(revision,before,str(path))
 
+    def source_page_index(self,index):
+        return index
+
+    def source_description(self):
+        return {"kind":"live_project","reference_semantics":"Live user-confirmed saved PDIC; page-held-out agreement; review only."}
+
     def _samples(self,index):
+        page_index=self.source_page_index(index)
         with self._read(index) as (image,entries,sections,rev):
             core=self._core()
             effective,geo,starts,widths=attribute_pair_geometry(
-                image,self.settings,core=core,page_index=index)
+                image,self.settings,core=core,page_index=page_index)
             reference=float(effective.character_height)
             if not math.isfinite(reference) or reference<8:
                 raise ValueError("无效行高")
             def allowed(x,y):
-                return core.entry_allowed_by_page_template(x,y,image.size,effective,index)
+                return core.entry_allowed_by_page_template(x,y,image.size,effective,page_index)
             p,a,b=_collect_windows(image,entries,starts,widths,geo,reference,rev["page"],
                                    sections=sections,allowed=allowed)
             self.positive.extend(p);self.pair_controls.extend(a);self.prefix_controls.extend(b)
@@ -278,7 +285,7 @@ class ProjectLearningSession:
         with self._read(index) as (image,entries,sections,rev):
             for attempt in attempts:
                 report=review_adaptive_page(image,self.settings,attempt["bundle"],entries,
-                    core=self._core(),page_index=index,sections=sections)
+                    core=self._core(),page_index=self.source_page_index(index),sections=sections)
                 attempt["rows"].append(dict(rev,**_page_counts(report)))
 
     def step(self,task):
@@ -315,17 +322,20 @@ class ProjectLearningSession:
                 raise RuntimeError("study is not frozen")
             if set(self.snapshots)!=set(self.preflight) or len(self.holdout)!=len(self.splits["holdout"]):
                 raise RuntimeError("incomplete page evidence")
-            for i,(stamp,path,pdic_hash) in self.preflight.items():
-                page=self.pages[i]
-                raw=_pdic_bytes(Path(path))
-                if (page_input_revision(page)!=stamp or str(pdic_path(page))!=path
-                        or raw is None or _sha(raw)!=pdic_hash):
-                    raise RuntimeError(f"{page.name} changed before study completion")
+            self.verify_sources()
             self.phase="complete"
         else:
             raise ValueError("unknown study stage")
         self.cursor+=1
         return {"action":action,"index":index,"status":self.phase}
+
+    def verify_sources(self):
+        for i,(stamp,path,pdic_hash) in self.preflight.items():
+            page=self.pages[i]
+            raw=_pdic_bytes(Path(path))
+            if (page_input_revision(page)!=stamp or str(pdic_path(page))!=path
+                    or raw is None or _sha(raw)!=pdic_hash):
+                raise RuntimeError(f"{page.name} changed before study completion")
 
     def report(self,*,stopped=False,error=None):
         complete=(self.cursor==len(self.plan) and self.phase in ("abstain","complete")
@@ -339,13 +349,14 @@ class ProjectLearningSession:
                              "calibration":self.best["summary"],"model":self.best["bundle"]})
             recommended=create_bundle([make_model(m["kind"],m["payload"],origin={
                 "study_evidence_sha256":evidence,"evaluation":holdout,
-                "reference_semantics":"Live user-confirmed saved PDIC; page-held-out agreement; review only."
+                "reference_semantics":self.source_description()["reference_semantics"]
             }) for m in self.best["bundle"]["models"]])
         return {"format":"picture-capture-adaptive-live-study-v1",
                 "complete":complete,"stopped":bool(stopped),"error":str(error) if error else None,
                 "phase":self.phase,"reason":self.reason,"splits":self.splits,
                 "completed_tasks":self.cursor,"planned_tasks":len(self.plan),
                 "settings_sha256":digest(asdict(self.settings)),
+                "source":self.source_description(),
                 "snapshots":[v[0] for _,v in sorted(self.snapshots.items())],
                 "discovery":self.discovered,"calibration_attempts":self.attempts,
                 "frozen_bundle":self.best["bundle"] if self.best else None,
