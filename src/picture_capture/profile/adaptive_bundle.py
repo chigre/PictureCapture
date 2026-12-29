@@ -93,10 +93,10 @@ def make_model(kind,payload,*,origin=None):
     payload=deepcopy(validate_payload(kind,payload))
     origin={} if origin is None else deepcopy(origin)
     if not isinstance(origin,dict) or set(origin)-{
-        "report_sha256","archive_sha256","evaluation","reference_semantics",
+        "report_sha256","archive_sha256","study_evidence_sha256","evaluation","reference_semantics",
     }:
         raise ValueError("invalid model provenance")
-    for key in ("report_sha256","archive_sha256"):
+    for key in ("report_sha256","archive_sha256","study_evidence_sha256"):
         if key in origin and (not isinstance(origin[key],str) or not _SHA.fullmatch(origin[key])):
             raise ValueError("invalid provenance digest")
     if "reference_semantics" in origin and (

@@ -1,5 +1,4 @@
 from dataclasses import dataclass
-from types import SimpleNamespace as NS
 
 import pytest
 
@@ -38,4 +37,6 @@ def test_freeze_before_holdout_and_no_recommendation_on_stop(tmp_path,monkeypatc
     report=session.report(stopped=True)
     assert not report["complete"] and report["recommended_bundle"] is None
     assert session.phase=="abstain"
-    assert session.step(("holdout",2))["status"]=="skipped"
+    assert session.step(session.plan[0])["status"]=="skipped"
+    with pytest.raises(RuntimeError):
+        session.step(session.plan[0])

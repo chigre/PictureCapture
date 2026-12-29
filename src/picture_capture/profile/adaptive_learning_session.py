@@ -27,7 +27,7 @@ from ..preprocess.analysis_image import normalize_page_rgb
 from .adaptive_bundle import create_bundle, digest, make_model
 from .adaptive_review import review_adaptive_page
 from .adaptive_single_anchor import learn_single_anchor
-from .adaptive_visual import anchor_patch, learn_attribute_pair
+from .adaptive_visual import WIDTH, HEIGHT, PRE, anchor_patch, learn_attribute_pair
 
 MIN_PAGES=9
 MAX_PAGES=24
@@ -67,7 +67,7 @@ def _sample(pool, count=8):
     return [pool[round(i*(len(pool)-1)/(count-1))] for i in range(count)]
 
 
-def _collect_windows(image, existing, starts, widths, geo, reference, page):
+def _collect_windows(image, existing, starts, widths, geo, reference, page, *, sections, allowed):
     """Same positives; pair and prefix discovery use separate proxy controls."""
     lanes=[[] for _ in starts]
     for e in existing:
@@ -83,8 +83,22 @@ def _collect_windows(image, existing, starts, widths, geo, reference, page):
             image,left=x,width=w,anchors=ys,reference=reference,
             top=int(geo.top),bottom=int(geo.bottom)))
     def patches(pool):
+        eligible=[]
+        for c,y in pool:
+            scale=widths[c]/WIDTH
+            top=y-round(PRE*scale)
+            bottom=top+round(HEIGHT*scale)
+            # The complete visual neighborhood must belong to one body
+            # region, not straddle an excluded interval or Section boundary.
+            if not geo.top<=top<bottom<=geo.bottom:
+                continue
+            if sections and not any(s.top_v<=top and bottom<=s.bottom_v for s in sections):
+                continue
+            if not all(allowed(starts[c],v) for v in (top,y,bottom-1)):
+                continue
+            eligible.append((c,y))
         output=[]
-        for c,y in _sample(pool):
+        for c,y in _sample(eligible):
             p=anchor_patch(image,page=page,lane=c,left=starts[c],width=widths[c],y=y)
             if p is not None:
                 output.append(p)
@@ -135,6 +149,7 @@ class ProjectLearningSession:
         self.splits=split_confirmed_pages(selected,len(self.pages))
         self.settings=deepcopy(settings)
         self.tall_head_recovery=bool(tall_head_recovery)
+        self.preflight={}
         self.snapshots={}
         self.hashes={}
         self.positive=[];self.pair_controls=[];self.prefix_controls=[]
@@ -145,9 +160,12 @@ class ProjectLearningSession:
         self.phase="collecting"
         self.reason=None
         self.core=None
+        self.cursor=0
+        self.plan=tuple(self.tasks())
 
     def tasks(self):
-        return ([("sample",i) for i in self.splits["discovery"]]
+        return ([("preflight",i) for i in sorted(i for group in self.splits.values() for i in group)]
+                +[("sample",i) for i in self.splits["discovery"]]
                 +[("discover",None)]
                 +[("calibrate",i) for i in self.splits["calibration"]]
                 +[("freeze",None)]
@@ -160,6 +178,17 @@ class ProjectLearningSession:
             self.core=build_worker_services().processing._core
         return self.core
 
+    def _preflight(self,index):
+        page=self.pages[index]
+        stamp=page_input_revision(page)
+        path=pdic_path(page)
+        raw=_pdic_bytes(path)
+        if raw is None or not raw.strip():
+            raise ValueError(f"{page.name} 缺少已保存的人工校对PDIC")
+        if page_input_revision(page)!=stamp or pdic_path(page)!=path:
+            raise RuntimeError(f"{page.name} 在样本核验期间改变")
+        self.preflight[index]=(stamp,str(path),_sha(raw))
+
     @contextmanager
     def _read(self,index):
         page=self.pages[index]
@@ -170,6 +199,8 @@ class ProjectLearningSession:
             raise ValueError(f"{page.name} 缺少已保存的人工校对PDIC")
         raw=page.read_bytes()
         source_hash,pdic_hash=_sha(raw),_sha(pdic)
+        if self.preflight.get(index)!=(before,str(path),pdic_hash):
+            raise RuntimeError(f"{page.name} 在初始样本核验后已改变")
         if source_hash in self.hashes and self.hashes[source_hash]!=index:
             raise ValueError("重复扫描图，不允许跨页重复样本")
         self.hashes[source_hash]=index
@@ -202,11 +233,10 @@ class ProjectLearningSession:
             reference=float(effective.character_height)
             if not math.isfinite(reference) or reference<8:
                 raise ValueError("无效行高")
-            if sections:
-                # Proxy control windows cannot yet be safely clipped by the
-                # arbitrary Section schema. Do not silently ignore sections.
-                raise ValueError("学习样本暂不支持已有Section限制的页面")
-            p,a,b=_collect_windows(image,entries,starts,widths,geo,reference,rev["page"])
+            def allowed(x,y):
+                return core.entry_allowed_by_page_template(x,y,image.size,effective,index)
+            p,a,b=_collect_windows(image,entries,starts,widths,geo,reference,rev["page"],
+                                   sections=sections,allowed=allowed)
             self.positive.extend(p);self.pair_controls.extend(a);self.prefix_controls.extend(b)
 
     def _discover(self):
@@ -253,9 +283,14 @@ class ProjectLearningSession:
 
     def step(self,task):
         action,index=task
+        if self.cursor>=len(self.plan) or task!=self.plan[self.cursor]:
+            raise RuntimeError("learning tasks must execute exactly once in the frozen order")
         if self.phase in ("abstain","complete"):
+            self.cursor+=1
             return {"action":action,"index":index,"status":"skipped"}
-        if action=="sample":
+        if action=="preflight":
+            self._preflight(index)
+        elif action=="sample":
             self._samples(index)
         elif action=="discover":
             self._discover()
@@ -278,19 +313,23 @@ class ProjectLearningSession:
         elif action=="finish":
             if self.phase!="frozen":
                 raise RuntimeError("study is not frozen")
-            for i,(rev,stamp,path) in self.snapshots.items():
+            if set(self.snapshots)!=set(self.preflight) or len(self.holdout)!=len(self.splits["holdout"]):
+                raise RuntimeError("incomplete page evidence")
+            for i,(stamp,path,pdic_hash) in self.preflight.items():
                 page=self.pages[i]
                 raw=_pdic_bytes(Path(path))
                 if (page_input_revision(page)!=stamp or str(pdic_path(page))!=path
-                        or raw is None or _sha(raw)!=rev["pdic_sha256"]):
+                        or raw is None or _sha(raw)!=pdic_hash):
                     raise RuntimeError(f"{page.name} changed before study completion")
             self.phase="complete"
         else:
             raise ValueError("unknown study stage")
+        self.cursor+=1
         return {"action":action,"index":index,"status":self.phase}
 
     def report(self,*,stopped=False,error=None):
-        complete=self.phase in ("abstain","complete") and not stopped and error is None
+        complete=(self.cursor==len(self.plan) and self.phase in ("abstain","complete")
+                  and not stopped and error is None)
         holdout=_totals(self.holdout)
         recommended=None
         if complete and self.phase=="complete" and _gate(holdout):
@@ -299,12 +338,13 @@ class ProjectLearningSession:
             evidence=digest({"splits":self.splits,"pages":self.holdout,
                              "calibration":self.best["summary"],"model":self.best["bundle"]})
             recommended=create_bundle([make_model(m["kind"],m["payload"],origin={
-                "report_sha256":evidence,"evaluation":holdout,
+                "study_evidence_sha256":evidence,"evaluation":holdout,
                 "reference_semantics":"Live user-confirmed saved PDIC; page-held-out agreement; review only."
             }) for m in self.best["bundle"]["models"]])
         return {"format":"picture-capture-adaptive-live-study-v1",
                 "complete":complete,"stopped":bool(stopped),"error":str(error) if error else None,
                 "phase":self.phase,"reason":self.reason,"splits":self.splits,
+                "completed_tasks":self.cursor,"planned_tasks":len(self.plan),
                 "settings_sha256":digest(asdict(self.settings)),
                 "snapshots":[v[0] for _,v in sorted(self.snapshots.items())],
                 "discovery":self.discovered,"calibration_attempts":self.attempts,
