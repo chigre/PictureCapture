@@ -12,10 +12,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          ref: 7f7026b78639c72869bf8cc5bd0d5e5d69dbedc6
+          ref: 4cbc75531a5284763e04a20825b1e03a300a44a9
       - name: Archive fixed source commit only
         run: |
-          test "$(git rev-parse HEAD)" = "7f7026b78639c72869bf8cc5bd0d5e5d69dbedc6"
+          test "$(git rev-parse HEAD)" = "4cbc75531a5284763e04a20825b1e03a300a44a9"
           git archive --format=zip --output="$RUNNER_TEMP/picturecapture-source.zip" HEAD
           sha256sum "$RUNNER_TEMP/picturecapture-source.zip"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
