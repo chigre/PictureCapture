@@ -1,0 +1,315 @@
+"""Learn competing visual Profile models directly from confirmed saved pages.
+
+The user explicitly confirms the selected PDIC files. Body controls are proxy
+negatives. The calibration winner is frozen before any holdout evaluation.
+No model activation, drawing, deletion or project settings write occurs.
+"""
+from __future__ import annotations
+
+from contextlib import contextmanager
+from copy import deepcopy
+from dataclasses import asdict
+import hashlib
+import io
+import math
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+from ..io.formats import parse_pdic_bytes, pdic_path
+from ..ordinary.attribute_pair_audit import _pdic_bytes
+from ..ordinary.attribute_pair_workflow import (
+    attribute_pair_geometry, page_input_revision,
+)
+from ..ordinary.compound_heads import _ink_runs
+from ..preprocess.analysis_image import normalize_page_rgb
+from .adaptive_bundle import create_bundle, digest, make_model
+from .adaptive_review import review_adaptive_page
+from .adaptive_single_anchor import learn_single_anchor
+from .adaptive_visual import anchor_patch, learn_attribute_pair
+
+MIN_PAGES=9
+MAX_PAGES=24
+THRESHOLDS=(.72,.76,.80)
+MIN_REFERENCE=30
+
+
+def split_confirmed_pages(indices, page_count):
+    """Deterministic interleaved page split, fixed before reading any labels."""
+    chosen=list(indices)
+    if (not MIN_PAGES<=len(chosen)<=MAX_PAGES
+            or any(type(i) is not int or not 0<=i<page_count for i in chosen)
+            or len(chosen)!=len(set(chosen))):
+        raise ValueError(f"请选择 {MIN_PAGES}–{MAX_PAGES} 张不同的已校对页面")
+    chosen=sorted(chosen)
+    return {name:chosen[offset::3] for offset,name in enumerate(
+        ("discovery","calibration","holdout"))}
+
+
+def proxy_body_rows(image, *, left, width, anchors, reference, top, bottom):
+    """Ink-bearing physical rows, away from every saved anchor in the lane."""
+    margin=max(2,round(reference*.10))
+    if not 8<=reference<=image.height or width<=2*margin:
+        return []
+    with image.crop((left+margin,top,left+width-margin,bottom)) as crop,crop.convert("L") as gray:
+        counts=np.count_nonzero(np.asarray(gray)<170,axis=1)
+    runs=_ink_runs(counts>=max(3,round(reference*.10)),max(1,round(reference*.10)))
+    return [y for a,b in runs
+            if .22*reference<=b-a<=1.5*reference
+            for y in [max(top,top+a-round(reference*.10))]
+            if all(abs(y-v)>=reference*.9 for v in anchors)]
+
+
+def _sample(pool, count=8):
+    if len(pool)<=count:
+        return pool
+    return [pool[round(i*(len(pool)-1)/(count-1))] for i in range(count)]
+
+
+def _collect_windows(image, existing, starts, widths, geo, reference, page):
+    """Same positives; pair and prefix discovery use separate proxy controls."""
+    lanes=[[] for _ in starts]
+    for e in existing:
+        c=min(range(len(starts)),key=lambda i:abs(e.x-starts[i]))
+        if abs(e.x-starts[c])<=max(12,.10*widths[c]) and geo.top<=e.y<geo.bottom:
+            lanes[c].append(int(e.y))
+    positives=[];pair_controls=[];prefix_controls=[]
+    for c,(x,w) in enumerate(zip(starts,widths)):
+        ys=sorted(set(lanes[c]))
+        positives.extend((c,y) for y in ys)
+        pair_controls.extend((c,(a+b)//2) for a,b in zip(ys,ys[1:]) if b-a>w*.34)
+        prefix_controls.extend((c,y) for y in proxy_body_rows(
+            image,left=x,width=w,anchors=ys,reference=reference,
+            top=int(geo.top),bottom=int(geo.bottom)))
+    def patches(pool):
+        output=[]
+        for c,y in _sample(pool):
+            p=anchor_patch(image,page=page,lane=c,left=starts[c],width=widths[c],y=y)
+            if p is not None:
+                output.append(p)
+        return output
+    return patches(positives),patches(pair_controls),patches(prefix_controls)
+
+
+def _sha(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _page_counts(report):
+    comp=report["comparison"]
+    return {"tp":len(comp["matched"]),"fp":len(comp["new_candidates"]),
+            "fn":len(comp["existing_only_preserve"]),
+            "unresolved":len(comp["review_required"]),
+            "ambiguous":sum(g["status"]=="ambiguous" for g in report["groups"]),
+            "partial":bool(report["comparison_is_partial"])}
+
+
+def _totals(rows):
+    result={key:sum(r[key] for r in rows) for key in (
+        "tp","fp","fn","unresolved","ambiguous","partial")}
+    tp,fp,fn=(result[k] for k in ("tp","fp","fn"))
+    return dict(result,pages=len(rows),reference=tp+fn,
+                precision=tp/max(1,tp+fp),recall=tp/max(1,tp+fn),
+                f1=2*tp/max(1,2*tp+fp+fn))
+
+
+def _rank(attempt):
+    s=attempt["summary"]
+    return (s["partial"],s["ambiguous"],s["fp"]+s["fn"],
+            s["unresolved"],len(attempt["bundle"]["models"]),attempt["bundle"]["sha256"])
+
+
+def _gate(stats):
+    """Conservative review recommendation, not production authorization."""
+    return (stats["pages"]>=3 and stats["reference"]>=MIN_REFERENCE
+            and not stats["partial"] and not stats["ambiguous"]
+            and stats["precision"]>=.95 and stats["recall"]>=.90 and stats["f1"]>=.95)
+
+
+class ProjectLearningSession:
+    """Sequential worker-owned study with bounded, cancellable page stages."""
+
+    def __init__(self,pages,selected,settings,*,tall_head_recovery=False):
+        self.pages=tuple(Path(p) for p in pages)
+        self.splits=split_confirmed_pages(selected,len(self.pages))
+        self.settings=deepcopy(settings)
+        self.tall_head_recovery=bool(tall_head_recovery)
+        self.snapshots={}
+        self.hashes={}
+        self.positive=[];self.pair_controls=[];self.prefix_controls=[]
+        self.discovered={}
+        self.attempts=[]
+        self.best=None
+        self.holdout=[]
+        self.phase="collecting"
+        self.reason=None
+        self.core=None
+
+    def tasks(self):
+        return ([("sample",i) for i in self.splits["discovery"]]
+                +[("discover",None)]
+                +[("calibrate",i) for i in self.splits["calibration"]]
+                +[("freeze",None)]
+                +[("holdout",i) for i in self.splits["holdout"]]
+                +[("finish",None)])
+
+    def _core(self):
+        if self.core is None:
+            from ..bootstrap.worker import build_worker_services
+            self.core=build_worker_services().processing._core
+        return self.core
+
+    @contextmanager
+    def _read(self,index):
+        page=self.pages[index]
+        before=page_input_revision(page)
+        path=pdic_path(page)
+        pdic=_pdic_bytes(path)
+        if pdic is None or not pdic.strip():
+            raise ValueError(f"{page.name} 缺少已保存的人工校对PDIC")
+        raw=page.read_bytes()
+        source_hash,pdic_hash=_sha(raw),_sha(pdic)
+        if source_hash in self.hashes and self.hashes[source_hash]!=index:
+            raise ValueError("重复扫描图，不允许跨页重复样本")
+        self.hashes[source_hash]=index
+        revision={"index":index,"page":page.name,"image_sha256":source_hash,
+                  "pdic_sha256":pdic_hash}
+        previous=self.snapshots.get(index)
+        if previous is not None and previous!=(revision,before,str(path)):
+            raise RuntimeError(f"{page.name} 在学习期间已变更")
+        with Image.open(io.BytesIO(raw)) as opened:
+            image=normalize_page_rgb(opened)
+        try:
+            entries=parse_pdic_bytes(path,pdic)
+            if (not entries or len({(e.x,e.y) for e in entries})!=len(entries)
+                    or any(not 0<=e.x<image.width or not 0<=e.y<image.height for e in entries)):
+                raise ValueError(f"{page.name} 标注为空、重复或越界")
+            sections=self._core().read_page_sections(page)
+            yield image,entries,sections,revision
+        finally:
+            image.close()
+        if (page_input_revision(page)!=before or pdic_path(page)!=path
+                or _pdic_bytes(path)!=pdic):
+            raise RuntimeError(f"{page.name} 的扫描图、Section或PDIC已变更")
+        self.snapshots[index]=(revision,before,str(path))
+
+    def _samples(self,index):
+        with self._read(index) as (image,entries,sections,rev):
+            core=self._core()
+            effective,geo,starts,widths=attribute_pair_geometry(
+                image,self.settings,core=core,page_index=index)
+            reference=float(effective.character_height)
+            if not math.isfinite(reference) or reference<8:
+                raise ValueError("无效行高")
+            if sections:
+                # Proxy control windows cannot yet be safely clipped by the
+                # arbitrary Section schema. Do not silently ignore sections.
+                raise ValueError("学习样本暂不支持已有Section限制的页面")
+            p,a,b=_collect_windows(image,entries,starts,widths,geo,reference,rev["page"])
+            self.positive.extend(p);self.pair_controls.extend(a);self.prefix_controls.extend(b)
+
+    def _discover(self):
+        for kind,controls,learner in (
+            ("attribute_pair",self.pair_controls,learn_attribute_pair),
+            ("single_anchor",self.prefix_controls,learn_single_anchor)):
+            p,n=self.positive[:64],controls[:64]
+            if (len(p)<12 or len(n)<8 or any(len({q.page for q in group})<2 for group in (p,n))):
+                result={"status":"abstain","reason":"insufficient proxy windows",
+                        "positive_windows":len(p),"comparison_windows":len(n)}
+            else:
+                try:
+                    result=learner(p,n)
+                except ValueError as exc:
+                    result={"status":"abstain","reason":str(exc)}
+            self.discovered[kind]=result
+            if result["status"]!="candidate":
+                continue
+            payload=result["config"] if kind=="attribute_pair" else result["profile"]
+            for threshold in THRESHOLDS:
+                tuned=dict(payload,threshold=threshold)
+                if kind=="attribute_pair":
+                    tuned["tall_head_recovery"]=self.tall_head_recovery
+                model=make_model(kind,tuned)
+                self.attempts.append({"bundle":create_bundle([model]),"rows":[]})
+        # Pairwise combinations of the same calibration thresholds. All
+        # alternatives are fixed before accessing calibration pages.
+        pair=[a for a in self.attempts if a["bundle"]["models"][0]["kind"]=="attribute_pair"]
+        single=[a for a in self.attempts if a["bundle"]["models"][0]["kind"]=="single_anchor"]
+        for a,b in zip(pair,single):
+            self.attempts.append({"bundle":create_bundle(
+                a["bundle"]["models"]+b["bundle"]["models"]),"rows":[]})
+        self.positive.clear();self.pair_controls.clear();self.prefix_controls.clear()
+        if not self.attempts:
+            self.phase="abstain"
+            self.reason="没有证据充分的视觉结构；保留原Profile"
+
+    def _evaluate(self,index,attempts):
+        with self._read(index) as (image,entries,sections,rev):
+            for attempt in attempts:
+                report=review_adaptive_page(image,self.settings,attempt["bundle"],entries,
+                    core=self._core(),page_index=index,sections=sections)
+                attempt["rows"].append(dict(rev,**_page_counts(report)))
+
+    def step(self,task):
+        action,index=task
+        if self.phase in ("abstain","complete"):
+            return {"action":action,"index":index,"status":"skipped"}
+        if action=="sample":
+            self._samples(index)
+        elif action=="discover":
+            self._discover()
+        elif action=="calibrate":
+            self._evaluate(index,self.attempts)
+        elif action=="freeze":
+            for attempt in self.attempts:
+                attempt["summary"]=_totals(attempt["rows"])
+            eligible=[a for a in self.attempts if _gate(a["summary"])]
+            if not eligible:
+                self.phase="abstain";self.reason="校准集不足以推荐新模型"
+            else:
+                self.best=min(eligible,key=_rank)
+                self.phase="frozen"
+        elif action=="holdout":
+            if self.phase!="frozen":
+                raise RuntimeError("holdout before calibration freeze")
+            attempt={"bundle":self.best["bundle"],"rows":self.holdout}
+            self._evaluate(index,[attempt])
+        elif action=="finish":
+            if self.phase!="frozen":
+                raise RuntimeError("study is not frozen")
+            for i,(rev,stamp,path) in self.snapshots.items():
+                page=self.pages[i]
+                raw=_pdic_bytes(Path(path))
+                if (page_input_revision(page)!=stamp or str(pdic_path(page))!=path
+                        or raw is None or _sha(raw)!=rev["pdic_sha256"]):
+                    raise RuntimeError(f"{page.name} changed before study completion")
+            self.phase="complete"
+        else:
+            raise ValueError("unknown study stage")
+        return {"action":action,"index":index,"status":self.phase}
+
+    def report(self,*,stopped=False,error=None):
+        complete=self.phase in ("abstain","complete") and not stopped and error is None
+        holdout=_totals(self.holdout)
+        recommended=None
+        if complete and self.phase=="complete" and _gate(holdout):
+            # Preserve the full evidence separately; the bundle points to the
+            # immutable study content, not to claimed independent truth.
+            evidence=digest({"splits":self.splits,"pages":self.holdout,
+                             "calibration":self.best["summary"],"model":self.best["bundle"]})
+            recommended=create_bundle([make_model(m["kind"],m["payload"],origin={
+                "report_sha256":evidence,"evaluation":holdout,
+                "reference_semantics":"Live user-confirmed saved PDIC; page-held-out agreement; review only."
+            }) for m in self.best["bundle"]["models"]])
+        return {"format":"picture-capture-adaptive-live-study-v1",
+                "complete":complete,"stopped":bool(stopped),"error":str(error) if error else None,
+                "phase":self.phase,"reason":self.reason,"splits":self.splits,
+                "settings_sha256":digest(asdict(self.settings)),
+                "snapshots":[v[0] for _,v in sorted(self.snapshots.items())],
+                "discovery":self.discovered,"calibration_attempts":self.attempts,
+                "frozen_bundle":self.best["bundle"] if self.best else None,
+                "holdout_pages":self.holdout,"holdout_summary":holdout,
+                "recommended_bundle":recommended,
+                "reference_semantics":"User-confirmed saved PDIC, proxy body controls, no semantic ground truth",
+                "publication_authorized":False}
