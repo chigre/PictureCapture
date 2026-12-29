@@ -164,10 +164,27 @@ def open_attribute_pair_dialog(app):
             ttk.Button(dialog,text="关闭（不写入）",command=dialog.destroy).pack(pady=4)
         except (OSError,ValueError,TypeError,KeyError,RuntimeError) as exc:
             messagebox.showerror("试匹配",str(exc),parent=win)
+    def audit_all():
+        try:
+            guard()
+            cfg=value(False)
+            if not messagebox.askyesno("全项目只读核对",
+                f"核对全部 {len(project.images)} 页，包括已有PDIC；不写入任何画线。继续？",parent=win):
+                return
+            path=filedialog.asksaveasfilename(parent=win,title="保存只读核对报告",
+                defaultextension=".zip",filetypes=[("ZIP","*.zip")])
+            if not path:
+                return
+            from .attribute_pair_audit_batch import run_attribute_pair_audit
+            if run_attribute_pair_audit(app,cfg,path):
+                win.destroy()
+        except (OSError,ValueError,TypeError,KeyError,RuntimeError) as exc:
+            messagebox.showerror("全项目只读核对",str(exc),parent=win)
     row=ttk.Frame(win);row.pack(fill="x",padx=12,pady=14)
     for text,command in (("原图采集",capture_profile),("导入图案配置",import_profile),("当前页只读预览",preview),
                          ("保存并启用",lambda:save(True)),("停用",lambda:save(False))):
         ttk.Button(row,text=text,command=command).pack(side="left",padx=3,expand=True)
+    ttk.Button(win,text="全项目只读核对并导出",command=audit_all).pack(anchor="w",padx=12,pady=4)
     ttk.Button(win,text="关闭",command=win.destroy).pack(anchor="e",padx=12)
     sync()
     win.grab_set()
