@@ -25,7 +25,7 @@ from ..ordinary.attribute_pair_workflow import (
 from ..ordinary.compound_heads import _ink_runs
 from ..preprocess.analysis_image import normalize_page_rgb
 from .adaptive_bundle import create_bundle, digest, make_model
-from .adaptive_review import review_adaptive_page
+from .adaptive_review import review_adaptive_bundles
 from .adaptive_single_anchor import learn_single_anchor
 from .adaptive_visual import WIDTH, HEIGHT, PRE, anchor_patch, learn_attribute_pair
 
@@ -283,9 +283,10 @@ class ProjectLearningSession:
 
     def _evaluate(self,index,attempts):
         with self._read(index) as (image,entries,sections,rev):
-            for attempt in attempts:
-                report=review_adaptive_page(image,self.settings,attempt["bundle"],entries,
-                    core=self._core(),page_index=self.source_page_index(index),sections=sections)
+            reports=review_adaptive_bundles(image,self.settings,
+                [attempt["bundle"] for attempt in attempts],entries,
+                core=self._core(),page_index=self.source_page_index(index),sections=sections)
+            for attempt,report in zip(attempts,reports,strict=True):
                 attempt["rows"].append(dict(rev,**_page_counts(report)))
 
     def step(self,task):
