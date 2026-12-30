@@ -56,6 +56,9 @@ def export_learning_study(path,study):
        "<p>仅建议审核模型，不启用画线。指标为与用户确认的保存PDIC的一致性。</p>",
        f"<p>完成：{study['complete']}；推荐模型：{bundle is not None}</p>",
        f"<p>原因：{escape(str(study.get('reason') or study.get('error') or '—'))}</p>",
+       "<p>分组源页索引为从0开始；even对应第1、3、5…页。缺少某一种奇偶页时，不能外推到该页型。</p>",
+       f"<p>各组源页索引奇偶分布：{escape(json.dumps(study.get('split_source_parity',{}),ensure_ascii=False))}</p>",
+       f"<p>逐页最低一致性门槛：{escape(json.dumps(study.get('minimum_page_agreement',{}),ensure_ascii=False))}</p>",
        "<h2>学习及校准</h2><table border='1' cellpadding='4'>",
        "<tr><th>模型</th><th>校准摘要</th></tr>"]
     for attempt in study["calibration_attempts"]:
