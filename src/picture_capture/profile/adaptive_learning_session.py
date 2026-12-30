@@ -11,6 +11,7 @@ from copy import deepcopy
 from dataclasses import asdict
 import hashlib
 import io
+from itertools import product
 import math
 from pathlib import Path
 
@@ -311,43 +312,51 @@ class ProjectLearningSession:
             self.reason="没有证据充分的视觉结构；保留原Profile"
 
     def _discover_mixed(self):
-        """Add bounded union bundles without introducing a new persisted model kind.
+        """Learn bounded union bundles without introducing a persisted model kind.
 
-        A separate candidate is learned for every supported discovery group.
-        The union is evaluated across ALL calibration/holdout pages, never
-        selectively scored on the pages that favored its component models.
+        Each discovery group learns its own visual structures. All unions
+        are scored across ALL calibration/holdout pages, never routed or
+        selectively scored on the pages that favor their component models.
         """
         self.layout_groups=discover_layout_groups(self.layout_signatures)
         if not supported_mixture(self.layout_groups):
             return
         known={a["bundle"]["sha256"] for a in self.attempts}
+        choices=[[] for _ in self.layout_groups]
+
+        def add_union(selected,threshold):
+            models={}
+            for kind,payload in selected:
+                model=_threshold_model(kind,payload,threshold,self.tall_head_recovery)
+                models.setdefault(model["id"],model)
+            if len(models)<2:
+                return
+            # Canonicalize model order across candidate combinations.
+            bundle=create_bundle([models[mid] for mid in sorted(models)])
+            if bundle["sha256"] not in known:
+                known.add(bundle["sha256"])
+                self.attempts.append({"bundle":bundle,"rows":[],"mixed_layout":True})
+
         for kind,offset,learner in (
             ("attribute_pair",1,learn_attribute_pair),
             ("single_anchor",2,learn_single_anchor)):
-            payloads=[]
             evidence=[]
-            for group in self.layout_groups:
+            for group_no,group in enumerate(self.layout_groups):
                 p=[q for i in group for q in self.layout_samples[i][0]]
                 n=[q for i in group for q in self.layout_samples[i][offset]]
                 result=_learn_visual_candidate(p,n,learner)
                 evidence.append({"pages":group,"result":result})
                 if result["status"]=="candidate":
-                    payloads.append(result["config"] if kind=="attribute_pair" else result["profile"])
+                    payload=result["config"] if kind=="attribute_pair" else result["profile"]
+                    choices[group_no].append((kind,payload))
             self.layout_discovery[kind]=evidence
-            if len(payloads)!=len(self.layout_groups):
-                continue
-            for threshold in THRESHOLDS:
-                models={}
-                for payload in payloads:
-                    model=_threshold_model(kind,payload,threshold,self.tall_head_recovery)
-                    models.setdefault(model["id"],model)
-                # Identical visual structures do not need a mixed bundle.
-                if len(models)<2:
-                    continue
-                bundle=create_bundle(list(models.values()))
-                if bundle["sha256"] not in known:
-                    known.add(bundle["sha256"])
-                    self.attempts.append({"bundle":bundle,"rows":[],"mixed_layout":True})
+        # At most 2^3 combinations. Tune same-kind unions at the original
+        # three thresholds; cross-kind unions use only the middle threshold.
+        # All hypotheses are fixed before calibration begins.
+        for selected in product(*choices):
+            same_kind=len({kind for kind,_ in selected})==1
+            for threshold in THRESHOLDS if same_kind else (THRESHOLDS[1],):
+                add_union(selected,threshold)
 
     def _layout_covered(self,stage):
         assignments=[self.layout_assignments.get(i,{}) for i in self.splits[stage]]
@@ -360,6 +369,7 @@ class ProjectLearningSession:
                 "group_learning":self.layout_discovery,
                 "calibration_covered":self._layout_covered("calibration"),
                 "holdout_covered":self._layout_covered("holdout"),
+                "frozen_mixed_layout":bool(self.best and self.best.get("mixed_layout")),
                 "semantics":"Exploratory coarse ink-distribution groups; not a production routing rule."}
 
     def _evaluate(self,index,attempts):
