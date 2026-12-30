@@ -5,6 +5,7 @@ observation; a rule can flag an existing annotation but never remove it.
 """
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import asdict
 import math
 
@@ -70,12 +71,13 @@ def _geometry(image, settings, core, page_index):
     return effective,geo,starts,widths
 
 
-def review_adaptive_page(image, settings, bundle, existing, *, core,
-                         page_index=0, sections=None):
+def _review_adaptive_page(image, settings, bundle, existing, *, core,
+                          page_index, sections, geometry=None, cache=None):
     checked=create_bundle(bundle["models"])
     if bundle!=checked:
         raise ValueError("adaptive bundle content mismatch")
-    effective,geo,starts,widths=_geometry(image,settings,core,page_index)
+    effective,geo,starts,widths=(geometry if geometry is not None else
+                                _geometry(image,settings,core,page_index))
     reference=float(effective.character_height)
     if not math.isfinite(reference) or reference<8:
         raise ValueError("invalid row height reference")
@@ -92,6 +94,13 @@ def review_adaptive_page(image, settings, bundle, existing, *, core,
 
     for model in checked["models"]:
         kind,payload,mid=model["kind"],model["payload"],model["id"]
+        # Only visual-model outputs may be reused, inside one immutable
+        # page evaluation. Fusion and comparisons remain bundle-specific.
+        if cache is not None and mid in cache:
+            state,local,local_flags,local_excluded=deepcopy(cache[mid])
+            observations.extend(local);flags.extend(local_flags);excluded.extend(local_excluded)
+            model_status.append(state)
+            continue
         state={"id":mid,"kind":kind,"status":"ok","count":0}
         local=[];local_flags=[];local_excluded=[]
         try:
@@ -141,6 +150,8 @@ def review_adaptive_page(image, settings, bundle, existing, *, core,
             state.update(status="error",reason=str(exc),count=0)
         else:
             observations.extend(local);flags.extend(local_flags);excluded.extend(local_excluded)
+            if cache is not None and kind in ("attribute_pair","single_anchor") and state["status"]=="ok":
+                cache[mid]=deepcopy((state,local,local_flags,local_excluded))
         model_status.append(state)
     groups=fuse_observations(observations,tolerance=fusion_tolerance)
     # Only nonambiguous observations enter the ordered comparison. The
@@ -161,3 +172,29 @@ def review_adaptive_page(image, settings, bundle, existing, *, core,
             "comparison_is_partial":any(s["status"]!="ok" for s in model_status)
                 or any(g["status"]=="ambiguous" for g in groups),
             "publication_authorized":False}
+
+
+def review_adaptive_page(image, settings, bundle, existing, *, core,
+                         page_index=0, sections=None):
+    """Independent single-bundle review, with no persistent model cache."""
+    return _review_adaptive_page(image,settings,bundle,existing,core=core,
+                                 page_index=page_index,sections=sections)
+
+
+def review_adaptive_bundles(image, settings, bundles, existing, *, core,
+                            page_index=0, sections=None):
+    """Share successful visual observations only across bundles on this page.
+
+    Content IDs bind the model payload, including threshold. No cached value
+    survives this call. Separate copies prevent cross-bundle report mutation.
+    """
+    existing=list(existing)
+    bundles=list(bundles)
+    if not bundles:
+        return []
+    geometry=_geometry(image,settings,core,page_index)
+    cache={}
+    return [_review_adaptive_page(image,settings,bundle,existing,core=core,
+                                  page_index=page_index,sections=sections,
+                                  geometry=geometry,cache=cache)
+            for bundle in bundles]
