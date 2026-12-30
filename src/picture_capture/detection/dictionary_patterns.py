@@ -8,6 +8,7 @@ import numpy as np
 from PIL import Image
 
 from ..visual.marker_templates import _otsu_threshold
+from .peak_search import suppressed_peaks
 
 
 ROLES = ("auxiliary", "section")
@@ -211,17 +212,13 @@ def _match_band(image: Image.Image, sample: dict, left: int, right: int,
                 scores[:, (centers < center_bounds[0]) | (centers > center_bounds[1])] = -1.
             # Extract local maxima with bounded work. Refuse overly ambiguous
             # samples instead of silently truncating large candidate sets.
-            for _ in range(201):
-                y,x = np.unravel_index(int(np.argmax(scores)),scores.shape)
-                score = float(scores[y,x])
-                if score < threshold:
-                    break
-                if _ == 200:
+            for count, (score, x, y) in enumerate(suppressed_peaks(
+                    scores, dx=w//2, dy=h//2, threshold=threshold, limit=201)):
+                if count == 200:
                     raise ValueError("匹配候选过多，请提高相似度阈值或重新框选标题字形")
                 result.append(PatternHit(column,round(y/sy),left+round(x/sx),
                                          round(w/sx),round(h/sy),score,
                                          "画图案" if sample["role"]=="auxiliary" else "部图案"))
-                scores[max(0,y-h//2):y+h//2+1,max(0,x-w//2):x+w//2+1] = -1.
     return result
 
 
