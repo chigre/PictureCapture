@@ -43,8 +43,12 @@ def _run_learning_session(app,session,target):
             if not study["complete"]:
                 status="学习未完成，未生成推荐模型"
             app.status_var.set(f"智能Profile：{status}；原标注与活动配置未修改")
+            layout=study.get("layout_evidence",{})
+            groups=layout.get("discovery_groups",[])
+            layout_note=(f"\n发现 {len(groups)} 个探索性版式组；详见报告。"
+                         if groups else "")
             messagebox.showinfo("智能Profile学习结果",
-                f"{status}\n报告：{target}\n解压查看 index.html；"
+                f"{status}{layout_note}\n报告：{target}\n解压查看 index.html；"
                 "\n如有 recommended_bundle.json，可导入智能Profile只读核对。",
                 parent=app)
         except (OSError,ValueError,TypeError,KeyError,RuntimeError) as exc:
@@ -83,6 +87,7 @@ def open_adaptive_learning(app):
     win.transient(app)
     ttk.Label(win,text=f"选择 {MIN_PAGES}–{MAX_PAGES} 张确认已校对并保存的正文页面。"
         "\n程序会自动划分学习、校准与留出页，比较单图案、双图案及其组合。"
+        "\n发现不同墨迹结构时，可尝试分组学习；只有校准与留出覆盖充分才推荐混合模型。"
         "\n此版本仅适用于横排从左至右的固定直栏、不含插图掩膜的视觉图案学习。"
         "\n已有PDIC不代表已经人工确认；请不要选择尚未核对的页面。",
         wraplength=720,justify="left").pack(anchor="w",padx=12,pady=8)
