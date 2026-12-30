@@ -26,6 +26,7 @@ from ..ordinary.compound_heads import _ink_runs
 from ..preprocess.analysis_image import normalize_page_rgb
 from .adaptive_bundle import create_bundle, digest, make_model
 from .adaptive_review import review_adaptive_bundles
+from .adaptive_sampling import parity_counts, partition_selected_pages
 from .adaptive_single_anchor import learn_single_anchor
 from .adaptive_visual import WIDTH, HEIGHT, PRE, anchor_patch, learn_attribute_pair
 
@@ -33,18 +34,19 @@ MIN_PAGES=9
 MAX_PAGES=24
 THRESHOLDS=(.72,.76,.80)
 MIN_REFERENCE=30
+MIN_PAGE_PRECISION=.80
+MIN_PAGE_RECALL=.80
 
 
-def split_confirmed_pages(indices, page_count):
-    """Deterministic interleaved page split, fixed before reading any labels."""
+def split_confirmed_pages(indices, page_count, *, source_indices=None):
+    """Deterministic, parity-aware split, fixed before evaluating any labels."""
     chosen=list(indices)
     if (not MIN_PAGES<=len(chosen)<=MAX_PAGES
             or any(type(i) is not int or not 0<=i<page_count for i in chosen)
             or len(chosen)!=len(set(chosen))):
         raise ValueError(f"请选择 {MIN_PAGES}–{MAX_PAGES} 张不同的已校对页面")
-    chosen=sorted(chosen)
-    return {name:chosen[offset::3] for offset,name in enumerate(
-        ("discovery","calibration","holdout"))}
+    original={i:i for i in chosen} if source_indices is None else source_indices
+    return partition_selected_pages(chosen,original)
 
 
 def proxy_body_rows(image, *, left, width, anchors, reference, top, bottom):
@@ -125,7 +127,9 @@ def _totals(rows):
     tp,fp,fn=(result[k] for k in ("tp","fp","fn"))
     return dict(result,pages=len(rows),reference=tp+fn,
                 precision=tp/max(1,tp+fp),recall=tp/max(1,tp+fn),
-                f1=2*tp/max(1,2*tp+fp+fn))
+                f1=2*tp/max(1,2*tp+fp+fn),
+                min_page_precision=min((r["tp"]/max(1,r["tp"]+r["fp"]) for r in rows),default=0.),
+                min_page_recall=min((r["tp"]/max(1,r["tp"]+r["fn"]) for r in rows),default=0.))
 
 
 def _rank(attempt):
@@ -138,15 +142,19 @@ def _gate(stats):
     """Conservative review recommendation, not production authorization."""
     return (stats["pages"]>=3 and stats["reference"]>=MIN_REFERENCE
             and not stats["partial"] and not stats["ambiguous"]
-            and stats["precision"]>=.95 and stats["recall"]>=.90 and stats["f1"]>=.95)
+            and stats["precision"]>=.95 and stats["recall"]>=.90 and stats["f1"]>=.95
+            and stats["min_page_precision"]>=MIN_PAGE_PRECISION
+            and stats["min_page_recall"]>=MIN_PAGE_RECALL)
 
 
 class ProjectLearningSession:
     """Sequential worker-owned study with bounded, cancellable page stages."""
 
-    def __init__(self,pages,selected,settings,*,tall_head_recovery=False):
+    def __init__(self,pages,selected,settings,*,tall_head_recovery=False,source_indices=None):
         self.pages=tuple(Path(p) for p in pages)
-        self.splits=split_confirmed_pages(selected,len(self.pages))
+        selected=list(selected)
+        self.source_indices={i:i for i in selected} if source_indices is None else dict(source_indices)
+        self.splits=split_confirmed_pages(selected,len(self.pages),source_indices=self.source_indices)
         self.settings=deepcopy(settings)
         self.tall_head_recovery=bool(tall_head_recovery)
         self.preflight={}
@@ -359,7 +367,11 @@ class ProjectLearningSession:
                                         for m in self.best["bundle"]["models"]])
         return {"format":"picture-capture-adaptive-live-study-v1",
                 "complete":complete,"stopped":bool(stopped),"error":str(error) if error else None,
-                "phase":self.phase,"reason":self.reason,"splits":self.splits,
+                "phase":self.phase,"reason":self.reason or (
+                    "留出页未满足汇总或逐页一致性门槛" if complete and self.phase=="complete" and recommended is None else None),
+                "splits":self.splits,
+                "split_source_parity":parity_counts(self.splits,self.source_indices),
+                "minimum_page_agreement":{"precision":MIN_PAGE_PRECISION,"recall":MIN_PAGE_RECALL},
                 "completed_tasks":self.cursor,"planned_tasks":len(self.plan),
                 "settings_sha256":digest(asdict(self.settings)),
                 "source":self.source_description(),
