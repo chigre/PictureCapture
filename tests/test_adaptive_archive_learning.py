@@ -12,7 +12,7 @@ from picture_capture.profile.adaptive_archive_learning import ArchiveLearningSes
 from test_adaptive_learning_session import _synthetic_project
 
 
-def _archive(tmp_path,*,bad_labels=False,duplicate_member=False):
+def _archive(tmp_path,*,bad_labels=False,duplicate_member=False,source_indices=None):
     pages,core=_synthetic_project(tmp_path)
     target=tmp_path/"training.zip"
     records=[]
@@ -28,7 +28,7 @@ def _archive(tmp_path,*,bad_labels=False,duplicate_member=False):
             archive.writestr(pdic,pdic_path(page).read_bytes())
             archive.writestr(annotation,json.dumps({
                 "annotation_status":"human_verified_saved_pdic","page":page.name,
-                "page_index":10+2*i,
+                "page_index":10+2*i if source_indices is None else source_indices[i],
                 "image":{"file":image,"width":1180,"height":1530},
                 "layout":{"transform_used_internally":"identity",
                           "source_column_paths_xy":[[[0,0],[0,1510]],[[590,0],[590,1510]]]},
@@ -82,3 +82,21 @@ def test_archive_rejects_duplicate_zip_members(tmp_path):
     path,_,_=_archive(tmp_path,duplicate_member=True)
     with pytest.raises(ValueError,match="duplicate names"):
         read_manifest(path)
+
+
+def test_archive_splits_by_original_page_parity_even_if_records_are_reordered(tmp_path):
+    indices=[11,0,2,13,4,6,15,8,10]
+    path,_,_=_archive(tmp_path,source_indices=indices)
+    raw=path.read_bytes()
+    session=ArchiveLearningSession(path)
+    report=session.report()
+    assert all(v=={"even":2,"odd":1} for v in report["split_source_parity"].values())
+    assert sorted(i for group in session.splits.values() for i in group)==list(range(9))
+    assert all(group==sorted(group,key=indices.__getitem__) for group in session.splits.values())
+    assert path.read_bytes()==raw
+
+
+def test_duplicate_original_page_index_refused_before_learning(tmp_path):
+    path,_,_=_archive(tmp_path,source_indices=[0,1,2,3,4,5,6,7,7])
+    with pytest.raises(ValueError,match="duplicate original page index"):
+        ArchiveLearningSession(path)
