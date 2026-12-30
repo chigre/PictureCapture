@@ -99,8 +99,22 @@ def validate_pattern(sample: dict) -> None:
 
 
 def _window_sum(a: np.ndarray, h: int, w: int) -> np.ndarray:
-    integ = np.pad(a.cumsum(0, dtype=np.float64).cumsum(1, dtype=np.float64), ((1,0),(1,0)))
-    return integ[h:,w:] - integ[:-h,w:] - integ[h:,:-w] + integ[:-h,:-w]
+    if type(a) is not np.ndarray or a.ndim != 2 or not (0 < h <= a.shape[0] and 0 < w <= a.shape[1]):
+        # Preserve the existing behavior for alternate inputs.
+        integ = np.pad(a.cumsum(0, dtype=np.float64).cumsum(1, dtype=np.float64), ((1,0),(1,0)))
+        return integ[h:,w:] - integ[:-h,w:] - integ[h:,:-w] + integ[:-h,:-w]
+    # Same axis order and float64 accumulator as the original. Construct
+    # the padded integral directly and reuse the private output buffer.
+    integ = np.empty((a.shape[0]+1, a.shape[1]+1), dtype=np.float64)
+    integ[0,:] = 0.
+    integ[:,0] = 0.
+    body = integ[1:,1:]
+    np.cumsum(a, axis=0, dtype=np.float64, out=body)
+    np.cumsum(body, axis=1, out=body)
+    out = integ[h:,w:] - integ[:-h,w:]
+    out -= integ[h:,:-w]
+    out += integ[:-h,:-w]
+    return out
 
 
 def _fast_fft_size(n: int) -> int:
@@ -127,15 +141,48 @@ def normalized_correlation(image: np.ndarray, template: np.ndarray, *,
     energy = float(np.square(centered).sum())
     if energy < 1e-9:
         return np.zeros((ih-h+1,iw-w+1))
+    # Native image bands are ordinary float32/64 arrays. Preserve the
+    # historical path for alternate numeric types and unusual parameters.
+    native_float = (type(image) is np.ndarray and image.dtype in (np.dtype("float32"), np.dtype("float64"))
+                    and 0 < h and 0 < w and math.isfinite(energy)
+                    and type(min_std) in (float, int) and 0 <= min_std <= 1)
+    if native_float:
+        # All-zero/all-one tiles have exactly zero variance. The bounded
+        # integer sums and their squares are exact in float64. This proof
+        # applies to every window, not to a sampled grid or contrast guess.
+        if image.size <= 2**26:
+            first = image[0,0]
+            if ((first == 0 and not image.any())
+                    or (first == 1 and np.all(image == 1))):
+                return np.zeros((ih-h+1,iw-w+1), dtype=np.float64)
+        sums = _window_sum(image,h,w)
+        denom = _window_sum(image*image,h,w)
+        np.square(sums, out=sums)
+        sums /= h*w
+        denom -= sums
+        del sums
+        np.maximum(0., denom, out=denom)
+        valid = denom >= h*w*min_std**2
+        denom *= energy
+        np.sqrt(denom, out=denom)
+        valid &= denom > 1e-8
+        # No accepted denominator means the existing masked division
+        # would produce all zeros, irrespective of the FFT numerator.
+        if not valid.any() and np.isfinite(image).all():
+            return np.zeros(denom.shape, dtype=np.float64)
     shape = (_fast_fft_size(ih+h-1), _fast_fft_size(iw+w-1))
+    # Do not multiply into the image spectrum: NumPy may return complex64
+    # for float32 input, whereas the centered template is complex128.
     corr = np.fft.irfft2(np.fft.rfft2(image, s=shape, axes=(0,1)) *
                          np.fft.rfft2(centered[::-1,::-1], s=shape, axes=(0,1)),
                          s=shape, axes=(0,1))[h-1:ih,w-1:iw]
-    sums = _window_sum(image,h,w)
-    variances = np.maximum(0.,_window_sum(image*image,h,w)-sums*sums/(h*w))
-    denom = np.sqrt(variances*energy)
-    valid = (denom > 1e-8) & (variances >= h*w*min_std**2)
-    return np.clip(np.divide(corr, denom, out=np.zeros_like(corr), where=valid),-1.,1.)
+    if not native_float:
+        sums = _window_sum(image,h,w)
+        variances = np.maximum(0.,_window_sum(image*image,h,w)-sums*sums/(h*w))
+        denom = np.sqrt(variances*energy)
+        valid = (denom > 1e-8) & (variances >= h*w*min_std**2)
+    result = np.divide(corr, denom, out=np.zeros_like(corr), where=valid)
+    return np.clip(result,-1.,1.,out=result)
 
 
 def _tiled_correlation(image: np.ndarray, template: np.ndarray) -> np.ndarray:
