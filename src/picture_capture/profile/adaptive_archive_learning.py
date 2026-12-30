@@ -20,7 +20,7 @@ from ..io.formats import parse_pdic_bytes
 from ..models import AppSettings
 from ..preprocess.analysis_image import normalize_page_rgb
 from .adaptive_bundle import strict_json
-from .adaptive_learning_session import ProjectLearningSession,MIN_PAGES,MAX_PAGES,_sha
+from .adaptive_learning_session import ProjectLearningSession,MIN_PAGES,MAX_PAGES,_sha,split_confirmed_pages
 
 MAX_JSON=8*1024*1024
 MAX_IMAGE=64*1024*1024
@@ -67,6 +67,8 @@ def read_manifest(path):
     if (not isinstance(records,list) or not MIN_PAGES<=len(records)<=MAX_MEMBERS
             or manifest.get("page_count")!=len(records)):
         raise ValueError("invalid training page count")
+    if any(not isinstance(r,dict) or not {"page","image","annotation"}.issubset(r) for r in records):
+        raise ValueError("invalid training page record")
     names=[r["page"] for r in records]
     if any(not isinstance(n,str) or not n or "/" in n or "\\" in n or n in (".","..")
            for n in names) or len(names)!=len(set(names)):
@@ -94,6 +96,13 @@ class ArchiveLearningSession(ProjectLearningSession):
         self.original_indices={}
         if selected is None:
             selected=representative_archive_indices(manifest)
+        selected=list(selected)
+        # Validate the bounded selection before opening members. Read only
+        # selected annotation metadata, never select on labels or model scores.
+        split_confirmed_pages(selected,len(self.records))
+        with zipfile.ZipFile(self.archive) as z:
+            source_indices={i:self._annotation(z,i)["page_index"] for i in selected}
+        self._assert_revision()
         # AppSettings migration logic is shared with ordinary project loading.
         # Only the tiny manifest settings JSON is written to a temporary dir.
         with tempfile.TemporaryDirectory(prefix="pc-adaptive-settings-") as tmp:
@@ -101,7 +110,7 @@ class ArchiveLearningSession(ProjectLearningSession):
             target.write_text(json.dumps(manifest["settings"],allow_nan=False),encoding="utf-8")
             settings=AppSettings.from_json(target)
         super().__init__([r["page"] for r in self.records],selected,settings,
-                         tall_head_recovery=tall_head_recovery)
+                         tall_head_recovery=tall_head_recovery,source_indices=source_indices)
 
     def _assert_revision(self):
         if _revision(self.archive)!=self.archive_revision:
@@ -110,7 +119,7 @@ class ArchiveLearningSession(ProjectLearningSession):
     def _annotation(self,z,index):
         record=self.records[index]
         annotation=strict_json(_member(z,record["annotation"],"annotations",MAX_JSON),limit=MAX_JSON)
-        if (annotation.get("annotation_status")!="human_verified_saved_pdic"
+        if (not isinstance(annotation,dict) or annotation.get("annotation_status")!="human_verified_saved_pdic"
                 or annotation["page"]!=record["page"]
                 or annotation["image"]["file"]!=record["image"]):
             raise ValueError("training page is not a confirmed annotation or image reference differs")
@@ -133,8 +142,8 @@ class ArchiveLearningSession(ProjectLearningSession):
             annotation=self._annotation(z,index)
             pdic=_member(z,annotation["artifacts"]["pdic"],"artifacts",MAX_PDIC)
         original=annotation["page_index"]
-        if original in self.original_indices.values():
-            raise ValueError("duplicate original page index")
+        if original!=self.source_indices[index] or original in self.original_indices.values():
+            raise ValueError("changed or duplicate original page index")
         self.original_indices[index]=original
         self._assert_revision()
         self.preflight[index]=(_sha(pdic),original)
@@ -159,9 +168,9 @@ class ArchiveLearningSession(ProjectLearningSession):
         revision={"index":index,"page":record["page"],"image_sha256":source_hash,
                   "pdic_sha256":pdic_hash}
         with Image.open(io.BytesIO(raw)) as opened:
-            if (opened.width*opened.height>MAX_PIXELS or opened.size!=(
+            if (getattr(opened,"n_frames",1)!=1 or opened.width*opened.height>MAX_PIXELS or opened.size!=(
                     annotation["image"]["width"],annotation["image"]["height"])):
-                raise ValueError("archived image size differs or exceeds pixel budget")
+                raise ValueError("archived image has multiple frames, size differs or exceeds pixel budget")
             image=normalize_page_rgb(opened)
         try:
             entries=parse_pdic_bytes(Path(annotation["artifacts"]["pdic"]),pdic)
