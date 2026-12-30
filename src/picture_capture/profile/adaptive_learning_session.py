@@ -150,6 +150,24 @@ def _gate(stats):
             and stats["min_page_recall"]>=MIN_PAGE_RECALL)
 
 
+def _learn_visual_candidate(positives, controls, learner):
+    p,n=positives[:64],controls[:64]
+    if (len(p)<12 or len(n)<8 or any(len({q.page for q in group})<2 for group in (p,n))):
+        return {"status":"abstain","reason":"insufficient proxy windows",
+                "positive_windows":len(p),"comparison_windows":len(n)}
+    try:
+        return learner(p,n)
+    except ValueError as exc:
+        return {"status":"abstain","reason":str(exc)}
+
+
+def _threshold_model(kind,payload,threshold,tall_head_recovery):
+    tuned=dict(payload,threshold=threshold)
+    if kind=="attribute_pair":
+        tuned["tall_head_recovery"]=tall_head_recovery
+    return make_model(kind,tuned)
+
+
 class ProjectLearningSession:
     """Sequential worker-owned study with bounded, cancellable page stages."""
 
@@ -270,24 +288,13 @@ class ProjectLearningSession:
         for kind,controls,learner in (
             ("attribute_pair",self.pair_controls,learn_attribute_pair),
             ("single_anchor",self.prefix_controls,learn_single_anchor)):
-            p,n=self.positive[:64],controls[:64]
-            if (len(p)<12 or len(n)<8 or any(len({q.page for q in group})<2 for group in (p,n))):
-                result={"status":"abstain","reason":"insufficient proxy windows",
-                        "positive_windows":len(p),"comparison_windows":len(n)}
-            else:
-                try:
-                    result=learner(p,n)
-                except ValueError as exc:
-                    result={"status":"abstain","reason":str(exc)}
+            result=_learn_visual_candidate(self.positive,controls,learner)
             self.discovered[kind]=result
             if result["status"]!="candidate":
                 continue
             payload=result["config"] if kind=="attribute_pair" else result["profile"]
             for threshold in THRESHOLDS:
-                tuned=dict(payload,threshold=threshold)
-                if kind=="attribute_pair":
-                    tuned["tall_head_recovery"]=self.tall_head_recovery
-                model=make_model(kind,tuned)
+                model=_threshold_model(kind,payload,threshold,self.tall_head_recovery)
                 self.attempts.append({"bundle":create_bundle([model]),"rows":[]})
         # Pairwise combinations of the same calibration thresholds. All
         # alternatives are fixed before accessing calibration pages.
@@ -320,15 +327,9 @@ class ProjectLearningSession:
             payloads=[]
             evidence=[]
             for group in self.layout_groups:
-                p=[q for i in group for q in self.layout_samples[i][0]][:64]
-                n=[q for i in group for q in self.layout_samples[i][offset]][:64]
-                if (len(p)<12 or len(n)<8 or any(len({q.page for q in rows})<2 for rows in (p,n))):
-                    result={"status":"abstain","reason":"insufficient group windows"}
-                else:
-                    try:
-                        result=learner(p,n)
-                    except ValueError as exc:
-                        result={"status":"abstain","reason":str(exc)}
+                p=[q for i in group for q in self.layout_samples[i][0]]
+                n=[q for i in group for q in self.layout_samples[i][offset]]
+                result=_learn_visual_candidate(p,n,learner)
                 evidence.append({"pages":group,"result":result})
                 if result["status"]=="candidate":
                     payloads.append(result["config"] if kind=="attribute_pair" else result["profile"])
@@ -338,10 +339,7 @@ class ProjectLearningSession:
             for threshold in THRESHOLDS:
                 models={}
                 for payload in payloads:
-                    tuned=dict(payload,threshold=threshold)
-                    if kind=="attribute_pair":
-                        tuned["tall_head_recovery"]=self.tall_head_recovery
-                    model=make_model(kind,tuned)
+                    model=_threshold_model(kind,payload,threshold,self.tall_head_recovery)
                     models.setdefault(model["id"],model)
                 # Identical visual structures do not need a mixed bundle.
                 if len(models)<2:
