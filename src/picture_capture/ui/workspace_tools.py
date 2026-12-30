@@ -13,6 +13,7 @@ from typing import Any
 
 from .compat import screen_work_area
 from .page_index_seed import reconcile_native_page_rows
+from .deferred_workspace_panel import DeferredWorkspacePanel, tag_popup_wheel_subtree
 
 from .compact_display_menu import build_compact_display_menu
 from .compact_headword_profile_menu import build_headword_profile_menu
@@ -219,15 +220,7 @@ def _bind_shared_popup_wheel(popup, handlers):
     registrations = []
     for sequence, handler in handlers:
         registrations.append((sequence, root.bind_class(tag, sequence, handler, add="+")))
-    stack = [popup]
-    while stack:
-        widget = stack.pop()
-        tags = tuple(widget.bindtags())
-        own = str(widget)
-        if tag not in tags and own in tags:
-            position = tags.index(own) + 1
-            widget.bindtags(tags[:position] + (tag,) + tags[position:])
-        stack.extend(widget.winfo_children())
+    tag_popup_wheel_subtree(popup, tag)
 
     def release(event):
         if event.widget is not popup:
@@ -374,7 +367,16 @@ def install_workspace_tools(app: Any, sidebar: ttk.Frame, sidebar_host: ttk.Fram
     sections["一、版面参数"] = build_layout_menu(app, content)
     sections["二、显示设置"] = build_compact_display_menu(app, content)
     sections["三、共享 OCR 通道 / OCR画线"] = build_ocr_menu(app, content)
-    sections["三之一、OCR画线设置"] = build_headword_profile_menu(app, content)
+    # This panel owns only its private view of AppSettings. Unlike the
+    # other tools it has no required startup widgets or shared state traces.
+    def prepare_headword_panel(panel):
+        tag_popup_wheel_subtree(panel, app.workspace_tools_wheel_tag)
+        app._apply_current_appearance(panel)
+
+    sections["三之一、OCR画线设置"] = DeferredWorkspacePanel(
+        content, build=lambda parent: build_headword_profile_menu(app, parent),
+        prepare=prepare_headword_panel,
+    )
     sections["四、画线 / OCR / 插图 / 校对"] = build_drawing_menu(app, content)
     sections["五、后期词典制作"] = build_postproduction_menu(app, content)
     app.preprocess_panel = sections["图片预处理(前置)"]
@@ -394,7 +396,7 @@ def install_workspace_tools(app: Any, sidebar: ttk.Frame, sidebar_host: ttk.Fram
     # Give each control a direct wheel binding in addition to bind_all:
     # ttk comboboxes/spinboxes can consume MouseWheel at their class bindtag,
     # which otherwise prevents the event reaching the popup's scroll handler.
-    _bind_shared_popup_wheel(popup, (
+    app.workspace_tools_wheel_tag = _bind_shared_popup_wheel(popup, (
         ("<MouseWheel>", scroll_menu_wheel),
         ("<Button-4>", lambda e: scroll_menu(e, -3)),
         ("<Button-5>", lambda e: scroll_menu(e, 3)),
@@ -782,10 +784,16 @@ def show_all_sections(app: Any) -> None:
     choose_workspace_section(app, TASK_GROUPS[0][2])
 
 
-def choose_workspace_section(app: Any, title: str) -> None:
+def choose_workspace_section(app: Any, title: str) -> bool:
     section = app.workspace_tools_sections.get(title)
     if section is None:
-        return
+        return False
+    if isinstance(section, DeferredWorkspacePanel):
+        try:
+            section.ensure_ready()
+        except (tk.TclError, RuntimeError, ValueError) as exc:
+            app.status_var.set(f"工具面板打开失败，请重试：{exc}")
+            return False
     # Project Profile may have been edited in its wizard since the last menu
     # opening; re-read canonical settings instead of showing stale copies.
     refresh = getattr(section, "refresh_from_settings", None)
@@ -807,6 +815,7 @@ def choose_workspace_section(app: Any, title: str) -> None:
         if title_label is not None:
             title_label.unbind("<Button-1>")
     section.pack(side="top", fill="x")
+    app.workspace_tools_active = title
     from ..illustration.profile import effective_page_kind
     heading = next(
         (label for label, _icon, section_title in TASK_GROUPS
@@ -821,6 +830,7 @@ def choose_workspace_section(app: Any, title: str) -> None:
     app.workspace_tools_canvas.yview_moveto(0)
     app.workspace_tools_content.update_idletasks()
     app.workspace_tools_scrollbar_refresh()
+    return True
 
 
 def show_workspace_task(app: Any, title: str | None) -> None:
@@ -828,8 +838,8 @@ def show_workspace_task(app: Any, title: str | None) -> None:
     if app.workspace_tools_visible and target == app.workspace_tools_active:
         hide_workspace_tools(app)
         return
-    app.workspace_tools_active = target
-    choose_workspace_section(app, target)
+    if not choose_workspace_section(app, target):
+        return
     show_workspace_tools(app)
     position_workspace_popup(app)
 

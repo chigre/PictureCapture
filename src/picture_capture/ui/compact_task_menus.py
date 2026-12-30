@@ -292,11 +292,11 @@ def build_ocr_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
     _button(_row(panel), "环境中心", app.check_ocr_engines)
 
     def open_ocr_line_settings() -> None:
-        # An independent, already-built menu sits directly below OCR参数.
-        from .workspace_tools import choose_workspace_section
+        # Use the same first-use panel lifecycle as the workspace rail.
+        from .workspace_tools import choose_workspace_section, position_workspace_popup
         title = "三之一、OCR画线设置"
-        app.workspace_tools_active = title
-        choose_workspace_section(app, title)
+        if choose_workspace_section(app, title):
+            position_workspace_popup(app)
 
     line_row = _row(panel)
     traditional_only.append(line_row)

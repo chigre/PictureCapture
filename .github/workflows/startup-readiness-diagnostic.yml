@@ -46,7 +46,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: 3b9607d3ac98e883e725656b3e3be70ce4f4a8c5
+          ref: c7531a0f759a2c1a9cf3d1318796b3b9727846e7
           path: batch-baseline
       - name: Green pre-alpha optimization baseline
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

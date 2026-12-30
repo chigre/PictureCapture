@@ -179,6 +179,17 @@ def build_headword_profile_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
 
     def refresh() -> None:
         settings = app.settings
+        # The same panel can outlive several opened projects. Refresh both
+        # labels and their callback keys from the current project, not the
+        # default settings that existed when the widget was constructed.
+        choices = ordered_headword_profiles(
+            str(getattr(settings, "dictionary_custom_profile_name", "")),
+        )
+        if choices != profile_choices:
+            profile_choices[:] = choices
+            keys.clear()
+            keys.update(choices)
+            combo.configure(values=tuple(keys))
         preset_var.set(profile_label_for_current(
             settings.dictionary_profile_id, profile_choices,
         ))
