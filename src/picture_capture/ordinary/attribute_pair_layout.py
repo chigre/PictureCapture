@@ -14,6 +14,7 @@ import numpy as np
 from PIL import Image
 
 from ..detection.dictionary_patterns import _tiled_correlation
+from .attribute_peak_index import same_row_peak_pairs, suppress_nearby_peaks
 
 SCALES = (.90, 1., 1.10)
 DEFAULT_THRESHOLD = .76
@@ -140,11 +141,7 @@ def _peaks(gray, sample, *, page_width, sx, sy, left, right, threshold):
                 results.append((score,left+x+w//2,y+h//2))
                 dx,dy=max(1,w//2),max(1,h//2)
                 scores[max(0,y-dy):y+dy+1,max(0,x-dx):x+dx+1]=-1.
-    kept=[]
-    for score,x,y in sorted(results,reverse=True):
-        if all(abs(y-b)>15 or abs(x-a)>15 for _,a,b in kept):
-            kept.append((score,x,y))
-    return kept
+    return suppress_nearby_peaks(results)
 
 
 def match_attribute_pair_layout(image: Image.Image, column_starts, column_widths,
@@ -191,15 +188,14 @@ def match_attribute_pair_layout(image: Image.Image, column_starts, column_widths
             groups.append(_peaks(gray,sample,page_width=image.width,sx=sx,sy=sy,
                                  left=l,right=r,threshold=threshold))
         pairs=[]
-        for a,ax,ay in groups[0]:
-            for b,bx,by in groups[1]:
-                if abs(ay-by)>8 or not lo*width*sx<=bx-ax<=hi*width*sx:
-                    continue
-                y=round(ay/sy-offset)
-                if not 0<=y<bottom or ay/sy>=bottom or by/sy>=bottom:
-                    continue
-                pairs.append(AttributePairHit(col,round(left),y,round(ax/sx),round(ay/sy),
-                                              round(bx/sx),round(by/sy),a,b))
+        for (a,ax,ay),(b,bx,by) in same_row_peak_pairs(groups[0],groups[1]):
+            if not lo*width*sx<=bx-ax<=hi*width*sx:
+                continue
+            y=round(ay/sy-offset)
+            if not 0<=y<bottom or ay/sy>=bottom or by/sy>=bottom:
+                continue
+            pairs.append(AttributePairHit(col,round(left),y,round(ax/sx),round(ay/sy),
+                                          round(bx/sx),round(by/sy),a,b))
         kept=[]
         for hit in sorted(pairs,key=lambda v:min(v.first_score,v.second_score),reverse=True):
             if all(abs(hit.first_y-other.first_y)>30/(2*sy) for other in kept):
