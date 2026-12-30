@@ -154,11 +154,14 @@ def test_live_session_report_records_parity_and_floor(tmp_path):
 
 
 def test_live_multiframe_image_refused(tmp_path):
+    import io
     from PIL import Image
     pages,core=_synthetic_project(tmp_path)
+    buffer=io.BytesIO()
     with Image.open(pages[0]) as first, first.copy() as second:
         second.putpixel((0,0),0)
-        first.save(pages[0],format="TIFF",save_all=True,append_images=[second])
+        first.save(buffer,format="TIFF",save_all=True,append_images=[second])
+    pages[0].write_bytes(buffer.getvalue())
     session=ProjectLearningSession(pages,range(9),Settings())
     session.core=core
     for task in session.tasks()[:9]:
