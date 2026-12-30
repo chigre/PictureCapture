@@ -42,3 +42,23 @@ def test_abstention_export_is_complete_but_not_a_model(tmp_path):
     with pytest.raises(FileExistsError):
         export_learning_study(target,study)
     assert target.read_bytes()==old
+
+
+def test_layout_evidence_export_is_auditable_and_escaped(tmp_path):
+    layout={"distance_threshold":.25,"discovery_groups":[[0,3],[6,9]],
+            "assignments":{1:{"group":0,"distance":.1,"status":"matched"},
+                           2:{"group":None,"distance":.7,"status":"unseen"}},
+            "calibration_covered":False,"holdout_covered":False,"frozen_mixed_layout":False}
+    study={"format":"picture-capture-adaptive-live-study-v1","publication_authorized":False,
+           "complete":True,"recommended_bundle":None,"calibration_attempts":[],
+           "frozen_bundle":None,"holdout_pages":[],"holdout_summary":{},
+           "reason":"<not a model>","layout_evidence":layout}
+    target=tmp_path/"mixed.zip"
+    export_learning_study(target,study)
+    with zipfile.ZipFile(target) as archive:
+        html=archive.read("index.html").decode("utf-8")
+        saved=json.loads(archive.read("study.json"))
+    assert "&lt;not a model&gt;" in html and "<not a model>" not in html
+    assert "unseen" in html and "discovery_groups" in html and "holdout_covered" in html
+    assert saved["layout_evidence"]==json.loads(json.dumps(layout))
+    assert not saved["publication_authorized"]
