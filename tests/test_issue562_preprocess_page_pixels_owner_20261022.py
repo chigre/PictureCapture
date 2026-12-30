@@ -469,7 +469,7 @@ def test_indexed_png_binary_transparency_fast_path_exact_pixels_and_ownership(tm
 
 
 @pytest.mark.parametrize("case", ["alpha_table", "rotated", "opaque", "animated"])
-def test_indexed_png_complex_cases_keep_general_normalizer(tmp_path, case):
+def test_indexed_png_binary_specialization_rejects_other_cases(tmp_path, case):
     path = tmp_path / "complex.png"
     with Image.new("P", (13, 19)) as image:
         image.putpalette([0, 0, 0, 255, 0, 0, 0, 255, 0] + [0] * 759)
@@ -578,3 +578,102 @@ def test_owned_writable_indexed_decoder_avoids_index_plane_copy(tmp_path, monkey
         assert (actual.mode, actual.size, actual.info, actual.tobytes()) == (
             expected.mode, expected.size, expected.info, expected.tobytes())
     assert path.read_bytes() == original_bytes
+
+
+@pytest.mark.parametrize("count", [2, 3, 16, 128, 256])
+@pytest.mark.parametrize("gray", [False, True])
+@pytest.mark.parametrize("partial", [False, True])
+def test_indexed_png_alpha_table_exact_owned_and_public(tmp_path, count, gray, partial, monkeypatch):
+    """Byte-for-byte white compositing, including omitted opaque entries."""
+    rng = np.random.default_rng(20261231 + count)
+    path = tmp_path / "alpha-table.png"
+    palette = rng.integers(0, 256, (count, 3), dtype=np.uint8)
+    if gray:
+        palette[:] = palette[:, :1]
+    else:
+        palette[1] = [0, 50, 200]
+    alpha = bytes([0, 128] + rng.integers(0, 256, count - 2, dtype=np.uint8).tolist())
+    if partial:
+        alpha = alpha[:2]
+    with Image.new("P", (33, 53)) as source:
+        source.putpalette(palette.ravel().tolist())
+        source.putdata([i % count for i in range(33 * 53)])
+        source.save(path, transparency=alpha, dpi=(300, 300))
+    raw = path.read_bytes()
+    with Image.open(path) as opened:
+        opened.load()
+        before = (opened.tobytes(), opened.getpalette(), dict(opened.info))
+        with ImageOps.exif_transpose(opened) as oriented, oriented.convert("RGBA") as overlay:
+            expected = Image.new("RGB", overlay.size, "white")
+            expected.paste(overlay, (0, 0), overlay)
+        candidate = pixels._normalize_indexed_alpha_table_png(opened)
+        assert candidate is not None
+        with candidate, pixels.normalize_page_rgb(opened) as actual:
+            assert (candidate.mode, candidate.size, candidate.info, candidate.tobytes()) == (
+                expected.mode, expected.size, expected.info, expected.tobytes())
+            assert (actual.mode, actual.size, actual.info, actual.tobytes()) == (
+                expected.mode, expected.size, expected.info, expected.tobytes())
+            actual.putpixel((0, 0), (1, 2, 3))
+        assert (opened.tobytes(), opened.getpalette(), dict(opened.info)) == before
+    with Image.open(path) as owned:
+        owned.load()
+        assert not owned.readonly and getattr(owned, "map", None) is None
+        def forbidden_copy():
+            raise AssertionError("unexpected full index-plane copy")
+        monkeypatch.setattr(owned, "copy", forbidden_copy)
+        actual = pixels.normalize_owned_decoder_rgb(owned)
+        assert pixels.decoder_has_normalized_gray_pixels(owned, pixels.normalize_page_rgb) is gray
+    with expected, actual:
+        assert (actual.mode, actual.size, actual.info, actual.tobytes()) == (
+            expected.mode, expected.size, expected.info, expected.tobytes())
+        from picture_capture.ui.rgb_resize import resize_rgb_channels
+        with actual.resize((13, 17), Image.Resampling.LANCZOS) as baseline:
+            with resize_rgb_channels(actual, (13, 17), Image.Resampling.LANCZOS,
+                                     grayscale=gray) as resized:
+                assert resized.tobytes() == baseline.tobytes()
+    assert path.read_bytes() == raw
+
+
+def test_alpha_table_integer_rounding_for_every_channel_and_opacity():
+    channel = np.tile(np.arange(256, dtype=np.uint8), 256)
+    opacity = np.repeat(np.arange(256, dtype=np.uint8), 256)
+    with (Image.frombytes("L", (256, 256), channel.tobytes()) as luminance,
+          Image.frombytes("L", (256, 256), opacity.tobytes()) as mask,
+          Image.new("L", (256, 256), 255) as expected):
+        expected.paste(luminance, (0, 0), mask)
+        c, a = channel.astype(np.int32), opacity.astype(np.int32)
+        assert np.array_equal(np.asarray(expected).ravel(),
+                              (c * a + 255 * (255 - a) + 127) // 255)
+
+
+@pytest.mark.parametrize("case", ["rotated", "animated", "unproved_extent", "not_native"])
+def test_alpha_table_unsupported_cases_keep_general_normalizer(tmp_path, monkeypatch, case):
+    path = tmp_path / "fallback.png"
+    with Image.new("P", (13, 19)) as source:
+        source.putpalette([10, 20, 30, 50, 80, 90])
+        source.putdata([i % 2 for i in range(13 * 19)])
+        options = {"transparency": bytes([0, 128])}
+        if case == "rotated":
+            exif = Image.Exif()
+            exif[274] = 6
+            options["exif"] = exif
+        if case == "animated":
+            with source.copy() as second:
+                second.putpixel((0, 0), 1)
+                source.save(path, save_all=True, append_images=[second], **options)
+        else:
+            source.save(path, **options)
+    with Image.open(path) as opened:
+        opened.load()
+        if case == "unproved_extent":
+            # Force a short palette and simulate an unavailable extent proof.
+            monkeypatch.setattr(opened, "getpalette", lambda *args: [10, 20, 30, 50, 80, 90])
+            def unavailable():
+                raise MemoryError("extent proof unavailable")
+            monkeypatch.setattr(opened, "getextrema", unavailable)
+        if case == "not_native":
+            with opened.copy() as plain:
+                plain.format = "PNG"
+                assert pixels._normalize_indexed_alpha_table_png(plain) is None
+            return
+        assert pixels._normalize_indexed_alpha_table_png(opened) is None

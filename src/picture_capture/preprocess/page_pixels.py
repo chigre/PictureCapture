@@ -78,6 +78,61 @@ def _normalize_binary_transparent_indexed_png(image: Image.Image, *, owned_gray_
         return result
 
 
+def _normalize_indexed_alpha_table_png(image: Image.Image, *, owned_gray_proof=False) -> Image.Image | None:
+    """Composite each palette entry once for a native, unrotated PNG alpha table.
+
+    An omitted alpha entry is opaque. Reject malformed/short palettes that
+    do not cover the decoded indices rather than guessing Pillow's fallback.
+    The public path never changes the caller's palette, pixels or metadata.
+    """
+    if image.mode != "P" or getattr(image, "format", None) != "PNG":
+        return None
+    from PIL.PngImagePlugin import PngImageFile
+
+    if type(image) is not PngImageFile or getattr(image, "n_frames", 1) != 1:
+        return None
+    # Avoid repeating load/palette work for ordinary and binary-alpha PNGs.
+    if type(image.info.get("transparency")) is not bytes:
+        return None
+    image.load()
+    alpha = image.info.get("transparency")
+    if (image.mode != "P" or image.palette is None or image.palette.mode != "RGB"
+            or type(alpha) is not bytes or not 0 < len(alpha) <= 256
+            or image.getexif().get(ExifTags.Base.Orientation, 1) != 1):
+        return None
+    palette = image.getpalette("RGB")
+    if not palette or len(palette) % 3 or len(palette) > 768:
+        return None
+    count = len(palette) // 3
+    if len(alpha) > count:
+        return None
+    try:
+        if count < 256 and image.getextrema()[1] >= count:
+            return None
+    except (OSError, ValueError, MemoryError, TypeError):
+        return None
+    for index, opacity in enumerate(alpha):
+        if opacity == 255:
+            continue
+        start = 3 * index
+        palette[start:start + 3] = [
+            (component * opacity + 255 * (255 - opacity) + 127) // 255
+            for component in palette[start:start + 3]
+        ]
+    gray = owned_gray_proof and all(palette[i] == palette[i + 1] == palette[i + 2]
+                                   for i in range(0, len(palette), 3))
+    can_reuse = (owned_gray_proof and not image.readonly
+                 and getattr(image, "map", None) is None)
+    with (nullcontext(image) if can_reuse else image.copy()) as indexed:
+        indexed.info.pop("transparency", None)
+        indexed.putpalette(palette, rawmode="RGB")
+        result = indexed.convert("RGB")
+        result.info.clear()
+        if owned_gray_proof:
+            image._pc_owned_indexed_gray = gray
+        return result
+
+
 def normalize_page_rgb(image: Image.Image) -> Image.Image:
     """Return a detached, EXIF-oriented RGB page image.
 
@@ -89,6 +144,8 @@ def normalize_page_rgb(image: Image.Image) -> Image.Image:
     For ordinary opaque RGB pages, pixel values are preserved exactly.
     """
     indexed = _normalize_binary_transparent_indexed_png(image)
+    if indexed is None:
+        indexed = _normalize_indexed_alpha_table_png(image)
     if indexed is not None:
         return indexed
     # Unrotated gray/alpha scans already detach their pixels during RGB
@@ -221,6 +278,8 @@ def normalize_owned_decoder_rgb(opened: Image.Image, normalize_rgb_fn=normalize_
                 normalized = _normalize_binary_transparent_indexed_png(
                     opened, owned_gray_proof=True,
                 )
+                if normalized is None:
+                    normalized = _normalize_indexed_alpha_table_png(opened, owned_gray_proof=True)
                 if normalized is None:
                     normalized = _normalize_owned_opaque_indexed_png(opened)
         if normalized is None:

@@ -197,3 +197,22 @@ def test_transparent_indexed_benchmark_fixture_preserves_scan_pixels(tmp_path, m
         with normalize_page_rgb(source) as actual:
             assert actual.size == expected.size
             assert actual.tobytes() == expected.tobytes()
+
+
+def test_multi_opacity_indexed_benchmark_fixture_has_exact_white_composite(tmp_path, monkeypatch):
+    from PIL import Image, ImageOps
+    from picture_capture.preprocess.page_pixels import normalize_page_rgb
+    monkeypatch.setattr(benchmark, "WIDTH", 600)
+    monkeypatch.setattr(benchmark, "HEIGHT", 900)
+    project = tmp_path / "alpha"
+    benchmark._fixture(project, 1, 5, "P-alpha")
+    with Image.open(project / "page-0000.png") as source:
+        assert source.mode == "P"
+        alpha = source.info["transparency"]
+        assert type(alpha) is bytes and 0 in alpha and 128 in alpha and 192 in alpha
+        with ImageOps.exif_transpose(source) as oriented, oriented.convert("RGBA") as overlay:
+            with Image.new("RGB", overlay.size, "white") as expected:
+                expected.paste(overlay, (0, 0), overlay)
+                with normalize_page_rgb(source) as actual:
+                    assert actual.size == expected.size and actual.tobytes() == expected.tobytes()
+                assert expected.getpixel((0, 0)) == (255, 255, 255)

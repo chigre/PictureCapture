@@ -48,6 +48,12 @@ jobs:
           persist-credentials: false
           ref: 3b9607d3ac98e883e725656b3e3be70ce4f4a8c5
           path: batch-baseline
+      - name: Green pre-alpha optimization baseline
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: 66a86ff87904f4e90215104dde45407699cd98c4
+          path: alpha-baseline
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           download-from-astral-mirror: "false"
@@ -100,6 +106,14 @@ jobs:
               --scan-mode "$mode" --mode maximized --mode compact --repeats 4 \
               --json "../startup-batch-$mode.json"
           done
+      - name: Exact-parent startup comparison for multi-opacity indexed scans
+        working-directory: candidate
+        run: |
+          uv run --locked --no-sync python -m compileall -q ../alpha-baseline/src/picture_capture src/picture_capture
+          xvfb-run -a uv run --locked --no-sync python scripts/benchmark_saved_session_startup.py \
+            --baseline ../alpha-baseline --candidate . --pages 1000 --reference-words 360000 \
+            --scan-mode P-alpha --mode maximized --mode compact --repeats 4 \
+            --json ../startup-alpha-table-comparison.json
       - name: Profile imports separately from timed trials
         working-directory: candidate
         run: |
@@ -126,4 +140,5 @@ jobs:
             startup-batch-RGB.json
             startup-batch-L.json
             startup-batch-P.json
+            startup-alpha-table-comparison.json
           if-no-files-found: warn
