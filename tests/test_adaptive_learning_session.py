@@ -151,3 +151,18 @@ def test_live_session_report_records_parity_and_floor(tmp_path):
         stage:{"even":2,"odd":1} for stage in ("discovery","calibration","holdout")}
     assert report["minimum_page_agreement"]=={"precision":.80,"recall":.80}
     assert report["recommended_bundle"] is None
+
+
+def test_live_multiframe_image_refused(tmp_path):
+    from PIL import Image
+    pages,core=_synthetic_project(tmp_path)
+    with Image.open(pages[0]) as first, first.copy() as second:
+        second.putpixel((0,0),0)
+        first.save(pages[0],format="TIFF",save_all=True,append_images=[second])
+    session=ProjectLearningSession(pages,range(9),Settings())
+    session.core=core
+    for task in session.tasks()[:9]:
+        session.step(task)
+    with pytest.raises(ValueError,match="多个图像帧"):
+        session.step(("sample",0))
+    assert session.report(error="ambiguous frame")["recommended_bundle"] is None
