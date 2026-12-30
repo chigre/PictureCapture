@@ -59,10 +59,22 @@ def export_learning_study(path,study):
        "<p>分组源页索引为从0开始；even对应第1、3、5…页。缺少某一种奇偶页时，不能外推到该页型。</p>",
        f"<p>各组源页索引奇偶分布：{escape(json.dumps(study.get('split_source_parity',{}),ensure_ascii=False))}</p>",
        f"<p>逐页最低一致性门槛：{escape(json.dumps(study.get('minimum_page_agreement',{}),ensure_ascii=False))}</p>",
-       "<h2>学习及校准</h2><table border='1' cellpadding='4'>",
-       "<tr><th>模型</th><th>校准摘要</th></tr>"]
+       "<h2>图像版式探索（非生产分流规则）</h2>"]
+    layout=study.get("layout_evidence")
+    if layout:
+        summary={key:layout[key] for key in (
+            "distance_threshold","discovery_groups","assignments",
+            "calibration_covered","holdout_covered","frozen_mixed_layout") if key in layout}
+        h.append("<p>仅使用学习页建立分组；校准及留出页不参与重新聚类。混合候选始终在全部验证页评价。</p>")
+        h.append(f"<pre>{escape(json.dumps(summary,ensure_ascii=False,indent=2))}</pre>")
+    else:
+        h.append("<p>无版式探索证据。</p>")
+    h.extend(["<h2>学习及校准</h2><table border='1' cellpadding='4'>",
+              "<tr><th>模型</th><th>校准摘要</th></tr>"])
     for attempt in study["calibration_attempts"]:
         names=", ".join(m["kind"] for m in attempt["bundle"]["models"])
+        if attempt.get("mixed_layout"):
+            names="混合版式候选："+names
         h.append(f"<tr><td>{escape(names)}</td><td>{escape(json.dumps(attempt.get('summary',{}),ensure_ascii=False))}</td></tr>")
     h.extend(["</table><h2>冻结模型留出页</h2>",
               f"<pre>{escape(json.dumps(study['holdout_summary'],ensure_ascii=False,indent=2))}</pre>",
