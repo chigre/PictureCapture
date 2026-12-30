@@ -365,7 +365,9 @@ class ProjectLearningSession:
 
     def _layout_evidence(self):
         return {"distance_threshold":LAYOUT_DISTANCE,"discovery_groups":self.layout_groups,
-                "discovery_signatures":self.layout_signatures,"assignments":self.layout_assignments,
+                "source_page_indices":{str(i):v for i,v in self.source_indices.items()},
+                "discovery_signatures":{str(i):v for i,v in self.layout_signatures.items()},
+                "assignments":{str(i):v for i,v in self.layout_assignments.items()},
                 "group_learning":self.layout_discovery,
                 "calibration_covered":self._layout_covered("calibration"),
                 "holdout_covered":self._layout_covered("holdout"),
