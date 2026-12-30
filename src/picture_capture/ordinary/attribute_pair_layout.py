@@ -14,6 +14,7 @@ import numpy as np
 from PIL import Image
 
 from ..detection.dictionary_patterns import _tiled_correlation
+from ..detection.peak_search import suppressed_peaks
 from .attribute_peak_index import same_row_peak_pairs, suppress_nearby_peaks
 
 SCALES = (.90, 1., 1.10)
@@ -131,16 +132,12 @@ def _peaks(gray, sample, *, page_width, sx, sy, left, right, threshold):
             scores=_tiled_correlation(band,t)
             if not scores.size:
                 continue
-            for count in range(MAX_PEAKS+1):
-                y,x=np.unravel_index(int(np.argmax(scores)),scores.shape)
-                score=float(scores[y,x])
-                if score<threshold:
-                    break
+            dx,dy=max(1,w//2),max(1,h//2)
+            for count,(score,x,y) in enumerate(suppressed_peaks(
+                    scores,dx=dx,dy=dy,threshold=threshold,limit=MAX_PEAKS+1)):
                 if count==MAX_PEAKS:
                     raise ValueError("ambiguous attribute glyph: too many peaks")
                 results.append((score,left+x+w//2,y+h//2))
-                dx,dy=max(1,w//2),max(1,h//2)
-                scores[max(0,y-dy):y+dy+1,max(0,x-dx):x+dx+1]=-1.
     return suppress_nearby_peaks(results)
 
 
