@@ -218,6 +218,8 @@ class ProjectLearningSession:
         if previous is not None and previous!=(revision,before,str(path)):
             raise RuntimeError(f"{page.name} 在学习期间已变更")
         with Image.open(io.BytesIO(raw)) as opened:
+            if getattr(opened,"n_frames",1)!=1:
+                raise ValueError(f"{page.name} 包含多个图像帧，请先明确选择单页")
             image=normalize_page_rgb(opened)
         try:
             entries=parse_pdic_bytes(path,pdic)
@@ -358,7 +360,8 @@ class ProjectLearningSession:
             evidence=digest({"splits":self.splits,"pages":self.holdout,
                              "snapshots":[v[0] for _,v in sorted(self.snapshots.items())],
                              "calibration":self.best["summary"],"model":self.best["bundle"],
-                             "settings_sha256":digest(asdict(self.settings)),"source":source})
+                             "settings_sha256":digest(asdict(self.settings)),"source":source,
+                             "minimum_page_agreement":{"precision":MIN_PAGE_PRECISION,"recall":MIN_PAGE_RECALL}})
             origin={"study_evidence_sha256":evidence,"evaluation":holdout,
                     "reference_semantics":source["reference_semantics"]}
             if source.get("archive_sha256"):
