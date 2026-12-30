@@ -29,6 +29,7 @@ import time
 from typing import Any
 
 from .widgets.headword_delete import _text_position_reader
+from .native_commit_witness import matches_native_damage, take_native_commit_batch
 
 
 WM_CHAR = 0x0102
@@ -159,6 +160,14 @@ def plan_non_bmp_repair(
         if (text == broken and insert == old_insert + len(damaged)
                 and current.selection is None):
             return TextSnapshot(expected, old_insert + len(committed), None)
+    # The extra mixed/short replacement forms require a direct native
+    # message witness (the same authority as allow_dropped). Never broaden
+    # the weaker ancestor or standalone heuristic.
+    if (allow_dropped and current.selection is None and insert > old_insert
+            and text[:old_insert] == base[:old_insert]
+            and text[insert:] == base[old_insert:]
+            and matches_native_damage(text[old_insert:insert], committed)):
+        return TextSnapshot(expected, old_insert + len(committed), None)
     return None
 
 
@@ -511,7 +520,7 @@ class _WindowsNonBmpBridge:
             return
         try:
             while self._commits:
-                self._process_one(self._commits.popleft())
+                self._process_one(take_native_commit_batch(self._commits))
 
             focused = self._capture_focus()
             if focused is not None:

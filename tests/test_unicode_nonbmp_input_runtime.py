@@ -331,3 +331,63 @@ def test_native_focus_change_during_queued_repair_is_rejected(monkeypatch):
     monkeypatch.setattr(nonbmp, "_write_widget_snapshot", lambda w, s: writes.append(s))
     bridge._process_one(commit)
     assert writes == []
+
+@pytest.mark.parametrize("rendered", ["啁�尾", "啁?尾", "啁??尾", "啁��尾"])
+def test_direct_witness_repairs_short_replacement_without_touching_literal_marks(rendered):
+    before = TextSnapshot("原?��末", 4)
+    committed = "啁𠯩尾"
+    current = TextSnapshot(before.text[:4] + rendered + before.text[4:], 4 + len(rendered))
+    assert plan_non_bmp_repair(current, committed, before) == TextSnapshot(
+        "原?��" + committed + "末", 4 + len(committed))
+    # No earlier snapshot means no new one-glyph heuristic.
+    if rendered in {"啁�尾", "啁?尾"}:
+        assert plan_non_bmp_repair(current, committed) is None
+        assert plan_non_bmp_repair(current, committed, before, allow_dropped=False) is None
+
+
+def test_direct_mixed_native_rendering_requires_exact_context_and_caret():
+    before = TextSnapshot("甲旧詞乙", 3, (1, 3))
+    current = TextSnapshot("甲𠯩?��乙", 5)
+    commit = "𠯩𨤆𠯩"
+    assert plan_non_bmp_repair(current, commit, before) == TextSnapshot("甲" + commit + "乙", 4)
+    assert plan_non_bmp_repair(current, commit, before, allow_dropped=False) is None
+    assert plan_non_bmp_repair(TextSnapshot(current.text, 4), commit, before) is None
+    assert plan_non_bmp_repair(TextSnapshot(current.text+"改", 5), commit, before) is None
+    assert plan_non_bmp_repair(TextSnapshot(current.text, 5, (2, 4)), commit, before) is None
+
+
+@pytest.mark.parametrize("rendered", ["?�", "𠯩�", "??��", "𠯩𨤆"])
+def test_poll_repairs_consecutive_native_pairs_as_one_proven_transition(monkeypatch, rendered):
+    bridge = object.__new__(nonbmp._WindowsNonBmpBridge)
+    bridge._closed = False
+    bridge._composition_active = False
+    bridge._composition_snapshot = None
+    bridge._commits = deque()
+    bridge._last_native = None
+    bridge._pending_high_surrogate = None
+    modified = []
+    widget = SimpleNamespace(cget=lambda _: "normal",
+                             event_generate=lambda name: modified.append(name))
+    before = nonbmp._FocusSnapshot(widget, TextSnapshot("前尾", 1), 10., 42, 100)
+    bridge._last_snapshot = before
+    bridge._native_is_child = lambda *_: False
+    monkeypatch.setattr(nonbmp.time, "monotonic", lambda: 10.005)
+    # Real queue API, not an already-concatenated fixture.
+    for character in "𠯩𨤆":
+        code = ord(character) - 0x10000
+        bridge._queue_char_unit(0xd800 + (code >> 10), 42, 100)
+        bridge._queue_char_unit(0xdc00 + (code & 0x3ff), 42, 100)
+    assert len(bridge._commits) == 2
+    current = TextSnapshot("前" + rendered + "尾", 1 + len(rendered))
+    bridge._capture_focus = lambda: nonbmp._FocusSnapshot(widget, current, 10.01, 42, 100)
+    writes = []
+    monkeypatch.setattr(nonbmp, "_write_widget_snapshot",
+                        lambda w, value: writes.append((w, value)) or True)
+    bridge._schedule_poll = lambda: None
+    bridge._poll()
+    assert not bridge._commits
+    if rendered == "𠯩𨤆":
+        assert not writes and not modified
+    else:
+        assert writes == [(widget, TextSnapshot("前𠯩𨤆尾", 3))]
+        assert modified == ["<<Modified>>"]

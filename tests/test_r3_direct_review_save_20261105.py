@@ -948,3 +948,71 @@ def test_direct_save_preserves_main_editor_revision_during_publication(tmp_path,
     assert (MAIN_EDITOR_PENDING_WARNING in app.status_var.get()) == (
         during_publication in {"new_input", "new_widget"}
     )
+
+
+@pytest.mark.parametrize("word,manual", [
+    ("啁𠯩", "𨤆𠯩"),
+    ("𠯩\U000e0100", "𠯩\U000e0100"),
+    ("啁�？𠯩", "原�?𨤆"),
+])
+def test_witnessed_rare_cjk_edits_roundtrip_without_global_replacement(tmp_path, word, manual):
+    from picture_capture.ui.unicode_nonbmp_input import TextSnapshot, plan_non_bmp_repair
+    # Only the inserted native span is repaired; literal pre-existing
+    # replacement characters, question marks and IVS remain untouched.
+    native = "𠯩"
+    initial = word + "末"
+    before = TextSnapshot(initial, len(word))
+    damaged = TextSnapshot(word + "�末", len(word) + 1)
+    repaired = plan_non_bmp_repair(damaged, native, before)
+    assert repaired is not None
+    expected = word + native + "末"
+    assert repaired.text == expected
+    page, sidecar, row, review = case(tmp_path, original=repaired.text, shown=manual)
+    assert direct_review_save.direct_save_review(review)
+    saved = read_pdic(pdic_path(page))
+    assert [(e.word,e.x,e.y) for e in saved] == [(expected,10,20)]
+    assert row.word == review.vars[0].get() == expected
+    assert read_records(sidecar)["10,20"] == {
+        "x":10,"y":20,"source_word":expected,"text":manual,"manual":True,
+    }
+    persisted = pdic_path(page).read_bytes(), sidecar.read_bytes()
+    assert expected.encode("utf-8") in persisted[0]
+    assert direct_review_save.direct_save_review(review)
+    assert (pdic_path(page).read_bytes(), sidecar.read_bytes()) == persisted
+
+
+def test_rare_cjk_pair_write_failure_preserves_input_and_retries_exactly(tmp_path, monkeypatch):
+    from picture_capture.proofreading.transactions import _recovery_path
+    original, simplified = "啁𠯩\U000e0100", "𨤆�"
+    page, sidecar, row, review = case(tmp_path, original=original, shown=simplified)
+    prior = pdic_path(page).read_bytes(), sidecar.read_bytes()
+    native_publish = direct_review_save._publish
+    def fail_second(path, payload):
+        if path == sidecar:
+            raise OSError("synthetic rare CJK write failure")
+        return native_publish(path,payload)
+    monkeypatch.setattr(direct_review_save,"_publish",fail_second)
+    with pytest.raises(OSError,match="synthetic rare CJK"):
+        direct_review_save.direct_save_review(review)
+    assert (pdic_path(page).read_bytes(),sidecar.read_bytes()) == prior
+    assert row.word == "原詞"
+    assert review.vars[0].get() == original and review.simplified_vars[0].get() == simplified
+    assert not _recovery_path(page).exists()
+    monkeypatch.setattr(direct_review_save,"_publish",native_publish)
+    assert direct_review_save.direct_save_review(review)
+    assert read_pdic(pdic_path(page))[0].word == original
+    assert read_records(sidecar)["10,20"]["text"] == simplified
+    assert not _recovery_path(page).exists()
+
+
+@pytest.mark.parametrize("field", ["original", "simplified"])
+def test_unpaired_surrogate_is_not_silently_published(tmp_path, field):
+    page, sidecar, row, review = case(tmp_path, original="啁𠯩", shown="𨤆")
+    prior = pdic_path(page).read_bytes(), sidecar.read_bytes()
+    variable = review.vars[0] if field == "original" else review.simplified_vars[0]
+    malformed = "啁\ud842"
+    variable.set(malformed)
+    with pytest.raises(UnicodeEncodeError):
+        direct_review_save.direct_save_review(review)
+    assert (pdic_path(page).read_bytes(),sidecar.read_bytes()) == prior
+    assert row.word == "原詞" and variable.get() == malformed
