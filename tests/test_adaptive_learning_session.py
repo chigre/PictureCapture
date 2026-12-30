@@ -119,3 +119,35 @@ def test_changed_confirmed_pdic_stops_before_learning(tmp_path):
         session.step(("sample",0))
     report=session.report(error="changed reference")
     assert not report["complete"] and report["recommended_bundle"] is None
+
+
+def test_pooled_agreement_cannot_hide_failed_page():
+    good=dict(tp=100,fp=0,fn=0,unresolved=0,ambiguous=0,partial=False)
+    missed=dict(tp=0,fp=0,fn=3,unresolved=0,ambiguous=0,partial=False)
+    stats=_totals([good,good,missed])
+    assert stats["precision"]>=.95 and stats["recall"]>=.90 and stats["f1"]>=.95
+    assert stats["min_page_recall"]==0
+    assert not _gate(stats)
+    excess=dict(tp=1,fp=4,fn=0,unresolved=0,ambiguous=0,partial=False)
+    stats=_totals([good,good,excess])
+    assert stats["precision"]>=.95 and stats["recall"]>=.90 and stats["f1"]>=.95
+    assert stats["min_page_precision"]==.20
+    assert not _gate(stats)
+
+
+def test_per_page_floor_is_inclusive():
+    good=dict(tp=100,fp=0,fn=0,unresolved=0,ambiguous=0,partial=False)
+    borderline=dict(tp=4,fp=1,fn=1,unresolved=0,ambiguous=0,partial=False)
+    stats=_totals([good,good,borderline])
+    assert stats["min_page_recall"]==stats["min_page_precision"]==.80
+    assert _gate(stats)
+
+
+def test_live_session_report_records_parity_and_floor(tmp_path):
+    selected=[0,2,4,6,8,10,11,13,15]
+    session=ProjectLearningSession([tmp_path/f"{i}.png" for i in range(16)],selected,Settings())
+    report=session.report()
+    assert report["split_source_parity"]=={
+        stage:{"even":2,"odd":1} for stage in ("discovery","calibration","holdout")}
+    assert report["minimum_page_agreement"]=={"precision":.80,"recall":.80}
+    assert report["recommended_bundle"] is None
