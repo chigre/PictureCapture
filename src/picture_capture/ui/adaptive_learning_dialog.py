@@ -9,6 +9,7 @@ from ..io.formats import pdic_path
 from ..profile.adaptive_learning_session import (
     MIN_PAGES,MAX_PAGES,ProjectLearningSession,split_confirmed_pages,
 )
+from ..profile.adaptive_sampling import parity_counts, representative_page_indices
 from ..profile.adaptive_study_io import export_learning_study
 
 
@@ -102,19 +103,22 @@ def open_adaptive_learning(app):
         confirmed.set(False)
         try:
             split=split_confirmed_pages(selected,len(pages))
+            coverage=parity_counts(split,{i:i for i in selected})
             summary.set("已选 "+str(len(selected))+" 页；学习/校准/留出："+
-                        "/".join(str(len(v)) for v in split.values()))
+                        "/".join(str(len(v)) for v in split.values())+
+                        "；各组奇/偶页数："+"、".join(f"{v['even']}/{v['odd']}" for v in coverage.values()))
         except ValueError:
             summary.set(f"已选 {len(selected)} 页；需要 {MIN_PAGES}–{MAX_PAGES} 页")
     box.bind("<<ListboxSelect>>",update)
     def suggest():
-        target=min(18,len(eligible))
+        suggested=set(representative_page_indices(eligible))
         box.selection_clear(0,"end")
-        for i in range(target):
-            box.selection_set(round(i*(len(eligible)-1)/(target-1)))
+        for pos,index in enumerate(eligible):
+            if index in suggested:
+                box.selection_set(pos)
         update()
     row=ttk.Frame(win);row.pack(fill="x",padx=12)
-    ttk.Button(row,text="均匀选样（仍须人工确认）",command=suggest).pack(side="left")
+    ttk.Button(row,text="按奇偶页均衡选样（仍须确认）",command=suggest).pack(side="left")
     ttk.Label(row,textvariable=summary).pack(side="right")
     ttk.Checkbutton(win,text="我确认选中页面的磁盘PDIC已经人工校对，且没有未保存修改",
                     variable=confirmed).pack(anchor="w",padx=12,pady=7)
@@ -160,9 +164,10 @@ def open_adaptive_archive_learning(app):
             return
         session=ArchiveLearningSession(source)
         selected=sorted(i for group in session.splits.values() for i in group)
-        labels="\n".join(session.pages[i].name for i in selected)
+        labels="\n".join(f"{stage}："+"、".join(session.pages[i].name for i in indices)
+                         for stage,indices in session.splits.items())
         if not messagebox.askyesno("训练包学习",
-            f"均匀选取 {len(selected)} 张归档页面，确认这些标注确实经过人工校对？\n"
+            f"均匀选取 {len(selected)} 张归档页面，按原始页号划分；确认标注确实经过人工校对？\n"
             "本操作只读取ZIP；使用归档时的原始页号及Profile配置。"
             "\n旧版训练包不含可回放的Section文件，因此结果仅作探索性审核。\n\n"
             +labels,parent=app):
