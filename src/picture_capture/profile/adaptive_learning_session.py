@@ -26,6 +26,9 @@ from ..ordinary.compound_heads import _ink_runs
 from ..preprocess.analysis_image import normalize_page_rgb
 from .adaptive_bundle import create_bundle, digest, make_model
 from .adaptive_review import review_adaptive_bundles
+from .adaptive_layout_groups import (
+    LAYOUT_DISTANCE, classify_layout, discover_layout_groups, layout_signature, supported_mixture,
+)
 from .adaptive_sampling import parity_counts, partition_selected_pages
 from .adaptive_single_anchor import learn_single_anchor
 from .adaptive_visual import WIDTH, HEIGHT, PRE, anchor_patch, learn_attribute_pair
@@ -162,6 +165,11 @@ class ProjectLearningSession:
         self.hashes={}
         self.positive=[];self.pair_controls=[];self.prefix_controls=[]
         self.discovered={}
+        self.layout_signatures={}
+        self.layout_samples={}
+        self.layout_groups=[]
+        self.layout_assignments={}
+        self.layout_discovery={}
         self.attempts=[]
         self.best=None
         self.holdout=[]
@@ -255,6 +263,8 @@ class ProjectLearningSession:
             p,a,b=_collect_windows(image,entries,starts,widths,geo,reference,rev["page"],
                                    sections=sections,allowed=allowed)
             self.positive.extend(p);self.pair_controls.extend(a);self.prefix_controls.extend(b)
+            self.layout_signatures[index]=layout_signature(image)
+            self.layout_samples[index]=(p,a,b)
 
     def _discover(self):
         for kind,controls,learner in (
@@ -286,13 +296,78 @@ class ProjectLearningSession:
         for a,b in zip(pair,single):
             self.attempts.append({"bundle":create_bundle(
                 a["bundle"]["models"]+b["bundle"]["models"]),"rows":[]})
+        self._discover_mixed()
         self.positive.clear();self.pair_controls.clear();self.prefix_controls.clear()
+        self.layout_samples.clear()
         if not self.attempts:
             self.phase="abstain"
             self.reason="没有证据充分的视觉结构；保留原Profile"
 
+    def _discover_mixed(self):
+        """Add bounded union bundles without introducing a new persisted model kind.
+
+        A separate candidate is learned for every supported discovery group.
+        The union is evaluated across ALL calibration/holdout pages, never
+        selectively scored on the pages that favored its component models.
+        """
+        self.layout_groups=discover_layout_groups(self.layout_signatures)
+        if not supported_mixture(self.layout_groups):
+            return
+        known={a["bundle"]["sha256"] for a in self.attempts}
+        for kind,offset,learner in (
+            ("attribute_pair",1,learn_attribute_pair),
+            ("single_anchor",2,learn_single_anchor)):
+            payloads=[]
+            evidence=[]
+            for group in self.layout_groups:
+                p=[q for i in group for q in self.layout_samples[i][0]][:64]
+                n=[q for i in group for q in self.layout_samples[i][offset]][:64]
+                if (len(p)<12 or len(n)<8 or any(len({q.page for q in rows})<2 for rows in (p,n))):
+                    result={"status":"abstain","reason":"insufficient group windows"}
+                else:
+                    try:
+                        result=learner(p,n)
+                    except ValueError as exc:
+                        result={"status":"abstain","reason":str(exc)}
+                evidence.append({"pages":group,"result":result})
+                if result["status"]=="candidate":
+                    payloads.append(result["config"] if kind=="attribute_pair" else result["profile"])
+            self.layout_discovery[kind]=evidence
+            if len(payloads)!=len(self.layout_groups):
+                continue
+            for threshold in THRESHOLDS:
+                models={}
+                for payload in payloads:
+                    tuned=dict(payload,threshold=threshold)
+                    if kind=="attribute_pair":
+                        tuned["tall_head_recovery"]=self.tall_head_recovery
+                    model=make_model(kind,tuned)
+                    models.setdefault(model["id"],model)
+                # Identical visual structures do not need a mixed bundle.
+                if len(models)<2:
+                    continue
+                bundle=create_bundle(list(models.values()))
+                if bundle["sha256"] not in known:
+                    known.add(bundle["sha256"])
+                    self.attempts.append({"bundle":bundle,"rows":[],"mixed_layout":True})
+
+    def _layout_covered(self,stage):
+        assignments=[self.layout_assignments.get(i,{}) for i in self.splits[stage]]
+        return (bool(self.layout_groups) and all(a.get("status")=="matched" for a in assignments)
+                and {a["group"] for a in assignments}==set(range(len(self.layout_groups))))
+
+    def _layout_evidence(self):
+        return {"distance_threshold":LAYOUT_DISTANCE,"discovery_groups":self.layout_groups,
+                "discovery_signatures":self.layout_signatures,"assignments":self.layout_assignments,
+                "group_learning":self.layout_discovery,
+                "calibration_covered":self._layout_covered("calibration"),
+                "holdout_covered":self._layout_covered("holdout"),
+                "semantics":"Exploratory coarse ink-distribution groups; not a production routing rule."}
+
     def _evaluate(self,index,attempts):
         with self._read(index) as (image,entries,sections,rev):
+            self.layout_assignments[index]=classify_layout(
+                layout_signature(image),self.layout_signatures,self.layout_groups)
             reports=review_adaptive_bundles(image,self.settings,
                 [attempt["bundle"] for attempt in attempts],entries,
                 core=self._core(),page_index=self.source_page_index(index),sections=sections)
@@ -317,7 +392,8 @@ class ProjectLearningSession:
         elif action=="freeze":
             for attempt in self.attempts:
                 attempt["summary"]=_totals(attempt["rows"])
-            eligible=[a for a in self.attempts if _gate(a["summary"])]
+            eligible=[a for a in self.attempts if _gate(a["summary"])
+                      and (not a.get("mixed_layout") or self._layout_covered("calibration"))]
             if not eligible:
                 self.phase="abstain";self.reason="校准集不足以推荐新模型"
             else:
@@ -353,7 +429,8 @@ class ProjectLearningSession:
                   and not stopped and error is None)
         holdout=_totals(self.holdout)
         recommended=None
-        if complete and self.phase=="complete" and _gate(holdout):
+        if (complete and self.phase=="complete" and _gate(holdout)
+                and (not self.best.get("mixed_layout") or self._layout_covered("holdout"))):
             # Preserve the full evidence separately; the bundle points to the
             # immutable study content, not to claimed independent truth.
             source=self.source_description()
@@ -361,7 +438,8 @@ class ProjectLearningSession:
                              "snapshots":[v[0] for _,v in sorted(self.snapshots.items())],
                              "calibration":self.best["summary"],"model":self.best["bundle"],
                              "settings_sha256":digest(asdict(self.settings)),"source":source,
-                             "minimum_page_agreement":{"precision":MIN_PAGE_PRECISION,"recall":MIN_PAGE_RECALL}})
+                             "minimum_page_agreement":{"precision":MIN_PAGE_PRECISION,"recall":MIN_PAGE_RECALL},
+                             "layout_evidence":self._layout_evidence()})
             origin={"study_evidence_sha256":evidence,"evaluation":holdout,
                     "reference_semantics":source["reference_semantics"]}
             if source.get("archive_sha256"):
@@ -371,7 +449,7 @@ class ProjectLearningSession:
         return {"format":"picture-capture-adaptive-live-study-v1",
                 "complete":complete,"stopped":bool(stopped),"error":str(error) if error else None,
                 "phase":self.phase,"reason":self.reason or (
-                    "留出页未满足汇总或逐页一致性门槛" if complete and self.phase=="complete" and recommended is None else None),
+                    "留出页未满足一致性或混合版式覆盖门槛" if complete and self.phase=="complete" and recommended is None else None),
                 "splits":self.splits,
                 "split_source_parity":parity_counts(self.splits,self.source_indices),
                 "minimum_page_agreement":{"precision":MIN_PAGE_PRECISION,"recall":MIN_PAGE_RECALL},
@@ -380,6 +458,7 @@ class ProjectLearningSession:
                 "source":self.source_description(),
                 "snapshots":[v[0] for _,v in sorted(self.snapshots.items())],
                 "discovery":self.discovered,"calibration_attempts":self.attempts,
+                "layout_evidence":self._layout_evidence(),
                 "frozen_bundle":self.best["bundle"] if self.best else None,
                 "holdout_pages":self.holdout,"holdout_summary":holdout,
                 "recommended_bundle":recommended,
