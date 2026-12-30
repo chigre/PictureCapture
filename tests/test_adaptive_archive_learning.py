@@ -12,7 +12,7 @@ from picture_capture.profile.adaptive_archive_learning import ArchiveLearningSes
 from test_adaptive_learning_session import _synthetic_project
 
 
-def _archive(tmp_path,*,bad_labels=False,duplicate_member=False,source_indices=None):
+def _archive(tmp_path,*,bad_labels=False,duplicate_member=False,source_indices=None,multi_frame=False):
     pages,core=_synthetic_project(tmp_path)
     target=tmp_path/"training.zip"
     records=[]
@@ -24,7 +24,16 @@ def _archive(tmp_path,*,bad_labels=False,duplicate_member=False,source_indices=N
             rows=[{"source_x":e.x,"source_y":e.y,"word":e.word} for e in read_pdic(pdic_path(page))]
             if bad_labels and i==0:
                 rows[0]["source_y"]+=1
-            archive.writestr(image,page.read_bytes())
+            if multi_frame and i==0:
+                import io
+                from PIL import Image
+                with Image.open(page) as first, first.copy() as second:
+                    second.putpixel((0,0),0)
+                    buffer=io.BytesIO()
+                    first.save(buffer,format="TIFF",save_all=True,append_images=[second])
+                archive.writestr(image,buffer.getvalue())
+            else:
+                archive.writestr(image,page.read_bytes())
             archive.writestr(pdic,pdic_path(page).read_bytes())
             archive.writestr(annotation,json.dumps({
                 "annotation_status":"human_verified_saved_pdic","page":page.name,
@@ -100,3 +109,14 @@ def test_duplicate_original_page_index_refused_before_learning(tmp_path):
     path,_,_=_archive(tmp_path,source_indices=[0,1,2,3,4,5,6,7,7])
     with pytest.raises(ValueError,match="duplicate original page index"):
         ArchiveLearningSession(path)
+
+
+def test_archive_multiframe_image_refused(tmp_path):
+    path,core,_=_archive(tmp_path,multi_frame=True)
+    session=ArchiveLearningSession(path)
+    session.core=core
+    for task in session.tasks()[:9]:
+        session.step(task)
+    with pytest.raises(ValueError,match="multiple frames"):
+        session.step(("sample",0))
+    assert session.report(error="ambiguous frame")["recommended_bundle"] is None
