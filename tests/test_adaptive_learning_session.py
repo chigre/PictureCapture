@@ -169,3 +169,69 @@ def test_live_multiframe_image_refused(tmp_path):
     with pytest.raises(ValueError,match="多个图像帧"):
         session.step(("sample",0))
     assert session.report(error="ambiguous frame")["recommended_bundle"] is None
+
+
+def test_mixed_candidates_learn_per_group_and_require_coverage(tmp_path,monkeypatch):
+    from copy import deepcopy
+    from types import SimpleNamespace as NS
+    from picture_capture.profile import adaptive_learning_session as learning
+    from test_ordinary_attribute_pair_layout import fixture
+
+    session=ProjectLearningSession([tmp_path/f"{i}.png" for i in range(18)],range(18),Settings())
+    discovery=session.splits["discovery"]
+    left,right=discovery[:3],discovery[3:]
+    for group_no,indices in enumerate((left,right)):
+        for i in indices:
+            session.layout_signatures[i]={"density":.1,"x":[1.,0.] if group_no==0 else [0.,1.],"y":[1.]}
+            p=[NS(page=f"{i}.png",group=group_no) for _ in range(8)]
+            session.layout_samples[i]=(p,p,[])
+    page,profile=fixture()
+    page.close()
+    calls=[]
+    def learn(p,n):
+        groups={x.group for x in p+n}
+        calls.append(groups)
+        assert len(groups)==1
+        config={"version":1,"enabled":False,"threshold":.76,"profile":deepcopy(profile)}
+        if groups=={1}:
+            config["profile"]["anchor_offset_ratio"]*=1.1
+        return {"status":"candidate","config":config}
+    monkeypatch.setattr(learning,"learn_attribute_pair",learn)
+    session._discover()
+    assert calls==[{0},{1}]
+    assert session.layout_groups==[left,right]
+    assert len(session.attempts)==len(learning.THRESHOLDS)
+    assert all(a["mixed_layout"] and len(a["bundle"]["models"])==2 for a in session.attempts)
+    assert not session.layout_samples
+    # Full pooled and per-page agreement does not replace layout coverage.
+    for attempt in session.attempts:
+        attempt["rows"]=[dict(tp=20,fp=0,fn=0,unresolved=0,ambiguous=0,partial=False)
+                         for _ in session.splits["calibration"]]
+    for i in session.splits["calibration"]:
+        session.layout_assignments[i]={"status":"matched","group":0}
+    assert not session._layout_covered("calibration")
+    session.cursor=session.plan.index(("freeze",None))
+    session.step(("freeze",None))
+    assert session.best is None and session.phase=="abstain"
+
+
+def test_mixed_frozen_recommendation_needs_all_holdout_layouts(tmp_path):
+    from picture_capture.profile.adaptive_bundle import create_bundle,make_model
+
+    session=ProjectLearningSession([tmp_path/f"{i}.png" for i in range(18)],range(18),Settings())
+    group0,group1=session.splits["discovery"][:3],session.splits["discovery"][3:]
+    session.layout_groups=[group0,group1]
+    bundle=create_bundle([make_model("row_review",{"rule":[
+        {"feature":"leading_height","op":"gt","threshold":1}]})])
+    good=dict(tp=20,fp=0,fn=0,unresolved=0,ambiguous=0,partial=False)
+    session.holdout=[good.copy() for _ in session.splits["holdout"]]
+    session.best={"mixed_layout":True,"bundle":bundle,"summary":_totals(session.holdout)}
+    session.phase="complete"
+    session.cursor=len(session.plan)
+    for i in session.splits["holdout"]:
+        session.layout_assignments[i]={"status":"matched","group":0}
+    assert session.report()["recommended_bundle"] is None
+    session.layout_assignments[session.splits["holdout"][-1]]={"status":"matched","group":1}
+    assert session.report()["recommended_bundle"] is not None
+    session.layout_assignments[session.splits["holdout"][-1]]={"status":"unseen","group":None}
+    assert session.report()["recommended_bundle"] is None
