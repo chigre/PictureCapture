@@ -46,3 +46,33 @@ def test_real_pair_adapter_and_existing_annotations_remain_review_only():
         assert not report["complete"] and report["comparison_is_partial"]
         assert report["models"][0]["status"]=="unsupported"
         assert len(report["comparison"]["existing_only_preserve"])==2
+
+
+def test_same_page_bundle_reuse_preserves_independent_reports(monkeypatch):
+    from picture_capture.profile import adaptive_review as review
+
+    page,profile=fixture()
+    core,effective=core_fixture()
+    effective.character_height=32
+    first=make_model("attribute_pair",{"version":1,"enabled":False,"threshold":.90,"profile":profile})
+    second=make_model("attribute_pair",{"version":1,"enabled":False,"threshold":.92,"profile":profile})
+    bundles=[create_bundle([first]),create_bundle([second]),create_bundle([first,second])]
+    existing=[NS(x=0,y=80,word="head")]
+    real=review.propose_attribute_pair_entries
+    calls=[]
+    def track(*args,**kwargs):
+        calls.append(args[2]["threshold"])
+        return real(*args,**kwargs)
+    monkeypatch.setattr(review,"propose_attribute_pair_entries",track)
+    with page:
+        expected=[review.review_adaptive_page(page,None,b,existing,core=core) for b in bundles]
+        assert calls==[.90,.92,.90,.92]
+        calls.clear()
+        actual=review.review_adaptive_bundles(page,None,bundles,existing,core=core)
+        assert calls==[.90,.92]
+        assert actual==expected
+        actual[0]["models"][0]["count"]=-1
+        assert actual[2]["models"][0]["count"]!=-1
+        calls.clear()
+        assert review.review_adaptive_bundles(page,None,bundles,existing,core=core)==expected
+        assert calls==[.90,.92]
