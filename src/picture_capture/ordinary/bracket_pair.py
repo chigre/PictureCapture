@@ -233,7 +233,19 @@ def _sticky_pairs_from_printed_template(
         bx, by, _x1, _y1 = closing
         predicted_ax = float(bx) - offset
         if abs(predicted_ax - typical_open_x) > max(7.0, pitch * .40):
-            continue
+            # An opening can be joined to a glyph in a longer headword.
+            # Require the same longer width on multiple distinct intact
+            # rows, plus actual opening strokes on this row. A lone close
+            # in the definition must never suffice.
+            distance = bx - typical_open_x
+            peers = {
+                o[1]: c[0] - o[0] for o, c in pairs
+                if abs(o[0] - typical_open_x) <= pitch * .40
+                and abs(c[0] - o[0] - distance) <= pitch * .30
+            }
+            if distance <= offset or len(peers) < 3:
+                continue
+            predicted_ax = bx - float(np.median(list(peers.values())))
         if predicted_ax - column_left > 5.5 * pitch:
             continue
         if _visible_bracket_band(

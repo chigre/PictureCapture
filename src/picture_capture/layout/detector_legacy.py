@@ -702,6 +702,43 @@ _PROJECTION_ESTIMATE_OWNERS = (
 )
 
 
+def _projection_body_top(blank_rows: np.ndarray, ink: np.ndarray) -> int:
+    """Separate a running header from normal leading, including headerless pages."""
+    h = len(blank_rows)
+    lines = _runs(~blank_rows)
+    if not lines:
+        return 0
+    from .projection_rules import running_rule_bottom
+
+    bottom = running_rule_bottom(ink)
+    if bottom is not None:
+        # Require text below the rule, and keep sloped text overlapping
+        # its lower end. A centered chapter heading may follow the rule.
+        # Ignore the smoothed projection halo at the bottom of the rule.
+        halo = max(2, round(h * 0.0025))
+        for a, b in lines:
+            if b > bottom + halo:
+                return max(bottom, a)
+    # A thin rule below the running title is stronger evidence than a
+    # blank above it, even when the first paragraph has wide leading.
+    for i, (a, b) in enumerate(lines[:4]):
+        if a > h * 0.12 or i + 1 == len(lines):
+            break
+        if b - a <= max(6, h * 0.008) and ink[a:b].mean(axis=1).max() >= 0.48:
+            return lines[i + 1][0]
+    # Only complete gaps count. Slicing the blank mask at 38% previously
+    # created a spurious break inside long empty bands or between body rows.
+    gaps = [(a[1], b[0]) for a, b in zip(lines, lines[1:])]
+    minimum = max(6, round(h * 0.006))
+    if len(gaps) >= 4:
+        leading = statistics.median(b - a for a, b in gaps)
+        minimum = max(minimum, round(leading * 1.6), round(leading) + 3)
+    # A section break after a train of ordinary lines is not a page header.
+    candidates = [(a, b) for a, b in gaps[:3]
+                  if a > h * 0.01 and b <= h * 0.38 and b - a >= minimum]
+    return max(candidates, key=lambda gap: gap[1] - gap[0])[1] if candidates else lines[0][0]
+
+
 def _projection_layout_from_gray(gray, settings, source_size, resize_scale) -> LayoutEstimate:
     """The original numeric projection calculation on a private gray snapshot."""
     original_w, original_h = source_size
@@ -716,18 +753,7 @@ def _projection_layout_from_gray(gray, settings, source_size, resize_scale) -> L
     row_density = _smooth_1d(ink.mean(axis=1), max(3, round(h * 0.0025)))
     active_floor = max(0.002, float(np.percentile(row_density[row_density > 0], 25)) * 0.35) if np.any(row_density > 0) else 0.002
     blank_rows = row_density <= active_floor
-    early_limit = max(1, round(h * 0.38))
-    header_gaps = [
-        (a, b) for a, b in _runs(blank_rows[:early_limit])
-        if b - a >= max(6, round(h * 0.006)) and a > round(h * 0.015)
-    ]
-    if header_gaps:
-        # Prefer the largest early whitespace band.  Its lower edge usually
-        # marks the start of dictionary body text after a running header/title.
-        start_y_small = max(header_gaps, key=lambda run: run[1] - run[0])[1]
-    else:
-        active_idx = np.flatnonzero(~blank_rows)
-        start_y_small = int(active_idx[0]) if active_idx.size else 0
+    start_y_small = _projection_body_top(blank_rows, ink)
 
     body_top = min(max(0, start_y_small), max(0, h - 1))
     body_bottom = max(body_top + 1, round(h * 0.97))
@@ -738,6 +764,12 @@ def _projection_layout_from_gray(gray, settings, source_size, resize_scale) -> L
         raise RuntimeError("图像回退检测未发现可用正文像素。")
     blank_threshold = max(0.001, float(np.percentile(positive, 18)) * 0.38)
     blank_cols = _persistent_vertical_whitespace(body)
+    from .projection_rules import ruled_gutters
+    tracks = []
+    if settings.layout_column_separator_mode != "absent":
+        tracks = ruled_gutters(body, _runs)
+        for a, b, _ in tracks:
+            blank_cols[a:b] = True
 
     min_gap = max(6, round(w * 0.008))
     gap_candidates = [
@@ -764,7 +796,7 @@ def _projection_layout_from_gray(gray, settings, source_size, resize_scale) -> L
             break
     chosen.sort()
 
-    text_mask = x_density > blank_threshold
+    text_mask = (x_density > blank_threshold) & ~blank_cols
     text_positions = np.flatnonzero(text_mask)
     if not text_positions.size:
         raise RuntimeError("图像回退检测无法确定正文水平范围。")
@@ -806,11 +838,15 @@ def _projection_layout_from_gray(gray, settings, source_size, resize_scale) -> L
         # Reuse the existing conservative pixel-evidence detector; unknown
         # separator evidence is not equivalent to a declared absent rule.
         for left, right in zip(starts, starts[1:]):
+            tracked = next((x for _, _, x in tracks if left < x < right), None)
+            if tracked is not None:
+                separator_centers.append(tracked)
+                continue
             divider = _detect_persistent_vertical_rule(
                 ink, left, right, body_top, body_bottom,
                 settings.layout_column_separator_mode,
             )
-            if divider is not None:
+            if divider is not None and any(a <= divider.center < b for a, b in chosen):
                 separator_centers.append(divider.center)
     if settings.layout_columns_policy == "fixed":
         count = max(1, min(12, int(settings.columns)))

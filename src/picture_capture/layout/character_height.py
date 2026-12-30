@@ -74,6 +74,7 @@ def observed_character_height(
     lower = max(6, int(round(current * 0.65)))
     upper = max(lower + 2, int(round(current * 2.10)))
     heights: list[int] = []
+    bands_by_column = []
     for raw_left in starts:
         left = max(0, min(width - 1, int(raw_left)))
         right = max(left + 1, min(width, left + leading_width))
@@ -83,13 +84,27 @@ def observed_character_height(
         row_ink = np.asarray(strip, dtype=np.uint8).sum(axis=1)
         threshold = max(2, int(round(strip.shape[1] * 0.003)))
         active = _fill_tiny_vertical_gaps(row_ink >= threshold, 1)
-        for y0, y1 in _runs(active):
+        bands = [(0, a, strip.shape[1], b) for a, b in _runs(active) if b - a >= 6]
+        bands_by_column.append(bands)
+        for _, y0, _, y1 in bands:
             run_height = int(y1 - y0)
             if lower <= run_height <= upper:
                 heights.append(run_height)
 
     if len(heights) < 8:
-        return None, {"samples": len(heights)}
+        # Cropped pages and large print break the page-height seed. Only
+        # broaden it if repeated, regularly spaced ink bands support the
+        # new scale independently within columns. Never pool staggered tops.
+        from .textbox_leading import estimate_row_padding_from_boxes
+
+        candidates = [b - a for bands in bands_by_column for _, a, _, b in bands]
+        if len(candidates) < 8:
+            return None, {"samples": len(heights)}
+        typical = round(float(np.median(candidates)))
+        padding, _ = estimate_row_padding_from_boxes(bands_by_column, typical)
+        if padding is None:
+            return None, {"samples": len(heights)}
+        heights = candidates
 
     values = np.asarray(heights, dtype=float)
     center = float(np.median(values))

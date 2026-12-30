@@ -83,7 +83,7 @@ def _run_replay(
         }
         # Uses the same effective settings, sections, actual entry algorithms
         # and stage records as the 普通画线 button, once per requested page.
-        detect_entries(
+        entries, geometry = detect_entries(
             source, ordinary_settings, profile_page_index=int(page_index),
             page_sections=page_sections, debug_trace=pipeline,
             # A visual replay is READ-ONLY: auto-detected candidates must not
@@ -94,6 +94,8 @@ def _run_replay(
         )
         if not trace.stages:
             raise RuntimeError("普通画线未提供任何可回放阶段")
+        from .ordinary_preview import marker_segments
+        trace.stages[-1]["marker_segments"] = marker_segments(entries, geometry, ordinary_settings)
         return trace, previews
     except BaseException:
         for preview in previews.values():
@@ -355,6 +357,7 @@ class LayoutStepReplayWindow:
     def __init__(self, app: Any) -> None:
         self.app = app
         self.closed = False
+        self.preview_final = False
         self.generation = 0
         self._pending = None
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="layout-replay")
@@ -570,6 +573,9 @@ class LayoutStepReplayWindow:
             # result. The old default positioned Tk's small combobox list at
             # the bottom and concealed the new stages 03/04.
             self._stage_index = 0
+            if self.preview_final:
+                self._stage_index = len(trace.stages) - 1
+                self.before.set(False)
             self.step_combo.configure(values=[
                 f"{i+1:02d}  {stage['title']}" for i, stage in enumerate(trace.stages)
             ])
@@ -634,12 +640,14 @@ class LayoutStepReplayWindow:
             return
         source = self._source
         stage = self._trace.stages[self._stage_index] if self._trace else None
+        preview = (self.preview_final and stage is not None
+                   and "marker_segments" in stage and not self.before.get())
         original = (
             _preview_at_stage(
                 self._trace.stages, self._stage_index, self.before.get(),
                 self._previews, source,
             )
-            if self._trace else source
+            if self._trace and not preview else source
         )
         target = (
             max(1, int(source.width * self._scale)),
@@ -670,6 +678,21 @@ class LayoutStepReplayWindow:
             self.step_combo.current(self._stage_index)
         self.previous_button.configure(state="normal" if self._stage_index else "disabled")
         self.next_button.configure(state="normal" if self._stage_index < len(self._trace.stages)-1 else "disabled")
+        if preview:
+            segments = stage["marker_segments"]
+            for segment in segments:
+                self.canvas.create_line(
+                    *(coord * self._render_scale for coord in segment),
+                    fill="#e02020", width=2, tags=_STEP_TAG,
+                )
+            self._visual_rows = []
+            self._visual_candidates = []
+            self._visual_markers = stage.get("entries", [])
+            self.status.set(f"普通画线试画（只读）｜第 {self.app.current_index + 1} 页"
+                            f"｜{len(segments)} 条红线｜未写入 PDIC")
+            self._show_text("红线为本页普通画线结果。可用上一步检查识别过程。\n\n"
+                            + _format_stage(stage))
+            return
         visual = _stage_rows_for_display(self._trace.stages, self._stage_index, self.before.get())
         factor = self._render_scale
         for col in visual["columns"]:

@@ -180,3 +180,20 @@ def test_unmatched_long_headword_requires_template_and_both_strokes():
         40, 670, 35,
     )
     assert result == []
+
+
+def test_joined_opening_uses_repeated_long_width_and_requires_visible_strokes():
+    image = Image.new("L", (680, 1050), 255)
+    for y in range(40, 600, 80):
+        _draw_bracket_pair(image, 44, y, separation=100)
+    for y in (600, 680, 760, 840, 920):
+        _draw_bracket_pair(image, 44, y, separation=180)
+    pen = ImageDraw.Draw(image)
+    pen.rectangle((48, 842, 90, 845), fill=0)
+    pen.rectangle((86, 843, 103, 875), fill=0)
+    pen.rectangle((40, 920, 70, 980), fill=255)
+    found = recover_bracketed_ordinary_entries(
+        [], image, [SimpleNamespace(left=42, right=630)], 0, 1040, 35,
+    )
+    assert any(abs(e.y - 840) <= 8 for e in found)
+    assert not any(abs(e.y - 920) <= 8 for e in found)

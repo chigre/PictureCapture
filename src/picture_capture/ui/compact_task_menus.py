@@ -384,6 +384,8 @@ def build_drawing_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
     from .adaptive_learning_dialog import open_adaptive_learning, open_adaptive_archive_learning
     _button(_row(ordinary), "智能Profile（学习与验证）", lambda: open_adaptive_learning(app))
     _button(_row(ordinary), "智能Profile（训练包学习）", lambda: open_adaptive_archive_learning(app))
+    from .ordinary_preview import preview_current_page
+    _button(_row(ordinary), "普通画线试画（本页只读）", lambda: preview_current_page(app))
     for group in ACTION_GROUPS:
         if group is None:
             _separator(ordinary)
