@@ -16,15 +16,17 @@ def suppressed_peaks(scores, *, dx, dy, threshold, limit):
     if not scores.size or limit <= 0:
         return
     rows, cols = scores.shape
-    # Small score maps need no index; avoid overhead on short bands.
-    if rows <= BLOCK_ROWS * 2:
-        for _ in range(limit):
-            y, x = divmod(int(np.argmax(scores)), cols)
-            score = float(scores[y, x])
-            if score < threshold:
-                return
-            yield score, x, y
-            scores[max(0, y-dy):y+dy+1, max(0, x-dx):x+dx+1] = -1.
+    # Sparse matches are common for nonmatching glyphs. Do not build an
+    # index unless at least two peaks have actually been accepted.
+    direct = limit if rows <= BLOCK_ROWS * 2 else min(2, limit)
+    for _ in range(direct):
+        y, x = divmod(int(np.argmax(scores)), cols)
+        score = float(scores[y, x])
+        if score < threshold:
+            return
+        yield score, x, y
+        scores[max(0, y-dy):y+dy+1, max(0, x-dx):x+dx+1] = -1.
+    if direct == limit:
         return
     blocks = (rows + BLOCK_ROWS - 1) // BLOCK_ROWS
     maxima = np.empty(blocks, dtype=scores.dtype)
@@ -40,7 +42,7 @@ def suppressed_peaks(scores, *, dx, dy, threshold, limit):
 
     for block in range(blocks):
         refresh(block)
-    for _ in range(limit):
+    for _ in range(limit-direct):
         block = int(np.argmax(maxima))
         local_y, x = divmod(int(offsets[block]), cols)
         y = local_y + block * BLOCK_ROWS
