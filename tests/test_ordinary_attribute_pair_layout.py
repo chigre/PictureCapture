@@ -72,3 +72,18 @@ def test_refinement_never_certifies_ink_crossing():
         ImageDraw.Draw(page).line((4,80,294,80),fill=0)
         result=refine_attribute_pair_separators(page,[hit],[300],profile)[0]
         assert result.separator_y==78
+
+
+def test_indexed_engine_matches_legacy_whole_page(monkeypatch):
+    from picture_capture.ordinary import attribute_pair_layout as layout
+    from test_attribute_peak_index import legacy_nms, legacy_pairs
+
+    page,profile=fixture()
+    with page:
+        actual=layout.match_attribute_pair_layout(page,[0,300,600],[300]*3,profile,threshold=.90)
+        actual_separators=layout.refine_attribute_pair_separators(page,actual,[300]*3,profile)
+        monkeypatch.setattr(layout,"suppress_nearby_peaks",legacy_nms)
+        monkeypatch.setattr(layout,"same_row_peak_pairs",legacy_pairs)
+        expected=layout.match_attribute_pair_layout(page,[0,300,600],[300]*3,profile,threshold=.90)
+        assert actual==expected
+        assert actual_separators==layout.refine_attribute_pair_separators(page,expected,[300]*3,profile)
