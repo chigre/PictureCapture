@@ -143,3 +143,19 @@ def test_preview_preserves_project_and_uses_emitted_entries(tmp_path):
         for preview in previews.values():
             preview.close()
         image.close()
+
+
+def test_gutter_support_excludes_blank_chapter_end_but_not_printed_rows():
+    import numpy as np
+    from picture_capture.layout.projection_rules import ruled_gutters
+    from picture_capture.layout.detector_legacy import _runs
+
+    ink = np.zeros((1600, 1000), dtype=bool)
+    ink[:920, 498:502] = True
+    for y in range(10, 910, 24):
+        ink[y:y + 14, 50:480] = True
+        ink[y:y + 14, 520:950] = True
+    ink[-50:, 42:45] = True  # debris in the otherwise empty bottom margin
+    assert ruled_gutters(ink, _runs) == [(480, 520, 500)]
+    ink[940::3, 60:950] = True  # a short rule within a full page
+    assert ruled_gutters(ink, _runs) == []

@@ -20,6 +20,13 @@ def ruled_gutters(
     height, width = body.shape
     if height < 100 or width < 100:
         return []
+    # A chapter can end far above the bottom of the scan. Count support
+    # over printed content, while retaining a minimum span against short
+    # table rules. Ignore isolated specks in the unused lower margin.
+    printed = np.flatnonzero(body.mean(axis=1) >= .025)
+    if printed.size and height * .5 <= printed[-1] < height * .9:
+        height = int(printed[-1]) + 1
+        body = body[:height]
     margin = round(width * 0.13)
     minimum = max(3, round(width * 0.004))
     max_rule = max(3, round(width * 0.012))
