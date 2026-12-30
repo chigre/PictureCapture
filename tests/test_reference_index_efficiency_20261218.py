@@ -273,3 +273,56 @@ def test_compact_reference_cancellation_cannot_publish_even_after_proof():
         return len(checks) >= 6
     assert owner._bulk_sorted_reference(words, cancelled, compact=True) is None
     assert len(checks) == 6
+
+
+def test_extended_cjk_identity_folding_is_exhaustive_for_supported_unicode():
+    # No compatibility ideographs, surrogate codepoints or unassigned holes
+    # can enter the compact path. Verify the actual Python UCD, not a sample.
+    ranges = ((0x3400, 0x4dbf), (0x20000, 0x2a6df),
+              (0x2a700, 0x2b73f), (0x2b740, 0x2b81f),
+              (0x2b820, 0x2ceaf), (0x2ceb0, 0x2ebef),
+              (0x2ebf0, 0x2ee5f), (0x30000, 0x3134f),
+              (0x31350, 0x323af))
+    for low, high in ranges:
+        for codepoint in range(low, high + 1):
+            ch = chr(codepoint)
+            accepted = owner._CANONICAL_REFERENCE_WORD(ch)
+            assert accepted == ch.isalnum()
+            if accepted:
+                assert ch.strip().casefold() == ch == unicodedata.normalize("NFKD", ch)
+                assert not unicodedata.combining(ch)
+    for ch in ("豈", "\U0002f800", "\ufe00", "\U000e0100", "\u0301", "\ud800",
+               "Ａ", "１", "É", "ß", "\u3000", "𠯩\U000e0100", "啁 𠯩"):
+        assert not owner._CANONICAL_REFERENCE_WORD(ch)
+
+
+@pytest.mark.parametrize("prefix", ["啁𠯩", "㐀詞", "\U00030000字"])
+def test_sorted_rare_cjk_compact_index_preserves_every_character_and_position(prefix):
+    words = [f"{prefix}{i:06}" for i in range(36000)]
+    expected = reference(words)
+    assert owner._reference_reuse_enabled(words, unicodedata)
+    keys, exact, positions, sorted_keys, order = owner._build_reference_indices(words, DEPS, compact=True)
+    assert isinstance(keys, tuple) and keys is sorted_keys
+    assert isinstance(order, range)
+    assert (list(keys), dict(exact), dict(positions), list(sorted_keys), list(order)) == expected
+    assert all(a is b for a, b in zip(keys, words))
+    for index in (0, 8191, 8192, len(words)-1):
+        assert exact[words[index]] == index
+        assert positions[words[index]] == [index]
+    words[0] = "changed"
+    assert keys[0] == prefix + "000000"
+
+
+@pytest.mark.parametrize("fault", ["duplicate", "unsorted", "variation", "compatibility", "unassigned"])
+def test_rare_cjk_falls_back_without_discarding_unicode_or_duplicate_identity(fault):
+    words = [f"啁𠯩{i:06}" for i in range(36000)]
+    if fault == "duplicate":
+        words[-1] = words[-2]
+    elif fault == "unsorted":
+        words[8191], words[8192] = words[8192], words[8191]
+    else:
+        words[-1] += {"variation": "\U000e0100", "compatibility": "\U0002f800",
+                      "unassigned": "\U0002a6e0"}[fault]
+    expected = reference(words)
+    assert owner._bulk_sorted_reference(words, None, compact=True) is owner._BULK_REFERENCE_INELIGIBLE
+    assert owner._build_reference_indices(words, DEPS, compact=True) == expected

@@ -23,7 +23,10 @@ def test_pinned_by_default_and_wheel_over_form_controls():
     assert "def _bind_shared_popup_wheel(popup, handlers)" in source
     assert '("<MouseWheel>", scroll_menu_wheel)' in source
     assert "_bind_shared_popup_wheel(popup, (" in source
-    assert "widget.bindtags(tags[:position] + (tag,) + tags[position:])" in source
+    assert "tag_popup_wheel_subtree(popup, tag)" in source
+    assert "tag_popup_wheel_subtree(panel, app.workspace_tools_wheel_tag)" in source
+    owner = (BASE / "ui" / "deferred_workspace_panel.py").read_text(encoding="utf-8")
+    assert "child.bindtags(tags[:position] + (tag,) + tags[position:])" in owner
     assert "app.workspace_tools_header = header" in source
     assert "section.winfo_reqheight()" in source
     assert "height = min(available_height, max(115, requested + header_height + 28))" in source

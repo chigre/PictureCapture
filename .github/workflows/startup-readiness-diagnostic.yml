@@ -46,7 +46,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: c7531a0f759a2c1a9cf3d1318796b3b9727846e7
+          ref: 95198c0e6495ea62184e7fe4073991cfa83ea460
           path: batch-baseline
       - name: Green pre-alpha optimization baseline
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -114,6 +114,13 @@ jobs:
             --baseline ../alpha-baseline --candidate . --pages 1000 --reference-words 360000 \
             --scan-mode P-alpha --mode maximized --mode compact --repeats 4 \
             --json ../startup-alpha-table-comparison.json
+      - name: Rare CJK reference index and first-input comparison
+        working-directory: candidate
+        run: |
+          xvfb-run -a uv run --locked --no-sync python scripts/benchmark_saved_session_startup.py \
+            --baseline ../batch-baseline --candidate . --pages 1000 --reference-words 360000 \
+            --reference-script rare-cjk --mode maximized --mode compact --repeats 4 \
+            --json ../startup-rare-cjk-comparison.json
       - name: Profile imports separately from timed trials
         working-directory: candidate
         run: |
@@ -141,4 +148,5 @@ jobs:
             startup-batch-L.json
             startup-batch-P.json
             startup-alpha-table-comparison.json
+            startup-rare-cjk-comparison.json
           if-no-files-found: warn

@@ -216,3 +216,22 @@ def test_multi_opacity_indexed_benchmark_fixture_has_exact_white_composite(tmp_p
                 with normalize_page_rgb(source) as actual:
                     assert actual.size == expected.size and actual.tobytes() == expected.tobytes()
                 assert expected.getpixel((0, 0)) == (255, 255, 255)
+
+
+def test_rare_cjk_fixture_uses_supplementary_headwords_in_source_and_reference(tmp_path, monkeypatch):
+    from picture_capture.io.formats import pdic_path
+    from picture_capture.text.encoding import read_noncomment_text_lines
+    monkeypatch.setattr(benchmark, "WIDTH", 600)
+    monkeypatch.setattr(benchmark, "HEIGHT", 900)
+    project = tmp_path / "rare"
+    benchmark._fixture(project, 1, 64, "L", reference_script="rare-cjk")
+    words = read_noncomment_text_lines(project / "wordslist.txt")
+    assert words == [f"啁𠯩{i:06d}" for i in range(64)]
+    # The classification sidecar contains the exact first-page source
+    # headword identities; ensure the fixture does not benchmark only a
+    # reference list detached from the actual proofreading rows.
+    import json
+    from picture_capture.proofreading.classification import classification_sidecar_path
+    sidecar = classification_sidecar_path(pdic_path(project / "page-0000.png"))
+    records = json.loads(sidecar.read_text(encoding="utf-8"))["entries"]
+    assert [entry["word"] for entry in records] == words[:32]

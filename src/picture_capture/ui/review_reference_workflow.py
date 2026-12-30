@@ -62,7 +62,22 @@ def _change_wordslist_locator_mode(self, deps: ReviewReferenceDeps, _event: tk.E
 
 
 _UNFILTERED_LOOKUP_KEY = re.compile(r"[a-zA-Z0-9\u4e00-\u9fff]+").fullmatch
-_CANONICAL_REFERENCE_WORD = re.compile(r"[a-z0-9\u4e00-\u9fff]+").fullmatch
+_BASIC_CANONICAL_REFERENCE_WORD = re.compile(r"[a-z0-9\u4e00-\u9fff]+").fullmatch
+# Unified ideographs, not compatibility ideographs (which can decompose).
+# The assigned-character check rejects reserved holes inside these blocks.
+_EXTENDED_CANONICAL_REFERENCE_WORD = re.compile(
+    r"[a-z0-9\u3400-\u4dbf\u4e00-\u9fff"
+    r"\U00020000-\U0002a6df\U0002a700-\U0002b73f\U0002b740-\U0002b81f"
+    r"\U0002b820-\U0002ceaf\U0002ceb0-\U0002ebef\U0002ebf0-\U0002ee5f"
+    r"\U00030000-\U0003134f\U00031350-\U000323af]+"
+).fullmatch
+
+
+def _CANONICAL_REFERENCE_WORD(word):
+    """Identity folding for lowercase ASCII and assigned unified ideographs."""
+    return bool(_BASIC_CANONICAL_REFERENCE_WORD(word)) or (
+        str.isalnum(word) and bool(_EXTENDED_CANONICAL_REFERENCE_WORD(word))
+    )
 
 
 def _reference_reuse_enabled(words, unicode_module) -> bool:
@@ -102,15 +117,19 @@ _BULK_REFERENCE_INELIGIBLE = object()
 
 
 def _canonical_reference_block(block):
-    """Prove canonical ASCII in bounded bulk; retain the Unicode regex fallback."""
-    # A concatenation of nonempty strings is lowercase ASCII alphanumeric
-    # iff each component is. Bound the temporary string before joining.
-    if block and isinstance(block[0], str) and str.isascii(block[0]):
+    """Prove canonical words in bounded bulk, including rare CJK characters."""
+    # A nonempty concatenation of canonical words remains canonical, and a
+    # canonical concatenation of nonempty words proves each constituent.
+    # This includes supplementary-plane ideographs, not compatibility forms.
+    if block and isinstance(block[0], str):
         try:
             lengths = list(map(str.__len__, block))
             if min(lengths) > 0 and sum(lengths) <= 262_144:
                 joined = "".join(block)
-                if joined.isascii() and joined.isalnum() and joined == joined.lower():
+                if joined.isascii():
+                    if joined.isalnum() and joined == joined.lower():
+                        return True
+                elif joined.isalnum() and _EXTENDED_CANONICAL_REFERENCE_WORD(joined):
                     return True
         except (TypeError, MemoryError):
             # Alternate input types and resource pressure retain the old proof.
@@ -183,7 +202,7 @@ def _reuse_reference_spellings(reference_words, unicodedata, cancelled=None):
             occurrences.append(i)
             continue
         canonical = bool(_CANONICAL_REFERENCE_WORD(word))
-        # These lowercase ASCII/digit/basic CJK strings have no whitespace
+        # These lowercase ASCII/digit/unified CJK strings have no whitespace
         # or decompositions. Keep the original immutable string instead of
         # allocating another full dictionary of identical spellings.
         if canonical:

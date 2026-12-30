@@ -45,7 +45,8 @@ WIDTH, HEIGHT = 3240, 4750
 FIXTURE_MARKER = ".pc-synthetic-startup-benchmark"
 
 
-def _fixture(root: Path, pages: int, reference_words: int, scan_mode: str = "RGB") -> None:
+def _fixture(root: Path, pages: int, reference_words: int, scan_mode: str = "RGB",
+             reference_script: str = "basic-cjk") -> None:
     from PIL import Image, ImageDraw
     from picture_capture import __version__
     from picture_capture.io.formats import pdic_path, write_pdic
@@ -53,6 +54,7 @@ def _fixture(root: Path, pages: int, reference_words: int, scan_mode: str = "RGB
     from picture_capture.persistence.project_storage import ensure_project_storage, settings_path
     from picture_capture.proofreading.classification import SIDECAR_FORMAT, classification_sidecar_path
 
+    prefix = {"basic-cjk": "字典詞", "rare-cjk": "啁𠯩"}[reference_script]
     root.mkdir()
     first = root / "page-0000.png"
     with Image.new("RGB", (WIDTH, HEIGHT), "white") as image:
@@ -87,14 +89,14 @@ def _fixture(root: Path, pages: int, reference_words: int, scan_mode: str = "RGB
     ).to_json(settings_path(root))
     with (root / "wordslist.txt").open("w", encoding="utf-8", newline="\n") as stream:
         for j in range(reference_words):
-            stream.write(f"字典詞{j:06d}\n")
+            stream.write(f"{prefix}{j:06d}\n")
     for i in range(pages):
         stem = f"page-{i:04d}"
         page = first if i == 0 else root / f"{stem}.png"
         if i:
             shutil.copyfile(first, page)
         rows = (
-            [Entry(f"字典詞{j:06d}", 80, 180 + 120 * j) for j in range(32)]
+            [Entry(f"{prefix}{j:06d}", 80, 180 + 120 * j) for j in range(32)]
             if i == 0
             else [Entry(f"詞{j}", 20 + 40 * (j % 8), 20 + 40 * j) for j in range(96)]
         )
@@ -552,7 +554,7 @@ def _run(args) -> dict:
     with tempfile.TemporaryDirectory(prefix="pc-startup-benchmark-") as directory:
         base = Path(directory)
         fixture = base / "fixture"
-        _fixture(fixture, args.pages, args.reference_words, args.scan_mode)
+        _fixture(fixture, args.pages, args.reference_words, args.scan_mode, args.reference_script)
         source_hash = hashlib.sha256((fixture / "page-0000.png").read_bytes()).hexdigest()
         for mode in args.mode:
             if baseline is None:
@@ -597,7 +599,8 @@ def _run(args) -> dict:
             summaries[mode] = _summarize(samples, mode, checkouts)
     return {"synthetic": True, "filesystem_cache": "fixture copied; not cold-disk",
             "scan_mode": args.scan_mode, "pages": args.pages, "image_size": [WIDTH, HEIGHT],
-            "reference_words": args.reference_words, "repeats_per_case": args.repeats,
+            "reference_words": args.reference_words, "reference_script": args.reference_script,
+            "repeats_per_case": args.repeats,
             "revisions": {label: _revision(checkout) for label, checkout in checkouts.items()},
             "packages": package_identities,
             "summary": summaries, "trials": results}
@@ -610,6 +613,7 @@ def main() -> int:
     parser.add_argument("--baseline-installed", type=Path, help="installed package root for baseline")
     parser.add_argument("--candidate-installed", type=Path, help="installed package root for candidate")
     parser.add_argument("--scan-mode", choices=["RGB", "1", "L", "LA", "RGBA", "P", "P-alpha"], default="RGB")
+    parser.add_argument("--reference-script", choices=["basic-cjk", "rare-cjk"], default="basic-cjk")
     parser.add_argument("--mode", choices=MODES, action="append")
     parser.add_argument("--pages", type=int, default=1000)
     parser.add_argument("--reference-words", type=int, default=360000)
