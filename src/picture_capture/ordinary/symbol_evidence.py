@@ -88,6 +88,18 @@ def detect_ordinary_symbol_entries(
     understanding: Any,
     settings: AppSettings,
 ) -> list[Entry]:
+    """Unify template and explicit prefix evidence before Layout row promotion."""
+    entries = _sampled_entries(image, understanding, settings)
+    if getattr(settings, "profile_allow_marker_prefix", False):
+        from ..layout.page_understanding import uses_cjk_script
+        from .circle_prefix import recover_circle_prefixes
+
+        if uses_cjk_script(settings):
+            return recover_circle_prefixes(entries, image, understanding.layout, settings)
+    return entries
+
+
+def _sampled_entries(image: Image.Image, understanding: Any, settings: AppSettings) -> list[Entry]:
     """Return entry boundaries whose row start matches a sampled symbol role."""
     if not _enabled(settings):
         return []

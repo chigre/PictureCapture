@@ -1,0 +1,89 @@
+"""Standalone circular markers must be opted into, repeated and text-backed."""
+from types import SimpleNamespace
+
+from PIL import Image, ImageDraw
+import pytest
+
+from picture_capture.models import AppSettings, Entry
+from picture_capture.ordinary.circle_prefix import recover_circle_prefixes
+from picture_capture.profile.indent_ui import apply_indent_type_label
+from picture_capture.processing import detect_entries
+
+
+def sample():
+    settings = AppSettings(
+        detection_method="left_edge", ordinary_auto_layout=False,
+        columns=1, manual_x=40, column_width=360, start_y=40,
+        character_height=18, dictionary_profile_id="cjk_visual", ocr_language="chi_sim",
+        profile_symbol_inventory_version=1, profile_allow_marker_prefix=True, profile_entry_marker_symbols="○●",
+    )
+    apply_indent_type_label(settings, "无明显缩进")
+    image = Image.new("RGB", (450, 780), "white")
+    pen = ImageDraw.Draw(image)
+    for i in range(24):
+        y = 47 + i * 29
+        for x in range(58, 375, 19):
+            pen.rectangle((x, y, x + 13, y + 17), fill="black")
+        if i % 3 == 0:
+            pen.ellipse((41, y + 3, 52, y + 14),
+                        outline="black", fill=None if i % 2 else "black", width=1)
+        else:
+            pen.rectangle((41, y + 3, 52, y + 14), outline="black", width=1)
+    layout = SimpleNamespace(
+        ordinary_line_height=18, body_top=40, body_bottom=760,
+        columns=[SimpleNamespace(left=40, right=400)],
+        transform=SimpleNamespace(kind="identity"),
+    )
+    return settings, image, layout
+
+
+def test_ordinary_circle_pipeline_requires_project_intent():
+    settings, image, _ = sample()
+    entries, _ = detect_entries(image, settings)
+    assert [e.y for e in entries] == pytest.approx([47 + i * 87 for i in range(8)], abs=3)
+    settings.profile_symbol_visual_rescue_enabled = False
+    assert [e.y for e in detect_entries(image, settings)[0]] == [e.y for e in entries]
+    settings.profile_allow_marker_prefix = False
+    assert detect_entries(image, settings)[0] == []
+
+
+@pytest.mark.parametrize("option,value", [
+    ("profile_symbol_inventory_enabled", False),
+    ("profile_symbol_inventory_version", 0),
+    ("profile_entry_marker_symbols", "◆"),
+    ("profile_allow_marker_prefix", False),
+])
+def test_disabled_or_different_inventory(option, value):
+    settings, image, layout = sample()
+    setattr(settings, option, value)
+    assert not recover_circle_prefixes([], image, layout, settings)
+
+
+def test_circle_kinds_duplicates_and_insufficient_support():
+    settings, image, layout = sample()
+    settings.profile_entry_marker_symbols = "○"
+    first = Entry(word="留", x=40, y=134)
+    kept = recover_circle_prefixes([first], image, layout, settings)
+    assert kept[0] is first and len(kept) == 4
+    assert [e.y for e in kept] == pytest.approx([134, 308, 482, 656], abs=2)
+    layout.body_bottom = 410
+    assert recover_circle_prefixes([first], image, layout, settings) == [first]
+
+
+def test_body_circles_and_isolated_symbols_do_not_create_lines():
+    settings, image, layout = sample()
+    pen = ImageDraw.Draw(image)
+    pen.rectangle((0, 0, 56, image.height), fill="white")
+    for y in range(50, 710, 29):
+        pen.ellipse((134, y, 145, y + 11), fill="black")
+        pen.ellipse((41, y, 52, y + 11), fill="black")
+        pen.rectangle((55, y, 101, y + 11), fill="white")
+    assert not recover_circle_prefixes([], image, layout, settings)
+
+
+def test_one_pixel_gap_does_not_connect_marker_to_neighbor():
+    settings, image, layout = sample()
+    pen = ImageDraw.Draw(image)
+    for y in range(47, 740, 29):
+        pen.rectangle((54, y, 57, y + 17), fill="black")
+    assert len(recover_circle_prefixes([], image, layout, settings)) == 8
