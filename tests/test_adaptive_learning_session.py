@@ -235,3 +235,36 @@ def test_mixed_frozen_recommendation_needs_all_holdout_layouts(tmp_path):
     assert session.report()["recommended_bundle"] is not None
     session.layout_assignments[session.splits["holdout"][-1]]={"status":"unseen","group":None}
     assert session.report()["recommended_bundle"] is None
+
+
+def test_cross_kind_union_when_groups_have_different_anchor_families(tmp_path,monkeypatch):
+    from types import SimpleNamespace as NS
+    from picture_capture.profile import adaptive_learning_session as learning
+    from test_ordinary_attribute_pair_layout import fixture
+
+    session=ProjectLearningSession([tmp_path/f"{i}.png" for i in range(18)],range(18),Settings())
+    discovery=session.splits["discovery"]
+    for group_no,indices in enumerate((discovery[:3],discovery[3:])):
+        for i in indices:
+            session.layout_signatures[i]={"density":.1,"x":[1.,0.] if group_no==0 else [0.,1.],"y":[1.]}
+            p=[NS(page=f"{i}.png",group=group_no) for _ in range(8)]
+            session.layout_samples[i]=(p,p,p)
+    page,profile=fixture()
+    page.close()
+    single={"version":1,"threshold":.76,"sample":{"size":[8,8],
+        "bitmap":(bytes([0]*32+[255]*32)).hex(),"width_ratio":.03,
+        "height_ratio":.03,"column_center":.10},
+        "anchor_offset_ratio":.04,"center_radius":.04}
+    def pair_learner(p,n):
+        return {"status":"candidate","config":{"version":1,"enabled":False,
+                "threshold":.76,"profile":profile}} if p[0].group==0 else {"status":"abstain"}
+    def single_learner(p,n):
+        return {"status":"candidate","profile":single} if p[0].group==1 else {"status":"abstain"}
+    monkeypatch.setattr(learning,"learn_attribute_pair",pair_learner)
+    monkeypatch.setattr(learning,"learn_single_anchor",single_learner)
+    session._discover()
+    assert len(session.attempts)==1
+    attempt=session.attempts[0]
+    assert attempt["mixed_layout"]
+    assert [m["kind"] for m in attempt["bundle"]["models"]]==["attribute_pair","single_anchor"]
+    assert all(m["payload"]["threshold"]==.76 for m in attempt["bundle"]["models"])
