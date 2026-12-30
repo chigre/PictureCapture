@@ -17,8 +17,8 @@ def suppressed_peaks(scores, *, dx, dy, threshold, limit):
         return
     rows, cols = scores.shape
     # Sparse matches are common for nonmatching glyphs. Do not build an
-    # index unless at least two peaks have actually been accepted.
-    direct = limit if rows <= BLOCK_ROWS * 2 else min(2, limit)
+    # index unless at least five peaks have actually been accepted.
+    direct = limit if rows <= BLOCK_ROWS * 2 else min(5, limit)
     for _ in range(direct):
         y, x = divmod(int(np.argmax(scores)), cols)
         score = float(scores[y, x])
