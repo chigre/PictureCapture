@@ -39,6 +39,86 @@ def _fill_tiny_vertical_gaps(active: np.ndarray, maximum_gap: int = 1) -> np.nda
     return result
 
 
+def _paired_strip_height(
+    ink: np.ndarray,
+    starts: list[int],
+    column_width: int,
+    seed: int,
+    center: float,
+) -> tuple[int, dict[str, float | int]] | None:
+    """Verify noisy row fronts against independent ink at the far side.
+
+    A mixture of short and tall scripts can make a single projection too
+    variable to trust. Require aligned tops AND bottoms in disjoint strips,
+    then agreement between physical columns. Never pool staggered row tops.
+    """
+    if len(starts) < 2 or center <= 1.22 * seed or column_width < 8 * center:
+        return None
+    width = round(.42 * column_width)
+    tolerance = max(1, round(.12 * center))
+
+    def bands(strip: np.ndarray) -> list[tuple[int, int]]:
+        active = strip.sum(axis=1) >= max(2, round(.003 * strip.shape[1]))
+        return [(a, b) for a, b in _runs(_fill_tiny_vertical_gaps(active))
+                if max(6, round(.65 * seed)) <= b - a <= round(2.1 * seed)]
+
+    measured: list[float] = []
+    medians = []
+    previous_end = 0
+    for left in sorted(int(x) for x in starts):
+        right = left + column_width
+        if left < previous_end or right > ink.shape[1]:
+            return None
+        previous_end = right
+        front = bands(ink[:, left:left + width])
+        back = bands(ink[:, left + column_width // 2:right])
+        if min(len(front), len(back)) < 8:
+            continue
+        # Monotone one-to-one join, linear in the number of bands.
+        samples = []
+        j = 0
+        for top, bottom in front:
+            while j < len(back) and back[j][0] < top - tolerance:
+                j += 1
+            if j == len(back):
+                break
+            a, b = back[j]
+            if abs(a - top) <= tolerance and abs(b - bottom) <= tolerance:
+                samples.append(((bottom - top) + (b - a)) / 2)
+                j += 1
+        if len(samples) < max(8, .35 * len(front)):
+            continue
+        median = float(np.median(samples))
+        if abs(median - center) > tolerance:
+            return None
+        low, high = np.percentile(samples, [10, 90])
+        if high - low > max(4.0, median * .18):
+            continue
+        # Require a repeated ordinary-row cadence in this column. Sparse
+        # isolated titles cannot establish a new scale by themselves.
+        gaps = np.diff([(a + b) / 2 for a, b in front])
+        regular = gaps[(gaps >= median * 1.08) & (gaps <= median * 1.65)]
+        if len(regular) < max(6, .4 * len(gaps)):
+            continue
+        pitch = float(np.median(regular))
+        if np.count_nonzero(np.abs(regular - pitch) <= .12 * pitch) < 6:
+            continue
+        medians.append(median)
+        measured.extend(samples)
+
+    if len(medians) < 2 or max(medians) - min(medians) > tolerance:
+        return None
+    median = float(np.median(measured))
+    low, high = np.percentile(measured, [10, 90])
+    spread = float(high - low)
+    if spread > max(4.0, median * .18):
+        return None
+    return round(median), {
+        "samples": len(measured), "median": median, "spread": spread,
+        "paired_columns": len(medians),
+    }
+
+
 def observed_character_height(
     image: Image.Image,
     settings: Any,
@@ -119,6 +199,16 @@ def observed_character_height(
     q10, q90 = (float(v) for v in np.percentile(kept, [10, 90]))
     spread = q90 - q10
     if center <= 0 or spread > max(4.0, center * 0.18):
+        # Marker diameter and lane checks depend on the physical text
+        # scale. Do not retune indentation-only or transformed profiles.
+        if (getattr(settings, "layout_transform", "identity") == "identity"
+                and getattr(settings, "profile_allow_marker_prefix", False)
+                and getattr(settings, "profile_symbol_inventory_enabled", False)
+                and getattr(settings, "profile_symbol_inventory_version", 0) >= 1
+                and str(getattr(settings, "profile_entry_marker_symbols", "") or "").strip()):
+            paired = _paired_strip_height(ink[top:bottom], starts, column_width, current, center)
+            if paired is not None:
+                return paired
         return None, {
             "samples": int(kept.size),
             "median": center,
