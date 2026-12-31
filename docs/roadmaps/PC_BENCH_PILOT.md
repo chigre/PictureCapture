@@ -67,11 +67,21 @@ source and truth digests. Report includes both run identities, pooled and
 stratified candidate-minus-baseline deltas, page-level deltas, newly failed
 and recovered pages, and explicit regression signals (increased missed or
 spurious entries, edit count, failed status, or decreased exact texts).
+The additive `reference_transitions` counts are reported per page and
+pooled: matched in both, missed in both, newly matched, newly missed, and
+improved/worsened/unchanged absolute canonical V error among references
+matched by both runs. The exact same ordered reference indices are compared
+after independent geometry alignment of each run. A new miss masked by
+equal or improved net FN counts, or a worsened displacement of a jointly
+matched reference, produces a regression signal. No individual coordinates
+or entry text are emitted. Duplicate or ambiguous reference positions use
+the existing deterministic tie-break; these counts describe matcher
+assignments, not persistent prediction identity or independently adjudicated
+physical-line transitions.
 Undefined rates remain null. A pooled improvement does not erase a
-regressed page. Regression signals are descriptive, not a statistical test,
-a release threshold or a measure of individual-entry transitions. Model and
-configuration differences remain visible; they may confound revision
-effects. No candidate is automatically selected. Use `--page-details` for
+regressed page. Regression signals are descriptive, not a statistical test
+or release threshold. Model and configuration differences remain visible;
+they may confound revision effects. No candidate is automatically selected. Use `--page-details` for
 a single run's per-page metrics. Page identifiers must be anonymized before
 sharing either report. Inputs remain read-only, and no text or file path is
 emitted.

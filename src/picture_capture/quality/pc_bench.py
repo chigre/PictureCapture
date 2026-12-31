@@ -100,7 +100,7 @@ def edit_distance(left, right):
     return prior[-1]
 
 
-def page_counts(predictions, truth, tolerance):
+def page_counts(predictions, truth, tolerance, *, _reference_offsets=None):
     """Match geometry only, then quantify exact text, edits and missed words."""
     if type(tolerance) is not int or tolerance < 0:
         raise ValueError("tolerance must be a nonnegative integer")
@@ -108,6 +108,13 @@ def page_counts(predictions, truth, tolerance):
     ref = _entry_rows(truth, truth=True)
     pairs = match_sorted_marker_rows([r[:2] for r in pred], [r[:2] for r in ref], tolerance)
     pi, ri = {p for p, _ in pairs}, {r for _, r in pairs}
+    if _reference_offsets is not None:
+        # Same immutable truth sequence for both runs. None means missed;
+        # zero is a genuine exact-position match. Never include text or XY.
+        offsets = [None] * len(ref)
+        for p, r in pairs:
+            offsets[r] = abs(pred[p][1] - ref[r][1])
+        _reference_offsets.extend(offsets)
     edits = sum(edit_distance(pred[p][2], ref[r][2]) for p, r in pairs)
     missed_chars = sum(len(row[2]) for i, row in enumerate(ref) if i not in ri)
     extra_chars = sum(len(row[2]) for i, row in enumerate(pred) if i not in pi)
@@ -243,7 +250,8 @@ def produce_predictions(manifest_path, *, split, revision, config_sha256, model_
                 pages=pages, **({"prediction_scope": scope} if scope == "geometry_only" else {}))
 
 
-def evaluate(manifest_path, predictions_path, *, split="test", tolerance=12, page_details=False):
+def evaluate(manifest_path, predictions_path, *, split="test", tolerance=12, page_details=False,
+             _alignment_by_page=None):
     """Verify source/truth hashes, complete split coverage, then score each book.
 
     No OCR execution, dataset transfer, write-back, text or path in report.
@@ -307,7 +315,11 @@ def evaluate(manifest_path, predictions_path, *, split="test", tolerance=12, pag
             raise ValueError("Failed page must explicitly contain an empty entries list")
         if geometry_only and any(text for _, _, text in _entry_rows(prediction.get("entries"))):
             raise ValueError("Geometry-only predictions cannot contain recognized text")
-        row = page_counts(prediction.get("entries"), truth.get("entries"), tolerance)
+        offsets = [] if _alignment_by_page is not None else None
+        row = page_counts(prediction.get("entries"), truth.get("entries"), tolerance,
+                          _reference_offsets=offsets)
+        if _alignment_by_page is not None:
+            _alignment_by_page[(bid, pid)] = offsets
         row["failed_pages"] = int(failed)
         results[bid].append(row)
         if page_details:
@@ -350,12 +362,42 @@ def _score_delta(before, after):
     }
 
 
+_REFERENCE_TRANSITION_KEYS = (
+    "matched_both", "missed_both", "newly_matched", "newly_missed",
+    "position_improved", "position_worsened", "position_unchanged",
+)
+
+
+def _reference_transitions(before, after):
+    """Compare the same ordered reference indices, not prediction identities.
+
+    Each entry is an absolute V error or None for a missed reference.
+    The matching algorithm and tie-break remain unchanged. Only references
+    matched by BOTH runs can contribute to positional change.
+    """
+    if len(before) != len(after):
+        raise ValueError("Comparison reference coverage changed")
+    counts = dict.fromkeys(_REFERENCE_TRANSITION_KEYS, 0)
+    for a, b in zip(before, after, strict=True):
+        if a is None:
+            counts["missed_both" if b is None else "newly_matched"] += 1
+        elif b is None:
+            counts["newly_missed"] += 1
+        else:
+            counts["matched_both"] += 1
+            key = ("position_improved" if b < a else
+                   "position_worsened" if b > a else "position_unchanged")
+            counts[key] += 1
+    return counts
+
+
 def compare_runs(manifest_path, baseline_path, candidate_path, *, split="test", tolerance=12):
     """Paired full-coverage comparison without hiding failed or regressed pages."""
+    baseline_offsets, candidate_offsets = {}, {}
     baseline = evaluate(manifest_path, baseline_path, split=split, tolerance=tolerance,
-                        page_details=True)
+                        page_details=True, _alignment_by_page=baseline_offsets)
     candidate = evaluate(manifest_path, candidate_path, split=split, tolerance=tolerance,
-                         page_details=True)
+                         page_details=True, _alignment_by_page=candidate_offsets)
     for key in ("manifest_sha256", "dataset_kind", "dataset_version", "split", "tolerance", "text_unit"):
         if baseline[key] != candidate[key]:
             raise ValueError("Comparison requires the same frozen dataset and scoring contract")
@@ -364,9 +406,10 @@ def compare_runs(manifest_path, baseline_path, candidate_path, *, split="test", 
     def page_map(report):
         return {(row["dictionary_id"], row["page_id"]): row for row in report.pop("per_page")}
     before, after = page_map(baseline), page_map(candidate)
-    if before.keys() != after.keys():
+    if not (before.keys() == after.keys() == baseline_offsets.keys() == candidate_offsets.keys()):
         raise ValueError("Comparison page coverage changed")
     rows = []
+    pooled_transitions = dict.fromkeys(_REFERENCE_TRANSITION_KEYS, 0)
     newly_failed = recovered = 0
     for key in sorted(before):
         a, b = before[key], after[key]
@@ -379,8 +422,17 @@ def compare_runs(manifest_path, baseline_path, candidate_path, *, split="test", 
                  if delta[metric] is not None and delta[metric] > 0]
         if delta["exact_text"] is not None and delta["exact_text"] < 0:
             worse.append("exact_text")
+        transitions = _reference_transitions(baseline_offsets[key], candidate_offsets[key])
+        for name, count in transitions.items():
+            pooled_transitions[name] += count
+        # Report losses hidden by a net improvement or equal FN count.
+        # Ordinary increased FN is already a regression signal.
+        if transitions["newly_missed"] and delta["fn"] <= 0:
+            worse.append("newly_missed_reference")
+        if transitions["position_worsened"]:
+            worse.append("matched_reference_position_worsened")
         rows.append({"dictionary_id": key[0], "page_id": key[1], "delta": delta,
-                     "regression_signals": worse})
+                     "reference_transitions": transitions, "regression_signals": worse})
     strata = {}
     for name in ("per_dictionary", "per_language", "per_layout"):
         if baseline[name].keys() != candidate[name].keys():
@@ -392,9 +444,12 @@ def compare_runs(manifest_path, baseline_path, candidate_path, *, split="test", 
         "baseline": baseline, "candidate": candidate,
         "delta": {"pooled": _score_delta(baseline["pooled"], candidate["pooled"]), **strata},
         "per_page": rows,
+        "reference_transitions": pooled_transitions,
         "pages_with_regression_signals": sum(bool(row["regression_signals"]) for row in rows),
         "newly_failed_pages": newly_failed, "recovered_pages": recovered,
-        "limitation": "Paired descriptive deltas, not statistical significance or individual-entry transitions. "
+        "limitation": "Paired descriptive deltas and reference-index transitions under the deterministic geometry matcher, "
+                      "not statistical significance or persistent prediction identity. "
+                      "Position changes use only references matched in both runs. "
                       "Different declared configs/models may confound revision effects. "
                       "Use anonymized page identifiers before sharing.",
     }
