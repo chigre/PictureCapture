@@ -404,7 +404,10 @@ def _spans_two_body_rows(
     for start, stop in _runs(~glyph.any(axis=1)):
         if stop - start < .3 * reference:
             continue
-        if not all(.5 * reference <= side <= 1.1 * reference for side in (start, height - stop)):
+        # Quantize the upper bound to the nearest raster row. An 18px
+        # body at a 16px reference otherwise fails by four tenths of a pixel.
+        if not all(.5 * reference <= side <= round(1.1 * reference)
+                   for side in (start, height - stop)):
             continue
         clear = ~ink[y0 + start:y0 + stop].any(axis=1)
         if not any(b - a >= .16 * reference for a, b in _runs(clear)):

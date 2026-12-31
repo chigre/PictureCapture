@@ -64,11 +64,20 @@ def _screened_rows(gray: np.ndarray, scale: float) -> list[tuple[int, bool]]:
         else:
             bands.append((top, bottom))
     found = []
+    faded = []
     for top, bottom in bands:
         if not 1.75 * scale <= bottom - top <= 3.3 * scale:
             continue
         tiles = np.array_split(dots[top:bottom], 8, axis=1)
-        if sum(tile.mean() >= .005 for tile in tiles) < 7:
+        densities = [tile.mean() for tile in tiles]
+        full = sum(d >= .005 for d in densities) >= 7
+        # Heavy label ink can obscure the dots under the first two tiles.
+        # Require a distributed screen beyond the label and residual dots
+        # under it. Never use this weaker evidence to establish a pattern.
+        if not full and not (
+            min(densities[:2]) >= .003 and min(densities[2:]) >= .005
+            and sum(d >= .015 for d in densities[2:]) >= 4
+        ):
             continue
         # The label itself must be front-aligned, substantial dark print.
         # Its first strokes can sit several pixels below the screen edge.
@@ -78,12 +87,18 @@ def _screened_rows(gray: np.ndarray, scale: float) -> list[tuple[int, bool]]:
             continue
         if not dark[:, :round(scale)].any() or dark.mean() < .045:
             continue
+        y = top + int(ys[0])
         numbered = (
             ys[-1] - ys[0] + 1 >= 1.5 * scale
-            and all(tile.mean() >= .015 for tile in tiles)
+            and (not full or min(densities) >= .015)
             and _numbered_banner(gray[top:bottom], scale, paper - 100)
         )
-        found.append((top + int(ys[0]), numbered))
+        if full:
+            found.append((y, numbered))
+        elif numbered:
+            faded.append((y, False))
+    if len(found) >= 2 and any(numbered for _, numbered in found):
+        return sorted(found + faded)
     return found
 
 

@@ -194,3 +194,45 @@ def test_grouped_body_rows_cannot_supply_one_oversized_head(monkeypatch):
     mask[65:80, 68:222:2] = True
     mask[57:65, 41:44] = True  # Real tall first glyph crosses both lines.
     assert len(detect()[0]) == 1
+
+
+def test_grouped_words_allow_integer_rounding_but_still_require_a_column_gap():
+    from picture_capture.ordinary.large_head_evidence import _spans_two_body_rows
+
+    ink = np.zeros((36, 180), dtype=bool)
+    ink[:11, :33] = ink[18:, :33] = True
+    ink[:15, 45:170:2] = ink[18:, 45:170:2] = True
+    assert _spans_two_body_rows(ink, (0, 0, 33, 36), 16)
+    ink[17, :33] = True  # genuinely taller lower part
+    assert not _spans_two_body_rows(ink, (0, 0, 33, 36), 16)
+    ink[17, :33] = False
+    ink[14:19, 100] = True
+    assert not _spans_two_body_rows(ink, (0, 0, 33, 36), 16)
+
+
+def test_faded_label_requires_repeated_strong_screens_and_a_number_in_its_column():
+    from picture_capture.ordinary.screened_heading import screened_heading_evidence
+
+    gray, layout = _screened_page()
+    gray[51:68, 202:228] = 10
+    gray[107:155] = gray[35:83]
+    # Five dots per leading tile beneath the dark label. Remaining tiles
+    # contain the regular screen. The digit block stays separate.
+    gray[107:155, 20:78] = 255
+    gray[115:147, 28:96:3] = 10
+    gray[115:147, 29:96:3] = 10
+    gray[108:113:2, [24, 54]] = 210
+    gray[150:154:2, [24, 54]] = 210
+
+    def detect():
+        return [e.y for e in screened_heading_evidence(Image.fromarray(gray), layout)]
+
+    assert detect() == [43, 115, 188]
+    gray[123:140, 202:228] = 255
+    assert detect() == [43, 188]
+    gray[123:140, 202:228] = 10
+    gray[51:68, 202:228] = 255  # no corroborating numbered heading
+    assert detect() == [43, 188]
+    gray[51:68, 202:228] = 10
+    gray[180:228] = 255  # faded screen cannot supply the second strong example
+    assert detect() == []
