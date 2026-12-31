@@ -93,9 +93,13 @@ def detect_ordinary_symbol_entries(
     if getattr(settings, "profile_allow_marker_prefix", False):
         from ..layout.page_understanding import uses_cjk_script
         from .circle_prefix import recover_circle_prefixes
+        from .screened_heading import mixed_display_enabled, screened_heading_evidence
 
         if uses_cjk_script(settings):
-            return recover_circle_prefixes(entries, image, understanding.layout, settings)
+            layout = understanding.layout
+            entries = recover_circle_prefixes(entries, image, layout, settings)
+            if mixed_display_enabled(settings, layout):
+                entries = [*entries, *screened_heading_evidence(image, layout)]
     return entries
 
 

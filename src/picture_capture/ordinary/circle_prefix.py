@@ -32,6 +32,13 @@ def _circle_kind(mask: np.ndarray) -> str | None:
     axis = mask[:, w // 2]
     if all(part.any() for part in (mid[:w // 2], mid[w // 2:], axis[:h // 2], axis[h // 2:])):
         return "open"
+    # A pale spot can erase a pixel on exactly the tested central ray.
+    # Accept only a strong annulus with ink in every angular sector.
+    if ring >= .70 and mask[r2 > 1.04].mean() <= .10:
+        angles = np.arctan2((yy[mask] + .5) / h - .5, (xx[mask] + .5) / w - .5)
+        sectors, _ = np.histogram(angles, bins=16, range=(-np.pi, np.pi))
+        if sectors.all():
+            return "open"
     return None
 
 

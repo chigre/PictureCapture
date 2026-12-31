@@ -87,3 +87,16 @@ def test_one_pixel_gap_does_not_connect_marker_to_neighbor():
     for y in range(47, 740, 29):
         pen.rectangle((54, y, 57, y + 17), fill="black")
     assert len(recover_circle_prefixes([], image, layout, settings)) == 8
+
+
+def test_pale_gap_on_circle_requires_full_angular_coverage():
+    import numpy as np
+    from picture_capture.ordinary.circle_prefix import _circle_kind
+
+    y, x = np.indices((13, 13))
+    radius = np.hypot(x - 6, y - 6)
+    ring = (radius >= 4.6) & (radius < 6.5)
+    ring[6, :3] = False
+    assert _circle_kind(ring) == "open"
+    ring[3:10, :5] = False
+    assert _circle_kind(ring) is None

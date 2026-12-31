@@ -25,10 +25,11 @@ from PIL import Image
 
 from ..models import AppSettings, Entry
 from ..ordinary.large_head_role_guard import (
+    HARD_ROLE_OVERRIDE_RATIO,
     _nearest_row,
     strict_candidate_starts_at_row_front,
 )
-from ..ordinary.visual import _components, _otsu
+from ..ordinary.visual import _components, _otsu, _runs
 
 
 def _uses_cjk_large_heads(settings: AppSettings) -> bool:
@@ -383,6 +384,52 @@ def _candidate_boxes(
     return result
 
 
+def _isolated_display_glyphs(
+    ink: np.ndarray, origin: int, reference: float,
+) -> list[tuple[int, int, int, int]]:
+    """Recover a separated first glyph on a line of oversized display type.
+
+    On mixed marker pages a shaded heading can fuse into the pronunciation
+    and right-aligned number. Measure the whole row's clearance first, then
+    isolate only the first glyph. Never use a whole title's height to
+    authorize a short leading character.
+    """
+    body = ink[:, origin:]
+    if body.shape[1] < 6 * reference:
+        return []
+    rows = _runs(body.sum(axis=1) >= max(3, round(.14 * reference)))
+    minimum = HARD_ROLE_OVERRIDE_RATIO * reference
+    found = []
+    for i, (top, bottom) in enumerate(rows):
+        # Require observed separation on both sides, including the preceding
+        # printed line. A running title at the top is not an entry.
+        if not i or not minimum - 2 <= bottom - top <= 2.6 * reference:
+            continue
+        following = rows[i + 1][0] if i + 1 < len(rows) else len(body)
+        if top - rows[i - 1][1] < .65 * reference or following - bottom < .28 * reference:
+            continue
+        density = body[top:bottom].sum(axis=0)
+        active = np.flatnonzero(density >= 2)
+        if active.size < 2 * reference or active[0] > .95 * reference:
+            continue
+        left = int(active[0])
+        right = next((a for a, b in _runs(density <= 1)
+                      if 1.1 * reference <= a - left <= 2.2 * reference
+                      and b - a >= max(2, .10 * reference)), None)
+        if right is None or active[-1] - right < reference:
+            continue
+        # Restore thin edge strokes lost by the whole-row noise threshold.
+        glyph = body[top - 1:bottom + 1, left:right]
+        ys = np.flatnonzero(glyph.any(axis=1))
+        if not ys.size or ys[-1] - ys[0] + 1 < minimum:
+            continue
+        if not .09 <= glyph.mean() <= .60 or ys.size < .85 * (bottom - top):
+            continue
+        found.append((origin + left, top - 1 + int(ys[0]),
+                      origin + right, top + int(ys[-1])))
+    return found
+
+
 def observed_body_line_reference(layout: Any) -> float:
     """Return a conservative ordinary-row height for large-head comparison."""
     baseline = max(
@@ -446,6 +493,7 @@ def detect_ordinary_large_head_entries(
     role mutation; it is only populated when explicitly requested by the UI.
     """
     from ..layout.column_drift import _analysis_left_for_column
+    from .screened_heading import mixed_display_enabled
 
     if not _uses_cjk_large_heads(settings):
         return []
@@ -483,6 +531,12 @@ def detect_ordinary_large_head_entries(
                 [] if diagnostics is not None else None
             )
             candidates = _candidate_boxes(ink, line_height, observed_boxes)
+            if mixed_display_enabled(settings, layout):
+                for box in _isolated_display_glyphs(ink, -local_shift, line_height):
+                    if box not in candidates:
+                        candidates.append(box)
+                        if observed_boxes is not None:
+                            observed_boxes.append({"box": box, "reason": "geometry_pass"})
             if diagnostics is not None and observed_boxes is not None:
                 for observed in observed_boxes:
                     x0, y0, x1, y1 = observed["box"]
