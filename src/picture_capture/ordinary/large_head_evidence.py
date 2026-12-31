@@ -384,6 +384,36 @@ def _candidate_boxes(
     return result
 
 
+def _spans_two_body_rows(
+    ink: np.ndarray, box: tuple[int, int, int, int], reference: float,
+) -> bool:
+    """Reject a grouped pair of text fragments separated across the column.
+
+    A gap inside a disconnected glyph alone is insufficient. Require two
+    ordinary-height pieces, a common whitespace band through the whole
+    column and substantial independent print to the right on both rows.
+    """
+    x0, y0, x1, y1 = box
+    height = y1 - y0
+    if not HARD_ROLE_OVERRIDE_RATIO * reference <= height <= 2.4 * reference:
+        return False
+    glyph = ink[y0:y1, x0:x1]
+    rest = ink[y0:y1, x1:]
+    if rest.shape[1] < 4 * reference:
+        return False
+    for start, stop in _runs(~glyph.any(axis=1)):
+        if stop - start < .3 * reference:
+            continue
+        if not all(.5 * reference <= side <= 1.1 * reference for side in (start, height - stop)):
+            continue
+        clear = ~ink[y0 + start:y0 + stop].any(axis=1)
+        if not any(b - a >= .16 * reference for a, b in _runs(clear)):
+            continue
+        if all(part.any(axis=0).sum() >= 3 * reference for part in (rest[:start], rest[stop:])):
+            return True
+    return False
+
+
 def _isolated_display_glyphs(
     ink: np.ndarray, origin: int, reference: float,
 ) -> list[tuple[int, int, int, int]]:
@@ -531,9 +561,14 @@ def detect_ordinary_large_head_entries(
                 [] if diagnostics is not None else None
             )
             candidates = _candidate_boxes(ink, line_height, observed_boxes)
+            separate_rows = set()
             if mixed_display_enabled(settings, layout):
+                separate_rows = {
+                    box for box in candidates if _spans_two_body_rows(ink, box, line_height)
+                }
+                candidates = [box for box in candidates if box not in separate_rows]
                 for box in _isolated_display_glyphs(ink, -local_shift, line_height):
-                    if box not in candidates:
+                    if box not in candidates and box not in separate_rows:
                         candidates.append(box)
                         if observed_boxes is not None:
                             observed_boxes.append({"box": box, "reason": "geometry_pass"})
@@ -545,6 +580,8 @@ def detect_ordinary_large_head_entries(
                         analysis_left + int(x1), top + int(y1),
                     )
                     status = str(observed["reason"])
+                    if status == "geometry_pass" and observed["box"] in separate_rows:
+                        status = "separate_body_rows"
                     if status == "geometry_pass":
                         semantic_box = (
                             int(x0 + local_shift), int(y0),

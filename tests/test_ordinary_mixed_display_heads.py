@@ -142,3 +142,55 @@ def test_single_screen_needs_same_column_circles_and_separate_reference_number()
     assert not detect([Entry(word="", x=280, y=e.y, ocr_source=e.ocr_source) for e in circles])
     gray[190:215, 95:215:3] = 10
     assert not detect(circles)
+
+
+def test_grouped_body_rows_cannot_supply_one_oversized_head(monkeypatch):
+    from picture_capture.ordinary import large_head_evidence as detector
+
+    # Fragment grouping incorrectly joined two ordinary words at the front.
+    # The interline whitespace continues through the entire column.
+    mask = np.zeros((180, 260), dtype=bool)
+    for y in (42, 65):
+        mask[y:y + 15, 20:58] = True
+        mask[y:y + 15, 68:222:2] = True
+    box = (0, 42, 38, 80)
+
+    def grouped(ink, reference, observations):
+        if observations is not None:
+            observations.append({"box": box, "reason": "geometry_pass"})
+        return [box]
+
+    monkeypatch.setattr(detector, "_candidate_boxes", grouped)
+    monkeypatch.setattr("picture_capture.layout.column_drift._analysis_left_for_column",
+                        lambda *args: 20)
+    lines = [SimpleNamespace(y0=y, y1=y + 15, first_x=0, anchor_x=0, role="body")
+             for y in (42, 65)]
+    col = SimpleNamespace(left=20, right=245, index=0, lines=lines)
+    layout = SimpleNamespace(columns=[col], body_top=0, body_bottom=180,
+                             ordinary_line_height=20, source_size=(260, 180),
+                             transform=LayoutTransform("identity"))
+    settings = AppSettings(ocr_language="chi_sim", profile_symbol_inventory_version=1,
+                           profile_allow_marker_prefix=True, profile_entry_marker_symbols="○●")
+
+    def detect():
+        image = Image.fromarray(np.where(mask, 0, 255).astype("uint8")).convert("RGB")
+        diagnostics = []
+        result = detect_ordinary_large_head_entries(
+            image, SimpleNamespace(layout=layout), settings, diagnostics=diagnostics,
+        )
+        return result, diagnostics
+
+    result, records = detect()
+    assert result == []
+    assert records[0]["status"] == "separate_body_rows" and not records[0]["detector_output"]
+    settings.profile_allow_marker_prefix = False
+    assert len(detect()[0]) == 1
+    settings.profile_allow_marker_prefix = True
+    mask[57:65, 71:76] = True  # Gap inside a glyph, no corresponding column break.
+    assert len(detect()[0]) == 1
+    mask[57:65, 71:76] = False
+    mask[65:80, 65:] = False  # No second line of independent text.
+    assert len(detect()[0]) == 1
+    mask[65:80, 68:222:2] = True
+    mask[57:65, 41:44] = True  # Real tall first glyph crosses both lines.
+    assert len(detect()[0]) == 1
