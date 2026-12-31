@@ -186,6 +186,7 @@ def detect_entries_impl(
                 and bool(getattr(effective, "profile_cjk_allow_bracketed_headword", True))
             ):
                 from ..ordinary.bracket_pair import recover_bracketed_ordinary_entries
+                from ..ordinary.screened_heading import mixed_display_enabled
                 layout = understanding.layout
                 rotated = str(getattr(layout.transform, "kind", "identity")) != "identity"
                 bracket_image = (
@@ -201,6 +202,7 @@ def detect_entries_impl(
                         int(layout.body_top), int(layout.body_bottom),
                         float(layout.ordinary_line_height),
                         transform=layout.transform, source_size=layout.source_size,
+                        mixed_display=mixed_display_enabled(effective, layout),
                         **({"candidate_debug": bracket_visual_candidates}
                            if bracket_visual_candidates is not None else {}),
                     )

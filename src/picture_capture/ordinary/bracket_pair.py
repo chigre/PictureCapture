@@ -307,6 +307,7 @@ def recover_bracketed_ordinary_entries(
     transform=None,
     source_size: tuple[int, int] | None = None,
     candidate_debug: list[dict[str, object]] | None = None,
+    mixed_display: bool = False,
 ) -> list[Entry]:
     """Supplement entries only from matching opening/closing print glyphs.
 
@@ -406,9 +407,21 @@ def recover_bracketed_ordinary_entries(
                         )
                     else:
                         ex, ey = int(entry.x), int(entry.y)
-                    return (
-                        abs(ex - left) <= pitch
-                        and abs(ey - proposed_y) <= max(6.0, pitch * .35)
+                    if abs(ex - left) > pitch:
+                        return False
+                    if abs(ey - proposed_y) <= max(6.0, pitch * .35):
+                        return True
+                    # A pronunciation bracket can sit partway down the
+                    # display row. Its own preceding gap is lower than the
+                    # separator already placed at the top of the label.
+                    if (not mixed_display or ex != left or not 0 < proposed_y - ey <= .6 * pitch
+                            or "ordinary_layout_role" not in str(entry.ocr_source or "")):
+                        return False
+                    return any(
+                        row.role == "entry"
+                        and abs(ey - (body_top + row.y0)) <= .25 * pitch
+                        and body_top + row.y0 <= ay < body_top + row.y1
+                        for row in getattr(col, "lines", ())
                     )
 
                 existing = next((entry for entry in result if at_same_boundary(entry)), None)

@@ -231,3 +231,26 @@ def test_embedded_pair_needs_established_front_and_matching_surrounding_body_sta
     draw.rectangle((57, 604, 122, 646), fill=255)
     draw.rectangle((62, 605, 71, 643), fill=0)
     assert len(detect()) == 5  # short printed number before a real pair
+
+
+def test_mixed_display_bracket_and_earlier_layout_gap_require_same_entry_row():
+    image = Image.new("L", (760, 660), 255)
+    _draw_bracket_pair(image, 115, 170)
+    row = SimpleNamespace(y0=119, y1=155, role="entry")
+    column = SimpleNamespace(left=20, right=660, lines=[row])
+
+    def recover(mixed=True, source="page_understanding:ordinary_layout_role"):
+        entries = [Entry("", 20, 151, ocr_source=source)]
+        return recover_bracketed_ordinary_entries(
+            entries, image, [column], 40, 610, 35, mixed_display=mixed,
+        )
+
+    assert len(recover(False)) == 2
+    assert len(recover(source="ordinary_bracket_pair")) == 2
+    result = recover()
+    assert [(e.x, e.y, e.ocr_source) for e in result] == [(20, 151, "ordinary_bracket_pair")]
+    row.role = "body"
+    assert len(recover()) == 2
+    row.role = "entry"
+    row.y1 = 130  # next row begins at bracket top
+    assert len(recover()) == 2
