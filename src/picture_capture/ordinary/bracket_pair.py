@@ -256,6 +256,46 @@ def _sticky_pairs_from_printed_template(
     return results
 
 
+def _embedded_openings(pairs, column, ink, x0, y0, pitch):
+    """Find bracket-like shapes inside a run of indented definition text.
+
+    The pair geometry alone can accept punctuation or a quotation. Only
+    discount an outlier when other intact pairs establish an outer lane,
+    surrounding rows agree on the inset and print precedes the opening.
+    """
+    lines = getattr(column, "lines", ())
+    body = getattr(column, "body_mode", None)
+    if len(lines) < 5 or body is None or body.support < 4:
+        return set()
+    starts = [m.center for m in getattr(column, "entry_modes", ()) if m.support >= 4]
+    if not starts or body.center - min(starts) < .7 * pitch:
+        return set()
+    openings = {op for op, _ in pairs}
+    front = {y for x, y, _, _ in openings if x - column.left < .8 * pitch}
+    if len(front) < 4:
+        return set()
+    embedded = set()
+    for op in openings:
+        x, y, _, bottom = op
+        if x - column.left < 3 * pitch:
+            continue
+        i = min(range(len(lines)), key=lambda k: abs(y0 + lines[k].y0 - y))
+        if not 0 < i < len(lines) - 1:
+            continue
+        before, row, after = lines[i - 1:i + 2]
+        if (abs(y0 + row.y0 - y) > .3 * pitch or row.first_x < .7 * pitch
+                or not .8 * pitch <= row.y0 - before.y0 <= 1.6 * pitch
+                or not .8 * pitch <= after.y0 - row.y0 <= 1.6 * pitch
+                or not all(r.role == "body" and abs(r.first_x - row.first_x) <= .3 * pitch
+                           for r in (before, row, after))):
+            continue
+        prefix = ink[y - y0:bottom - y0, column.left - x0:x - x0 - round(.25 * pitch)]
+        if (prefix.any(axis=0).sum() >= 1.4 * pitch
+                and prefix.any(axis=1).sum() >= .65 * pitch):
+            embedded.add(op)
+    return embedded
+
+
 def recover_bracketed_ordinary_entries(
     entries: list[Entry],
     image: Image.Image,
@@ -314,7 +354,18 @@ def recover_bracketed_ordinary_entries(
                 and abs(c[1] - o[1]) <= .5 * pitch
                 and abs((c[3] - c[1]) - (o[3] - o[1])) <= .7 * pitch
             ]
+            embedded = _embedded_openings(paired, col, ink, x0, y0, pitch)
+            if embedded:
+                paired = [(o, c) for o, c in paired if o not in embedded]
+                openings = [o for o in openings if o not in embedded]
             if candidate_debug is not None:
+                for box in sorted(embedded):
+                    source = (transform.canonical_box_to_source(box, source_size)
+                              if transform is not None and source_size is not None else box)
+                    candidate_debug.append({
+                        "source_box": [int(v) for v in source], "status": "embedded",
+                        "bracket_side": "opening", "reason": "括号前已有正文，且与前后缩进行对齐",
+                    })
                 paired_openings = {tuple(o) for o, _c in paired}
                 paired_closings = {tuple(c) for _o, c in paired}
                 for label, boxes, paired_boxes in (

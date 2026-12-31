@@ -197,3 +197,37 @@ def test_joined_opening_uses_repeated_long_width_and_requires_visible_strokes():
     )
     assert any(abs(e.y - 840) <= 8 for e in found)
     assert not any(abs(e.y - 920) <= 8 for e in found)
+
+
+def test_embedded_pair_needs_established_front_and_matching_surrounding_body_starts():
+    image = Image.new("L", (740, 970), 255)
+    for y in (60, 158, 258, 358):
+        _draw_bracket_pair(image, 24, y)
+    _draw_bracket_pair(image, 160, 600)
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((57, 604, 122, 646), fill=0)
+    lines = [SimpleNamespace(y0=y-20, first_x=37, role="body")
+             for y in (500, 550, 600, 650, 700)]
+    column = SimpleNamespace(left=20, right=700, lines=lines,
+                             entry_modes=[SimpleNamespace(center=3, support=8)],
+                             body_mode=SimpleNamespace(center=37, support=20))
+
+    def detect(debug=None):
+        return recover_bracketed_ordinary_entries(
+            [], image, [column], 20, 950, 35, candidate_debug=debug,
+        )
+
+    details = []
+    assert len(detect(details)) == 4
+    assert [d["source_box"] for d in details if d["status"] == "embedded"] == [
+        [160, 600, 182, 656],
+    ]
+    lines[1].role = "entry"
+    assert len(detect()) == 5
+    lines[1].role = "body"
+    column.body_mode.support = 1
+    assert len(detect()) == 5
+    column.body_mode.support = 20
+    draw.rectangle((57, 604, 122, 646), fill=255)
+    draw.rectangle((62, 605, 71, 643), fill=0)
+    assert len(detect()) == 5  # short printed number before a real pair
