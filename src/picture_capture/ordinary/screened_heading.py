@@ -7,6 +7,7 @@ import numpy as np
 from PIL import Image
 
 from ..models import AppSettings, Entry
+from .numbered_heading import numbered_heading_rows
 from .visual import _runs
 
 
@@ -113,17 +114,27 @@ def screened_heading_evidence(
     bottom = min(image.height, int(layout.body_bottom))
     found = []
     corroborated = []
+    additional = []
     for column in layout.columns:
         left, right = max(0, int(column.left)), min(image.width, int(column.right))
         if left >= right or top >= bottom:
             continue
         with image.crop((left, top, right, bottom)) as region:
-            rows = _screened_rows(np.asarray(region.convert("L")), scale)
+            gray = np.asarray(region.convert("L"))
+            rows = _screened_rows(gray, scale)
         circle_rows = {e.y for e in markers or () if e.ocr_source == "ordinary_circle_prefix"
                        and e.x == left and top <= e.y < bottom}
+        if len(circle_rows) >= 5:
+            screens = [y for y, _ in rows]
+            for y in numbered_heading_rows(gray, scale, len(screens)):
+                if any(abs(y - other) <= .8 * scale for other in screens):
+                    continue
+                if any(abs(top + y - other) <= .8 * scale for other in circle_rows):
+                    continue
+                additional.append(Entry(word="", x=left, y=top + y, ocr_source="ordinary_numbered_heading"))
         for y, numbered in rows:
             entry = Entry(word="", x=left, y=top + y, ocr_source="ordinary_screened_heading")
             found.append(entry)
             if numbered and len(circle_rows) >= 5:
                 corroborated.append(entry)
-    return found if len(found) >= 2 else corroborated
+    return (found if len(found) >= 2 else corroborated) + additional

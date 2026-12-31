@@ -154,3 +154,55 @@ def test_lane_support_does_not_authorize_partial_or_body_shapes(reason):
         if reason == "body":
             pen.rectangle((34, y + 2, 37, y + 14), fill="black")
     assert len(recover_circle_prefixes([], image, layout, settings)) == 8
+
+
+def _printed_loop(image, top, size, radius, skew):
+    import numpy as np
+
+    y, x = (np.indices((size, size)) + .5) * 2 / size - 1
+    r2 = (x + skew * y) ** 2 + y ** 2
+    mask = (r2 >= .65) & (r2 < radius ** 2)
+    loop = Image.fromarray(np.where(mask, 0, 255).astype("uint8"))
+    image.paste(loop, (41, top))
+    return mask
+
+
+def test_heavily_inked_circle_requires_intact_dark_ring_and_matching_lane():
+    from picture_capture.ordinary.circle_prefix import _circle_kind
+
+    settings, image, layout = sample()
+    y = 47 + 29
+    pen = ImageDraw.Draw(image)
+    pen.rectangle((40, y, 57, y + 17), fill="white")
+    mask = _printed_loop(image, y + 3, 11, 1.1, .1)
+    assert _circle_kind(mask) is None
+    assert len(recover_circle_prefixes([], image, layout, settings)) == 9
+    layout.body_bottom = 380  # only two intact open circles
+    assert len(recover_circle_prefixes([], image, layout, settings)) == 4
+    layout.body_bottom = 760
+    pen.rectangle((41, y + 5, 43, y + 10), fill=(148, 148, 148))
+    assert len(recover_circle_prefixes([], image, layout, settings)) == 8
+
+
+def test_similar_letters_do_not_vote_for_markers():
+    settings, image, layout = sample()
+    pen = ImageDraw.Draw(image)
+    y = 47 + 29
+    pen.rectangle((40, y, 57, y + 45), fill="white")
+    _printed_loop(image, y + 3, 12, 1.04, .3)
+    pen.ellipse((41, y + 33, 49, y + 41), outline="black")
+    assert len(recover_circle_prefixes([], image, layout, settings)) == 8
+    # Reject the smaller o before counting support for a lane.
+    layout.body_bottom = 400
+    settings.profile_entry_marker_symbols = "○"
+    assert not recover_circle_prefixes([], image, layout, settings)
+
+
+def test_configured_bullets_can_be_smaller_than_filled_circles():
+    settings, image, layout = sample()
+    settings.profile_entry_marker_symbols = "●•"
+    y = 47 + 29
+    pen = ImageDraw.Draw(image)
+    pen.rectangle((40, y, 57, y + 17), fill="white")
+    pen.ellipse((41, y + 4, 49, y + 12), fill="black")
+    assert len(recover_circle_prefixes([], image, layout, settings)) == 5

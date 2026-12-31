@@ -401,6 +401,13 @@ def _spans_two_body_rows(
     rest = ink[y0:y1, x1:]
     if rest.shape[1] < 4 * reference:
         return False
+
+    # Narrow phonetic text and punctuation can leave many internal
+    # spaces. Count its span only if both rows still have dense support.
+    def substantial(part: np.ndarray) -> bool:
+        xs = np.flatnonzero(part.any(axis=0))
+        return xs.size >= 2.5 * reference and xs[-1] - xs[0] + 1 >= 3 * reference
+
     for start, stop in _runs(~glyph.any(axis=1)):
         if stop - start < .3 * reference:
             continue
@@ -412,7 +419,7 @@ def _spans_two_body_rows(
         clear = ~ink[y0 + start:y0 + stop].any(axis=1)
         if not any(b - a >= .16 * reference for a, b in _runs(clear)):
             continue
-        if all(part.any(axis=0).sum() >= 3 * reference for part in (rest[:start], rest[stop:])):
+        if substantial(rest[:start]) and substantial(rest[stop:]):
             return True
     return False
 

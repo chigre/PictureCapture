@@ -19,21 +19,28 @@ def _full_circumference(mask: np.ndarray) -> bool:
     return bool(sectors.all())
 
 
-def _circle_kind(mask: np.ndarray) -> str | None:
+def _upright(mask: np.ndarray) -> bool:
+    """Reject italic loops whose ink leans systematically across the row."""
+    y, x = np.nonzero(mask)
+    dx, dy = x - x.mean(), y - y.mean()
+    return bool(abs(dx @ dy) <= .25 * np.linalg.norm(dx) * np.linalg.norm(dy))
+
+
+def _circle_kind(mask: np.ndarray, *, retry: bool = False) -> str | None:
     """Distinguish a closed annulus from a solid disk, squares and characters."""
     h, w = mask.shape
     if min(h, w) < 7 or not .80 <= w / h <= 1.23:
         return None
     yy, xx = np.indices(mask.shape)
     r2 = ((yy + .5) * 2 / h - 1) ** 2 + ((xx + .5) * 2 / w - 1) ** 2
-    if mask[r2 > 1.04].mean() > .30:
+    if mask[r2 > 1.04].mean() > (.36 if retry else .30):
         return None
     core = mask[r2 < .26].mean()
     ring = mask[(r2 > .58) & (r2 < .86)].mean()
     density = mask.mean()
     if core >= .94 and ring >= .72 and .63 <= density <= .89:
         return "filled"
-    if core > .03 or ring < .55 or not .19 <= density <= .51:
+    if core > .03 or ring < .55 or not .19 <= density <= .51 or not _upright(mask):
         return None
     # A partial arc / capital C lacks ink on at least one central ray.
     mid = mask[h // 2]
@@ -101,12 +108,21 @@ def _column_candidates(
     supported = [c for c in candidates if abs(c[0] - lane) <= max(2, pitch * .2)]
     if len(supported) < 3:
         return []
-    found = [(y, h) for _, y, _, h, _ in supported]
+    found = []
+    pending_matches = []
     for kind in kinds:
         samples = [(x, w, h) for x, _, w, h, k in supported if k == kind]
+        # A small lowercase loop can be perfectly round. Compare it only
+        # against other intact instances of the same configured mark.
         if len(samples) < 3:
+            found.extend((y, h) for _, y, _, h, k in supported if k == kind)
             continue
         center, width, height = (round(float(v)) for v in np.median(samples, axis=0))
+        intact = [(y, h) for _, y, w, h, k in supported
+                  if k == kind and (kind != "open" or w >= .8 * width or h >= .8 * height)]
+        found.extend(intact)
+        if len(intact) < 3:
+            continue
         for x, y, w, h in pending:
             if abs(x - center) > max(1, pitch * .10):
                 continue
@@ -115,7 +131,16 @@ def _column_candidates(
                 if ring:
                     start, diameter = ring
                     if at_front(x, start, x + width, start + diameter):
-                        found.append(ring)
+                        pending_matches.append(ring)
+            elif kind == "open" and abs(w - width) <= 1 and abs(h - height) <= 1:
+                # A thick scan can ink the corners. Require full angular
+                # coverage and a hollow core at a second threshold too.
+                mark = ink[y:y + h, x:x + w]
+                dark = gray[y:y + h, x:x + w] < 132
+                if (_circle_kind(mark, retry=True) == "open" and _full_circumference(mark)
+                        and _full_circumference(dark) and _upright(dark)
+                        and at_front(x, y, x + w, y + h)):
+                    pending_matches.append((y, h))
             elif (kind == "filled" and abs(w - width) <= max(1, width * .1)
                   and abs(h - height) <= max(1, round(height * .15))):
                 # Recheck a dense blob without moving the measured box.
@@ -123,8 +148,8 @@ def _column_candidates(
                 if (ink[y:y + h, x:x + w].mean() >= .63
                         and _circle_kind(blob < 132) == "filled"
                         and at_front(x, y, x + w, y + h)):
-                    found.append((y, h))
-    return sorted(found)
+                    pending_matches.append((y, h))
+    return sorted(found + pending_matches) if len(found) >= 3 else []
 
 
 def recover_circle_prefixes(

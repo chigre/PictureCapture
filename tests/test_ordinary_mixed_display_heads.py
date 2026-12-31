@@ -236,3 +236,18 @@ def test_faded_label_requires_repeated_strong_screens_and_a_number_in_its_column
     gray[51:68, 202:228] = 10
     gray[180:228] = 255  # faded screen cannot supply the second strong example
     assert detect() == []
+
+
+def test_grouped_short_reading_and_definition_require_two_independent_text_spans():
+    from picture_capture.ordinary.large_head_evidence import _spans_two_body_rows
+
+    ink = np.zeros((38, 170), dtype=bool)
+    ink[:19, :26] = ink[26:, :26] = True
+    ink[:19, 42:102] = ink[26:, 36:120] = True
+    ink[:, 52:68] = False
+    assert _spans_two_body_rows(ink, (0, 0, 26, 38), 17)
+    ink[:19, 95:] = False  # too little independent print
+    assert not _spans_two_body_rows(ink, (0, 0, 26, 38), 17)
+    ink[:19, 88:] = False
+    ink[:19, 42:88] = True  # dense but too short
+    assert not _spans_two_body_rows(ink, (0, 0, 26, 38), 17)
