@@ -117,3 +117,28 @@ def test_paper_noise_or_solid_band_does_not_authorize_a_heading():
     gray[35:83, :] = 200
     gray[180:228, :] = 200
     assert not screened_heading_evidence(Image.fromarray(gray), layout)
+
+
+def test_single_screen_needs_same_column_circles_and_separate_reference_number():
+    from picture_capture.models import Entry
+    from picture_capture.ordinary.screened_heading import screened_heading_evidence
+
+    gray, layout = _screened_page()
+    gray[35:83] = 255
+    circles = [Entry(word="", x=20, y=y, ocr_source="ordinary_circle_prefix")
+               for y in (20, 48, 76, 104, 132)]
+
+    def detect(entries):
+        return [e.y for e in screened_heading_evidence(Image.fromarray(gray), layout, entries)]
+
+    assert not detect(circles)
+    gray[196:211, 202:210] = 20
+    gray[196:211, 221:229] = 20
+    assert detect(circles) == [188]
+    assert not detect(circles[:2])
+    assert not detect([circles[0]] * 5)
+    assert not detect([Entry(word="", x=20, y=e.y, ocr_source="ordinary_symbol_evidence")
+                       for e in circles])
+    assert not detect([Entry(word="", x=280, y=e.y, ocr_source=e.ocr_source) for e in circles])
+    gray[190:215, 95:215:3] = 10
+    assert not detect(circles)

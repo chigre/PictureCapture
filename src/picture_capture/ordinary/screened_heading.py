@@ -22,7 +22,23 @@ def mixed_display_enabled(settings: AppSettings, layout: Any) -> bool:
     )
 
 
-def _screened_rows(gray: np.ndarray, scale: float) -> list[int]:
+def _numbered_banner(band: np.ndarray, scale: float, cutoff: float) -> bool:
+    """A tall label, a clear gutter and a smaller right-aligned reference."""
+    height, width = band.shape
+    if width < 9 * scale:
+        return False
+    ink = band < cutoff
+    gap = ink[:, round(.52 * width):round(.72 * width)]
+    if gap.mean() > .01:
+        return False
+    right = ink[:, -round(3 * scale):]
+    rows = np.flatnonzero(right.sum(axis=1) >= max(2, scale * .12))
+    return bool(rows.size and .5 * scale <= rows[-1] - rows[0] + 1 <= 1.25 * scale
+                and rows[0] >= height * .18 and rows[-1] < height * .90
+                and right.any(axis=0).sum() >= .7 * scale)
+
+
+def _screened_rows(gray: np.ndarray, scale: float) -> list[tuple[int, bool]]:
     """Locate pale, stippled backgrounds spanning the printed column.
 
     Only count isolated dots. Connected text, dark frames and solid fills
@@ -62,24 +78,37 @@ def _screened_rows(gray: np.ndarray, scale: float) -> list[int]:
             continue
         if not dark[:, :round(scale)].any() or dark.mean() < .045:
             continue
-        found.append(top + int(ys[0]))
+        numbered = (
+            ys[-1] - ys[0] + 1 >= 1.5 * scale
+            and all(tile.mean() >= .015 for tile in tiles)
+            and _numbered_banner(gray[top:bottom], scale, paper - 100)
+        )
+        found.append((top + int(ys[0]), numbered))
     return found
 
 
-def screened_heading_evidence(image: Image.Image, layout: Any) -> list[Entry]:
-    """Offer only repeated section labels for existing physical-row fusion."""
+def screened_heading_evidence(
+    image: Image.Image, layout: Any, markers: list[Entry] | None = None,
+) -> list[Entry]:
+    """Require repeated labels or a numbered banner in a known marker lane."""
     scale = float(layout.ordinary_line_height)
     if scale < 8 or layout.transform.kind != "identity":
         return []
     top = max(0, int(layout.body_top))
     bottom = min(image.height, int(layout.body_bottom))
     found = []
+    corroborated = []
     for column in layout.columns:
         left, right = max(0, int(column.left)), min(image.width, int(column.right))
         if left >= right or top >= bottom:
             continue
         with image.crop((left, top, right, bottom)) as region:
             rows = _screened_rows(np.asarray(region.convert("L")), scale)
-        for y in rows:
-            found.append(Entry(word="", x=left, y=top + y, ocr_source="ordinary_screened_heading"))
-    return found if len(found) >= 2 else []
+        circle_rows = {e.y for e in markers or () if e.ocr_source == "ordinary_circle_prefix"
+                       and e.x == left and top <= e.y < bottom}
+        for y, numbered in rows:
+            entry = Entry(word="", x=left, y=top + y, ocr_source="ordinary_screened_heading")
+            found.append(entry)
+            if numbered and len(circle_rows) >= 5:
+                corroborated.append(entry)
+    return found if len(found) >= 2 else corroborated

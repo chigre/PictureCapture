@@ -99,7 +99,7 @@ def detect_ordinary_symbol_entries(
             layout = understanding.layout
             entries = recover_circle_prefixes(entries, image, layout, settings)
             if mixed_display_enabled(settings, layout):
-                entries = [*entries, *screened_heading_evidence(image, layout)]
+                entries = [*entries, *screened_heading_evidence(image, layout, entries)]
     return entries
 
 
