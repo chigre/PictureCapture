@@ -409,7 +409,7 @@ def _spans_two_body_rows(
         return xs.size >= 2.5 * reference and xs[-1] - xs[0] + 1 >= 3 * reference
 
     for start, stop in _runs(~glyph.any(axis=1)):
-        if stop - start < .3 * reference:
+        if stop - start < round(.3 * reference):
             continue
         # Quantize the upper bound to the nearest raster row. An 18px
         # body at a 16px reference otherwise fails by four tenths of a pixel.
@@ -417,9 +417,23 @@ def _spans_two_body_rows(
                    for side in (start, height - stop)):
             continue
         clear = ~ink[y0 + start:y0 + stop].any(axis=1)
-        if not any(b - a >= .16 * reference for a, b in _runs(clear)):
-            continue
-        if substantial(rest[:start]) and substantial(rest[stop:]):
+        gap = max((b - a for a, b in _runs(clear)), default=0)
+        upper, lower = rest[:start], rest[stop:]
+        dense = all(part.any(axis=0).sum() >= 6 * reference for part in (upper, lower))
+        if gap < .16 * reference:
+            # Two long text lines can have ascenders/descenders reaching
+            # into the break. A clear gap through the column is mandatory.
+            if not dense or gap < max(2, round(.12 * reference)):
+                continue
+        if substantial(upper) and substantial(lower):
+            return True
+        # A short wrapped last line may end just after the box. Require
+        # independent ink on BOTH sides of both fragments and a long line.
+        left = ink[y0:y1, max(0, x0 - round(1.5 * reference)):x0]
+        if (upper.any(axis=0).sum() >= 6 * reference
+                and lower.any(axis=0).sum() >= .9 * reference
+                and all(part.any(axis=0).sum() >= .6 * reference
+                        for part in (left[:start], left[stop:]))):
             return True
     return False
 

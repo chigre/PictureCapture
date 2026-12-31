@@ -39,19 +39,22 @@ def _numbered_banner(band: np.ndarray, scale: float, cutoff: float) -> bool:
                 and right.any(axis=0).sum() >= .7 * scale)
 
 
-def _screened_rows(gray: np.ndarray, scale: float) -> list[tuple[int, bool]]:
+def _screened_rows(
+    gray: np.ndarray, scale: float,
+) -> tuple[list[tuple[int, bool]], list[int]]:
     """Locate pale, stippled backgrounds spanning the printed column.
 
     Only count isolated dots. Connected text, dark frames and solid fills
     cannot by themselves authorize a new boundary. Geometry is measured on
-    the actual analysis raster, not on a resized preview.
+    the actual analysis raster, not on a resized preview. Return broken
+    strips separately so they can never establish screen support.
     """
     height, width = gray.shape
     if width < scale * 6 or height < scale * 5:
-        return []
+        return [], []
     paper = float(np.percentile(gray[::3, ::3], 90))
     if paper < 205:
-        return []
+        return [], []
     mask = gray < paper - 30
     padded = np.pad(mask.astype(np.uint8), 1)
     neighbors = sum(padded[y:y + height, x:x + width] for y in range(3) for x in range(3))
@@ -66,6 +69,7 @@ def _screened_rows(gray: np.ndarray, scale: float) -> list[tuple[int, bool]]:
             bands.append((top, bottom))
     found = []
     faded = []
+    partial = []
     for top, bottom in bands:
         if not 1.75 * scale <= bottom - top <= 3.3 * scale:
             continue
@@ -75,10 +79,16 @@ def _screened_rows(gray: np.ndarray, scale: float) -> list[tuple[int, bool]]:
         # Heavy label ink can obscure the dots under the first two tiles.
         # Require a distributed screen beyond the label and residual dots
         # under it. Never use this weaker evidence to establish a pattern.
-        if not full and not (
+        faded_screen = (
             min(densities[:2]) >= .003 and min(densities[2:]) >= .005
             and sum(d >= .015 for d in densities[2:]) >= 4
-        ):
+        )
+        # Some screens disappear over a white correction patch. Require
+        # isolated dots on both ends and at least five well-supported tiles.
+        broken = (min(densities[:2]) >= .015
+                  and sum(d >= .015 for d in densities[-3:]) >= 2
+                  and sum(d >= .015 for d in densities) >= 5)
+        if not (full or faded_screen or broken):
             continue
         # The label itself must be front-aligned, substantial dark print.
         # Its first strokes can sit several pixels below the screen edge.
@@ -96,11 +106,13 @@ def _screened_rows(gray: np.ndarray, scale: float) -> list[tuple[int, bool]]:
         )
         if full:
             found.append((y, numbered))
-        elif numbered:
+        elif numbered and faded_screen:
             faded.append((y, False))
+        elif broken and ys.size >= 1.35 * scale:
+            partial.append(y)
     if len(found) >= 2 and any(numbered for _, numbered in found):
-        return sorted(found + faded)
-    return found
+        found = sorted(found + faded)
+    return found, partial
 
 
 def screened_heading_evidence(
@@ -115,16 +127,20 @@ def screened_heading_evidence(
     found = []
     corroborated = []
     additional = []
+    broken = []
     for column in layout.columns:
         left, right = max(0, int(column.left)), min(image.width, int(column.right))
         if left >= right or top >= bottom:
             continue
         with image.crop((left, top, right, bottom)) as region:
             gray = np.asarray(region.convert("L"))
-            rows = _screened_rows(gray, scale)
+            rows, partial = _screened_rows(gray, scale)
         circle_rows = {e.y for e in markers or () if e.ocr_source == "ordinary_circle_prefix"
                        and e.x == left and top <= e.y < bottom}
         if len(circle_rows) >= 5:
+            for y in partial:
+                if not any(abs(top + y - other) <= .8 * scale for other in circle_rows):
+                    broken.append(Entry(word="", x=left, y=top + y, ocr_source="ordinary_screened_heading"))
             screens = [y for y, _ in rows]
             for y in numbered_heading_rows(gray, scale, len(screens)):
                 if any(abs(y - other) <= .8 * scale for other in screens):
@@ -137,4 +153,8 @@ def screened_heading_evidence(
             found.append(entry)
             if numbered and len(circle_rows) >= 5:
                 corroborated.append(entry)
-    return (found if len(found) >= 2 else corroborated) + additional
+    if len(found) >= 2:
+        found.extend(e for e in broken if not any(
+            e.x == other.x and abs(e.y - other.y) <= .8 * scale for other in additional))
+        return found + additional
+    return corroborated + additional

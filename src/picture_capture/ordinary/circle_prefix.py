@@ -1,6 +1,7 @@
 """Recover explicitly configured circle-prefixed entries on horizontal CJK pages."""
 from __future__ import annotations
 
+from math import ceil
 from typing import Any
 
 import numpy as np
@@ -55,6 +56,30 @@ def _circle_kind(mask: np.ndarray, *, retry: bool = False) -> str | None:
     return None
 
 
+def _lane_ring(gray: np.ndarray) -> bool:
+    """Recheck an isolated, lane-sized loop without growing the component."""
+    mark = gray < 155
+    dark = gray < 132
+    if not (_full_circumference(dark) and _upright(dark)):
+        return False
+    if _circle_kind(mark, retry=True) == "open":
+        return True
+    # Repair one pale pixel along a central ray only when bracketed
+    # by ink across that ray. Never widen the measured box or fill a gap
+    # across white paper. Horizontal and vertical dropouts are equivalent.
+    for axis, strong, tones in ((mark, dark, gray), (mark.T, dark.T, gray.T)):
+        mid = len(axis) // 2
+        gap = ~axis[mid] & (tones[mid] < 190) & axis[mid - 1] & axis[mid + 1]
+        gap &= strong[mid - 1] | strong[mid + 1]
+        if gap.sum() != 1:
+            continue
+        repaired = axis.copy()
+        repaired[mid] |= gap
+        if _circle_kind(repaired) == "open":
+            return True
+    return False
+
+
 def _touching_ring(
     ink: np.ndarray, x: int, y: int, bottom: int, width: int, height: int,
 ) -> tuple[int, int] | None:
@@ -105,7 +130,7 @@ def _column_candidates(
     if len(candidates) < 3:
         return []
     lane = float(np.median([x for x, *_ in candidates]))
-    supported = [c for c in candidates if abs(c[0] - lane) <= max(2, pitch * .2)]
+    supported = [c for c in candidates if abs(c[0] - lane) <= max(2, ceil(pitch * .2))]
     if len(supported) < 3:
         return []
     found = []
@@ -133,15 +158,9 @@ def _column_candidates(
                     if at_front(x, start, x + width, start + diameter):
                         pending_matches.append(ring)
             elif kind == "open" and abs(w - width) <= 1 and abs(h - height) <= 1:
-                # A thick scan can ink the corners. Require full angular
-                # coverage and a hollow core at a second threshold too.
-                mark = ink[y:y + h, x:x + w]
-                dark = gray[y:y + h, x:x + w] < 132
-                if (_circle_kind(mark, retry=True) == "open" and _full_circumference(mark)
-                        and _full_circumference(dark) and _upright(dark)
-                        and at_front(x, y, x + w, y + h)):
+                if _lane_ring(gray[y:y + h, x:x + w]) and at_front(x, y, x + w, y + h):
                     pending_matches.append((y, h))
-            elif (kind == "filled" and abs(w - width) <= max(1, width * .1)
+            elif (kind == "filled" and abs(w - width) <= max(1, width * .2)
                   and abs(h - height) <= max(1, round(height * .15))):
                 # Recheck a dense blob without moving the measured box.
                 blob = gray[y:y + h, x:x + w]

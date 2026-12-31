@@ -206,3 +206,44 @@ def test_configured_bullets_can_be_smaller_than_filled_circles():
     pen.rectangle((40, y, 57, y + 17), fill="white")
     pen.ellipse((41, y + 4, 49, y + 12), fill="black")
     assert len(recover_circle_prefixes([], image, layout, settings)) == 5
+
+
+@pytest.mark.parametrize("transpose", [False, True])
+def test_lane_ring_can_repair_one_faded_pixel_but_not_a_white_gap(transpose):
+    import numpy as np
+    from picture_capture.ordinary.circle_prefix import _circle_kind, _lane_ring
+
+    y, x = np.indices((12, 12))
+    r2 = (x - 5.5) ** 2 + (y - 5.5) ** 2
+    gray = np.where((r2 >= 23) & (r2 <= 33), 0, 255).astype("uint8")
+    gray[6, 0] = 182
+    view = gray.T if transpose else gray
+    assert _circle_kind(view < 155) is None
+    assert _lane_ring(view)
+    gray[6, 0] = 255
+    assert not _lane_ring(view)
+    gray[5:7, 0] = 182
+    assert not _lane_ring(view)
+
+
+def test_marker_drift_rounds_outward_but_stays_near_the_lane():
+    settings, image, layout = sample()
+    settings.profile_entry_marker_symbols = "○"
+    y = 47 + 29
+    pen = ImageDraw.Draw(image)
+    for offset in (4, 5):
+        pen.rectangle((40, y, 57, y + 17), fill="white")
+        pen.ellipse((41 + offset, y + 3, 52 + offset, y + 14), outline="black")
+        assert len(recover_circle_prefixes([], image, layout, settings)) == (5 if offset == 4 else 4)
+
+
+def test_gray_disk_can_be_slightly_narrower_than_the_lane_sample():
+    settings, image, layout = sample()
+    settings.profile_entry_marker_symbols = "●"
+    pen = ImageDraw.Draw(image)
+    for width, expected in ((10, 5), (9, 4)):
+        pen.rectangle((40, 76, 57, 93), fill="white")
+        box = (41, 79, 40 + width, 90)
+        pen.rectangle(box, fill=(145, 145, 145))
+        pen.ellipse(box, fill="black")
+        assert len(recover_circle_prefixes([], image, layout, settings)) == expected

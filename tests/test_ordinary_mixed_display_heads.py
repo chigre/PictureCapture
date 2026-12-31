@@ -251,3 +251,56 @@ def test_grouped_short_reading_and_definition_require_two_independent_text_spans
     ink[:19, 88:] = False
     ink[:19, 42:88] = True  # dense but too short
     assert not _spans_two_body_rows(ink, (0, 0, 26, 38), 17)
+
+
+def test_broken_strips_need_a_complete_page_pattern_and_local_circle_lane():
+    from picture_capture.models import Entry
+    from picture_capture.ordinary.screened_heading import screened_heading_evidence
+
+    gray, layout = _screened_page()
+    gray = np.hstack([gray, gray.copy()])
+    layout.columns.append(SimpleNamespace(left=290, right=520))
+    # Remove most of the center screen in the second column only.
+    gray[:, 378:445] = 255
+    markers = [Entry(word="", x=290, y=y, ocr_source="ordinary_circle_prefix")
+               for y in (15, 93, 125, 155, 268)]
+
+    def detect():
+        return sorted((e.x, e.y) for e in screened_heading_evidence(Image.fromarray(gray), layout, markers))
+
+    assert detect() == [(20, 43), (20, 188), (290, 43), (290, 188)]
+    markers[0].x = 20
+    assert detect() == [(20, 43), (20, 188)]
+    markers[0].x = 290
+    gray[180:228, 445:] = 255
+    assert detect() == [(20, 43), (20, 188), (290, 43)]
+    gray[180:228, :270] = 255
+    assert not detect()
+
+
+def test_two_long_rows_can_share_a_narrow_but_real_break():
+    from picture_capture.ordinary.large_head_evidence import _spans_two_body_rows
+
+    ink = np.zeros((35, 240), dtype=bool)
+    ink[:14, :32] = ink[22:, :32] = True
+    ink[:15, 55:225] = ink[17:, 55:225] = True
+    assert _spans_two_body_rows(ink, (0, 0, 32, 35), 17)
+    ink[15, 100] = True
+    assert not _spans_two_body_rows(ink, (0, 0, 32, 35), 17)
+    ink[15, 100] = False
+    ink[:, 150:] = False
+    assert not _spans_two_body_rows(ink, (0, 0, 32, 35), 17)
+
+
+def test_short_continuation_needs_two_sided_support_on_both_rows():
+    from picture_capture.ordinary.large_head_evidence import _spans_two_body_rows
+
+    ink = np.zeros((30, 240), dtype=bool)
+    ink[:13, :230] = ink[18:, :75] = True
+    box = (20, 0, 55, 30)
+    assert _spans_two_body_rows(ink, box, 17)
+    ink[18:, :20] = False
+    assert not _spans_two_body_rows(ink, box, 17)
+    ink[18:, :20] = True
+    ink[:13, 150:] = False
+    assert not _spans_two_body_rows(ink, box, 17)
