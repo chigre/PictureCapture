@@ -76,3 +76,48 @@ def test_user_rows_provenance_and_ambiguous_ink_are_protected():
     ImageDraw.Draw(image).line((96, 22, 96, 32), fill=0)
     entries[2].word = "checked"
     assert suppress_chapter_margin(image, layout, entries) == (entries, [])
+
+
+def _title_page():
+    image = Image.new("L", (680, 400), 255)
+    draw = ImageDraw.Draw(image)
+    for x, h in [(195, 44), (239, 29), (283, 47), (342, 31), (391, 48), (444, 27)]:
+        draw.rectangle((x, 128 - h, x + 37, 127), fill=0)
+    left = SimpleNamespace(left=20, right=307, lines=[SimpleNamespace(y0=140, role="body")])
+    right = SimpleNamespace(left=364, right=650, lines=[
+        SimpleNamespace(role="entry", first_x=-22, y0=40, y1=64),
+        SimpleNamespace(role="body", y0=64, y1=88),
+        SimpleNamespace(role="body", y0=140),
+    ])
+    for x in (20, 364):
+        draw.rectangle((x, 181, x + 186, 195), fill=0)
+    layout = SimpleNamespace(columns=[left, right], body_top=40, body_bottom=380,
+                             ordinary_line_height=20, indent_type="body",
+                             transform=SimpleNamespace(kind="identity"))
+    entries = [Entry("", x, y, ocr_source="page_understanding:ordinary_layout_role")
+               for x, y in [(20, 180), (364, 79), (364, 204)]]
+    return image, layout, entries
+
+
+def test_mixed_type_specimen_crossing_both_edges_is_not_an_entry():
+    image, layout, entries = _title_page()
+    result, events = suppress_chapter_margin(image, layout, entries)
+    assert result == [entries[0], entries[2]]
+    assert events == [{"column": 1, "y": 79, "reason": "centered_specimen"}]
+
+
+@pytest.mark.parametrize("case", ["gutter", "baseline", "occupied", "unpaired", "checked"])
+def test_uncertain_chapter_specimen_does_not_hide_independent_titles(case):
+    image, layout, entries = _title_page()
+    draw = ImageDraw.Draw(image)
+    if case == "gutter":
+        draw.rectangle((307, 80, 364, 128), fill=255)
+    if case == "baseline":
+        draw.rectangle((195, 108, 232, 127), fill=255)
+    if case == "occupied":
+        draw.rectangle((53, 145, 210, 153), fill=0)
+    if case == "unpaired":
+        draw.rectangle((20, 178, 240, 210), fill=255)
+    if case == "checked":
+        entries[1].manually_selected = True
+    assert suppress_chapter_margin(image, layout, entries) == (entries, [])

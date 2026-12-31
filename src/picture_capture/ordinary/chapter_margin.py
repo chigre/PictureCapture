@@ -67,7 +67,7 @@ def _inset_rows(image: Image.Image, layout: DictionaryPageLayout, scale: float) 
     head, body = (column.left + offset for offset in lanes)
     x0, x1 = max(0, head - round(4 * scale)), body + round(3 * scale)
     y0, y1 = layout.body_top + rows[0].y0, layout.body_top + rows[-1].y1
-    if not (x0 < head < body < x1 <= min(column.right, image.width)
+    if not (x0 + 2 * scale <= head < body < x1 <= min(column.right, image.width)
             and 0 <= y0 < y1 <= min(layout.body_bottom, image.height)):
         return []
     # Leave space for stars or other small head prefixes outside the lane.
@@ -87,26 +87,83 @@ def _inset_rows(image: Image.Image, layout: DictionaryPageLayout, scale: float) 
     return inset
 
 
+def _centered_specimen(
+    image: Image.Image, layout: DictionaryPageLayout, scale: float,
+) -> int | None:
+    """A row of enlarged type samples straddles the gutter above both columns."""
+    if len(layout.columns) != 2:
+        return None
+    left, right = layout.columns
+    if not left.lines or len(right.lines) < 3:
+        return None
+    first, second, following = right.lines[:3]
+    if (first.role != "entry" or first.first_x >= 0 or second.role != "body"
+            or second.y0 != first.y1 or first.y0 > 4 * scale
+            or not 1.8 * scale <= second.y1 - first.y0 <= 3 * scale
+            or min(left.lines[0].y0, following.y0) - second.y1 < 2 * scale
+            or abs(left.lines[0].y0 - following.y0) > .5 * scale):
+        return None
+    x0, x1 = left.left, right.right
+    y = layout.body_top + first.y0
+    y0 = y - round(scale)
+    y1 = layout.body_top + following.y0 + round(scale)
+    if not (0 <= x0 < left.right < right.left < x1 <= image.width
+            and 0 <= y0 < y1 <= min(image.height, layout.body_bottom)):
+        return None
+    with image.crop((x0, y0, x1, y1)) as region:
+        ink = np.asarray(region.convert("L")) < 150
+    bottom = layout.body_top + second.y1 - y0
+    if ink[:round(.7 * scale)].any() or ink[bottom + 1:bottom + round(1.8 * scale)].any():
+        return None
+    # Check a common baseline and a variety of heights, with real glyphs
+    # crossing the gutter. Independent column titles leave the gutter blank.
+    glyphs = _runs(ink[:bottom].any(axis=0))
+    if not 4 <= len(glyphs) <= 12:
+        return None
+    a, b = glyphs[0][0], glyphs[-1][1]
+    center = (left.right + right.left) / 2 - x0
+    if (abs((a + b) / 2 - center) > scale or b - a > .55 * (x1 - x0)
+            or not any(x0 + l < left.right < x0 + r for l, r in glyphs)
+            or not any(x0 + l < right.left < x0 + r for l, r in glyphs)):
+        return None
+    heights = []
+    for l, r in glyphs:
+        ys = np.flatnonzero(ink[:bottom, l:r].any(axis=1))
+        if r - l < .6 * scale or bottom - ys[-1] > .3 * scale:
+            return None
+        heights.append(ys[-1] - ys[0] + 1)
+    if min(heights) < scale or max(heights) - min(heights) < .5 * scale:
+        return None
+    for col in (left, right):
+        if ink[-round(scale):, col.left - x0:col.right - x0].any(axis=0).sum() < 3 * scale:
+            return None
+    return y
+
+
 def suppress_chapter_margin(
     image: Image.Image, layout: DictionaryPageLayout, entries: list[Entry],
 ) -> tuple[list[Entry], list[dict[str, int | str]]]:
-    """Veto only unconfirmed roles whose real text starts in the body lane."""
+    """Veto only unconfirmed roles supported by chapter artwork."""
     scale = float(getattr(layout, "ordinary_line_height", 0) or 0)
     if (scale < 10 or getattr(layout, "indent_type", None) != "body"
             or layout.transform.kind != "identity" or not layout.columns):
         return entries, []
     inset = _inset_rows(image, layout, scale)
-    if not inset:
+    title = _centered_specimen(image, layout, scale)
+    if not inset and title is None:
         return entries, []
     kept = []
     events = []
     for entry in entries:
-        if (entry.x == layout.columns[0].left
-                and entry.ocr_source == "page_understanding:ordinary_layout_role"
+        inside = (entry.x == layout.columns[0].left
+                  and any(abs(entry.y - y) <= .26 * scale for y in inset))
+        specimen = (title is not None and entry.x == layout.columns[1].left
+                    and abs(entry.y - title) <= .26 * scale)
+        if ((inside or specimen) and entry.ocr_source == "page_understanding:ordinary_layout_role"
                 and not (entry.word or entry.manually_selected or entry.ocr_oversized_cjk
-                         or entry.ocr_single_cjk)
-                and any(abs(entry.y - y) <= .26 * scale for y in inset)):
-            events.append({"column": 0, "y": int(entry.y), "reason": "striped_chapter_margin"})
+                         or entry.ocr_single_cjk)):
+            reason = "centered_specimen" if specimen else "striped_chapter_margin"
+            events.append({"column": int(specimen), "y": int(entry.y), "reason": reason})
         else:
             kept.append(entry)
     return kept, events
