@@ -236,6 +236,9 @@ def detect_entries_impl(
                     analysis_image, effective, understanding, entries,
                     page_index=profile_page_index,
                 )
+                if not compound_mode:
+                    from ..ordinary.indent_evidence import reconcile_indent_entries
+                    entries = reconcile_indent_entries(analysis_image, understanding.layout, entries)
             _mark("inner_entry_recovery")
             entries = _allowed_entries(
                 entries,
