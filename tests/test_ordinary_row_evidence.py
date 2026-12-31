@@ -217,3 +217,83 @@ def test_diagonal_pen_trail_requires_matching_body_starts_and_protects_real_ink(
     lines[8].anchor_x = 22
     draw.rectangle((50, 205, 58, 218), fill=10)
     assert detect() == (entries, [])
+
+
+def test_single_gutter_fragment_requires_crossing_the_actual_gutter():
+    image, settings, layout, entries = _page("dot")
+    column = layout.columns[0]
+    image = Image.new("L", image.size, 255)
+    column.left, column.right = 330, 570
+    for line in column.lines:
+        line.y0 += 140
+        line.y1 += 140
+    for entry in entries:
+        entry.x = 330
+        entry.y += 140
+    layout.columns = [NS(left=50, right=290, lines=[NS(y0=180)]), column]
+    column.lines.insert(0, NS(role="entry", y0=40, y1=48, first_x=-6, anchor_x=None))
+    entries.insert(0, _layout_role(330, 65))
+    draw = ImageDraw.Draw(image)
+    draw.polygon([(308, 18), (336, 73), (282, 73)], fill=30)
+    kept, events = correct_margin_artifacts(image, settings, layout, entries)
+    assert kept == entries[1:] and events[0]["reason"] == "gutter_title"
+    draw.rectangle((260, 10, 294, 80), fill=255)
+    assert correct_margin_artifacts(image, settings, layout, entries) == (entries, [])
+
+
+def test_tiny_mark_needs_an_immediately_following_proven_head():
+    image, settings, layout, entries = _page("dot")
+    column = layout.columns[0]
+    entries[-1].ocr_source = "ordinary_bracket_pair"
+    entries.append(_layout_role(50, 456))
+    column.lines.append(NS(role="entry", first_x=0, anchor_x=None, y0=428, y1=435))
+    entries.append(Entry("", 50, 462, ocr_source="ordinary_verified_final_large_head"))
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((50, 453, 51, 459), fill=0)
+
+    def detect():
+        return correct_margin_artifacts(image, settings, layout, entries)
+
+    assert detect() == (entries, [])
+    entries[-1].ocr_oversized_cjk = True
+    kept, events = detect()
+    assert kept == entries[:-2] + entries[-1:] and events[0]["reason"] == "speck"
+    draw.rectangle((80, 453, 95, 459), fill=10)
+    assert detect() == (entries, [])
+
+
+def test_second_half_of_a_wide_opening_glyph_requires_continuous_print():
+    image, settings, layout, entries = _page("dot")
+    image = Image.new("L", image.size, 255)
+    lines = layout.columns[0].lines
+    lines[0].y1 = lines[1].y0
+    lines[0].anchor_width = lines[1].anchor_width = 44
+    entries[:2] = [_layout_role(50, 30), _layout_role(50, 55)]
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((51, 33, 95, 72), outline=0, width=6)
+    draw.rectangle((143, 52, 190, 71), fill=0)
+
+    def detect():
+        return correct_margin_artifacts(image, settings, layout, entries)
+
+    kept, events = detect()
+    assert kept == entries[:1] + entries[2:] and events[0]["reason"] == "split_duplicate"
+    draw.rectangle((143, 34, 190, 44), fill=0)
+    assert detect() == (entries, [])
+    draw.rectangle((143, 34, 190, 44), fill=255)
+    draw.rectangle((50, 51, 98, 54), fill=255)
+    assert detect() == (entries, [])
+
+
+def test_two_outside_marks_must_each_have_an_empty_printed_head_lane():
+    image, settings, layout, entries = _page("dot")
+    column = layout.columns[0]
+    column.lines.append(NS(y0=405, y1=425, first_x=-7, role="entry", anchor_x=23,
+                           anchor_width=12, anchor_height=20))
+    entries.append(_layout_role(50, 430))
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((73, 430, 224, 449), fill=10)
+    kept, events = correct_margin_artifacts(image, settings, layout, entries)
+    assert kept == entries[:-2] and [e["reason"] for e in events] == ["outside_mark"] * 2
+    draw.rectangle((54, 430, 58, 449), fill=20)
+    assert correct_margin_artifacts(image, settings, layout, entries)[0] == entries[:-2] + entries[-1:]

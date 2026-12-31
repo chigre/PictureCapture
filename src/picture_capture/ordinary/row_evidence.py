@@ -42,13 +42,13 @@ def _terminal_stroke(
 
 def _inset_reason(
     patch: np.ndarray, lines: list[LayoutLine], i: int, prior: Entry,
-    top: int, scale: int, indent: float,
+    top: int, scale: int, indent: float, *, previous_inset: bool = False,
 ) -> str | None:
     """Compare local anchors, since the column's mode centers include drift."""
     line = lines[i]
     if prior.ocr_source == "ordinary_bracket_pair":
         j = i - 1
-        if j and lines[j].role == "body":
+        if j and (previous_inset or lines[j].role == "body"):
             j -= 1
         head = lines[j]
         if (abs(top + head.y0 - prior.y) > .35 * scale or head.anchor_x is None
@@ -101,32 +101,57 @@ def _inset_reason(
 
 def _gutter_title(
     gray: np.ndarray, layout: DictionaryPageLayout, index: int, scale: int,
-) -> bool:
-    """The first two roles are slices of one isolated, gutter-centred glyph."""
+) -> int:
+    """Count leading slices of a single, isolated, gutter-centred glyph."""
     if not index:
-        return False
+        return 0
     column = layout.columns[index]
     other = layout.columns[index - 1]
-    a, b, following = column.lines[:3]
+    a, second = column.lines[:2]
+    count = 2 if second.y0 - a.y1 <= .4 * scale else 1
+    b, following = column.lines[count - 1:count + 1]
     if (not other.lines or a.role != "entry" or b.role != "entry"
-            or a.y0 > scale or following.y0 - b.y1 < 3 * scale
-            or other.lines[0].y0 - b.y1 < 3 * scale or b.y0 - a.y1 > .4 * scale
-            or not 2 * scale <= b.y1 - a.y0 <= 4 * scale):
-        return False
-    top = layout.body_top
-    region = gray[top:top + b.y1 + 2 * scale, other.left:column.right]
+            or b.y1 > 4 * scale or following.y0 - b.y1 < 3 * scale
+            or other.lines[0].y0 - b.y1 < 3 * scale):
+        return 0
+    # Only the last stroke of the title may reach this column. Include
+    # the top of the printed letter even when it starts above body_top.
+    top = max(0, layout.body_top - round(.6 * scale))
+    offset = layout.body_top - top
+    region = gray[top:layout.body_top + b.y1 + 2 * scale, other.left:column.right]
     components = _rle_components(region < 155)
     substantial = [box for box in components if box[4] >= .1 * scale ** 2]
     if len(substantial) != 1:
-        return False
+        return 0
     x, y, right, bottom, _ = substantial[0]
     center = (column.left + other.right) / 2
-    return bool(
+    if (
         abs(other.left + (x + right) / 2 - center) < .4 * scale
         and 1.5 * scale <= right - x <= 4 * scale
         and 2 * scale <= bottom - y <= 4 * scale
-        and y <= a.y0 + .2 * scale and bottom >= b.y1 - .2 * scale
+        and y <= offset + a.y0 + .2 * scale and bottom >= offset + b.y1 - .2 * scale
         and other.left + x < other.right and other.left + right > column.left
+    ):
+        return count
+    return 0
+
+
+def _crosses_baseline(
+    gray: np.ndarray, column: ColumnDesign, i: int, top: int, scale: int,
+) -> bool:
+    """One wide component straddles the split and text starts only below it."""
+    upper, lower = column.lines[i - 1:i + 1]
+    y = top + upper.y0
+    seam = lower.y0 - upper.y0
+    ink = gray[y:top + lower.y1, column.left:column.right] < 155
+    rest = ink[:, round(3.3 * scale):]
+    if seam < .6 * scale or rest[:seam - round(.25 * scale)].any() or rest[seam:].any(axis=0).sum() < scale:
+        return False
+    return any(
+        left < .4 * scale and right - left >= 1.8 * scale
+        and t <= seam - .4 * scale and b >= seam + .6 * scale
+        and area > .5 * scale ** 2
+        for left, t, right, b, area in _rle_components(ink[:, :3 * scale])
     )
 
 
@@ -248,6 +273,7 @@ def correct_margin_artifacts(
                 gray = np.asarray(raster)
         title = _gutter_title(gray, layout, index, scale)
         crossed = _crossed_body_rows(gray, column, top, scale)
+        outside_rows = set()
         for pos, item in enumerate(members):
             if (item.ocr_source != "page_understanding:ordinary_layout_role"
                     or item.word or item.manually_selected or item.ocr_oversized_cjk
@@ -256,8 +282,22 @@ def correct_margin_artifacts(
             i = min(range(len(lines)), key=lambda k: abs(top + lines[k].y0 - item.y))
             line = lines[i]
             y = top + line.y0
-            if (line.role != "entry" or abs(y - item.y) > .3 * scale
-                    or y < 0 or not .5 * scale <= line.y1 - line.y0 <= round(1.3 * scale)):
+            if line.role != "entry" or abs(y - item.y) > .3 * scale or y < 0:
+                continue
+            if i < title:
+                rejected.add(id(item))
+                events.append({"column": index, "y": int(item.y), "reason": "gutter_title"})
+                continue
+            if line.y1 - line.y0 < .5 * scale:
+                if (pos + 1 < len(members) and members[pos + 1].ocr_oversized_cjk
+                        and 0 < members[pos + 1].y - item.y < .5 * scale
+                        and line.anchor_x is None):
+                    tiny = gray[y:top + line.y1, column.left:column.right] < 175
+                    if 0 < tiny.any(axis=0).sum() <= .12 * scale:
+                        rejected.add(id(item))
+                        events.append({"column": index, "y": int(item.y), "reason": "speck"})
+                continue
+            if line.y1 - line.y0 > round(1.3 * scale):
                 continue
             if not pos and i == 1 and settings.profile_cjk_allow_single_headword:
                 start = _split_head_top(gray, column, top, scale)
@@ -266,13 +306,23 @@ def correct_margin_artifacts(
                     events.append({"column": index, "y": int(item.y), "new_y": max(0, start),
                                    "reason": "split_head"})
                     continue
-            if title and i < 2:
-                reason = "gutter_title"
+            if (i == title + 1 and pos and settings.profile_cjk_allow_single_headword
+                    and lines[i - 1].role == "entry" and lines[i - 1].y1 == line.y0
+                    and abs(top + lines[i - 1].y0 - members[pos - 1].y) <= .3 * scale
+                    and min(line.anchor_width, lines[i - 1].anchor_width) >= 1.8 * scale
+                    and _crosses_baseline(gray, column, i, top, scale)):
+                reason = "split_duplicate"
             elif i in crossed:
                 reason = "crossed_body"
             elif pos and i:
                 patch = gray[y:top + line.y1, column.left:column.right]
-                reason = _inset_reason(patch, lines, i, members[pos - 1], top, scale, indent)
+                previous_inset = (pos >= 2 and i >= 2
+                                  and (i - 1, id(members[pos - 1])) in outside_rows)
+                prior = members[pos - 2 if previous_inset else pos - 1]
+                reason = _inset_reason(patch, lines, i, prior, top, scale, indent,
+                                       previous_inset=previous_inset)
+                if reason == "outside_mark":
+                    outside_rows.add((i, id(item)))
             else:
                 continue
             if (not reason and pos and i == len(lines) - 1 and pos == len(members) - 1
