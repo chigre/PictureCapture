@@ -391,6 +391,25 @@ def _reference_transitions(before, after):
     return counts
 
 
+def _summarize_reference_transitions(rows):
+    """Pool per-page transition counts without concealing a regressed book."""
+    by_book = {}
+    for row in rows:
+        book = by_book.setdefault(row["dictionary_id"], {
+            "reference_transitions": dict.fromkeys(_REFERENCE_TRANSITION_KEYS, 0),
+            "pages_with_regression_signals": 0,
+            "pages_with_newly_missed_references": 0,
+            "pages_with_position_worsening": 0,
+        })
+        transitions = row["reference_transitions"]
+        for name in _REFERENCE_TRANSITION_KEYS:
+            book["reference_transitions"][name] += transitions[name]
+        book["pages_with_regression_signals"] += bool(row["regression_signals"])
+        book["pages_with_newly_missed_references"] += bool(transitions["newly_missed"])
+        book["pages_with_position_worsening"] += bool(transitions["position_worsened"])
+    return dict(sorted(by_book.items()))
+
+
 def compare_runs(manifest_path, baseline_path, candidate_path, *, split="test", tolerance=12):
     """Paired full-coverage comparison without hiding failed or regressed pages."""
     baseline_offsets, candidate_offsets = {}, {}
@@ -445,6 +464,7 @@ def compare_runs(manifest_path, baseline_path, candidate_path, *, split="test", 
         "delta": {"pooled": _score_delta(baseline["pooled"], candidate["pooled"]), **strata},
         "per_page": rows,
         "reference_transitions": pooled_transitions,
+        "reference_transitions_by_dictionary": _summarize_reference_transitions(rows),
         "pages_with_regression_signals": sum(bool(row["regression_signals"]) for row in rows),
         "newly_failed_pages": newly_failed, "recovered_pages": recovered,
         "limitation": "Paired descriptive deltas and reference-index transitions under the deterministic geometry matcher, "

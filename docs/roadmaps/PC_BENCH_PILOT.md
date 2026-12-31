@@ -68,7 +68,9 @@ stratified candidate-minus-baseline deltas, page-level deltas, newly failed
 and recovered pages, and explicit regression signals (increased missed or
 spurious entries, edit count, failed status, or decreased exact texts).
 The additive `reference_transitions` counts are reported per page and
-pooled: matched in both, missed in both, newly matched, newly missed, and
+pooled; `reference_transitions_by_dictionary` also reports those counts and
+the number of pages with regression signals, new misses, or worsened matched
+positions in each dictionary. Transition categories: matched in both, missed in both, newly matched, newly missed, and
 improved/worsened/unchanged absolute canonical V error among references
 matched by both runs. The exact same ordered reference indices are compared
 after independent geometry alignment of each run. A new miss masked by

@@ -161,3 +161,60 @@ def test_transition_conservation_exhaustive_small_sequences():
             assert t["newly_missed"] - t["newly_matched"] == b.count(None) - a.count(None)
     with pytest.raises(ValueError, match="coverage"):
         _reference_transitions([0], [0, None])
+
+
+def test_per_dictionary_transition_summary_preserves_local_regressions(tmp_path):
+    truth = [entry(v, text="甲") for v in (10, 30)]
+    mp, bp, cp = run_fixture(tmp_path, truth, [entry(10)], [entry(30)])
+    manifest = json.loads(mp.read_text(encoding="utf-8"))
+    source = tmp_path / "other.bin"
+    source.write_bytes(b"second distinct synthetic contract")
+    digest = sha256(source.read_bytes()).hexdigest()
+    label = tmp_path / "other.json"
+    label_digest = save(label, dict(schema="pc-bench-page-truth-v1",
+        annotation_status="synthetic_contract", source_sha256=digest,
+        coordinate_space="canonical_column_v", entries=truth))
+    manifest["dictionaries"].append(dict(id="other", split="test",
+        license="synthetic", provenance="fixture", language="CJK", layout="horizontal",
+        pages=[dict(id="page", source_sha256=digest, truth_sha256=label_digest,
+                    source_file=source.name, truth_file=label.name)]))
+    manifest_digest = save(mp, manifest)
+    for path, entries in ((bp, []), (cp, [entry(10), entry(30)])):
+        run = json.loads(path.read_text(encoding="utf-8"))
+        run["manifest_sha256"] = manifest_digest
+        run["pages"].append(dict(dictionary_id="other", page_id="page",
+            source_sha256=digest, coordinate_space="canonical_column_v",
+            status="ok", entries=entries))
+        save(path, run)
+    report = compare_runs(mp, bp, cp, tolerance=0)
+    assert report["delta"]["pooled"]["fn"] == -2
+    books = report["reference_transitions_by_dictionary"]
+    assert set(books) == {"book", "other"}
+    assert books["book"]["reference_transitions"]["newly_missed"] == 1
+    assert books["book"]["pages_with_regression_signals"] == 1
+    assert books["book"]["pages_with_newly_missed_references"] == 1
+    assert books["other"]["reference_transitions"]["newly_matched"] == 2
+    assert books["other"]["pages_with_regression_signals"] == 0
+    for name, total in report["reference_transitions"].items():
+        assert total == sum(b["reference_transitions"][name] for b in books.values())
+    assert sum(b["pages_with_regression_signals"] for b in books.values()) == report["pages_with_regression_signals"]
+    assert "甲" not in json.dumps(report, ensure_ascii=False)
+
+
+def test_transition_summary_counts_affected_pages_not_just_markers():
+    from picture_capture.quality.pc_bench import _summarize_reference_transitions
+    def row(book, before, after, signals):
+        return dict(dictionary_id=book, reference_transitions=_reference_transitions(before, after),
+                    regression_signals=signals)
+    rows = [row("z", [0, 0, None], [None, 1, 0], ["newly_missed_reference"]),
+            row("a", [None, 2], [0, 1], []),
+            row("z", [0, 0], [None, None], ["fn"])]
+    books = _summarize_reference_transitions(rows)
+    assert list(books) == ["a", "z"]
+    assert books["z"]["reference_transitions"]["newly_missed"] == 3
+    assert books["z"]["pages_with_newly_missed_references"] == 2
+    assert books["z"]["pages_with_position_worsening"] == 1
+    assert books["a"]["reference_transitions"]["position_improved"] == 1
+    assert books["a"]["pages_with_regression_signals"] == 0
+    assert _summarize_reference_transitions(reversed(rows)) == books
+    assert _summarize_reference_transitions([]) == {}
