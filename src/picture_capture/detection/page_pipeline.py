@@ -284,10 +284,13 @@ def detect_entries_impl(
                     f"; final_blank_before_proven={removed_blank}"
                 )
             if not compound_mode:
+                from ..ordinary.intro_grid import suppress_intro_grid
                 from ..ordinary.row_evidence import correct_margin_artifacts
                 entries, margin_marks = correct_margin_artifacts(
                     analysis_image, effective, understanding.layout, entries,
                 )
+                entries, grid_marks = suppress_intro_grid(analysis_image, understanding.layout, entries)
+                margin_marks.extend(grid_marks)
                 _record_ordinary_debug_stage(
                     debug_trace, "margin_artifacts", entries, corrections=margin_marks,
                 )
