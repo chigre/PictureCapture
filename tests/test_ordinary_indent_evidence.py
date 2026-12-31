@@ -140,3 +140,42 @@ def test_ambiguous_prefix_or_unproven_indent_never_vetoes_a_head(case):
     if case == "vertical":
         layout.transform.kind = "vertical-rl"
     assert reconcile_indent_entries(image, layout, entries) == entries
+
+
+def _ruled_page():
+    image, layout, entries = _speck_page()
+    col = layout.columns[0]
+    layout.columns.insert(0, SimpleNamespace(body_mode=None))
+    pen = ImageDraw.Draw(image)
+    pen.rectangle((100, 128, 125, 167), fill=255)
+    pen.rectangle((56, 12, 58, 380), fill=0)
+    pen.rectangle((62, 153, 63, 155), fill=0)
+    col.lines[1].first_x = -38
+    col.entry_modes.append(SimpleNamespace(support=7, center=-38))
+    return image, layout, entries
+
+
+def test_weak_bleed_next_to_vertical_rule_is_not_a_second_entry():
+    image, layout, entries = _ruled_page()
+    assert reconcile_indent_entries(image, layout, entries) == entries[:1]
+
+
+@pytest.mark.parametrize("case", ["short", "head", "symbol", "manual", "thick", "left", "clean"])
+def test_gutter_requires_a_thin_rule_small_debris_and_an_empty_head_lane(case):
+    image, layout, entries = _ruled_page()
+    pen = ImageDraw.Draw(image)
+    if case == "short":
+        pen.rectangle((56, 12, 58, 126), fill=255)
+    if case == "head":
+        pen.rectangle((100, 130, 116, 158), fill=0)
+    if case == "symbol":
+        pen.rectangle((63, 132, 69, 145), fill=0)
+    if case == "manual":
+        entries[1].manually_selected = True
+    if case == "thick":
+        pen.rectangle((50, 12, 60, 380), fill=0)
+    if case == "left":
+        layout.columns.pop(0)
+    if case == "clean":
+        pen.rectangle((62, 153, 63, 155), fill=255)
+    assert reconcile_indent_entries(image, layout, entries) == entries

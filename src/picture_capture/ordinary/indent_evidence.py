@@ -160,6 +160,49 @@ def _scattered_specks(
                 and text.any(axis=1).sum() >= .65 * scale)
 
 
+def _ruled_gutter_continuations(
+    image: Image.Image, column: ColumnDesign, top: int, scale: float,
+) -> list[int]:
+    """Reject debris beside a continuous gutter rule, never the rule alone."""
+    body = column.body_mode.center
+    heads = [m for m in column.entry_modes if m.support >= 5
+             and .5 * scale <= body - m.center <= 1.15 * scale]
+    if len(heads) != 1 or scale < 18:
+        return []
+    head = heads[0].center
+    result = []
+    for row in column.lines:
+        if (row.role != "entry" or not .65 * scale <= head - row.first_x <= 1.6 * scale
+                or not .65 * scale <= row.y1 - row.y0 <= 1.35 * scale):
+            continue
+        # Inspect several rows, not just an isolated vertical glyph.
+        x = column.left + row.first_x
+        x0, x1 = x - round(.4 * scale), column.left + round(body + 5 * scale)
+        pad = round(1.5 * scale)
+        y0, y1 = top + row.y0 - pad, top + row.y1 + pad
+        if x0 < 0 or x1 > column.right or x1 > image.width or y0 < 0 or y1 > image.height:
+            continue
+        with image.crop((x0, y0, x1, y1)) as region:
+            ink = np.asarray(region.convert("L")) < 160
+        mark = x - x0
+        rules = np.flatnonzero(ink[:, :mark].mean(axis=0) >= .80)
+        if (not rules.size or rules.size > .15 * scale or mark - rules[-1] > .24 * scale
+                or np.ptp(rules) >= .15 * scale):
+            continue
+        row_ink = ink[pad:-pad]
+        lane = mark + round(.24 * scale)
+        dirt = row_ink[:, mark:lane]
+        if not 0 < dirt.sum() <= .026 * scale**2:
+            continue
+        # Even a small separate symbol in the outer lane protects the row.
+        printed = row_ink[:, lane:]
+        xs = np.flatnonzero(printed.any(axis=0))
+        if (xs.size >= scale and printed.any(axis=1).sum() >= .55 * scale
+                and -.16 * scale <= x0 + lane + xs[0] - column.left - body <= .46 * scale):
+            result.append(top + row.y0)
+    return result
+
+
 def reconcile_indent_entries(
     image: Image.Image, layout: DictionaryPageLayout, entries: list[Entry],
 ) -> list[Entry]:
@@ -171,7 +214,7 @@ def reconcile_indent_entries(
     top = layout.body_top
     added = []
     rejected = set()
-    for col in layout.columns:
+    for col_index, col in enumerate(layout.columns):
         body = getattr(col, "body_mode", None)
         if body is None or body.support < 6 or col.right - col.left < 7 * scale:
             continue
@@ -180,6 +223,7 @@ def reconcile_indent_entries(
         for y in missing:
             added.append(Entry("", col.left, y, ocr_source="ordinary_bold_indent",
                                issue_type="ORDINARY_BOLD_INDENT"))
+        vetoes = _ruled_gutter_continuations(image, col, top, scale) if col_index else []
         for index, (upper, lower) in enumerate(zip(col.lines, col.lines[1:])):
             if upper.role != "entry" or lower.role != "entry":
                 continue
@@ -189,12 +233,13 @@ def reconcile_indent_entries(
             if y is None or not all(any(abs(e.y - top - r.y0) <= .26 * scale for e in local)
                                     for r in (upper, lower)):
                 continue
-            for entry in local:
-                if (abs(entry.y - y) <= .26 * scale
-                        and entry.ocr_source == "page_understanding:ordinary_layout_role"
-                        and not (entry.word or entry.manually_selected or entry.ocr_single_cjk
-                                 or entry.ocr_oversized_cjk)):
-                    rejected.add(id(entry))
+            vetoes.append(y)
+        for entry in local:
+            if (entry.ocr_source == "page_understanding:ordinary_layout_role"
+                    and not (entry.word or entry.manually_selected or entry.ocr_single_cjk
+                             or entry.ocr_oversized_cjk)
+                    and any(abs(entry.y - y) <= .26 * scale for y in vetoes)):
+                rejected.add(id(entry))
     if not added and not rejected:
         return entries
     return [e for e in entries if id(e) not in rejected] + added
