@@ -11,6 +11,14 @@ from ..visual.marker_templates import split_configured_symbols
 from .bracket_pair import _strict_bracket_components
 
 
+def _full_circumference(mask: np.ndarray) -> bool:
+    h, w = mask.shape
+    yy, xx = np.nonzero(mask)
+    angles = np.arctan2((yy + .5) / h - .5, (xx + .5) / w - .5)
+    sectors, _ = np.histogram(angles, bins=16, range=(-np.pi, np.pi))
+    return bool(sectors.all())
+
+
 def _circle_kind(mask: np.ndarray) -> str | None:
     """Distinguish a closed annulus from a solid disk, squares and characters."""
     h, w = mask.shape
@@ -35,36 +43,88 @@ def _circle_kind(mask: np.ndarray) -> str | None:
     # A pale spot can erase a pixel on exactly the tested central ray.
     # Accept only a strong annulus with ink in every angular sector.
     if ring >= .70 and mask[r2 > 1.04].mean() <= .10:
-        angles = np.arctan2((yy[mask] + .5) / h - .5, (xx[mask] + .5) / w - .5)
-        sectors, _ = np.histogram(angles, bins=16, range=(-np.pi, np.pi))
-        if sectors.all():
+        if _full_circumference(mask):
             return "open"
     return None
 
 
+def _touching_ring(
+    ink: np.ndarray, x: int, y: int, bottom: int, width: int, height: int,
+) -> tuple[int, int] | None:
+    """Split only at the measured diameter, with a narrow midline bridge."""
+    end = x + width
+    prefix = ink[y:bottom, x:end]
+    rows = np.flatnonzero(prefix.any(axis=1))
+    if not rows.size:
+        return None
+    start = y + int(rows[0])
+    stop = y + int(rows[-1]) + 1
+    h = stop - start
+    if abs(h - height) > max(1, height * .12):
+        return None
+    # A nearby stem, underline or adjacent row is not a joining stroke.
+    join = np.flatnonzero(ink[start:stop, end - 1] & ink[start:stop, end])
+    if not join.size or join.size > .35 * h or join[0] < .2 * h or join[-1] >= .8 * h:
+        return None
+    mark = ink[start:stop, x:end]
+    if _circle_kind(mark) != "open":
+        return None
+    # Require a complete circumference even when all four axes have ink.
+    return (start, h) if _full_circumference(mark) else None
+
+
 def _column_candidates(
-    ink: np.ndarray, origin: int, pitch: float, kinds: set[str], tolerance: int,
+    gray: np.ndarray, origin: int, pitch: float, kinds: set[str], tolerance: int,
 ) -> list[tuple[int, int]]:
-    # A one-pixel gap between the circle and the Han glyph must survive.
-    # Use the same literal eight-connectivity as the bracket-pair detector.
+    ink = gray < 155
+
+    def at_front(x: int, y: int, end: int, bottom: int) -> bool:
+        neighbor = ink[y:bottom, end:end + round(1.6 * pitch)]
+        return not ink[y:bottom, :x].any() and neighbor.any(axis=0).sum() >= .42 * pitch
+
+    # Only isolated, high-confidence shapes can establish the lane. The
+    # second pass cannot vote for itself or borrow support across columns.
     candidates = []
+    pending = []
     for x, y, end, bottom, _ in _strict_bracket_components(ink[:, :origin + round(1.6 * pitch)]):
         w, h = end - x, bottom - y
-        if abs(x - origin) > tolerance or min(w, h) < .49 * pitch or max(w, h) > .98 * pitch:
+        if abs(x - origin) > tolerance or min(w, h) < .49 * pitch or h > 1.35 * pitch:
             continue
-        kind = _circle_kind(ink[y:bottom, x:end])
-        if kind not in kinds:
-            continue
-        # Require a neighboring glyph and a clean margin before the marker.
-        neighbor = ink[y:bottom, end:end + round(1.6 * pitch)]
-        if ink[y:bottom, :x].any() or neighbor.any(axis=0).sum() < .42 * pitch:
-            continue
-        candidates.append((x, y, h))
+        kind = _circle_kind(ink[y:bottom, x:end]) if max(w, h) <= .98 * pitch else None
+        if kind in kinds and at_front(x, y, end, bottom):
+            candidates.append((x, y, w, h, kind))
+        elif kind is None:
+            pending.append((x, y, w, h))
     if len(candidates) < 3:
         return []
     lane = float(np.median([x for x, *_ in candidates]))
-    supported = [(y, h) for x, y, h in candidates if abs(x - lane) <= max(2, pitch * .2)]
-    return supported if len(supported) >= 3 else []
+    supported = [c for c in candidates if abs(c[0] - lane) <= max(2, pitch * .2)]
+    if len(supported) < 3:
+        return []
+    found = [(y, h) for _, y, _, h, _ in supported]
+    for kind in kinds:
+        samples = [(x, w, h) for x, _, w, h, k in supported if k == kind]
+        if len(samples) < 3:
+            continue
+        center, width, height = (round(float(v)) for v in np.median(samples, axis=0))
+        for x, y, w, h in pending:
+            if abs(x - center) > max(1, pitch * .10):
+                continue
+            if kind == "open" and w >= width + .35 * pitch:
+                ring = _touching_ring(ink, x, y, y + h, width, height)
+                if ring:
+                    start, diameter = ring
+                    if at_front(x, start, x + width, start + diameter):
+                        found.append(ring)
+            elif (kind == "filled" and abs(w - width) <= max(1, width * .1)
+                  and abs(h - height) <= max(1, round(height * .15))):
+                # Recheck a dense blob without moving the measured box.
+                blob = gray[y:y + h, x:x + w]
+                if (ink[y:y + h, x:x + w].mean() >= .63
+                        and _circle_kind(blob < 132) == "filled"
+                        and at_front(x, y, x + w, y + h)):
+                    found.append((y, h))
+    return sorted(found)
 
 
 def recover_circle_prefixes(
@@ -93,8 +153,8 @@ def recover_circle_prefixes(
         if stop - start < 3 * pitch or bottom <= top:
             continue
         with image.crop((start, top, stop, bottom)) as strip:
-            ink = np.asarray(strip.convert("L")) < 155
-        for y, h in _column_candidates(ink, left - start, pitch, kinds, tolerance):
+            gray = np.asarray(strip.convert("L"))
+        for y, h in _column_candidates(gray, left - start, pitch, kinds, tolerance):
             marker_y = max(top, top + y - round((pitch - h) / 2) - 1)
             if any(left - tolerance <= item.x < right and abs(item.y - marker_y) <= pitch * .60
                    for item in result):

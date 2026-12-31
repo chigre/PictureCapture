@@ -100,3 +100,57 @@ def test_pale_gap_on_circle_requires_full_angular_coverage():
     assert _circle_kind(ring) == "open"
     ring[3:10, :5] = False
     assert _circle_kind(ring) is None
+
+
+def _join_to_text(pen, y, *, gap=False):
+    # Tiny ink bridge to the right-hand character, touching at mid-height.
+    pen.rectangle((53, y + 8, 58, y + 9), fill="black")
+    if gap:
+        pen.rectangle((41, y + 6, 44, y + 11), fill="white")
+
+
+def test_touching_ring_recovered_only_with_same_kind_in_this_column():
+    settings, image, layout = sample()
+    y = 47 + 3 * 29
+    _join_to_text(ImageDraw.Draw(image), y)
+    entries = recover_circle_prefixes([], image, layout, settings)
+    assert sorted(e.y for e in entries) == pytest.approx([47 + i * 87 for i in range(8)], abs=2)
+    # Two intact rings and three disks cannot certify a third touching ring.
+    layout.body_bottom = 600
+    assert all(abs(e.y - y) > 12 for e in recover_circle_prefixes([], image, layout, settings))
+    layout.body_bottom = 760
+    settings.profile_entry_marker_symbols = "●"
+    assert len(recover_circle_prefixes([], image, layout, settings)) == 4
+
+
+def test_threshold_retry_recovers_solid_disk_without_moving_existing_entry():
+    settings, image, layout = sample()
+    pen = ImageDraw.Draw(image)
+    pen.rectangle((41, 50, 52, 61), fill=(145, 145, 145))
+    pen.ellipse((41, 50, 52, 61), fill="black")
+    settings.profile_entry_marker_symbols = "●"
+    assert sorted(e.y for e in recover_circle_prefixes([], image, layout, settings)) == pytest.approx(
+        [47, 221, 395, 569], abs=2,
+    )
+    kept = Entry(word="手校", x=42, y=49)
+    entries = recover_circle_prefixes([kept], image, layout, settings)
+    assert len(entries) == 4 and entries[0] is kept
+
+
+@pytest.mark.parametrize("reason", ["arc", "O", "zero", "punctuation", "wide_join", "body"])
+def test_lane_support_does_not_authorize_partial_or_body_shapes(reason):
+    settings, image, layout = sample()
+    pen = ImageDraw.Draw(image)
+    y = 47 + 29
+    pen.rectangle((40, y, 57, y + 17), fill="white")
+    if reason in ("O", "zero", "punctuation"):
+        size = {"O": (11, 16), "zero": (8, 12), "punctuation": (6, 6)}[reason]
+        pen.ellipse((41, y, 40 + size[0], y + size[1]), outline="black", width=2)
+    else:
+        pen.ellipse((41, y + 3, 52, y + 14), outline="black")
+        _join_to_text(pen, y, gap=reason == "arc")
+        if reason == "wide_join":
+            pen.rectangle((52, y + 3, 58, y + 14), fill="black")
+        if reason == "body":
+            pen.rectangle((34, y + 2, 37, y + 14), fill="black")
+    assert len(recover_circle_prefixes([], image, layout, settings)) == 8
