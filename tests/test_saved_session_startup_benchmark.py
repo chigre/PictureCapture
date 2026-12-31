@@ -235,3 +235,88 @@ def test_rare_cjk_fixture_uses_supplementary_headwords_in_source_and_reference(t
     sidecar = classification_sidecar_path(pdic_path(project / "page-0000.png"))
     records = json.loads(sidecar.read_text(encoding="utf-8"))["entries"]
     assert [entry["word"] for entry in records] == words[:32]
+
+def _latency_sample(case="candidate", latency=0.9, mode="maximized"):
+    return dict(case=case, mode=mode, rows=[("字", 1, 2)], crop_sha256="pixels",
+                source_sha256="source", main_display_sha256="main", reference_sha256="ref",
+                view_scale=.35, viewport=[900, 600], ready_seconds=.2,
+                settled_marker_seconds=.3, startup_to_editable_seconds=.4,
+                review_from_marker_seconds=.1, startup_to_reference_index_seconds=.5,
+                review_from_click_to_accepted_input_seconds=.1, startup_to_accepted_input_seconds=.5,
+                process_ready_seconds=.3, process_settled_marker_seconds=.4,
+                process_startup_to_accepted_input_seconds=latency,
+                phase_seconds={"application_import": .1})
+
+
+def test_actionable_latency_retains_first_outlier_and_inclusive_target():
+    import copy
+    samples = [_latency_sample(label, latency) for label, latency in (
+        ("baseline", 1.2), ("candidate", 1.509), ("candidate", .9), ("baseline", 1.1),
+        ("candidate", 1), ("baseline", .8), ("baseline", .9), ("candidate", .8))]
+    before = copy.deepcopy(samples)
+    report = benchmark._summarize(samples, "maximized", ("baseline", "candidate"),
+                                  expected_repeats=4)
+    assert report["candidate"]["process_startup_to_accepted_input_seconds"] == pytest.approx(.95)
+    assert report["first_fresh_process"]["candidate"]["process_startup_to_accepted_input_seconds"] == 1.509
+    assert report["exact_output_parity"]
+    assert report["actionable_latency"]["candidate"] == dict(
+        samples=4, target_seconds=1.0, within_target=3, over_target=1,
+        max_seconds=1.509, min_seconds=.8, first_within_target=False)
+    assert samples == before
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), -float("inf"), -.1, True, "0.9", None])
+@pytest.mark.parametrize("key", ["process_startup_to_accepted_input_seconds", "ready_seconds", "phase_seconds"])
+def test_startup_summary_rejects_invalid_timing_values(bad, key):
+    row = _latency_sample()
+    if key == "phase_seconds":
+        row[key]["application_import"] = bad
+    else:
+        row[key] = bad
+    with pytest.raises(RuntimeError, match="invalid startup timing"):
+        benchmark._summarize([row], "maximized", ("candidate",))
+
+
+@pytest.mark.parametrize("n", [1, 4, 19, 20, 99, 100, 101])
+def test_startup_summary_observed_quantiles_require_sufficient_samples(n):
+    import math
+    rows = [_latency_sample(latency=i / 100) for i in range(n)]
+    evidence = benchmark._summarize(rows, "maximized", ("candidate",),
+                                    expected_repeats=n)["actionable_latency"]["candidate"]
+    assert evidence["samples"] == n
+    assert evidence["max_seconds"] == (n - 1) / 100
+    for percentile, minimum in ((95, 20), (99, 100)):
+        key = f"observed_p{percentile}_seconds"
+        if n >= minimum:
+            assert evidence[key] == (math.ceil(n * percentile / 100) - 1) / 100
+        else:
+            assert key not in evidence
+
+
+def test_startup_summary_rejects_incomplete_or_unexpected_trials():
+    for samples, labels, repeats in (
+        ([], ("candidate",), None),
+        ([_latency_sample()], ("baseline", "candidate"), None),
+        ([_latency_sample(), _latency_sample("alien")], ("candidate",), None),
+        ([_latency_sample(mode="compact")], ("candidate",), None),
+        ([_latency_sample()], ("candidate",), 2),
+        ([_latency_sample()], ("candidate", "candidate"), None),
+    ):
+        with pytest.raises(RuntimeError):
+            benchmark._summarize(samples, "maximized", labels, expected_repeats=repeats)
+
+
+def test_startup_summary_without_process_measurement_makes_no_target_claim():
+    row = {k: v for k, v in _latency_sample().items() if not k.startswith("process_")}
+    assert "actionable_latency" not in benchmark._summarize([row], "maximized", ("candidate",))
+
+
+def test_startup_summary_rejects_missing_process_or_phase_measurements():
+    baseline, candidate = _latency_sample("baseline"), _latency_sample()
+    del candidate["process_ready_seconds"]
+    with pytest.raises(RuntimeError, match="inconsistent process timing"):
+        benchmark._summarize([baseline, candidate], "maximized", ("baseline", "candidate"))
+    candidate = _latency_sample()
+    candidate["phase_seconds"] = {}
+    with pytest.raises(RuntimeError, match="inconsistent phase timing"):
+        benchmark._summarize([baseline, candidate], "maximized", ("baseline", "candidate"))

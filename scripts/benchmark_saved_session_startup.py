@@ -30,6 +30,7 @@ from functools import wraps
 from threading import Lock
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -477,7 +478,21 @@ def _package_identity(root: Path, installed: bool) -> dict:
             "python_source_sha256": digest.hexdigest()}
 
 
-def _summarize(samples: list[dict], mode: str, labels) -> dict:
+def _summarize(samples: list[dict], mode: str, labels, *, expected_repeats=None) -> dict:
+    labels = tuple(labels)
+    if not samples or not labels or len(set(labels)) != len(labels):
+        raise RuntimeError("missing or ambiguous startup trial cases")
+    if any(row.get("case") not in labels or row.get("mode", mode) != mode for row in samples):
+        raise RuntimeError("unexpected startup trial case or mode")
+    grouped = {label: [row for row in samples if row["case"] == label] for label in labels}
+    if any(not rows or (expected_repeats is not None and len(rows) != expected_repeats)
+           for rows in grouped.values()):
+        raise RuntimeError("incomplete startup trial counts")
+
+    def validate_seconds(value):
+        if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+            raise RuntimeError("invalid startup timing value")
+
     reference = samples[0]
     parity_keys = ("rows", "crop_sha256", "source_sha256", "main_display_sha256", "reference_sha256",
                    "view_scale", "viewport")
@@ -492,6 +507,9 @@ def _summarize(samples: list[dict], mode: str, labels) -> dict:
         if not all(all(key in row for key in process_metrics) for row in samples):
             raise RuntimeError("inconsistent process timing fields across trials")
         metrics += process_metrics
+    for row in samples:
+        for key in metrics:
+            validate_seconds(row.get(key))
     summary = {"exact_output_parity": True, "first_fresh_process": {
         label: {key: next(r[key] for r in samples if r["case"] == label) for key in metrics}
         for label in labels
@@ -499,6 +517,23 @@ def _summarize(samples: list[dict], mode: str, labels) -> dict:
         label: {key: statistics.median(r[key] for r in samples if r["case"] == label)
                 for key in metrics} for label in labels
     }}
+    if "process_startup_to_accepted_input_seconds" in metrics:
+        # Preserve observed tail evidence even in small ABBA experiments.
+        # Four repeats do not establish a population P95 or P99.
+        summary["actionable_latency"] = {}
+        for label, rows in grouped.items():
+            times = [row["process_startup_to_accepted_input_seconds"] for row in rows]
+            ordered = sorted(times)
+            within = sum(value <= 1.0 for value in times)
+            evidence = {"samples": len(times), "target_seconds": 1.0,
+                        "within_target": within, "over_target": len(times) - within,
+                        "max_seconds": ordered[-1], "min_seconds": ordered[0],
+                        "first_within_target": times[0] <= 1.0}
+            for percentile, minimum_samples in ((95, 20), (99, 100)):
+                if len(times) >= minimum_samples:
+                    evidence[f"observed_p{percentile}_seconds"] = ordered[
+                        math.ceil(len(times) * percentile / 100) - 1]
+            summary["actionable_latency"][label] = evidence
     if all("startup_seed_pixel_bytes" in row for row in samples):
         summary["startup_seed_pixel_bytes"] = {
             label: max(row["startup_seed_pixel_bytes"] for row in samples if row["case"] == label)
@@ -508,6 +543,9 @@ def _summarize(samples: list[dict], mode: str, labels) -> dict:
         if not all("phase_seconds" in row and row["phase_seconds"].keys() == reference.get("phase_seconds", {}).keys()
                    for row in samples):
             raise RuntimeError("inconsistent phase timing fields across trials")
+        for row in samples:
+            for value in row["phase_seconds"].values():
+                validate_seconds(value)
         summary["phase_medians_seconds"] = {
             label: {
                 name: statistics.median(row["phase_seconds"][name] for row in samples
@@ -596,7 +634,7 @@ def _run(args) -> dict:
                     record["case"] = label
                     results.append(record)
             samples = [r for r in results if r["mode"] == mode]
-            summaries[mode] = _summarize(samples, mode, checkouts)
+            summaries[mode] = _summarize(samples, mode, checkouts, expected_repeats=args.repeats)
     return {"synthetic": True, "filesystem_cache": "fixture copied; not cold-disk",
             "scan_mode": args.scan_mode, "pages": args.pages, "image_size": [WIDTH, HEIGHT],
             "reference_words": args.reference_words, "reference_script": args.reference_script,
