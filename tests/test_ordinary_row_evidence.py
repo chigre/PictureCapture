@@ -5,7 +5,7 @@ import pytest
 from PIL import Image, ImageDraw
 
 from picture_capture.models import AppSettings, Entry
-from picture_capture.ordinary.row_evidence import suppress_margin_artifacts
+from picture_capture.ordinary.row_evidence import correct_margin_artifacts
 
 
 def _page(kind):
@@ -63,7 +63,7 @@ def _page(kind):
 ])
 def test_only_unverified_margin_role_is_removed(kind, reason):
     image, settings, layout, entries = _page(kind)
-    kept, events = suppress_margin_artifacts(image, settings, layout, entries)
+    kept, events = correct_margin_artifacts(image, settings, layout, entries)
     assert events == [{"column": 0, "y": entries[-1].y, "reason": reason}]
     assert len(kept) == len(entries) - 1
     assert all(a is b for a, b in zip(kept, entries[:-1], strict=True))
@@ -105,7 +105,7 @@ def test_preserve_verified_or_ambiguous_rows(case):
         col.lines[-2].anchor_x = 2
     else:
         col.lines[-2].y1 -= 14
-    assert suppress_margin_artifacts(image, settings, layout, entries) == (entries, [])
+    assert correct_margin_artifacts(image, settings, layout, entries) == (entries, [])
 
 
 @pytest.mark.parametrize("kind", ["pencil", "tail"])
@@ -117,4 +117,103 @@ def test_protect_real_ink_next_to_pencil_or_below_whitespace(kind):
         draw.line((58, y, 58, y+15), fill=60, width=3)
     else:
         draw.rectangle((82, y, 93, y+12), fill=50)
-    assert suppress_margin_artifacts(image, settings, layout, entries) == (entries, [])
+    assert correct_margin_artifacts(image, settings, layout, entries) == (entries, [])
+
+
+def _layout_role(x, y):
+    return Entry("", x, y, ocr_source="page_understanding:ordinary_layout_role")
+
+
+def test_isolated_gutter_title_requires_one_connected_shape_across_both_columns():
+    image, settings, layout, entries = _page("dot")
+    column = layout.columns[0]
+    # Move the existing bracket column right, reserving space above it.
+    image = Image.new("L", image.size, 255)
+    column.left, column.right = 330, 570
+    for line in column.lines:
+        line.y0 += 140
+        line.y1 += 140
+    for entry in entries:
+        entry.x = 330
+        entry.y += 140
+    layout.columns = [NS(left=50, right=290, lines=[NS(y0=180)]), column]
+    column.lines[:0] = [NS(role="entry", y0=y, y1=y+24, first_x=-6, anchor_x=0)
+                        for y in (0, 26)]
+    entries[:0] = [_layout_role(330, 25), _layout_role(330, 51)]
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((285, 25, 335, 75), outline=20, width=5)
+
+    def detect():
+        return correct_margin_artifacts(image, settings, layout, entries)
+
+    kept, events = detect()
+    assert kept == entries[2:]
+    assert [e["reason"] for e in events] == ["gutter_title"] * 2
+    draw.rectangle((395, 27, 420, 43), fill=0)  # accompanying word
+    assert detect() == (entries, [])
+    draw.rectangle((395, 27, 420, 43), fill=255)
+    draw.rectangle((285, 48, 335, 50), fill=255)  # two separate glyphs
+    assert detect() == (entries, [])
+
+
+def test_split_first_head_uses_crossing_strokes_and_preserves_source_identity():
+    image, settings, layout, entries = _page("dot")
+    lines = layout.columns[0].lines
+    image = Image.new("L", image.size, 255)
+    lines[0].role = "body"
+    lines[0].y1 = lines[1].y0
+    entries[0:2] = [_layout_role(50, 53)]
+    draw = ImageDraw.Draw(image)
+    for x in (51, 88):
+        draw.rectangle((x, 32, x+5, 71), fill=10)
+    draw.rectangle((143, 56, 182, 69), fill=10)
+
+    def detect():
+        return correct_margin_artifacts(image, settings, layout, entries)
+
+    kept, events = detect()
+    assert events == [{"column": 0, "y": 53, "new_y": 31, "reason": "split_head"}]
+    assert (kept[0].x, kept[0].y, entries[0].y) == (50, 31, 53)
+    assert kept[0].ocr_source == entries[0].ocr_source
+    settings.profile_cjk_allow_single_headword = False
+    assert detect() == (entries, [])
+    settings.profile_cjk_allow_single_headword = True
+    draw.rectangle((145, 35, 180, 45), fill=10)
+    assert detect() == (entries, [])  # separate printed upper row
+    draw.rectangle((145, 35, 180, 45), fill=255)
+    draw.rectangle((50, 50, 95, 54), fill=255)
+    assert detect() == (entries, [])
+
+
+def test_diagonal_pen_trail_requires_matching_body_starts_and_protects_real_ink():
+    image, settings, layout, entries = _page("dot")
+    lines = layout.columns[0].lines
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((20, 122, 270, 253), fill=255)
+    for i in range(4, 9):
+        line = lines[i]
+        y = line.y0 + layout.body_top
+        line.anchor_x = 22
+        line.role = "body" if i in (4, 8) else "entry"
+        line.first_x = 22 if line.role == "body" else -5
+        draw.rectangle((72, y, 207, y+17), fill=20)
+    entries[-1].ocr_source = "ordinary_bracket_pair"
+    entries[3].ocr_source = "page_understanding:ordinary_layout_role"
+    entries[4:9] = [_layout_role(50, y) for y in (155, 180, 205)]
+
+    def detect():
+        return correct_margin_artifacts(image, settings, layout, entries)
+
+    assert detect() == (entries, [])
+    draw.line((61, 157, 32, 221), fill=90, width=5)
+    kept, events = detect()
+    assert kept == entries[:4] + entries[7:]
+    assert [e["reason"] for e in events] == ["crossed_body"] * 3
+    broken = image.copy()
+    ImageDraw.Draw(broken).rectangle((30, 179, 65, 192), fill=255)
+    assert correct_margin_artifacts(broken, settings, layout, entries) == (entries, [])
+    lines[8].anchor_x = 10
+    assert detect() == (entries, [])
+    lines[8].anchor_x = 22
+    draw.rectangle((50, 205, 58, 218), fill=10)
+    assert detect() == (entries, [])
