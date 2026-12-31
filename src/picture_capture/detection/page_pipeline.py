@@ -281,6 +281,14 @@ def detect_entries_impl(
                 understanding.layout.reason += (
                     f"; final_blank_before_proven={removed_blank}"
                 )
+            if not compound_mode:
+                from ..ordinary.row_evidence import suppress_margin_artifacts
+                entries, margin_marks = suppress_margin_artifacts(
+                    analysis_image, effective, understanding.layout, entries,
+                )
+                _record_ordinary_debug_stage(
+                    debug_trace, "margin_artifacts", entries, removed_details=margin_marks,
+                )
             if last_mile["repaired_columns"]:
                 understanding.layout.reason += (
                     f"; final_visual_repaired={last_mile['repaired_columns']}"
