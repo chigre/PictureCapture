@@ -77,9 +77,19 @@ def _inset_rows(image: Image.Image, layout: DictionaryPageLayout, scale: float) 
     if not _striped_margin(ink[:, :edge - x0], scale):
         return []
     inset = []
-    for row in rows:
+    for i, row in enumerate(rows):
         start = row.y0 - rows[0].y0
         patch = ink[start:row.y1 - rows[0].y0, edge - x0:]
+        # Resampling can leave the bottom of a star from the previous
+        # row just inside the search window. Ignore only the outside part
+        # sharing its X position with substantial ink above the seam.
+        fringe = patch[:, :head - edge]
+        fy, fx = np.nonzero(fringe)
+        if i and fx.size and fy.max() < .16 * scale:
+            above = ink[max(0, start - round(.7 * scale)):start, edge - x0:head - x0]
+            if above[:, fx].any(axis=1).sum() >= .2 * scale:
+                patch = patch.copy()
+                patch[:, :head - edge] = False
         xs = np.flatnonzero(patch.any(axis=0))
         if (xs.size >= scale and abs(edge + xs[0] - body) <= .18 * scale
                 and patch.any(axis=1).sum() >= .45 * scale):

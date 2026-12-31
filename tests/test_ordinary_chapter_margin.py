@@ -121,3 +121,17 @@ def test_uncertain_chapter_specimen_does_not_hide_independent_titles(case):
     if case == "checked":
         entries[1].manually_selected = True
     assert suppress_chapter_margin(image, layout, entries) == (entries, [])
+
+
+@pytest.mark.parametrize("case", ["tail", "isolated", "inside", "deep"])
+def test_only_a_short_outside_tail_backed_by_ink_above_the_seam_is_ignored(case):
+    image, layout, entries = _page()
+    pen = ImageDraw.Draw(image)
+    if case != "isolated":
+        pen.rectangle((92, 50, 94, 59), fill=0)
+    pen.rectangle((92, 68, 94, 75 if case == "deep" else 69), fill=0)
+    if case == "inside":
+        pen.rectangle((96, 68, 100, 76), fill=0)
+    result, events = suppress_chapter_margin(image, layout, entries)
+    assert (entries[2] in result) == (case != "tail")
+    assert entries[1] in result

@@ -111,6 +111,55 @@ def _prefix_spill(
     return None
 
 
+def _scattered_specks(
+    image: Image.Image, column: ColumnDesign, top: int, scale: float, index: int,
+) -> bool:
+    """Require a continuation aligned with the next row behind split, tiny flecks."""
+    if scale < 28 or index + 2 >= len(column.lines):
+        return False
+    prev, row, following = column.lines[index:index + 3]
+    if (not row.has_small_prefix or row.anchor_x is None or following.role != "body"
+            or not .7 * scale <= row.anchor_height <= 1.25 * scale
+            or not .75 * scale <= row.y1 - row.y0 <= 1.3 * scale
+            or not 0 <= following.y0 - row.y1 <= .45 * scale
+            or not 0 <= row.y0 - prev.y1 <= .45 * scale):
+        return False
+    modes = [m for m in column.entry_modes if m.support >= 5]
+    if len(modes) != 1:
+        return False
+    head, body = modes[0].center, column.body_mode.center
+    if (not .5 * scale <= body - head <= 1.2 * scale
+            or abs(prev.first_x - head) > .18 * scale
+            or abs(row.first_x - head) > .2 * scale
+            or abs(row.anchor_x - body) > .12 * scale
+            or abs(following.first_x - body) > .18 * scale):
+        return False
+    x0 = column.left + round(head - .3 * scale)
+    anchor = column.left + row.anchor_x
+    x1 = anchor + round(3 * scale)
+    y0, y1 = top + row.y0, top + row.y1
+    if not (0 <= x0 < anchor < x1 <= min(image.width, column.right)
+            and 0 <= y0 < y1 <= image.height):
+        return False
+    with image.crop((x0, y0, x1, y1)) as region:
+        ink = np.asarray(region.convert("L")) < 160
+    start = anchor - x0
+    # A single compact dot, dash or deliberate prefix is ambiguous. Only
+    # reject separate fragments with negligible combined ink and no stroke
+    # reaching the body. Check the untrimmed lane, including above the mark.
+    lane = ink[:, :start - round(.1 * scale)]
+    ys, xs = np.nonzero(lane)
+    if (not xs.size or xs.size > .006 * scale**2
+            or np.ptp(xs) > .16 * scale or np.ptp(ys) > .12 * scale
+            or ys.min() < .45 * len(ink) or ys.max() >= .93 * len(ink)
+            or not (np.diff(np.unique(xs)) > 1).any()
+            or start - xs.max() < .4 * scale):
+        return False
+    text = ink[:, start:]
+    return bool(text[:, :round(.15 * scale)].any() and text.any(axis=0).sum() >= 1.5 * scale
+                and text.any(axis=1).sum() >= .65 * scale)
+
+
 def reconcile_indent_entries(
     image: Image.Image, layout: DictionaryPageLayout, entries: list[Entry],
 ) -> list[Entry]:
@@ -131,10 +180,12 @@ def reconcile_indent_entries(
         for y in missing:
             added.append(Entry("", col.left, y, ocr_source="ordinary_bold_indent",
                                issue_type="ORDINARY_BOLD_INDENT"))
-        for upper, lower in zip(col.lines, col.lines[1:]):
+        for index, (upper, lower) in enumerate(zip(col.lines, col.lines[1:])):
             if upper.role != "entry" or lower.role != "entry":
                 continue
             y = _prefix_spill(image, col.left, top, body.center, scale, upper, lower)
+            if y is None and _scattered_specks(image, col, top, scale, index):
+                y = top + lower.y0
             if y is None or not all(any(abs(e.y - top - r.y0) <= .26 * scale for e in local)
                                     for r in (upper, lower)):
                 continue

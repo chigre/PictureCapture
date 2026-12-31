@@ -80,3 +80,63 @@ def test_keep_independent_heads_and_ambiguous_marks(case):
     if case == "absent":
         entries.pop(0)
     assert reconcile_indent_entries(image, layout, entries) == entries
+
+
+def _speck_page():
+    image = Image.new("L", (640, 400), 255)
+    pen = ImageDraw.Draw(image)
+    rows = []
+    for i, (x, role) in enumerate([(0, "entry"), (28, "entry"), (28, "body")]):
+        y = 80 + i * 48
+        for v in range(100 + x, 320, 15):
+            pen.rectangle((v, y, v + 9, y + 31), fill=0)
+        rows.append(SimpleNamespace(y0=y - 40, y1=y, role=role, anchor_x=x, anchor_height=32,
+                                    first_x=4 if i == 1 else x, has_small_prefix=i == 1))
+    for x in (104, 107):
+        pen.line((x, 156, x + 1, 156), fill=0)
+    col = SimpleNamespace(left=100, right=520, lines=rows,
+                          entry_modes=[SimpleNamespace(support=10, center=0)],
+                          body_mode=SimpleNamespace(support=25, center=28))
+    layout = SimpleNamespace(columns=[col], body_top=40, ordinary_line_height=40,
+                             indent_type="body", transform=SimpleNamespace(kind="identity"))
+    entries = [Entry("", 100, y, ocr_source="page_understanding:ordinary_layout_role")
+               for y in (78, 126)]
+    return image, layout, entries
+
+
+def test_separated_dust_in_blank_head_lane_does_not_start_a_new_entry():
+    image, layout, entries = _speck_page()
+    result = reconcile_indent_entries(image, layout, entries)
+    assert result == entries[:1] and result[0] is entries[0]
+    assert len(entries) == 2
+
+
+@pytest.mark.parametrize("case", ["dot", "dash", "prefix", "two_modes", "shift", "weak",
+                                  "manual", "word", "unconfirmed", "end", "vertical"])
+def test_ambiguous_prefix_or_unproven_indent_never_vetoes_a_head(case):
+    image, layout, entries = _speck_page()
+    col = layout.columns[0]
+    pen = ImageDraw.Draw(image)
+    if case == "dot":
+        pen.rectangle((107, 155, 110, 157), fill=255)
+    if case == "dash":
+        pen.line((101, 156, 117, 156), fill=0)
+    if case == "prefix":
+        pen.rectangle((101, 129, 110, 141), fill=0)
+    if case == "two_modes":
+        col.entry_modes.append(SimpleNamespace(support=8, center=6))
+    if case == "shift":
+        col.lines[2].first_x = 11
+    if case == "weak":
+        col.body_mode.support = 3
+    if case == "manual":
+        entries[1].manually_selected = True
+    if case == "word":
+        entries[1].word = "kept"
+    if case == "unconfirmed":
+        entries.pop(0)
+    if case == "end":
+        col.lines.pop()
+    if case == "vertical":
+        layout.transform.kind = "vertical-rl"
+    assert reconcile_indent_entries(image, layout, entries) == entries
