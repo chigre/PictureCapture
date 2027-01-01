@@ -151,3 +151,84 @@ def continuation_end(
             return None
         prev = line
     return None
+
+
+def _front_mask(
+    image: Image.Image, x: int, y: int, height: int, scale: float,
+) -> tuple[np.ndarray, int] | None:
+    """Compare the actual printed starts, independent of line-box padding."""
+    width = round(1.5 * scale)
+    if x < 0 or y < 1 or x + width > image.width or y + height > image.height:
+        return None
+    with image.crop((x, y, x + width, y + height)) as patch:
+        ink = np.asarray(patch.convert("L")) < 145
+    active = np.flatnonzero(ink.sum(axis=1) >= 2)
+    if not active.size or active[0] > .25 * scale:
+        return None
+    start, stop = int(active[0]), int(active[-1]) + 1
+    if not .6 * scale <= stop - start <= scale or ink[:start].any():
+        return None
+    front = ink[start:stop]
+    if not .23 <= front.mean() <= .65 or front.any(axis=0).sum() < scale:
+        return None
+    return front, start
+
+
+def _print_overlap(a: np.ndarray, b: np.ndarray) -> float:
+    """Dice overlap. Count overhanging ink against agreement on both sides."""
+    h = min(len(a), len(b))
+    return 2 * np.count_nonzero(a[:h] & b[:h]) / (a.sum() + b.sum())
+
+
+def repeated_start(
+    image: Image.Image, column: ColumnDesign, index: int, top: int, scale: float,
+    existing: list[int], head: float,
+) -> int | None:
+    """Recover narrow starts only when bracketed by three similar printed heads."""
+    row = column.lines[index]
+    if (row.role != "body" or row.has_small_prefix or not _aligned(row, head, scale)
+            or getattr(row, "anchor_x", None) is None or abs(row.anchor_x - head) > .15 * scale
+            or not .4 * scale <= getattr(row, "anchor_width", 0) <= .8 * scale
+            or not .45 * scale <= row.anchor_height <= .78 * scale
+            or any(abs(top + row.y0 - y) <= .7 * scale for y in existing)):
+        return None
+
+    def front(line: LayoutLine) -> tuple[np.ndarray, int] | None:
+        return _front_mask(image, column.left + line.first_x, top + line.y0,
+                           line.y1 - line.y0, scale)
+
+    candidate = front(row)
+    if candidate is None:
+        return None
+    mask, offset = candidate
+    witnesses = 0
+    for direction in (-1, 1):
+        previous = row
+        before = witnesses
+        for step in range(1, 5):
+            i = index + direction * step
+            if i < 0 or i >= len(column.lines):
+                break
+            line = column.lines[i]
+            upper, lower = (previous, line) if direction > 0 else (line, previous)
+            if (not .95 * scale <= lower.y0 - upper.y0 <= 1.5 * scale
+                    or not 0 <= lower.y0 - upper.y1 <= .5 * scale):
+                break
+            previous = line
+            if line.role == "body" and _aligned(line, column.body_mode.center, scale):
+                continue
+            if (line.role != "entry" or not _aligned(line, head, scale)
+                    or not any(abs(top + line.y0 - y) <= .26 * scale for y in existing)):
+                break
+            sample = front(line)
+            # A detached initial can be classified as a prefix. In that
+            # case insist on near-identical ink across the entire patch.
+            required = .90 if line.has_small_prefix else .80
+            if sample is None or _print_overlap(mask, sample[0]) < required:
+                break
+            witnesses += 1
+            if witnesses >= 3 and direction > 0:
+                return top + row.y0 + offset - 1
+        if witnesses == before:
+            break
+    return None

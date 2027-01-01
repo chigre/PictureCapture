@@ -8,7 +8,7 @@ from PIL import Image
 
 from ..illustration.detection import _rle_components
 from ..models import Entry
-from .indent_run import continuation_end, continuation_noise
+from .indent_run import continuation_end, continuation_noise, repeated_start
 
 if TYPE_CHECKING:
     from ..design.page_design import ColumnDesign, DictionaryPageLayout, LayoutLine
@@ -75,6 +75,13 @@ def _interrupted_heads(
         if all(_bold_front(image, column.left + r.first_x, top + r.y0, r.y1 - r.y0, scale)
                for r in run):
             found.append(top + row.y0 - 1)
+    for index, candidate in enumerate(column.lines):
+        y = repeated_start(image, column, index, top, scale, existing, modes[0].center)
+        if y is None or any(abs(y - v) <= .7 * scale for v in found):
+            continue
+        if _bold_front(image, column.left + candidate.first_x, top + candidate.y0,
+                       candidate.y1 - candidate.y0, scale):
+            found.append(y)
     return found
 
 
@@ -320,7 +327,9 @@ def reconcile_indent_entries(
         local = [e for e in entries if e.x == col.left]
         existing = [e.y for e in local]
         missing = _missing_starts(image, col, top, scale, existing)
-        missing.extend(_interrupted_heads(image, col, top, scale, existing))
+        for y in _interrupted_heads(image, col, top, scale, existing):
+            if not any(abs(y - v) <= .7 * scale for v in missing):
+                missing.append(y)
         for y in missing:
             added.append(Entry("", col.left, y, ocr_source="ordinary_bold_indent",
                                issue_type="ORDINARY_BOLD_INDENT"))
