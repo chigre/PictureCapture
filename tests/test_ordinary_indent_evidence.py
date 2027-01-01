@@ -179,3 +179,49 @@ def test_gutter_requires_a_thin_rule_small_debris_and_an_empty_head_lane(case):
     if case == "clean":
         pen.rectangle((62, 153, 63, 155), fill=255)
     assert reconcile_indent_entries(image, layout, entries) == entries
+
+
+def _joined_page():
+    image, layout, entries = _page()
+    row = layout.columns[0].lines[1]
+    row.anchor_height = 19
+    row.anchor_width = 34
+    row.anchor_x = 0
+    pen = ImageDraw.Draw(image)
+    pen.rectangle((90, 111, 124, 113), fill=0)
+    pen.rectangle((102, 128, 260, 147), fill=255)
+    for x in range(102, 260, 9):
+        pen.line((x, 128, x, 144), fill=0)
+    return image, layout, entries
+
+
+def test_joined_outer_letters_can_precede_a_light_inner_continuation():
+    image, layout, entries = _joined_page()
+    result = reconcile_indent_entries(image, layout, entries)
+    assert result[:-1] == entries
+    assert (result[-1].x, result[-1].y) == (90, 103)
+    assert reconcile_indent_entries(image, layout, result) is result
+
+
+@pytest.mark.parametrize("case", ["narrow", "missing", "inset", "prefix", "weak", "heavy", "tall", "short"])
+def test_tall_anchor_requires_independent_bold_neighbours_and_inner_contrast(case):
+    image, layout, entries = _joined_page()
+    prev, row, follow, _ = layout.columns[0].lines
+    pen = ImageDraw.Draw(image)
+    if case == "narrow":
+        row.anchor_width = 16
+    if case == "missing":
+        row.anchor_x = None
+    if case == "inset":
+        row.anchor_x = 10
+    if case == "prefix":
+        prev.has_small_prefix = True
+    if case == "weak":
+        pen.rectangle((99, 80, 160, 99), fill=255)
+    if case == "heavy":
+        pen.rectangle((102, 128, 170, 143), fill=0)
+    if case == "short":
+        follow.y1 = follow.y0 + 5
+    if case == "tall":
+        row.anchor_height = 24
+    assert reconcile_indent_entries(image, layout, entries) is entries

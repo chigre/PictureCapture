@@ -81,7 +81,7 @@ def _missing_starts(
                 or abs(row.first_x - head) > .15 * scale
                 or abs(row.first_x - prev.first_x) > .15 * scale
                 or abs(follow.first_x - body) > .18 * scale
-                or not .45 * scale <= row.anchor_height <= .8 * scale
+                or not .45 * scale <= row.anchor_height <= 1.1 * scale
                 or abs(after.first_x - head) > .2 * scale
                 or not .8 * scale <= row.y1 - row.y0 <= 1.3 * scale
                 or not 0 < row.y0 - prev.y1 < .45 * scale
@@ -92,6 +92,19 @@ def _missing_starts(
                 or not all(any(abs(top + r.y0 - v) <= .26 * scale for v in existing)
                            for r in (prev, after))):
             continue
+        # A tall component can be a joined word or a full-height body glyph.
+        # Require a wide outer anchor and matching bold heads on both sides,
+        # contrasting with a lighter inner continuation.
+        if row.anchor_height > .8 * scale:
+            if (row.anchor_width < 1.25 * scale or row.anchor_x is None
+                    or not .65 * scale <= follow.y1 - follow.y0 <= 1.35 * scale
+                    or abs(row.anchor_x - head) > .15 * scale
+                    or any(r.has_small_prefix for r in (prev, after))
+                    or not all(_bold_front(image, column.left + r.first_x, top + r.y0,
+                                           r.y1 - r.y0, scale) for r in (prev, after))
+                    or _bold_front(image, column.left + follow.first_x, top + follow.y0,
+                                   follow.y1 - follow.y0, scale)):
+                continue
         if _bold_front(image, column.left + row.first_x, y, row.y1 - row.y0, scale):
             found.append(y - 1)
     return found
