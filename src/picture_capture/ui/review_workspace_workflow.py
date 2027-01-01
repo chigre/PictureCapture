@@ -1277,6 +1277,8 @@ def render_rows(self, deps: ReviewWorkspaceDeps, preloaded_crops: list[Image.Ima
             editor, self.parent._entry_keypress_batch_guard,
             clipboard_guard=lambda _e: None if self.parent._claim_page_for_manual_edit() else "break",
         )
+        from .review_digit_shortcut import bind_review_digit_shortcut
+        bind_review_digit_shortcut(self, editor, var, append=True)
         editor.bind("<KeyRelease>", lambda e, i=index: self.on_key(e, i))
         bind_event_aliases(editor, ("<Return>", "<Down>"), lambda _e, i=index: self.focus_index(i + 1))
         editor.bind("<Up>", lambda _e, i=index: self.focus_index(i - 1))

@@ -9,6 +9,7 @@ from PIL import Image as _PillowImage, ImageTk as _PillowImageTk
 
 from .appearance import themed_display_image as _native_themed_display_image
 from .review_wheel_bindings import bind_review_wheel_widgets
+from .review_digit_shortcut import bind_review_digit_shortcut
 
 _NATIVE_PHOTO = _PillowImageTk.PhotoImage
 
@@ -111,6 +112,7 @@ def paint_focused_rows(self, deps, targets, crops, font_spec, reference_words):
 
         variable.trace_add("write", commit_bound_filter_var)
         editor.bind("<FocusIn>", lambda _event, i=index: self._set_filter_active(i))
+        bind_review_digit_shortcut(self, editor, variable)
         editor.bind("<KeyRelease>", lambda event, i=index: self._on_filter_key(event, i))
         editor.bind("<FocusOut>", lambda _event, callback=commit_bound_filter_var: callback())
         editor.bind("<Return>", lambda _event, i=index: self._focus_filter_index(i + 1))

@@ -1551,17 +1551,6 @@ def _on_filter_key(self, deps: FocusedFilterDeps, event: tk.Event, index: int) -
     if not (0 <= index < len(getattr(self, "filter_vars", []))):
         return
     self._set_filter_active(index)
-    char = getattr(event, "char", "")
-    editor = self.filter_editors[index]
-    if self.replace_digits.get() and char in self.DIGIT_KEYS:
-        replacement = self.digit_map_vars[self.DIGIT_KEYS.index(char)].get()
-        if replacement:
-            pos = editor.index("insert")
-            text = editor.get()
-            start = max(0, pos - 1)
-            editor.delete(0, "end")
-            editor.insert(0, text[:start] + replacement + text[pos:])
-            editor.icursor(start + len(replacement))
     self._commit_filter_editor_value(index)
 
 

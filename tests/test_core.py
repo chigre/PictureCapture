@@ -5848,9 +5848,11 @@ def test_v21116_digit_replacement_uses_editable_map_not_fixed_constant():
     import picture_capture.app as app_module
 
     text = Path(inspect.getsourcefile(app_module)).read_text(encoding="utf-8")
-    body = REVIEW_ENTRY_SOURCE.split("def on_key(", 1)[1].split("\ndef _set_editor_membership_color(", 1)[0]
-    assert "self.digit_map_vars[self.DIGIT_KEYS.index(char)].get()" in body
+    shortcut = Path(inspect.getsourcefile(app_module)).parent / "ui" / "review_digit_shortcut.py"
+    body = shortcut.read_text(encoding="utf-8")
+    assert "review.digit_map_vars[review.DIGIT_KEYS.index(char)].get()" in body
     assert "DIGIT_MAP" not in body
+    assert "bind_review_digit_shortcut(self, editor, var, append=True)" in REVIEW_WORKSPACE_SOURCE
 
 
 def test_v21117_review_layout_matches_compact_workflow():

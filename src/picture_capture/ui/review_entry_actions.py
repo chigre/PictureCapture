@@ -76,17 +76,6 @@ def focus_index(self, deps: ReviewEntryDeps, index: int) -> str:
 
 
 def on_key(self, deps: ReviewEntryDeps, event: tk.Event, index: int) -> None:
-    char = getattr(event, "char", "")
-    if self.replace_digits.get() and char in self.DIGIT_KEYS:
-        replacement = self.digit_map_vars[self.DIGIT_KEYS.index(char)].get()
-        if replacement:
-            editor = self.editors[index]
-            pos = editor.index("insert")
-            text = editor.get()
-            start = max(0, pos - 1)
-            editor.delete(0, "end")
-            editor.insert(0, text[:start] + replacement + text[pos:])
-            editor.icursor(start + len(replacement))
     words = self.parent._project_words if self.parent.project else set()
     self._set_editor_membership_color(index, self.vars[index].get().strip() in words)
     self._refresh_simplified_for_index(index)
