@@ -80,6 +80,36 @@ def _lane_ring(gray: np.ndarray) -> bool:
     return False
 
 
+def _small_printed_ring(gray: np.ndarray) -> bool:
+    """Verify a lane-sized antialiased ring when a binary ray lost its ink.
+
+    On a small scan one pixel can cover most of the printed stroke. Keep
+    the measured box and require grayscale support around the entire rim,
+    including at the four axes. Do not complete a white gap.
+    """
+    h, w = gray.shape
+    if not (8 <= min(h, w) and max(h, w) <= 12 and abs(h - w) <= 1):
+        return False
+    mark = gray < 155
+    if (not .24 <= mark.mean() <= .5 or not _upright(mark)
+            or np.count_nonzero((gray >= 155) & (gray < 230)) < 3):
+        return False
+    mid, axis = gray[h // 2], gray[:, w // 2]
+    if any(part.min() >= 205 for part in (mid[:w // 2], mid[w // 2:], axis[:h // 2], axis[h // 2:])):
+        return False
+    y, x = np.indices(gray.shape)
+    y, x = (y + .5) * 2 / h - 1, (x + .5) * 2 / w - 1
+    radius = np.hypot(x, y)
+    if (gray[radius < .45].min() < 190 or gray[radius > 1.08].mean() < 200
+            or gray[(radius > .72) & (radius < .93)].mean() > 145):
+        return False
+    rim = (radius >= .58) & (radius <= 1.16)
+    sectors = np.floor((np.arctan2(y[rim], x[rim]) + np.pi) * 8 / np.pi).astype(int) % 16
+    darkest = np.full(16, 255, dtype=np.uint8)
+    np.minimum.at(darkest, sectors, gray[rim])
+    return bool(darkest.max() < 185 and (darkest < 145).sum() >= 14)
+
+
 def _touching_ring(
     ink: np.ndarray, x: int, y: int, bottom: int, width: int, height: int,
 ) -> tuple[int, int] | None:
@@ -158,7 +188,8 @@ def _column_candidates(
                     if at_front(x, start, x + width, start + diameter):
                         pending_matches.append(ring)
             elif kind == "open" and abs(w - width) <= 1 and abs(h - height) <= 1:
-                if _lane_ring(gray[y:y + h, x:x + w]) and at_front(x, y, x + w, y + h):
+                patch = gray[y:y + h, x:x + w]
+                if at_front(x, y, x + w, y + h) and (_lane_ring(patch) or _small_printed_ring(patch)):
                     pending_matches.append((y, h))
             elif (kind == "filled" and abs(w - width) <= max(1, width * .2)
                   and abs(h - height) <= max(1, round(height * .15))):
