@@ -8,6 +8,7 @@ from PIL import Image
 
 from ..illustration.detection import _rle_components
 from ..models import Entry
+from .indent_run import continuation_noise
 
 if TYPE_CHECKING:
     from ..design.page_design import ColumnDesign, DictionaryPageLayout, LayoutLine
@@ -28,6 +29,38 @@ def _bold_front(image: Image.Image, x: int, y: int, height: int, scale: float) -
             & ink[2 * step:, step:-step] & ink[step:-step, :-2 * step]
             & ink[step:-step, 2 * step:])
     return all(part.mean() >= .035 for part in np.array_split(core, 3, axis=1))
+
+
+def _interrupted_heads(
+    image: Image.Image, column: ColumnDesign, top: int, scale: float, existing: list[int],
+) -> list[int]:
+    """Recover an isolated body classification inside a run of short bold heads."""
+    modes = [m for m in column.entry_modes if m.support >= 5]
+    if len(modes) != 1 or not .5 * scale <= column.body_mode.center - modes[0].center <= 1.2 * scale:
+        return []
+    found = []
+    for i in range(2, len(column.lines) - 2):
+        row = column.lines[i]
+        if row.role != "body" or abs(row.first_x - modes[0].center) > .15 * scale:
+            continue
+        run = column.lines[i - 2:i + 3]
+        if any(r.has_small_prefix or abs(r.first_x - modes[0].center) > .15 * scale
+               or not .75 * scale <= r.y1 - r.y0 <= 1.3 * scale
+               or not .45 * scale <= r.anchor_height <= 1.1 * scale
+               for r in run):
+            continue
+        if any(not .95 * scale <= b.y0 - a.y0 <= 1.5 * scale
+               or not 0 < b.y0 - a.y1 <= .45 * scale for a, b in zip(run, run[1:])):
+            continue
+        if any(abs(top + row.y0 - v) <= .7 * scale for v in existing):
+            continue
+        if any(r.role != "entry" or not any(abs(top + r.y0 - v) <= .26 * scale for v in existing)
+               for r in run if r is not row):
+            continue
+        if all(_bold_front(image, column.left + r.first_x, top + r.y0, r.y1 - r.y0, scale)
+               for r in run):
+            found.append(top + row.y0 - 1)
+    return found
 
 
 def _missing_starts(
@@ -219,11 +252,14 @@ def reconcile_indent_entries(
         if body is None or body.support < 6 or col.right - col.left < 7 * scale:
             continue
         local = [e for e in entries if e.x == col.left]
-        missing = _missing_starts(image, col, top, scale, [e.y for e in local])
+        existing = [e.y for e in local]
+        missing = _missing_starts(image, col, top, scale, existing)
+        missing.extend(_interrupted_heads(image, col, top, scale, existing))
         for y in missing:
             added.append(Entry("", col.left, y, ocr_source="ordinary_bold_indent",
                                issue_type="ORDINARY_BOLD_INDENT"))
         vetoes = _ruled_gutter_continuations(image, col, top, scale) if col_index else []
+        vetoes.extend(continuation_noise(image, col, top, scale, existing))
         for index, (upper, lower) in enumerate(zip(col.lines, col.lines[1:])):
             if upper.role != "entry" or lower.role != "entry":
                 continue
