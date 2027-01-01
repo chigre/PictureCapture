@@ -145,17 +145,26 @@ def detect_entries_impl(
                 debug_trace, "layout_role_materialization", entries,
             )
             _mark("inner_role_materialization")
+            from ..ordinary.screened_heading import mixed_display_enabled
+            mixed_display = (not compound_mode and uses_cjk_script(effective)
+                             and mixed_display_enabled(effective, understanding.layout))
             # Large ideographs may generate several spurious Layout entry
             # rows inside one glyph; veto only image-confirmed duplicates.
             if uses_cjk_role_model(effective) and str(getattr(understanding.layout.transform, "kind", "identity")) == "identity":
                 from ..ordinary.oversized_head_guard import suppress_oversized_head_fragment_entries
                 columns = understanding.layout.columns
+                before_fragments = entries
                 entries = suppress_oversized_head_fragment_entries(
                     entries, analysis_image,
                     [int(column.left) for column in columns],
                     [int(column.right - column.left) for column in columns],
                     float(understanding.layout.ordinary_line_height),
                 )
+                if mixed_display and len(entries) < len(before_fragments):
+                    from ..ordinary.circle_lane import preserve_circle_rows
+                    entries = preserve_circle_rows(
+                        before_fragments, entries, analysis_image, understanding.layout, effective,
+                    )
                 _record_ordinary_debug_stage(
                     debug_trace, "oversized_fragment_veto", entries,
                 )
@@ -164,9 +173,6 @@ def detect_entries_impl(
             # actual print gaps and may add independently anchored separators;
             # shifting those late-added positions by this offset is unsafe.
             # A coherent page shift is supported only by real ink gaps.
-            from ..ordinary.screened_heading import mixed_display_enabled
-            mixed_display = (not compound_mode and uses_cjk_script(effective)
-                             and mixed_display_enabled(effective, understanding.layout))
             _visual_y_shift = 0
             if (
                 uses_cjk_role_model(effective)

@@ -7,7 +7,7 @@ import numpy as np
 from PIL import Image
 
 from ..models import AppSettings, Entry
-from .numbered_heading import numbered_heading_rows
+from .numbered_heading import numbered_heading_bands
 from .visual import _runs
 
 
@@ -128,6 +128,7 @@ def screened_heading_evidence(
     corroborated = []
     additional = []
     broken = []
+    marker_columns = []
     for column in layout.columns:
         left, right = max(0, int(column.left)), min(image.width, int(column.right))
         if left >= right or top >= bottom:
@@ -142,18 +143,33 @@ def screened_heading_evidence(
                 if not any(abs(top + y - other) <= .8 * scale for other in circle_rows):
                     broken.append(Entry(word="", x=left, y=top + y, ocr_source="ordinary_screened_heading"))
             screens = [y for y, _ in rows]
-            for y in numbered_heading_rows(gray, scale, len(screens)):
-                if any(abs(y - other) <= .8 * scale for other in screens):
-                    continue
-                if any(abs(top + y - other) <= .8 * scale for other in circle_rows):
-                    continue
-                additional.append(Entry(word="", x=left, y=top + y, ocr_source="ordinary_numbered_heading"))
+            bands = numbered_heading_bands(gray, scale)
+            marker_columns.append((left, right - left, bands, screens, circle_rows))
         for y, numbered in rows:
             entry = Entry(word="", x=left, y=top + y, ocr_source="ordinary_screened_heading")
             found.append(entry)
             if numbered and len(circle_rows) >= 5:
                 corroborated.append(entry)
-    if len(found) >= 2:
+    # A faded screen may leave one clean label per column. Count only
+    # columns with their own marker lane, clear gutter and outer block.
+    # Never use a damaged label or an inferred row to authorize another.
+    paired = False
+    for left, width, bands, screens, circle_rows in marker_columns:
+        same_width = {x for x, w, other, *_ in marker_columns
+                      if other.clear and abs(w - width) <= .5 * scale}
+        overlap = any(abs(y - s) <= .8 * scale for y in bands.clear for s in screens)
+        candidates = set(bands.supported(len(screens)))
+        if len(same_width) >= 3 or (len(bands.clear) >= 2 and overlap):
+            candidates.update(bands.clear)
+        for y in sorted(candidates):
+            if any(abs(top + y - other) <= .8 * scale for other in circle_rows):
+                continue
+            if any(abs(y - s) <= .8 * scale for s in screens):
+                continue
+            additional.append(Entry(word="", x=left, y=top + y, ocr_source="ordinary_numbered_heading"))
+            if overlap and y in bands.clear:
+                paired = True
+    if len(found) >= 2 or paired:
         found.extend(e for e in broken if not any(
             e.x == other.x and abs(e.y - other.y) <= .8 * scale for other in additional))
         return found + additional

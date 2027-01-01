@@ -587,8 +587,10 @@ def detect_ordinary_large_head_entries(
             candidates = _candidate_boxes(ink, line_height, observed_boxes)
             separate_rows = set()
             if mixed_display_enabled(settings, layout):
+                from .circle_lane import stacked_text
                 separate_rows = {
                     box for box in candidates if _spans_two_body_rows(ink, box, line_height)
+                    or stacked_text(ink, box, -local_shift, line_height)
                 }
                 candidates = [box for box in candidates if box not in separate_rows]
                 for box in _isolated_display_glyphs(ink, -local_shift, line_height):

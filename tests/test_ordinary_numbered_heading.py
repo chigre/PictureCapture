@@ -80,3 +80,73 @@ def test_smeared_gutter_needs_screen_support_and_two_intact_ends():
     assert numbered_heading_rows(gray, 20, 3) == [48, 168, 288]
     gray[48:82, 248:] = 255
     assert numbered_heading_rows(gray, 20, 3) == [168, 288]
+
+
+@pytest.mark.parametrize("case", [
+    "three", "no_markers", "width", "blank", "broken", "nearby", "wrong_column",
+])
+def test_one_clear_reference_per_column_requires_matching_layout_and_local_markers(case):
+    strips = [_column() for _ in range(3)]
+    for strip in strips:
+        strip[105:] = 255
+    if case == "blank":
+        strips[2][60:76, 240:] = 255
+    if case == "broken":
+        strips[2][60:64, 111:236] = 0
+    layout = SimpleNamespace(
+        columns=[SimpleNamespace(left=x, right=x + 300) for x in (0, 300, 600)],
+        body_top=0, body_bottom=400, ordinary_line_height=20,
+        transform=SimpleNamespace(kind="identity"),
+    )
+    if case == "width":
+        layout.columns[2].right -= 12
+    markers = [Entry("", x, y, ocr_source="ordinary_circle_prefix")
+               for x in (0, 300, 600) for y in (8, 126, 164, 232, 330)]
+    if case == "no_markers":
+        markers.pop()
+    if case == "wrong_column":
+        markers[-1].x = 300
+    if case == "nearby":
+        markers[-1].y = 46
+    found = screened_heading_evidence(Image.fromarray(np.hstack(strips)), layout, markers)
+    expected = [0, 300, 600] if case == "three" else [0, 300] if case == "nearby" else []
+    assert [(e.x, e.y) for e in found] == [(x, 48) for x in expected]
+
+
+def test_two_numbered_labels_require_an_independently_screened_match():
+    gray = _column()
+    gray[265:] = 255
+    gray[3:23, :270] = gray[93:111, :270] = 0
+    layout = SimpleNamespace(
+        columns=[SimpleNamespace(left=0, right=300)], body_top=0, body_bottom=400,
+        ordinary_line_height=20, transform=SimpleNamespace(kind="identity"),
+    )
+    markers = [Entry("", 0, y, ocr_source="ordinary_circle_prefix")
+               for y in (8, 126, 234, 288, 330)]
+    assert not screened_heading_evidence(Image.fromarray(gray), layout, markers)
+    strip = gray[44:87:4, ::4]
+    strip[strip == 255] = 198
+    found = screened_heading_evidence(Image.fromarray(gray), layout, markers)
+    assert [(e.y, e.ocr_source) for e in found] == [
+        (48, "ordinary_screened_heading"), (168, "ordinary_numbered_heading"),
+    ]
+
+
+@pytest.mark.parametrize("case", ["inset", "weak", "too_far", "few", "unproven"])
+def test_one_pixel_outer_inset_needs_four_strong_groups_and_existing_support(case):
+    gray = np.vstack((_column(), _column()[:120]))
+    gray[460:476, 240:] = 255
+    for x in (240, 252, 268, 279):
+        gray[460:476, x:x + 5] = 0
+    if case == "weak":
+        gray[463:476, 240:245] = 255
+    if case == "too_far":
+        gray[460:476, 283] = 255
+    if case == "few":
+        gray[460:476, 245:252] = 0
+    if case == "unproven":
+        gray[60:76, 240:] = 255
+    matches = numbered_heading_rows(gray, 20, 0)
+    assert (448 in matches) == (case == "inset")
+    if case == "unproven":
+        assert not matches

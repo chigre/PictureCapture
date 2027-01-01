@@ -80,6 +80,28 @@ def _lane_ring(gray: np.ndarray) -> bool:
     return False
 
 
+def _small_disk(gray: np.ndarray) -> bool:
+    """Fit an antialiased disk to ink mass, not the integer box aspect ratio."""
+    h, w = gray.shape
+    if min(h, w) < 7 or max(h, w) > 11 or abs(w - h) > 2:
+        return False
+    # A thresholded 8-pixel disk may measure 7 by 9 after resampling.
+    # Require intermediate edge tones and an almost black interior.
+    if np.count_nonzero((gray > 20) & (gray < 220)) < min(h, w):
+        return False
+    ink = (255 - gray) / 255.
+    if not .58 <= ink.mean() <= .84:
+        return False
+    area = ink.sum()
+    y, x = np.indices(gray.shape)
+    radius = np.sqrt(area / np.pi)
+    distance = np.hypot(x - (ink * x).sum() / area, y - (ink * y).sum() / area)
+    if ink[distance < .64 * radius].min() < .86:
+        return False
+    predicted = np.clip(radius + .5 - distance, 0, 1)
+    return bool(np.abs(predicted - ink).sum() <= .12 * area)
+
+
 def _small_printed_ring(gray: np.ndarray) -> bool:
     """Verify a lane-sized antialiased ring when a binary ray lost its ink.
 
@@ -110,6 +132,33 @@ def _small_printed_ring(gray: np.ndarray) -> bool:
     return bool(darkest.max() < 185 and (darkest < 145).sum() >= 14)
 
 
+def _faded_outline(
+    gray: np.ndarray, x: int, y: int, w: int, h: int,
+) -> tuple[int, int, int, int] | None:
+    """Rejoin pale edge pixels only inside a one-pixel border of a tiny ring."""
+    if min(w, h) < 8 or max(w, h) > 11 or x < 2 or y < 2:
+        return None
+    crop = gray[y - 2:y + h + 2, x - 2:x + w + 2]
+    if crop.shape != (h + 4, w + 4):
+        return None
+    # The original dark box must stay entirely inside a single, closed
+    # lighter component. Reject runs extending into surrounding text.
+    # A second threshold can recover a very faint outer edge. The
+    # independent grayscale rim test still requires dark ink in every sector.
+    for cutoff in (185, 205):
+        light = crop < cutoff
+        for a, b, r, d, area in _strict_bracket_components(light):
+            if not (1 <= a <= 2 and 1 <= b <= 2 and w + 2 <= r <= w + 3 and h + 2 <= d <= h + 3):
+                continue
+            if r - a == w and d - b == h:
+                continue
+            patch = crop[b:d, a:r]
+            mask = patch < cutoff
+            if area == mask.sum() and _circle_kind(mask) == "open" and _small_printed_ring(patch):
+                return x + a - 2, y + b - 2, r - a, d - b
+    return None
+
+
 def _touching_ring(
     ink: np.ndarray, x: int, y: int, bottom: int, width: int, height: int,
 ) -> tuple[int, int] | None:
@@ -133,6 +182,24 @@ def _touching_ring(
         return None
     # Require a complete circumference even when all four axes have ink.
     return (start, h) if _full_circumference(mark) else None
+
+
+def _lane_outline(
+    gray: np.ndarray, box: tuple[int, int, int, int],
+    sample: tuple[int, int, int], tolerance: float,
+) -> tuple[int, int, int, int] | None:
+    """Check the recovered box against the original lane and diameter."""
+    x, _, w, h = box
+    center, width, height = sample
+    if abs(x - center) > 2 or abs(w - width) > 2 or abs(h - height) > 2:
+        return None
+    outline = _faded_outline(gray, *box)
+    if outline is None:
+        return None
+    a, _, rw, rh = outline
+    if abs(a - center) > tolerance or abs(rw - width) > 1 or abs(rh - height) > 1:
+        return None
+    return outline
 
 
 def _column_candidates(
@@ -167,31 +234,53 @@ def _column_candidates(
     pending_matches = []
     for kind in kinds:
         samples = [(x, w, h) for x, _, w, h, k in supported if k == kind]
+        # Even if only one solid mark survived thresholding, a strongly
+        # supported lane and an independent disk fit can confirm a peer.
+        if kind == "filled" and samples:
+            cx, dw, dh = np.median(samples, axis=0)
+            for x, y, w, h in pending:
+                if (abs(x - cx) <= max(1, .1 * pitch) and abs(w - dw) <= 1
+                        and abs(h - dh) <= 1 and at_front(x, y, x + w, y + h)
+                        and _small_disk(gray[y:y + h, x:x + w])):
+                    pending_matches.append((y, h))
         # A small lowercase loop can be perfectly round. Compare it only
         # against other intact instances of the same configured mark.
-        if len(samples) < 3:
+        # Two matching rings plus a solid prefix can corroborate a
+        # complete, expanded outline, never a touching or broken loop.
+        minimum = 2 if kind == "open" and any(k == "filled" for *_, k in supported) else 3
+        if len(samples) < minimum:
             found.extend((y, h) for _, y, _, h, k in supported if k == kind)
             continue
         center, width, height = (round(float(v)) for v in np.median(samples, axis=0))
         intact = [(y, h) for _, y, w, h, k in supported
                   if k == kind and (kind != "open" or w >= .8 * width or h >= .8 * height)]
         found.extend(intact)
-        if len(intact) < 3:
+        if len(intact) < minimum:
             continue
         for x, y, w, h in pending:
-            if abs(x - center) > max(1, pitch * .10):
-                continue
-            if kind == "open" and w >= width + .35 * pitch:
-                ring = _touching_ring(ink, x, y, y + h, width, height)
-                if ring:
-                    start, diameter = ring
-                    if at_front(x, start, x + width, start + diameter):
-                        pending_matches.append(ring)
-            elif kind == "open" and abs(w - width) <= 1 and abs(h - height) <= 1:
-                patch = gray[y:y + h, x:x + w]
-                if at_front(x, y, x + w, y + h) and (_lane_ring(patch) or _small_printed_ring(patch)):
-                    pending_matches.append((y, h))
-            elif (kind == "filled" and abs(w - width) <= max(1, width * .2)
+            near = abs(x - center) <= max(1, pitch * .10)
+            if kind == "open":
+                if len(intact) >= 3 and near and w >= width + .35 * pitch:
+                    ring = _touching_ring(ink, x, y, y + h, width, height)
+                    if ring:
+                        start, diameter = ring
+                        if at_front(x, start, x + width, start + diameter):
+                            pending_matches.append(ring)
+                    continue
+                if (len(intact) >= 3 and near and abs(w - width) <= 1 and abs(h - height) <= 1
+                        and at_front(x, y, x + w, y + h)):
+                    patch = gray[y:y + h, x:x + w]
+                    if _lane_ring(patch) or _small_printed_ring(patch):
+                        pending_matches.append((y, h))
+                        continue
+                outline = _lane_outline(
+                    gray, (x, y, w, h), (center, width, height), max(1, pitch * .10),
+                )
+                if outline is not None:
+                    a, b, rw, rh = outline
+                    if at_front(a, b, a + rw, b + rh):
+                        pending_matches.append((b, rh))
+            elif (near and kind == "filled" and abs(w - width) <= max(1, width * .2)
                   and abs(h - height) <= max(1, round(height * .15))):
                 # Recheck a dense blob without moving the measured box.
                 blob = gray[y:y + h, x:x + w]
@@ -199,7 +288,7 @@ def _column_candidates(
                         and _circle_kind(blob < 132) == "filled"
                         and at_front(x, y, x + w, y + h)):
                     pending_matches.append((y, h))
-    return sorted(found + pending_matches) if len(found) >= 3 else []
+    return sorted(set(found + pending_matches)) if len(found) >= 3 else []
 
 
 def recover_circle_prefixes(
