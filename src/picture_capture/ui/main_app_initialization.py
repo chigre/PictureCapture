@@ -297,6 +297,10 @@ def initialize_main_app(self, *, deps) -> None:
     self._last_session = self._read_session_state()
     self._line_edit_locked = self._last_session.get("line_edit_locked") is True
     stored_mode = self._last_session.get("workspace_mode", "最大")
+    # Session metadata is optional; invalid JSON field types must not stop
+    # construction of the main window or access to the dictionary itself.
+    if not isinstance(stored_mode, str):
+        stored_mode = "最大"
     self.workspace_mode = (
         "紧凑" if stored_mode in {"最简", "简单"} else stored_mode
         if stored_mode in {"极简", "紧凑", "正常", "最大"} else "最大"

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import stat
 import tempfile
 from pathlib import Path
@@ -123,23 +124,31 @@ class SessionController:
         if not root_text:
             app._restore_workspace_layout()
             return
-        root = Path(root_text).expanduser()
-        if not root.is_dir():
+        try:
+            root = Path(root_text).expanduser()
+            available = root.is_dir()
+        except (OSError, RuntimeError, ValueError):
+            # An unavailable home directory or malformed path is not a reason
+            # to skip restoring the workspace or block manual project opening.
+            app.status_var.set("上次项目路径无效，请重新选择项目。")
+            app._restore_workspace_layout()
+            return
+        if not available:
             app.status_var.set(f"上次项目不可用：{root}")
             app._restore_workspace_layout()
             return
-        if state.get("page_range") in {"current", "to_end", "specified"}:
-            app.page_range_var.set(str(state.get("page_range")))
+        page_range = state.get("page_range")
+        if isinstance(page_range, str) and page_range in {"current", "to_end", "specified"}:
+            app.page_range_var.set(page_range)
         app.page_range_spec_var.set(str(state.get("page_range_spec") or ""))
         try:
             zoom_value = state.get("view_zoom_percent")
             try:
+                zoom = float(zoom_value) / 100.0 if zoom_value is not None else None
                 target_view_scale = (
-                    min(3.0, max(0.08, float(zoom_value) / 100.0))
-                    if zoom_value is not None
-                    else None
+                    min(3.0, max(0.08, zoom)) if zoom is not None and math.isfinite(zoom) else None
                 )
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 target_view_scale = None
             app.status_var.set(f"正在后台恢复上次项目：{root}")
             app._load_project(

@@ -28,6 +28,6 @@ def startup_page_index(images, target_page, target_index, *, path_type=Path):
         numeric = int(target_index)
         if 0 <= numeric < len(images):
             return numeric
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         pass
     return 0
