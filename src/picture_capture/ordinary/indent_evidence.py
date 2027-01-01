@@ -8,7 +8,9 @@ from PIL import Image
 
 from ..illustration.detection import _rle_components
 from ..models import Entry
-from .indent_run import continuation_end, continuation_noise, repeated_start
+from ..proofreading.classification import get_entry_classification
+from .dense_indent import dense_starts
+from .indent_run import continuation_end, continuation_noise, isolated_indent_debris, repeated_start
 
 if TYPE_CHECKING:
     from ..design.page_design import ColumnDesign, DictionaryPageLayout, LayoutLine
@@ -327,7 +329,9 @@ def reconcile_indent_entries(
         local = [e for e in entries if e.x == col.left]
         existing = [e.y for e in local]
         missing = _missing_starts(image, col, top, scale, existing)
-        for y in _interrupted_heads(image, col, top, scale, existing):
+        extra = _interrupted_heads(image, col, top, scale, existing)
+        extra.extend(dense_starts(image, col, top, scale, local))
+        for y in extra:
             if not any(abs(y - v) <= .7 * scale for v in missing):
                 missing.append(y)
         for y in missing:
@@ -337,6 +341,7 @@ def reconcile_indent_entries(
         ruled = {y for y in vetoes if not any(abs(e.y - y) <= .26 * scale and not _automatic(e)
                                               for e in local)}
         vetoes.extend(continuation_noise(image, col, top, scale, existing, ruled))
+        vetoes.extend(isolated_indent_debris(image, col, top, scale, existing))
         for index, (upper, lower) in enumerate(zip(col.lines, col.lines[1:])):
             if upper.role != "entry" or lower.role != "entry":
                 continue
@@ -348,7 +353,8 @@ def reconcile_indent_entries(
                 continue
             vetoes.append(y)
         for entry in local:
-            if _automatic(entry) and any(abs(entry.y - y) <= .26 * scale for y in vetoes):
+            if (_automatic(entry) and any(abs(entry.y - y) <= .26 * scale for y in vetoes)
+                    and not get_entry_classification(entry).manual_override):
                 rejected.add(id(entry))
     if not added and not rejected:
         return entries

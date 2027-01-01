@@ -232,3 +232,74 @@ def repeated_start(
         if witnesses == before:
             break
     return None
+
+
+def isolated_indent_debris(
+    image: Image.Image, column: ColumnDesign, top: int, scale: float, existing: list[int],
+) -> list[int]:
+    """Check a spurious third start after a proven head and inset line.
+
+    At the gutter a mark may belong to the preceding column. At the foot
+    of a column a speck in the indent can become a one-off entry mode.
+    Require an empty head lane, then a full-height narrow stroke at the
+    preceding continuation's alignment, never a second broad word.
+    """
+    body = column.body_mode
+    if scale < 24 or body.support < 12 or len(existing) < 10:
+        return []
+    modes = [mode for mode in column.entry_modes if mode.support >= 5]
+    if len(modes) != 1 or modes[0].support < 10:
+        return []
+    head = modes[0].center
+    if not .75 * scale <= body.center - head <= 1.35 * scale:
+        return []
+    result = []
+    for i in range(2, len(column.lines)):
+        start, prev, row = column.lines[i - 2:i + 1]
+        if (row.role != "entry" or prev.role != "body" or start.role != "entry"
+                or row.anchor_x is None or abs(row.anchor_x - body.center) > .3 * scale
+                or not .15 * scale <= row.anchor_width <= .4 * scale
+                or not .9 * scale <= row.anchor_height <= 1.15 * scale
+                or not .9 * scale <= row.y1 - row.y0 <= 1.2 * scale
+                or abs(prev.first_x - row.anchor_x) > .12 * scale
+                or abs(start.first_x - head) > .18 * scale
+                or not 0 < prev.y0 - start.y1 <= .5 * scale
+                or not 0 < row.y0 - prev.y1 <= .5 * scale):
+            continue
+        gutter = row.first_x < head - 1.4 * scale and not row.has_small_prefix
+        foot = (i == len(column.lines) - 1 and row.has_small_prefix
+                and .4 * scale <= row.first_x - head <= .75 * scale)
+        if not (foot or gutter):
+            continue
+        if gutter and (i + 1 == len(column.lines) or column.lines[i + 1].role != "entry"
+                       or abs(column.lines[i + 1].first_x - head) > .18 * scale):
+            continue
+        if any((r.role == "entry") != any(abs(top + r.y0 - v) <= .26 * scale for v in existing)
+               for r in (start, prev, row)):
+            continue
+        x = column.left + round(head - .25 * scale)
+        anchor = column.left + row.anchor_x
+        y, end = top + row.y0, top + row.y1
+        right = anchor + round(3 * scale)
+        if not (0 <= x < anchor < right <= min(column.right, image.width)
+                and 0 <= y < end <= image.height):
+            continue
+        with image.crop((x, y, right, end)) as patch:
+            ink = np.asarray(patch.convert("L")) < 160
+        margin, text = ink[:, :anchor - x], ink[:, anchor - x:]
+        if (text.any(axis=0).sum() < 1.5 * scale
+                or text[:, :round(.4 * scale)].any(axis=1).sum() < .9 * scale):
+            continue
+        if foot:
+            parts = list(_rle_components(margin))
+            if len(parts) != 1:
+                continue
+            u, v, r, b, area = parts[0]
+            if (abs(x + u - column.left - row.first_x) > .07 * scale
+                    or v < .75 * len(ink) or r - u > .15 * scale or b - v > .12 * scale
+                    or area > .012 * scale**2 or anchor - x - r < .5 * scale):
+                continue
+        elif margin.any():
+            continue
+        result.append(y)
+    return result
