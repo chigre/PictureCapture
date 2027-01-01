@@ -338,14 +338,29 @@ def _maximize_main_window(self, *, deps: dict[str, Any]) -> None:
         return
     except tk.TclError:
         pass
+    # X11 can accept an EWMH zoom request without acknowledging it (for
+    # example under a remote display with no window manager). Prepare the
+    # same work-area geometry as the later maximized preset before the
+    # restore worker observes the canvas; do not wait for a second full
+    # scan resize. Still request native maximization for supporting WMs.
+    fallback_ready = False
+    try:
+        if self.tk.call("tk", "windowingsystem") == "x11":
+            from .workspace_tools import _preset_work_geometry
+            work_x, work_y, work_w, work_h = _preset_work_geometry(self)
+            self.geometry(f"{work_w}x{work_h}+{work_x}+{work_y}")
+            fallback_ready = True
+    except (AttributeError, tk.TclError):
+        pass
     try:
         self.attributes("-zoomed", True)
     except tk.TclError:
-        try:
-            work_x, work_y, work_w, work_h = _screen_work_area(self)
-            self.geometry(f"{work_w}x{work_h}+{work_x}+{work_y}")
-        except tk.TclError:
-            pass
+        if not fallback_ready:
+            try:
+                work_x, work_y, work_w, work_h = _screen_work_area(self)
+                self.geometry(f"{work_w}x{work_h}+{work_x}+{work_y}")
+            except tk.TclError:
+                pass
 
 def _apply_current_appearance(self, root: tk.Misc, *, deps: dict[str, Any]) -> None:
     tk = deps["tk"]

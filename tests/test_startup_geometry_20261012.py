@@ -62,3 +62,63 @@ def test_initial_preset_fit_uses_observed_canvas_and_falls_back_when_unavailable
     app._restore_workspace_mode_pending = True
     app.project = object()
     assert workflow._startup_preset_fit(app) is None
+
+
+def test_x11_unacknowledged_maximize_prepares_final_fallback_geometry(monkeypatch):
+    """An EWMH request can succeed without any window manager resizing Tk."""
+    import tkinter as tk
+    from types import SimpleNamespace
+    from picture_capture.ui import main_appearance_policy, workspace_tools
+
+    calls = []
+    def unsupported_state(_mode):
+        calls.append(("state", _mode))
+        raise tk.TclError("bad state")
+
+    app = SimpleNamespace(
+        state=unsupported_state,
+        tk=SimpleNamespace(call=lambda *args: "x11"),
+        geometry=lambda spec: calls.append(("geometry", spec)),
+        attributes=lambda *args: calls.append(("attributes", *args)),
+    )
+    monkeypatch.setattr(workspace_tools, "_preset_work_geometry", lambda _: (24, 33, 1392, 934))
+    main_appearance_policy._maximize_main_window(
+        app, deps={"tk": tk, "_screen_work_area": lambda _: (24, 33, 1392, 960)},
+    )
+    assert calls == [("state", "zoomed"), ("geometry", "1392x934+24+33"),
+                     ("attributes", "-zoomed", True)]
+
+
+def test_native_maximize_does_not_request_fallback(monkeypatch):
+    from types import SimpleNamespace
+    import tkinter as tk
+    from picture_capture.ui import main_appearance_policy, workspace_tools
+    calls = []
+    app = SimpleNamespace(state=lambda mode: calls.append(("state", mode)))
+    monkeypatch.setattr(workspace_tools, "_preset_work_geometry",
+                        lambda _: (_ for _ in ()).throw(AssertionError("unexpected fallback")))
+    main_appearance_policy._maximize_main_window(app, deps={"tk": tk, "_screen_work_area": None})
+    assert calls == [("state", "zoomed")]
+
+
+def test_non_x11_native_attribute_fallback_contract_is_unchanged(monkeypatch):
+    import tkinter as tk
+    from types import SimpleNamespace
+    from picture_capture.ui import main_appearance_policy, workspace_tools
+
+    monkeypatch.setattr(workspace_tools, "_preset_work_geometry",
+                        lambda _: (_ for _ in ()).throw(AssertionError("not X11")))
+    calls = []
+    def unsupported(_mode):
+        raise tk.TclError("state unsupported")
+    def request(*args):
+        calls.append(("attributes", *args))
+        raise tk.TclError("attribute unsupported")
+
+    app = SimpleNamespace(state=unsupported, attributes=request,
+                          tk=SimpleNamespace(call=lambda *args: "aqua"),
+                          geometry=lambda spec: calls.append(("geometry", spec)))
+    main_appearance_policy._maximize_main_window(
+        app, deps={"tk": tk, "_screen_work_area": lambda _: (10, 20, 1280, 720)},
+    )
+    assert calls == [("attributes", "-zoomed", True), ("geometry", "1280x720+10+20")]
