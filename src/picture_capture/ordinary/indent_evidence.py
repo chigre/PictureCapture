@@ -39,12 +39,27 @@ def _interrupted_heads(
     if len(modes) != 1 or not .5 * scale <= column.body_mode.center - modes[0].center <= 1.2 * scale:
         return []
     found = []
-    for i in range(2, len(column.lines) - 2):
-        row = column.lines[i]
-        if row.role != "body" or abs(row.first_x - modes[0].center) > .15 * scale:
+    # Scan each five-line window once. A joined word may be one line
+    # away from the end of the run. Still require four confirmed heads
+    # and at least one on either side of the candidate.
+    for i in range(len(column.lines) - 4):
+        run = column.lines[i:i + 5]
+        if run[0].role != "entry" or run[-1].role != "entry":
             continue
-        run = column.lines[i - 2:i + 3]
-        if any(r.has_small_prefix or abs(r.first_x - modes[0].center) > .15 * scale
+        gaps = [r for r in run[1:-1] if r.role == "body"]
+        if len(gaps) != 1:
+            continue
+        row = gaps[0]
+        if row.has_small_prefix or top + row.y0 - 1 in found:
+            continue
+        if row is not run[2]:
+            if (row.anchor_x is None or abs(row.anchor_x - modes[0].center) > .12 * scale
+                    or row.anchor_width < 1.25 * scale or row.anchor_height < .65 * scale
+                    or sum(r.has_small_prefix for r in run) > 1):
+                continue
+        elif any(r.has_small_prefix for r in run):
+            continue
+        if any(abs(r.first_x - modes[0].center) > .15 * scale
                or not .75 * scale <= r.y1 - r.y0 <= 1.3 * scale
                or not .45 * scale <= r.anchor_height <= 1.1 * scale
                for r in run):
@@ -225,7 +240,7 @@ def _scattered_rule_margin(printed: np.ndarray, start: int, head: int, scale: fl
         return False
     # Retain any independent ink at the expected head position, any broad
     # punctuation, and any fragment touching the estimated text edge.
-    return (all(x >= head + .15 * scale and r <= start - .08 * scale
+    return (all(x >= head + .15 * scale and r < start
                 and r - x <= .06 * scale and b - t <= .12 * scale
                 and size <= .005 * scale**2
                 for x, t, r, b, size in _rle_components(before))

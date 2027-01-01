@@ -188,3 +188,51 @@ def test_verified_gutter_noise_can_precede_a_second_inset_mark(protected):
                             manually_selected=protected))
     expected = entries if protected else entries[2:]
     assert reconcile_indent_entries(image, layout, entries) == expected
+
+
+def _offset_run(index):
+    image, layout, entries = _fixture(run=True)
+    lines = layout.columns[0].lines
+    lines[2].role = "entry"
+    row = lines[index]
+    row.role = "body"
+    row.anchor_width = 64
+    entries = [Entry("", 100, r.y0 + 38, ocr_source="page_understanding:ordinary_layout_role")
+               for r in lines if r is not row]
+    return image, layout, entries
+
+
+@pytest.mark.parametrize("index", [1, 3])
+def test_interrupted_bold_run_can_have_three_witnesses_on_one_side(index):
+    image, layout, entries = _offset_run(index)
+    layout.columns[0].lines[2].has_small_prefix = True
+    result = reconcile_indent_entries(image, layout, entries)
+    assert result[:-1] == entries
+    assert result[-1].y == 79 + 48 * index
+    assert reconcile_indent_entries(image, layout, result) is result
+
+
+@pytest.mark.parametrize("case", ["outside", "narrow", "short", "inset", "prefix", "two_prefixes",
+                                  "missing", "unconfirmed", "other", "light"])
+def test_offset_bold_run_still_needs_a_wide_head_between_confirmed_entries(case):
+    image, layout, entries = _offset_run(0 if case == "outside" else 3)
+    lines = layout.columns[0].lines
+    if case == "narrow":
+        lines[3].anchor_width = 16
+    if case == "short":
+        lines[3].anchor_height = 20
+    if case == "inset":
+        lines[3].anchor_x = 20
+    if case == "prefix":
+        lines[3].has_small_prefix = True
+    if case == "two_prefixes":
+        lines[0].has_small_prefix = lines[2].has_small_prefix = True
+    if case == "missing":
+        lines[2].role = "body"
+    if case == "unconfirmed":
+        entries.pop()
+    if case == "other":
+        lines[1].role = "unknown"
+    if case == "light":
+        ImageDraw.Draw(image).rectangle((100, 223, 240, 265), fill=255)
+    assert reconcile_indent_entries(image, layout, entries) is entries

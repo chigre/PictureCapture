@@ -302,3 +302,13 @@ def test_scattered_bleed_beyond_the_rule_requires_a_clear_head_lane(case):
         entries[1].manually_selected = True
     expected = entries[:1] if case == "bleed" else entries
     assert reconcile_indent_entries(image, layout, entries) == expected
+
+
+@pytest.mark.parametrize("space", [0, 1, 2])
+def test_inset_debris_must_be_disconnected_from_printed_text(space):
+    image, layout, entries = _ruled_page()
+    pen = ImageDraw.Draw(image)
+    pen.point((110, 137), fill=0)
+    pen.rectangle((126 - space, 140, 127 - space, 141), fill=0)
+    expected = entries[:1] if space else entries
+    assert reconcile_indent_entries(image, layout, entries) == expected
