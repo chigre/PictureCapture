@@ -1,8 +1,8 @@
 """Independent visual checks for neighboring outer/inner starts."""
 from types import SimpleNamespace
 
-from PIL import Image, ImageDraw
 import pytest
+from PIL import Image, ImageDraw
 
 from picture_capture.models import Entry
 from picture_capture.ordinary.indent_evidence import reconcile_indent_entries
@@ -225,3 +225,80 @@ def test_tall_anchor_requires_independent_bold_neighbours_and_inner_contrast(cas
     if case == "tall":
         row.anchor_height = 24
     assert reconcile_indent_entries(image, layout, entries) is entries
+
+
+def _long_definition():
+    image, layout, entries = _joined_page()
+    col = layout.columns[0]
+    first, _, inner, last = col.lines
+    first.anchor_width = 32
+    inner.anchor_x = 12
+    pen = ImageDraw.Draw(image)
+    for i in range(1, 8):
+        y = 128 + 24 * i
+        pen.rectangle((90, y, 260, y + 20), fill=255)
+        for x in range(102, 260, 9):
+            pen.line((x, y, x, y + 16), fill=0)
+        col.lines.insert(-1, SimpleNamespace(**(vars(inner) | {"y0": y - 40, "y1": y - 20})))
+    last.y0 += 168
+    last.y1 += 168
+    entries[-1].y += 168
+    for x in range(90, 260, 10):
+        pen.rectangle((x, 320, x + 4, 335), fill=0)
+    return image, layout, entries
+
+
+def test_wide_bold_head_can_start_a_long_indented_definition():
+    image, layout, entries = _long_definition()
+    result = reconcile_indent_entries(image, layout, entries)
+    assert result[:-1] == entries
+    assert (result[-1].x, result[-1].y) == (90, 103)
+    assert reconcile_indent_entries(image, layout, result) is result
+
+
+@pytest.mark.parametrize("case", ["gap", "off_lane", "prefix", "no_anchor", "other_start",
+                                  "narrow", "unknown", "no_end", "marker", "weak_end"])
+def test_never_trace_across_an_unconfirmed_body_run(case):
+    image, layout, entries = _long_definition()
+    lines = layout.columns[0].lines
+    middle = lines[5]
+    if case == "gap":
+        middle.y0 += 9
+    if case == "off_lane":
+        middle.anchor_x = 2
+    if case == "prefix":
+        middle.has_small_prefix = True
+    if case == "no_anchor":
+        middle.anchor_x = None
+    if case == "other_start":
+        middle.first_x = 1
+    if case == "narrow":
+        lines[0].anchor_width = 12
+    if case == "unknown":
+        middle.role = "unknown"
+    if case == "no_end":
+        lines.pop()
+    if case == "marker":
+        entries.append(Entry("", 90, middle.y0 + 39, manually_selected=True))
+    if case == "weak_end":
+        ImageDraw.Draw(image).rectangle((90, 320, 260, 340), fill=255)
+    assert reconcile_indent_entries(image, layout, entries) is entries
+
+
+@pytest.mark.parametrize("case", ["bleed", "symbol", "head", "touching", "wide", "manual"])
+def test_scattered_bleed_beyond_the_rule_requires_a_clear_head_lane(case):
+    image, layout, entries = _ruled_page()
+    pen = ImageDraw.Draw(image)
+    pen.rectangle((110, 136, 111, 138), fill=0)
+    if case == "symbol":
+        pen.rectangle((108, 138, 114, 146), fill=0)
+    if case == "head":
+        pen.point((102, 142), fill=0)
+    if case == "touching":
+        pen.line((124, 138, 128, 138), fill=0)
+    if case == "wide":
+        pen.line((110, 153, 117, 153), fill=0)
+    if case == "manual":
+        entries[1].manually_selected = True
+    expected = entries[:1] if case == "bleed" else entries
+    assert reconcile_indent_entries(image, layout, entries) == expected

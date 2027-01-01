@@ -138,3 +138,53 @@ def test_ambiguous_or_protected_continuation_is_left_alone(case):
     if case == "unknown":
         col.lines[-1].role = "unknown"
     assert reconcile_indent_entries(image, layout, entries) is entries
+
+
+@pytest.mark.parametrize("case", ["thin", "long", "high", "single", "symbol", "offset"])
+def test_only_two_aligned_hairline_fragments_can_cross_an_empty_indent(case):
+    image, layout, entries = _fixture()
+    pen = ImageDraw.Draw(image)
+    pen.rectangle((97, 149, 102, 150), fill=0)
+    if case != "single":
+        pen.rectangle((121, 149, 123, 150), fill=0)
+    if case == "long":
+        pen.line((102, 149, 117, 149), fill=0)
+    if case == "high":
+        pen.rectangle((97, 147, 101, 148), fill=0)
+    if case == "symbol":
+        pen.rectangle((104, 145, 107, 154), fill=0)
+    if case == "offset":
+        pen.point((122, 155), fill=0)
+    expected = entries[1:] if case == "thin" else entries
+    assert reconcile_indent_entries(image, layout, entries) == expected
+
+
+@pytest.mark.parametrize("case", ["faint", "colon", "near_head", "heavy", "end"])
+def test_between_body_rows_require_faint_separated_pinholes(case):
+    image, layout, entries = _fixture(follow="entry" if case == "end" else "body")
+    pen = ImageDraw.Draw(image)
+    x = 105 if case == "near_head" else 110
+    layout.columns[0].lines[1].first_x = x - 100
+    pen.rectangle((x, 146, x + 1, 147), fill=0)
+    pen.rectangle((x, 159, x + 1, 160), fill=0 if case == "colon" else 110)
+    if case == "heavy":
+        pen.rectangle((x, 146, x + 4, 153), fill=0)
+    expected = [] if case == "faint" else entries
+    assert reconcile_indent_entries(image, layout, entries) == expected
+
+
+@pytest.mark.parametrize("protected", [False, True])
+def test_verified_gutter_noise_can_precede_a_second_inset_mark(protected):
+    image, layout, entries = _dirt("inset")
+    col = layout.columns[0]
+    layout.columns.insert(0, SimpleNamespace(body_mode=None))
+    col.lines[0].role = "entry"
+    col.lines[0].first_x = -38
+    pen = ImageDraw.Draw(image)
+    pen.rectangle((56, 8, 58, 360), fill=0)
+    pen.rectangle((62, 101, 63, 104), fill=0)
+    pen.point((110, 88), fill=0)
+    entries.insert(0, Entry("", 100, 78, ocr_source="page_understanding:ordinary_layout_role",
+                            manually_selected=protected))
+    expected = entries if protected else entries[2:]
+    assert reconcile_indent_entries(image, layout, entries) == expected

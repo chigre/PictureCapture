@@ -8,7 +8,7 @@ from PIL import Image
 
 from ..illustration.detection import _rle_components
 from ..models import Entry
-from .indent_run import continuation_noise
+from .indent_run import continuation_end, continuation_noise
 
 if TYPE_CHECKING:
     from ..design.page_design import ColumnDesign, DictionaryPageLayout, LayoutLine
@@ -66,7 +66,7 @@ def _interrupted_heads(
 def _missing_starts(
     image: Image.Image, column: ColumnDesign, top: int, scale: float, existing: list[int],
 ) -> list[int]:
-    """An outer row wrongly merged with a short, inner continuation."""
+    """An outer row wrongly merged with its inset continuation."""
     modes = [m for m in getattr(column, "entry_modes", ()) if m.support >= 5]
     if len(modes) != 1:
         return []
@@ -77,15 +77,25 @@ def _missing_starts(
     for i in range(1, len(column.lines) - 2):
         prev, row, follow, after = column.lines[i - 1:i + 3]
         if (prev.role != "entry" or row.role != "body" or follow.role != "body"
-                or after.role != "entry" or row.has_small_prefix
+                or row.has_small_prefix
                 or abs(row.first_x - head) > .15 * scale
                 or abs(row.first_x - prev.first_x) > .15 * scale
                 or abs(follow.first_x - body) > .18 * scale
                 or not .45 * scale <= row.anchor_height <= 1.1 * scale
-                or abs(after.first_x - head) > .2 * scale
                 or not .8 * scale <= row.y1 - row.y0 <= 1.3 * scale
                 or not 0 < row.y0 - prev.y1 < .45 * scale
                 or not 0 <= follow.y0 - row.y1 < .45 * scale):
+            continue
+        long_run = after.role != "entry"
+        if long_run:
+            # Beyond one inset row require a wide, independently aligned
+            # word and an unbroken run of confirmed body starts.
+            if row.anchor_width < 1.25 * scale or prev.anchor_width < 1.25 * scale:
+                continue
+            after = continuation_end(column, i, top, scale, existing)
+            if after is None:
+                continue
+        if abs(after.first_x - head) > .2 * scale:
             continue
         y = top + row.y0
         if (any(abs(y - v) <= .7 * scale for v in existing)
@@ -95,7 +105,7 @@ def _missing_starts(
         # A tall component can be a joined word or a full-height body glyph.
         # Require a wide outer anchor and matching bold heads on both sides,
         # contrasting with a lighter inner continuation.
-        if row.anchor_height > .8 * scale:
+        if long_run or row.anchor_height > .8 * scale:
             if (row.anchor_width < 1.25 * scale or row.anchor_x is None
                     or not .65 * scale <= follow.y1 - follow.y0 <= 1.35 * scale
                     or abs(row.anchor_x - head) > .15 * scale
@@ -206,6 +216,22 @@ def _scattered_specks(
                 and text.any(axis=1).sum() >= .65 * scale)
 
 
+def _scattered_rule_margin(printed: np.ndarray, start: int, head: int, scale: float) -> bool:
+    """Accept only tiny, isolated bleed between a clear head lane and inset text."""
+    if not 0 < head < start < printed.shape[1]:
+        return False
+    before = printed[:, :start]
+    if not 0 < before.sum() <= .01 * scale**2:
+        return False
+    # Retain any independent ink at the expected head position, any broad
+    # punctuation, and any fragment touching the estimated text edge.
+    return (all(x >= head + .15 * scale and r <= start - .08 * scale
+                and r - x <= .06 * scale and b - t <= .12 * scale
+                and size <= .005 * scale**2
+                for x, t, r, b, size in _rle_components(before))
+            and printed[:, start:start + round(.08 * scale)].any())
+
+
 def _ruled_gutter_continuations(
     image: Image.Image, column: ColumnDesign, top: int, scale: float,
 ) -> list[int]:
@@ -242,11 +268,23 @@ def _ruled_gutter_continuations(
             continue
         # Even a small separate symbol in the outer lane protects the row.
         printed = row_ink[:, lane:]
+        origin = x0 + lane - column.left
+        anchor = row.anchor_x
+        if (anchor is not None and abs(anchor - body) <= .16 * scale
+                and _scattered_rule_margin(printed, anchor - origin, round(head) - origin, scale)):
+            printed = printed[:, anchor - origin:]
+            origin = anchor
         xs = np.flatnonzero(printed.any(axis=0))
         if (xs.size >= scale and printed.any(axis=1).sum() >= .55 * scale
-                and -.16 * scale <= x0 + lane + xs[0] - column.left - body <= .46 * scale):
+                and -.16 * scale <= origin + xs[0] - body <= .46 * scale):
             result.append(top + row.y0)
     return result
+
+
+def _automatic(entry: Entry) -> bool:
+    return (entry.ocr_source == "page_understanding:ordinary_layout_role"
+            and not (entry.word or entry.manually_selected or entry.ocr_single_cjk
+                     or entry.ocr_oversized_cjk))
 
 
 def reconcile_indent_entries(
@@ -272,7 +310,9 @@ def reconcile_indent_entries(
             added.append(Entry("", col.left, y, ocr_source="ordinary_bold_indent",
                                issue_type="ORDINARY_BOLD_INDENT"))
         vetoes = _ruled_gutter_continuations(image, col, top, scale) if col_index else []
-        vetoes.extend(continuation_noise(image, col, top, scale, existing))
+        ruled = {y for y in vetoes if not any(abs(e.y - y) <= .26 * scale and not _automatic(e)
+                                              for e in local)}
+        vetoes.extend(continuation_noise(image, col, top, scale, existing, ruled))
         for index, (upper, lower) in enumerate(zip(col.lines, col.lines[1:])):
             if upper.role != "entry" or lower.role != "entry":
                 continue
@@ -284,10 +324,7 @@ def reconcile_indent_entries(
                 continue
             vetoes.append(y)
         for entry in local:
-            if (entry.ocr_source == "page_understanding:ordinary_layout_role"
-                    and not (entry.word or entry.manually_selected or entry.ocr_single_cjk
-                             or entry.ocr_oversized_cjk)
-                    and any(abs(entry.y - y) <= .26 * scale for y in vetoes)):
+            if _automatic(entry) and any(abs(entry.y - y) <= .26 * scale for y in vetoes):
                 rejected.add(id(entry))
     if not added and not rejected:
         return entries

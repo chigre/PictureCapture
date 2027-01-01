@@ -12,8 +12,36 @@ if TYPE_CHECKING:
     from ..design.page_design import ColumnDesign, LayoutLine
 
 
-def _weak_margin(ink: np.ndarray, start: int, head: int, scale: float) -> bool:
+def _paired_dust(parts: list[tuple[int, int, int, int, int]], head: int, start: int,
+                 height: int, scale: float) -> bool:
+    """Two very short flecks across an otherwise white indent after resampling."""
+    if len(parts) != 2:
+        return False
+    (x, y, r, b, _), (u, v, w, d, _) = sorted(parts)
+    return (abs(x - head) <= .12 * scale and .45 * scale <= u - r
+            and w <= start and start - u <= .18 * scale
+            and r - x <= .16 * scale and w - u <= .1 * scale
+            and .4 * height <= min(y, v) and max(b, d) <= .75 * height
+            and max(b, d) - min(y, v) <= .07 * scale)
+
+
+def _split_inset(parts: list[tuple[int, int, int, int, int]], head: int, start: int,
+                 height: int, scale: float) -> bool:
+    """Isolated pinholes between two inset rows, far from either text edge."""
+    if len(parts) != 2:
+        return False
+    upper, lower = sorted(parts, key=lambda p: p[1])
+    return (all(head + .22 * scale <= x and r <= start - .3 * scale
+                and max(r - x, b - y) <= .1 * scale and area <= .004 * scale**2
+                for x, y, r, b, area in parts)
+            and abs(upper[0] - lower[0]) <= .08 * scale
+            and upper[1] >= .4 * height and lower[3] <= .95 * height
+            and lower[1] - upper[3] >= .2 * scale)
+
+
+def _weak_margin(gray: np.ndarray, start: int, head: int, scale: float, inner: bool) -> bool:
     """Distinguish sparse dirt in an empty indent from printed punctuation."""
+    ink = gray < 160
     text = ink[:, start:]
     if (not text[:, :round(.1 * scale)].any() or text.any(axis=0).sum() < 1.5 * scale
             or text.any(axis=1).sum() < .65 * scale):
@@ -23,9 +51,19 @@ def _weak_margin(ink: np.ndarray, start: int, head: int, scale: float) -> bool:
     if not 0 < lane.sum() <= .014 * scale**2:
         return False
     parts = list(_rle_components(lane))
+    if _paired_dust(parts, head, start, len(ink), scale):
+        return True
+    if inner and _split_inset(parts, head, start, len(ink), scale):
+        # Two dark dots could be an intentional colon.
+        return any(not (gray[y:b, x:r] < 80).any() for x, y, r, b, _ in parts)
     left = min(x for x, *_ in parts)
     if left <= head + .2 * scale:
-        # At the head alignment even a single small dot could be meaningful.
+        # Protect a colon as well as a single dot at the head alignment.
+        if len(parts) == 2:
+            a, b = parts
+            if (abs(a[0] - b[0]) <= .08 * scale and abs(a[1] - b[1]) >= .18 * scale
+                    and min(a[-1], b[-1]) >= .002 * scale**2):
+                return False
         # Require separated fragments, none with a substantial stroke.
         return (len(parts) >= 2 and abs(left - head) <= .2 * scale
                 and all(max(r - x, b - y) <= .15 * scale and area <= .004 * scale**2
@@ -47,6 +85,7 @@ def _aligned(row: LayoutLine, x: float, scale: float) -> bool:
 
 def continuation_noise(
     image: Image.Image, column: ColumnDesign, top: int, scale: float, existing: list[int],
+    ruled: set[int],
 ) -> list[int]:
     """An inner continuation below another inner row can acquire a false outer start."""
     body = column.body_mode.center
@@ -57,10 +96,18 @@ def continuation_noise(
     head = heads[0].center
     vetoes = []
     for prev, row, after in zip(column.lines, column.lines[1:], column.lines[2:]):
-        if (prev.role != "body" or row.role != "entry" or after.role not in ("body", "entry")
-                or not _aligned(prev, body, scale)
+        if row.role != "entry" or after.role not in ("body", "entry"):
+            continue
+        # A verified gutter artifact can mask the true start of the preceding
+        # body line. Never propagate this inference from another weak mark.
+        if top + prev.y0 in ruled:
+            if prev.anchor_x is None or abs(prev.anchor_x - body) > .16 * scale:
+                continue
+        elif prev.role != "body" or not _aligned(prev, body, scale):
+            continue
+        if (row.anchor_x is None
                 or not _aligned(after, body if after.role == "body" else head, scale)
-                or row.anchor_x is None or abs(row.anchor_x - body) > .16 * scale
+                or abs(row.anchor_x - body) > .16 * scale
                 or not .7 * scale <= row.anchor_height <= 1.2 * scale
                 or not .75 * scale <= row.y1 - row.y0 <= 1.3 * scale
                 or not head - .2 * scale <= row.first_x <= row.anchor_x - .25 * scale
@@ -78,7 +125,29 @@ def continuation_noise(
                 and 0 <= y0 < y1 <= image.height):
             continue
         with image.crop((x0, y0, x1, y1)) as region:
-            ink = np.asarray(region.convert("L")) < 160
-        if _weak_margin(ink, anchor - x0, column.left + round(head) - x0, scale):
+            gray = np.asarray(region.convert("L"))
+        if _weak_margin(gray, anchor - x0, column.left + round(head) - x0, scale,
+                        inner=after.role == "body"):
             vetoes.append(y0)
     return vetoes
+
+
+def continuation_end(
+    column: ColumnDesign, index: int, top: int, scale: float, existing: list[int],
+) -> LayoutLine | None:
+    """Trace uninterrupted inset text to the next outer head in the same column."""
+    body = column.body_mode.center
+    prev = column.lines[index]
+    for i in range(index + 1, len(column.lines)):
+        line = column.lines[i]
+        if not 0 <= line.y0 - prev.y1 <= .45 * scale:
+            return None
+        if line.role == "entry":
+            return line
+        if (line.role != "body" or not _aligned(line, body, scale)
+                or line.has_small_prefix or line.anchor_x is None
+                or abs(line.anchor_x - body) > .18 * scale
+                or any(abs(top + line.y0 - y) <= .7 * scale for y in existing)):
+            return None
+        prev = line
+    return None
