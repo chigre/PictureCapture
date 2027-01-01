@@ -151,3 +151,74 @@ def test_regular_split_rows_need_a_nearby_oversized_witness_in_the_same_lane(cas
         band[3:6, 14:16] = 0
     result = alignment.align_split_headings(Image.fromarray(gray), layout, entries)
     assert result[1].y == (141 if case == "neighbour" else 128)
+
+
+@pytest.mark.parametrize("lower_promoted", [False, True])
+@pytest.mark.parametrize("case", [
+    "confirmed", "small", "missing", "distant", "manual", "override", "other_source",
+    "different_lane", "accent", "adjacent_ink", "name",
+])
+def test_bracketing_display_geometry_can_locate_either_slice_of_a_label(case, lower_promoted):
+    gray, layout, entries = _fixture()
+    col = layout.columns[0]
+    upper, lower = col.lines
+    if lower_promoted:
+        upper.role, lower.role = "body", "entry"
+        entries[1].y = 155
+    entries[1].ocr_oversized_cjk = False
+    entries[0].ocr_source = entries[2].ocr_source = entries[1].ocr_source
+    col.lines.insert(0, SimpleNamespace(y0=20, y1=54, role="entry", anchor_width=30))
+    col.lines.append(SimpleNamespace(y0=210, y1=244, role="entry", anchor_width=31))
+    gray[132:136, 40:43] = 30  # separated from the leading print by five pixels
+    if case == "small":
+        col.lines[-1].y1 = 233
+    elif case == "missing":
+        col.lines[-1].role = "body"
+    elif case == "distant":
+        col.lines[-1].y0, col.lines[-1].y1, entries[-1].y = 280, 314, 310
+    elif case == "manual":
+        entries[-1].manually_selected = True
+    elif case == "override":
+        register_entry_classification(entries[0], manual_override=True)
+    elif case == "other_source":
+        entries[0].ocr_source = "other"
+    elif case == "different_lane":
+        entries.append(Entry("", 40, 30))
+        entries[0].x = 340
+    elif case == "accent":
+        gray[133:137, 60:66] = 0
+    elif case == "adjacent_ink":
+        gray[135:140, 43:47] = 10
+    elif case == "name":
+        entries[1].word = "kept"
+    image = Image.fromarray(gray)
+    result = alignment.align_split_headings(image, layout, entries)
+    if case == "confirmed":
+        assert result[1].y == 141
+        assert result[0] is entries[0] and result[-1] is entries[-1]
+        assert alignment.align_split_headings(image, layout, result) is result
+    else:
+        assert result is entries
+
+
+@pytest.mark.parametrize("case", ["three", "gap", "next_entry", "weak", "manual", "second_marker"])
+def test_three_touching_slices_require_one_confirmed_display_heading(case):
+    gray, layout, entries = _fixture()
+    upper, middle = layout.columns[0].lines
+    upper.y1 = middle.y0 = 117
+    middle.y1 = 133
+    tail = SimpleNamespace(y0=133, y1=150, role="body", anchor_width=28)
+    layout.columns[0].lines.append(tail)
+    if case == "gap":
+        tail.y0 += 1
+    if case == "next_entry":
+        tail.role = "entry"
+    if case == "weak":
+        tail.anchor_width = 5
+    if case == "manual":
+        register_entry_classification(entries[1], manual_override=True)
+    if case == "second_marker":
+        entries.append(Entry("", 40, 166))
+    result = alignment.align_split_headings(Image.fromarray(gray), layout, entries)
+    assert result[1].y == (141 if case == "three" else 128)
+    assert entries[1].y == 128

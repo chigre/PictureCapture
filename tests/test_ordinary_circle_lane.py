@@ -74,3 +74,19 @@ def test_no_second_scan_when_nothing_was_suppressed(monkeypatch):
     monkeypatch.setattr(circle_lane, "recover_circle_prefixes", lambda *args: pytest.fail("rescanned"))
     kept = [Entry("", 20, 10)]
     assert circle_lane.preserve_circle_rows(kept, kept, None, None, None) is kept
+
+
+@pytest.mark.parametrize("short_first", [True, False])
+def test_split_continuation_requires_ink_on_both_sides_of_an_empty_gap(short_first):
+    ink = np.zeros((60, 240), dtype=bool)
+    ink[10:23, 5:235] = ink[26:39, 5:235] = True
+    ink[10:39:2, 6:42] = False
+    if short_first:
+        ink[10:23, 58:] = False
+        box = (22, 10, 52, 39)
+    else:
+        ink[26:39, 20:] = False
+        box = (5, 10, 26, 39)
+    assert circle_lane.stacked_text(ink, box, 5, 14)
+    ink[22:27, 10] = True
+    assert not circle_lane.stacked_text(ink, box, 5, 14)

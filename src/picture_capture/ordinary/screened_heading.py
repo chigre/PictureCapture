@@ -88,7 +88,17 @@ def _screened_rows(
         broken = (min(densities[:2]) >= .015
                   and sum(d >= .015 for d in densities[-3:]) >= 2
                   and sum(d >= .015 for d in densities) >= 5)
-        if not (full or faded_screen or broken):
+        # With an erased middle, corroborate both surviving ends as
+        # regions. A single dense tile cannot stand in for a whole end.
+        if (min(densities[:3]) >= .015 and max(densities[3:5]) < .005
+                and min(densities[-3:]) >= .012 and sum(densities[-3:]) >= .05):
+            broken = True
+        # At the body boundary, the top of a strip may be clipped.
+        # It must still have a continuous run of screened tiles beyond
+        # the label. Only admit it as secondary evidence on a proven page.
+        clipped = (top == 0 and min(densities[:2]) >= .001 and min(densities[2:]) >= .005
+                   and sum(d >= .025 for d in densities[2:]) >= 5)
+        if not (full or faded_screen or broken or clipped):
             continue
         # The label itself must be front-aligned, substantial dark print.
         # Its first strokes can sit several pixels below the screen edge.
@@ -108,7 +118,8 @@ def _screened_rows(
             found.append((y, numbered))
         elif numbered and faded_screen:
             faded.append((y, False))
-        elif broken and ys.size >= 1.35 * scale:
+        elif (broken and ys.size >= 1.35 * scale) or (
+                clipped and ys[0] <= .25 * scale and ys[-1] - ys[0] >= 1.35 * scale):
             partial.append(y)
     if len(found) >= 2 and any(numbered for _, numbered in found):
         found = sorted(found + faded)

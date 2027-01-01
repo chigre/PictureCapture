@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from PIL import Image
@@ -73,13 +73,41 @@ def _split_print_top(gray: np.ndarray, scale: float) -> int | None:
     # of a pale textured background and a small trailing reference block.
     above = front[:first]
     if ((above[:, x:r] < 80).any() or ((above < 180).mean() < .025 and (gray[:first] < 190).mean() < .08)
-            or any(area >= .015 * scale**2 for *_, area in _rle_components(above < 80))):
+            or any(area >= .015 * scale**2 for _, _, right_edge, _, area in _rle_components(above < 80)
+                   if right_edge > x - .15 * scale)):
         return None
     right = gray[first:, -round(3 * scale):] < 85
     spans = _runs(right.sum(axis=0) >= .25 * scale)
     if len(spans) < 2 or right.sum() < .25 * scale**2:
         return None
     return first - 1
+
+
+def _flanked_by_display_rows(
+    column: Any, entries: list[Entry], source: str,
+    row_top: int, row_bottom: int, body_top: int, scale: float,
+) -> bool:
+    """Use the physical height of two independent, unsplit entries.
+
+    A screen can promote an entry without the oversized classification.
+    Require both neighbors to have a substantial leading glyph and a
+    corresponding automatic marker before relying on their geometry.
+    """
+    before = after = False
+    for line in column.lines:
+        if (line.role != "entry" or not 1.55 * scale <= line.y1 - line.y0 <= 2.2 * scale
+                or not 1.3 * scale <= line.anchor_width <= 2.5 * scale):
+            continue
+        start = body_top + line.y0
+        if not any(
+            e.ocr_source == source and not e.word and not e.manually_selected
+            and abs(e.y - start) <= .25 * scale and not get_entry_classification(e).manual_override
+            for e in entries
+        ):
+            continue
+        before |= row_top - 6 * scale <= start and body_top + line.y1 < row_top
+        after |= row_bottom < start <= row_bottom + 6 * scale
+    return before and after
 
 
 def align_split_headings(
@@ -94,20 +122,35 @@ def align_split_headings(
         local = [e for e in entries if e.x == column.left]
         if len(local) < 3 or column.left < 0 or column.right > image.width:
             continue
-        for upper, lower in zip(column.lines, column.lines[1:]):
-            if (upper.role != "entry" or lower.role != "body" or upper.y1 != lower.y0
-                    or not 2 * scale <= lower.y1 - upper.y0 <= 2.8 * scale
+        for i, (upper, lower) in enumerate(zip(column.lines, column.lines[1:])):
+            # A dark stain may promote the upper slice. If it stays
+            # pale, the lower slice can instead receive the entry role.
+            lower_entry = upper.role == "body" and lower.role == "entry"
+            # At a small pitch a stained heading may be segmented into
+            # three short, touching slices. Combine only the two body
+            # fragments and still verify both full glyphs in the raster.
+            end = lower.y1
+            if (upper.role == "entry" and lower.role == "body"
+                    and end - upper.y0 < 2 * scale and i + 2 < len(column.lines)):
+                tail = column.lines[i + 2]
+                if (tail.role == "body" and tail.y0 == end
+                        and tail.anchor_width >= scale and tail.y1 - end <= scale):
+                    end = tail.y1
+            if (not (lower_entry or (upper.role == "entry" and lower.role == "body"))
+                    or upper.y1 != lower.y0
+                    or not 2 * scale <= end - upper.y0 <= 2.8 * scale
                     or not 0 < upper.anchor_width <= 2.4 * scale
                     or lower.anchor_width < 1.2 * scale):
                 continue
-            top, bottom = layout.body_top + upper.y0, layout.body_top + lower.y1
+            top, bottom = layout.body_top + upper.y0, layout.body_top + end
             nearby = [e for e in local if top - .5 * scale <= e.y < bottom]
             if len(nearby) != 1 or top < 0 or bottom > image.height:
                 continue
             entry = nearby[0]
+            anchor = layout.body_top + lower.y0 if lower_entry else top
             if (entry.word or entry.manually_selected
                     or entry.ocr_source != "page_understanding:ordinary_layout_role"
-                    or abs(entry.y - top) > .25 * scale):
+                    or abs(entry.y - anchor) > .25 * scale):
                 continue
             # Downsampling may split a second display heading into two
             # regular rows. Require a nearby oversized witness in this lane.
@@ -115,11 +158,13 @@ def align_split_headings(
                 e.ocr_oversized_cjk and not e.manually_selected and not e.word
                 and e.ocr_source == entry.ocr_source and abs(e.y - top) <= 6 * scale
                 for e in local
+            ) and not _flanked_by_display_rows(
+                column, local, entry.ocr_source, top, bottom, layout.body_top, scale,
             ):
                 continue
             with image.crop((column.left, top, column.right, bottom)) as band:
                 shift = _split_print_top(np.asarray(band.convert("L")), scale)
-            if shift is not None and .45 * scale <= top + shift - entry.y <= scale:
+            if shift is not None and .45 * scale <= abs(top + shift - entry.y) <= scale:
                 meta = get_entry_classification(entry)
                 if meta.manual_override:
                     continue

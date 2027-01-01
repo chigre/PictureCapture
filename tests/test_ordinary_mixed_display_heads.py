@@ -304,3 +304,32 @@ def test_short_continuation_needs_two_sided_support_on_both_rows():
     ink[18:, :20] = True
     ink[:13, 150:] = False
     assert not _spans_two_body_rows(ink, box, 17)
+
+
+@pytest.mark.parametrize("case", ["erased", "clipped", "one_end", "no_peers", "no_lane"])
+def test_partial_halftone_needs_two_strong_screens_and_marker_support(case):
+    from picture_capture.models import Entry
+    from picture_capture.ordinary.screened_heading import screened_heading_evidence
+
+    gray, layout = _screened_page()
+    gray = np.hstack([gray, np.full_like(gray, 255)])
+    layout.columns.append(SimpleNamespace(left=290, right=520))
+    markers = [Entry("", 290, y, ocr_source="ordinary_circle_prefix")
+               for y in (93, 125, 155, 218, 268)]
+    if case == "clipped":
+        gray[10:52:4, 350:520:4] = 210
+        gray[12:46, 296:347:3] = 10
+        gray[49, 299:350:29] = 210
+    else:
+        gray[35:83:4, 294:376:4] = 210
+        gray[43:75, 298:350:3] = 10
+        if case != "one_end":
+            gray[35:83:8, 436:520:9] = 210
+            gray[35:83:8, 470:490:9] = 210
+    if case == "no_peers":
+        gray[:, :270] = 255
+    if case == "no_lane":
+        markers.pop()
+    found = screened_heading_evidence(Image.fromarray(gray), layout, markers)
+    expected = {"clipped": [12], "erased": [43]}.get(case, [])
+    assert [e.y for e in found if e.x == 290] == expected

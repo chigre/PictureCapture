@@ -150,3 +150,45 @@ def test_one_pixel_outer_inset_needs_four_strong_groups_and_existing_support(cas
     assert (448 in matches) == (case == "inset")
     if case == "unproven":
         assert not matches
+
+
+@pytest.mark.parametrize("case", ["stain", "weak", "solid", "missing", "no_screen", "two", "number_above"])
+def test_stained_label_needs_three_dark_groups_in_an_independent_screen_lane(case):
+    gray = _column()
+    gray[145:] = 255
+    gray[170:190, :200] = 0  # a following line
+    gray[48:82:2, ::2] = 191
+    gray[48:82, 108:240:3] = 112  # a broad smear in the original gutter
+    gray[48:82, 240:] = 255
+    gray[48:82:2, 240::2] = 191
+    for x in (241, 260, 282):
+        gray[60:76, x:x + 9] = 15
+    if case == "weak":
+        gray[60:76, 240:] = 120
+    elif case == "solid":
+        gray[60:76, 241:291] = 10
+    elif case == "missing":
+        gray[48:82, 100:234] = 255
+    elif case == "two":
+        gray[60:76, 260:269] = 255
+    elif case == "number_above":
+        gray[49:54, 250:275] = 0
+    assert numbered_heading_rows(gray, 20, 0 if case == "no_screen" else 1) == (
+        [48] if case == "stain" else []
+    )
+
+
+@pytest.mark.parametrize("case", ["stroke", "two_rows", "distant", "tight", "no_number"])
+def test_detached_last_scanline_still_requires_outer_numbers_and_clear_space(case):
+    gray = _column()
+    gray[73:83, :112] = 255
+    gray[77, 11:32] = 0
+    if case == "two_rows":
+        gray[78, 11:32] = 0
+    elif case == "distant":
+        gray[77:79] = gray[77:79][::-1].copy()
+    elif case == "tight":
+        gray[81:84, :140] = 0
+    elif case == "no_number":
+        gray[48:82, 240:] = 255
+    assert numbered_heading_rows(gray, 20, 0) == ([48, 168, 288] if case == "stroke" else [])

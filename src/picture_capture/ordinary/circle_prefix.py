@@ -10,6 +10,7 @@ from PIL import Image
 from ..models import AppSettings, Entry
 from ..visual.marker_templates import split_configured_symbols
 from .bracket_pair import _strict_bracket_components
+from .circle_shape import sampled_peers
 
 
 def _full_circumference(mask: np.ndarray) -> bool:
@@ -23,6 +24,8 @@ def _full_circumference(mask: np.ndarray) -> bool:
 def _upright(mask: np.ndarray) -> bool:
     """Reject italic loops whose ink leans systematically across the row."""
     y, x = np.nonzero(mask)
+    if not x.size:
+        return False
     dx, dy = x - x.mean(), y - y.mean()
     return bool(abs(dx @ dy) <= .25 * np.linalg.norm(dx) * np.linalg.norm(dy))
 
@@ -211,25 +214,49 @@ def _column_candidates(
         neighbor = ink[y:bottom, end:end + round(1.6 * pitch)]
         return not ink[y:bottom, :x].any() and neighbor.any(axis=0).sum() >= .42 * pitch
 
-    # Only isolated, high-confidence shapes can establish the lane. The
-    # second pass cannot vote for itself or borrow support across columns.
+    # Anchor the lane with isolated binary shapes. Independent grayscale
+    # fits never vote for the touching-ring and dropout repair passes.
     candidates = []
     pending = []
+    retry = []
+    mixed = {"filled", "open"} <= kinds
     for x, y, end, bottom, _ in _strict_bracket_components(ink[:, :origin + round(1.6 * pitch)]):
         w, h = end - x, bottom - y
-        if abs(x - origin) > tolerance or min(w, h) < .49 * pitch or h > 1.35 * pitch:
+        if abs(x - origin) > tolerance or min(w, h) < .45 * pitch or h > 1.35 * pitch:
             continue
-        kind = _circle_kind(ink[y:bottom, x:end]) if max(w, h) <= .98 * pitch else None
+        regular_size = min(w, h) >= .49 * pitch
+        kind = _circle_kind(ink[y:bottom, x:end]) if regular_size and max(w, h) <= .98 * pitch else None
+        if (mixed and kind == "open" and h > .78 * pitch
+                and (gray[y:bottom, x:end] < 110).sum() >= h
+                and not _upright(gray[y:bottom, x:end] < 110)
+                and not _small_printed_ring(gray[y:bottom, x:end])):
+            # The diagonal of an italic capital O is more apparent at
+            # the dark core of its stroke than at its feathered edge.
+            # Uneven inking can also tilt the dark core. Keep a small
+            # ring if its grayscale rim is supported in all 16 sectors.
+            continue
         if kind in kinds and at_front(x, y, end, bottom):
             candidates.append((x, y, w, h, kind))
-        elif kind is None:
-            pending.append((x, y, w, h))
-    if len(candidates) < 3:
+        else:
+            if kind is None and regular_size:
+                pending.append((x, y, w, h))
+            # A pale rim may break into two dark components. Fit their
+            # union only if the whole foreground is still marker-sized.
+            if mixed and max(w, h) <= .84 * pitch:
+                earlier = np.flatnonzero(ink[y:bottom, :x].any(axis=0))
+                start = int(earlier[0]) if earlier.size else x
+                if (abs(start - origin) <= tolerance and end - start <= .84 * pitch
+                        and ink[y:bottom, end:end + round(1.6 * pitch)].any(axis=0).sum() >= .55 * pitch):
+                    retry.append((start, y, end - start, h))
+    if not candidates:
         return []
     lane = float(np.median([x for x, *_ in candidates]))
     supported = [c for c in candidates if abs(c[0] - lane) <= max(2, ceil(pitch * .2))]
-    if len(supported) < 3:
+    if not supported:
         return []
+    sampled = sampled_peers(gray, pitch, supported, retry)
+    if len(supported) < 3:
+        return sorted({(y, h) for _, y, _, h, _ in supported + sampled}) if sampled else []
     found = []
     pending_matches = []
     for kind in kinds:
@@ -253,7 +280,9 @@ def _column_candidates(
             continue
         center, width, height = (round(float(v)) for v in np.median(samples, axis=0))
         intact = [(y, h) for _, y, w, h, k in supported
-                  if k == kind and (kind != "open" or w >= .8 * width or h >= .8 * height)]
+                  if k == kind and (kind != "open" or (
+                      (w >= .8 * width or h >= .8 * height)
+                      and (not mixed or w * h >= .62 * width * height)))]
         found.extend(intact)
         if len(intact) < minimum:
             continue
@@ -288,7 +317,13 @@ def _column_candidates(
                         and _circle_kind(blob < 132) == "filled"
                         and at_front(x, y, x + w, y + h)):
                     pending_matches.append((y, h))
-    return sorted(set(found + pending_matches)) if len(found) >= 3 else []
+    if len(found) < 3:
+        return []
+    accepted = set(found + pending_matches)
+    for _, y, _, h, _ in sampled:
+        if not any(abs(y - top) <= 1 for top, _ in accepted):
+            accepted.add((y, h))
+    return sorted(accepted)
 
 
 def recover_circle_prefixes(

@@ -24,7 +24,7 @@ def stacked_text(
     A short wrapped line may fit entirely inside the candidate box.
     """
     x, top, right, bottom = box
-    if (not -.35 * pitch <= x - origin <= pitch or right - x < 1.5 * pitch
+    if (not -.35 * pitch <= x - origin <= 1.3 * pitch or right - x < 1.5 * pitch
             or not 1.65 * pitch <= bottom - top <= 3.5 * pitch):
         return False
     band = ink[top:bottom, max(0, min(x, origin)):]
@@ -34,12 +34,22 @@ def stacked_text(
     if any(not .13 * pitch <= b - a <= .55 * pitch or not .9 * pitch <= b - t <= 1.5 * pitch
            for (t, a), (b, _) in zip(runs, runs[1:])):
         return False
+    if x - origin > pitch:
+        # A candidate inset by more than a character must begin inside
+        # a short continuation followed by a full line, not a second lane.
+        if len(runs) != 2 or band[:runs[0][1], right - origin:].any(axis=0).sum() >= pitch:
+            return False
     long_rows = 0
     for start, stop in runs:
         row = band[start:stop]
         xs = np.flatnonzero(row.any(axis=0))
+        # A final wrapped syllable may be narrower than the leading
+        # display box. Demand both a real word span and a long upper line.
+        short_tail = (len(runs) == 2 and start == runs[-1][0] and long_rows
+                      and xs.size >= pitch and xs[0] < .2 * pitch and stop - start >= .8 * pitch
+                      and band[:runs[0][1]].any(axis=0).sum() >= 10 * pitch)
         if (not .55 * pitch <= stop - start <= 1.2 * pitch or xs[0] > .4 * pitch
-                or xs.size < 1.2 * pitch or row[:, :round(1.5 * pitch)].mean() > .65):
+                or (xs.size < 1.2 * pitch and not short_tail) or row[:, :round(1.5 * pitch)].mean() > .65):
             return False
         if x - origin > .35 * pitch and row[:, :x - origin].any(axis=0).sum() < .45 * pitch:
             return False
