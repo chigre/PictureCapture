@@ -164,16 +164,26 @@ def detect_entries_impl(
             # actual print gaps and may add independently anchored separators;
             # shifting those late-added positions by this offset is unsafe.
             # A coherent page shift is supported only by real ink gaps.
+            from ..ordinary.screened_heading import mixed_display_enabled
+            mixed_display = (not compound_mode and uses_cjk_script(effective)
+                             and mixed_display_enabled(effective, understanding.layout))
             _visual_y_shift = 0
             if (
                 uses_cjk_role_model(effective)
                 and str(getattr(understanding.layout.transform, "kind", "identity")) == "identity"
             ):
                 from ..ordinary.crossing_separator import adjust_page_coherent_crossing_separators
+                original_entries = entries
                 entries, _visual_y_shift = adjust_page_coherent_crossing_separators(
                     entries, analysis_image,
                     float(understanding.layout.ordinary_line_height),
                 )
+                if mixed_display and _visual_y_shift:
+                    from ..ordinary.heading_alignment import circle_lane_contradicts_shift
+                    if circle_lane_contradicts_shift(
+                        analysis_image, understanding.layout, effective, original_entries, entries,
+                    ):
+                        entries, _visual_y_shift = original_entries, 0
                 _record_ordinary_debug_stage(
                     debug_trace, "coherent_separator_y_refinement", entries,
                     shift=_visual_y_shift,
@@ -186,7 +196,6 @@ def detect_entries_impl(
                 and bool(getattr(effective, "profile_cjk_allow_bracketed_headword", True))
             ):
                 from ..ordinary.bracket_pair import recover_bracketed_ordinary_entries
-                from ..ordinary.screened_heading import mixed_display_enabled
                 layout = understanding.layout
                 rotated = str(getattr(layout.transform, "kind", "identity")) != "identity"
                 bracket_image = (
@@ -202,7 +211,7 @@ def detect_entries_impl(
                         int(layout.body_top), int(layout.body_bottom),
                         float(layout.ordinary_line_height),
                         transform=layout.transform, source_size=layout.source_size,
-                        mixed_display=mixed_display_enabled(effective, layout),
+                        mixed_display=mixed_display,
                         **({"candidate_debug": bracket_visual_candidates}
                            if bracket_visual_candidates is not None else {}),
                     )
@@ -228,6 +237,10 @@ def detect_entries_impl(
                         ),
                     },
                 )
+            if mixed_display:
+                from ..ordinary.heading_alignment import align_split_headings
+                entries = align_split_headings(analysis_image, understanding.layout, entries)
+                _record_ordinary_debug_stage(debug_trace, "split_heading_alignment", entries)
             # Keep proven lemma-indentation evidence from a second physical
             # analyzer when the primary normalization lost an entire column.
             if not uses_cjk_role_model(effective):
