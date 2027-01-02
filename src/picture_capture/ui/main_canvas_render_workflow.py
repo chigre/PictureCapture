@@ -141,6 +141,8 @@ def redraw(self, deps: MainCanvasRenderDeps) -> None:
     resolve_content_font_family = deps.resolve_content_font_family
     label_text = deps.label_text
     create_illustration_delete_control = deps.create_illustration_delete_control
+    from .main_marker_incremental import invalidate_plain_marker_layer, capture_plain_marker_layer
+    invalidate_plain_marker_layer(self)
     from ..proofreading.main_editor_sync import prepare_review_canvas_redraw
     if not prepare_review_canvas_redraw(self):
         return
@@ -216,12 +218,14 @@ def redraw(self, deps: MainCanvasRenderDeps) -> None:
         self._draw_page_sections(geometry)
         self._auxiliary_controller.redraw()
         self._draw_percentage_rulers(geometry)
+        ordered = None
         if not hidden:
             from .compat import font_inventory_scope
             from .main_entry_actions import candidate_render_scope, wordlist_render_scope
             processing_readonly = self._foreground_batch_state(self.current_index) == "processing"
             with font_inventory_scope(), wordlist_render_scope(), candidate_render_scope():
-                for index, entry in enumerate(self._ordered_entries_reading_order()):
+                ordered = self._ordered_entries_reading_order()
+                for index, entry in enumerate(ordered):
                     self._draw_entry_overlay(
                         entry, index, geometry, size, overlay_scale,
                         processing_readonly=processing_readonly,
@@ -391,6 +395,9 @@ def redraw(self, deps: MainCanvasRenderDeps) -> None:
         self._apply_current_appearance(self.canvas)
         self.ref_box_controller.render()
         self.ref_box_controller.bind_overlay_widgets()
+        # The receipt rejects OCR/layout diagnostic views. Preserve the
+        # canonical adjacent diagnostic painters and their final paint order.
+        capture_plain_marker_layer(self, geometry, ordered)
         draw_ocr_crop_preview(self)
         draw_layout_visualization_if_enabled(self)
 

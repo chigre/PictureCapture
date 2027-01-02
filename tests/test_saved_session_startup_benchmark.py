@@ -339,3 +339,23 @@ def test_new_theme_witness_drift_or_missing_invalidates_comparison(key):
     del second[key]
     with pytest.raises(RuntimeError, match="Output parity"):
         benchmark._summarize([first, second], "maximized", ("baseline", "candidate"))
+
+
+def test_startup_retention_witness_allows_different_native_widget_reuse():
+    baseline, candidate = _latency_sample("baseline"), _latency_sample("candidate")
+    baseline.update(main_initial_editor_count=128, main_retained_editor_count=0)
+    candidate.update(main_initial_editor_count=128, main_retained_editor_count=128)
+    summary = benchmark._summarize([baseline, candidate], "maximized", ("baseline", "candidate"))
+    assert summary["exact_output_parity"]
+    assert summary["main_editor_retention"] == {
+        "baseline": {"initial": 128, "retained": [0]},
+        "candidate": {"initial": 128, "retained": [128]},
+    }
+
+
+@pytest.mark.parametrize("bad", [-1, 129, True, None])
+def test_startup_rejects_invalid_native_retention_count(bad):
+    row = _latency_sample()
+    row.update(main_initial_editor_count=128, main_retained_editor_count=bad)
+    with pytest.raises(RuntimeError, match="retention"):
+        benchmark._summarize([row], "maximized", ("candidate",))

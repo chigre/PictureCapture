@@ -432,7 +432,9 @@ def canvas_left_click(self, deps: CanvasPointerDeps, event: tk.Event) -> None:
     added = self.entries[-1]
     self._sort_entries_reading_order()
     if review_append is None:
-        self.redraw()
+        from .main_marker_incremental import try_add_plain_marker
+        if not try_add_plain_marker(self, added, geometry):
+            self.redraw()
     else:
         finish_canvas_append(review_append, added)
 

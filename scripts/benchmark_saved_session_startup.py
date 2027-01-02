@@ -39,6 +39,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import weakref
 from unittest.mock import patch
 
 MODES = {"maximized": "最大", "compact": "紧凑", "minimal": "极简", "normal": "正常"}
@@ -366,11 +367,15 @@ def _trial(project: Path, mode: str, reference_words: int, checkout: Path,
                             if round(app.view_scale * y) < app.canvas.winfo_height()), None)
             if click_y is None or click_x >= app.canvas.winfo_width():
                 raise RuntimeError("display is too small for a visible benchmark marker")
+            initial_editors = tuple(weakref.ref(widget) for widget, _ in app.entry_editor_bindings)
             marker_dispatch = perf_counter()
             app.canvas.event_generate("<Button-1>", x=click_x, y=click_y, state=0)
             if len(app.entries) != initial + 1:
                 raise RuntimeError("actual marker event did not create one marker")
             marker = perf_counter()
+            live_editors = {id(widget) for widget, _ in app.entry_editor_bindings}
+            retained_editors = sum(ref() is not None and id(ref()) in live_editors
+                                   for ref in initial_editors)
             viewport = [app.canvas.winfo_width(), app.canvas.winfo_height()]
             review_click = perf_counter()
             next(b for b in app.workspace_header_shortcut_buttons if b.cget("text") == "校").invoke()
@@ -451,6 +456,8 @@ def _trial(project: Path, mode: str, reference_words: int, checkout: Path,
                 "platform": platform.platform(),
                 "package_root": str(package_root),
                 "view_scale": app.view_scale, "viewport": viewport,
+                "main_initial_editor_count": len(initial_editors),
+                "main_retained_editor_count": retained_editors,
                 "ready_seconds": ready - start,
                 "startup_seed_pixel_bytes": seed_bytes_at_ready,
                 "settled_marker_seconds": marker - start,
@@ -572,6 +579,19 @@ def _summarize(samples: list[dict], mode: str, labels, *, expected_repeats=None)
                     evidence[f"observed_p{percentile}_seconds"] = ordered[
                         math.ceil(len(times) * percentile / 100) - 1]
             summary["actionable_latency"][label] = evidence
+    editor_keys = ("main_initial_editor_count", "main_retained_editor_count")
+    if any(any(key in row for key in editor_keys) for row in samples):
+        for row in samples:
+            if (not all(type(row.get(key)) is int for key in editor_keys)
+                    or not 0 <= row["main_retained_editor_count"] <= row["main_initial_editor_count"]):
+                raise RuntimeError("invalid native main editor retention witness")
+        if len({row["main_initial_editor_count"] for row in samples}) != 1:
+            raise RuntimeError("initial main editor count differs across trials")
+        summary["main_editor_retention"] = {
+            label: {"initial": rows[0]["main_initial_editor_count"],
+                    "retained": [row["main_retained_editor_count"] for row in rows]}
+            for label, rows in grouped.items()
+        }
     if all("startup_seed_pixel_bytes" in row for row in samples):
         summary["startup_seed_pixel_bytes"] = {
             label: max(row["startup_seed_pixel_bytes"] for row in samples if row["case"] == label)
