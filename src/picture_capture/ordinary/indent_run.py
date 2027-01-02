@@ -234,6 +234,20 @@ def repeated_start(
     return None
 
 
+def _stable_head(column: ColumnDesign, scale: float, existing: list[int]) -> float | None:
+    """Only inspect isolated marks in a well-supported two-lane column."""
+    body = column.body_mode
+    if scale < 24 or body.support < 12 or len(existing) < 10:
+        return None
+    modes = [mode for mode in column.entry_modes if mode.support >= 5]
+    if len(modes) != 1 or modes[0].support < 10:
+        return None
+    head = modes[0].center
+    if not .75 * scale <= body.center - head <= 1.35 * scale:
+        return None
+    return head
+
+
 def isolated_indent_debris(
     image: Image.Image, column: ColumnDesign, top: int, scale: float, existing: list[int],
 ) -> list[int]:
@@ -245,13 +259,8 @@ def isolated_indent_debris(
     preceding continuation's alignment, never a second broad word.
     """
     body = column.body_mode
-    if scale < 24 or body.support < 12 or len(existing) < 10:
-        return []
-    modes = [mode for mode in column.entry_modes if mode.support >= 5]
-    if len(modes) != 1 or modes[0].support < 10:
-        return []
-    head = modes[0].center
-    if not .75 * scale <= body.center - head <= 1.35 * scale:
+    head = _stable_head(column, scale, existing)
+    if head is None:
         return []
     result = []
     for i in range(2, len(column.lines)):
@@ -302,4 +311,68 @@ def isolated_indent_debris(
         elif margin.any():
             continue
         result.append(y)
+    return result
+
+
+def _fleck_before_text(
+    image: Image.Image, col: ColumnDesign, row: LayoutLine, top: int, scale: float, inset: int,
+) -> bool:
+    """Use the next physical start instead of the possibly displaced anchor."""
+    if not 1.0 * scale <= inset - row.first_x <= 1.75 * scale:
+        return False
+    left = col.left + row.first_x - round(.2 * scale)
+    right = col.left + inset + round(3 * scale)
+    y, end = top + row.y0, top + row.y1
+    if not (0 <= left < right <= min(col.right, image.width) and 0 <= y < end <= image.height):
+        return False
+    with image.crop((left, y, right, end)) as patch:
+        ink = np.asarray(patch.convert("L")) < 160
+    split = col.left + inset - left - round(.15 * scale)
+    ys, xs = np.nonzero(ink[:, :split])
+    if (not 0 < xs.size <= .013 * scale**2
+            or max(np.ptp(xs), np.ptp(ys)) + 1 > .14 * scale
+            or abs(left + xs.min() - col.left - row.first_x) > .05 * scale
+            or ys.min() < .4 * len(ink) or ys.max() > .8 * len(ink)):
+        return False
+    text = ink[:, split:]
+    columns = np.flatnonzero(text.any(axis=0))
+    return bool(columns.size >= 1.5 * scale and columns[0] <= .26 * scale
+                and split + columns[0] - xs.max() >= scale
+                and text.any(axis=1).sum() >= .62 * scale)
+
+
+def outlying_flecks(
+    image: Image.Image, col: ColumnDesign, top: int, scale: float, existing: list[int],
+) -> list[int]:
+    """Reject isolated dust outside both established lanes on a wrapped line."""
+    body = col.body_mode
+    head = _stable_head(col, scale, existing)
+    if head is None:
+        return []
+    result = []
+    for prev, row, after in zip(col.lines, col.lines[1:], col.lines[2:]):
+        if (row.role != "entry" or after.role != "body" or prev.role not in ("body", "entry")
+                or not .24 * scale <= head - row.first_x <= .55 * scale
+                or abs(after.first_x - body.center) > .25 * scale
+                or not 1.1 * scale <= after.first_x - row.first_x <= 1.6 * scale
+                or not .8 * scale <= row.y1 - row.y0 <= 1.2 * scale
+                or not 0 < row.y0 - prev.y1 <= .45 * scale
+                or not 0 < after.y0 - row.y1 <= .45 * scale):
+            continue
+        if prev.role == "body":
+            if not _aligned(prev, after.first_x, scale):
+                continue
+        elif not _aligned(prev, head, scale):
+            continue
+        if any((r.role == "entry") != any(abs(top + r.y0 - y) <= .26 * scale for y in existing)
+               for r in (prev, row, after)):
+            continue
+        if not _fleck_before_text(image, col, row, top, scale, after.first_x):
+            continue
+        # A repeated hanging dot could be an intentional entry marker.
+        if any(r is not row and abs(r.first_x - row.first_x) <= .12 * scale
+               and _fleck_before_text(image, col, r, top, scale, after.first_x)
+               for r in col.lines):
+            continue
+        result.append(top + row.y0)
     return result

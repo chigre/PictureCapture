@@ -117,3 +117,126 @@ def test_inset_continuation_with_empty_outer_lane_protects_real_markers(foot, ca
     result = reconcile_indent_entries(Image.fromarray(gray), layout, markers)
     expected = [e for e in markers if case != "dust" or e is not marker]
     assert result == expected
+
+
+@pytest.mark.parametrize("case", [
+    "match", "different", "touched", "manual", "override", "word", "unconfirmed",
+    "overlap", "no_inset", "no_prefix", "no_indent", "second_mode", "gap",
+    "other_column", "ordinary_initial", "short", "weak_inset", "margin",
+])
+def test_repeated_initial_with_one_inset_line_between_confirmed_heads(case):
+    # The estimator has moved the anchor into the middle of the printed word.
+    starts = [-5] * 8 + [31] + [-4] * 6
+    gray, layout, markers = _column(starts, set(range(15)) - {7, 8}, 36)
+    col = layout.columns[0]
+    for r in col.lines:
+        if r.first_x < 0:
+            r.has_small_prefix = True
+            r.anchor_x = 48
+    row = col.lines[7]
+    target = 50 + 7 * 40
+    if case == "different":
+        gray[target:target + 30] = np.roll(gray[target:target + 30], 4, axis=1)
+    elif case == "touched":
+        gray[target - 1, 100] = 0
+    elif case == "manual":
+        markers[6].manually_selected = True
+    elif case == "override":
+        register_entry_classification(markers[7], manual_override=True)
+    elif case == "word":
+        markers[5].word = "edited"
+    elif case == "unconfirmed":
+        markers.pop(6)
+    elif case == "overlap":
+        markers.append(Entry("keep", 100, target + 5))
+    elif case == "no_inset":
+        col.lines[8].first_x = 0
+    elif case == "no_prefix":
+        row.has_small_prefix = False
+    elif case == "no_indent":
+        col.body_mode.center = 10
+    elif case == "second_mode":
+        col.entry_modes.append(SimpleNamespace(support=8, center=15))
+    elif case == "gap":
+        col.lines[8].y0 += 8
+    elif case == "other_column":
+        markers[7].x = 40
+    elif case == "ordinary_initial":
+        row.anchor_x = 0
+    elif case == "short":
+        gray[target:target + 30, 120:] = 255
+    elif case == "weak_inset":
+        col.lines[8].role = "unknown"
+    elif case == "margin":
+        col.left = 2
+        for marker in markers:
+            marker.x = 2
+    image = Image.fromarray(gray)
+    result = reconcile_indent_entries(image, layout, markers)
+    if case != "match":
+        assert result is markers
+    else:
+        assert result[:-1] == markers
+        assert (result[-1].x, result[-1].y) == (100, target - 1)
+        assert reconcile_indent_entries(image, layout, result) is result
+
+
+@pytest.mark.parametrize("prev_body", [True, False])
+@pytest.mark.parametrize("case", [
+    "fleck", "dot_at_head", "wide", "dash", "colon", "aligned_mark", "text",
+    "override", "manual", "symbol", "shifted", "no_next", "no_inset", "gap",
+    "small", "multiple_modes", "unstable", "empty", "repeat",
+])
+def test_fleck_outside_head_lane_requires_independent_inset_text(prev_body, case):
+    starts = [0] * 12 + [34 if prev_body else 0, 34, 35, 34]
+    heads = set(range(14)) - ({12} if prev_body else set())
+    gray, layout, markers = _column(starts, heads, 34)
+    col = layout.columns[0]
+    row = col.lines[13]
+    row.has_small_prefix = not prev_body
+    row.anchor_x = 34 if prev_body else 110
+    target = 50 + 13 * 40
+    row.first_x = 0 if case == "dot_at_head" else -10
+    x = col.left + row.first_x
+    gray[target + 17:target + 20, x:x + 3] = 0
+    marker = markers[-1]
+    if case == "wide":
+        gray[target + 14:target + 22, x:x + 8] = 0
+    elif case == "dash":
+        gray[target + 17, x:x + 10] = 0
+    elif case == "colon":
+        gray[target + 8:target + 11, x:x + 3] = 0
+    elif case == "aligned_mark":
+        gray[target + 12:target + 15, 100:103] = 0
+    elif case == "text":
+        marker.word = "edited"
+    elif case == "override":
+        register_entry_classification(marker, manual_override=True)
+    elif case == "manual":
+        marker.manually_selected = True
+    elif case == "symbol":
+        marker.ocr_source = "symbol"
+    elif case == "shifted":
+        gray[target:target + 30, 120:] = np.roll(gray[target:target + 30, 120:], 10, axis=1)
+    elif case == "no_next":
+        col.lines = col.lines[:14]
+    elif case == "no_inset":
+        col.lines[14].first_x = 0
+    elif case == "gap":
+        col.lines[14].y0 += 10
+    elif case == "small":
+        layout.ordinary_line_height = 16
+    elif case == "multiple_modes":
+        col.entry_modes.append(SimpleNamespace(support=9, center=-10))
+    elif case == "unstable":
+        col.body_mode.support = 6
+    elif case == "empty":
+        gray[target:target + 30, 120:] = 255
+    elif case == "repeat":
+        col.lines[3].first_x = row.first_x
+        gray[50 + 3 * 40:80 + 3 * 40] = gray[target:target + 30]
+    result = reconcile_indent_entries(Image.fromarray(gray), layout, markers)
+    if case == "fleck":
+        assert result == markers[:-1]
+    else:
+        assert result is markers

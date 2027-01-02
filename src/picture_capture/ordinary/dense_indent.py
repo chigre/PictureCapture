@@ -39,6 +39,59 @@ def _same_print(a: np.ndarray, b: np.ndarray, tolerance: int) -> bool:
     return False
 
 
+def _confirmed_starts(local: list[Entry]) -> list[int]:
+    return [
+        e.y for e in local
+        if e.ocr_source == "page_understanding:ordinary_layout_role"
+        and not (e.word or e.manually_selected or e.ocr_single_cjk or e.ocr_oversized_cjk)
+        and not get_entry_classification(e).manual_override
+    ]
+
+
+def wrapped_initials(
+    image: Image.Image, col: ColumnDesign, top: int, scale: float, local: list[Entry],
+) -> list[int]:
+    """Verify a repeated prefix followed by an inset line in a sloping column.
+
+    A joined initial can push the anchor into the body lane. Compare the
+    physical start with three nearby printed heads, including one beyond
+    the continuation. Never use another recovered start as a witness.
+    """
+    modes = [m for m in col.entry_modes if m.support >= 5]
+    if len(modes) != 1 or len(local) < 5:
+        return []
+    head, body = modes[0].center, col.body_mode.center
+    if not .75 * scale <= body - head <= 1.35 * scale:
+        return []
+    confirmed = _confirmed_starts(local)
+    found = []
+    for i in range(2, len(col.lines) - 2):
+        row = col.lines[i]
+        if (row.role != "body" or not row.has_small_prefix or row.anchor_x is None
+                or row.anchor_x < body or row.anchor_x - row.first_x < 1.35 * scale
+                or abs(row.first_x - head) > .28 * scale):
+            continue
+        run = col.lines[i - 2:i + 3]
+        before, prev, _, inset, after = run
+        if (inset.role != "body" or abs(inset.first_x - body) > .22 * scale
+                or not .85 * scale <= inset.first_x - row.first_x <= 1.35 * scale
+                or any(not .75 * scale <= r.y1 - r.y0 <= 1.3 * scale for r in run)
+                or any(not 0 < b.y0 - a.y1 <= .45 * scale for a, b in zip(run, run[1:]))
+                or any(abs(top + r.y0 - e.y) <= .7 * scale for r in (row, inset) for e in local)):
+            continue
+        peers = (before, prev, after)
+        if any(r.role != "entry" or abs(r.first_x - row.first_x) > .12 * scale
+               or not any(abs(top + r.y0 - y) <= .26 * scale for y in confirmed) for r in peers):
+            continue
+        mask = _sample(image, col.left, row, top, scale)
+        if mask is not None and all(
+            (other := _sample(image, col.left, r, top, scale)) is not None
+            and _same_print(mask, other, round(.22 * scale)) for r in peers
+        ):
+            found.append(top + row.y0 - 1)
+    return found
+
+
 def dense_starts(
     image: Image.Image, col: ColumnDesign, top: int, scale: float, local: list[Entry],
 ) -> list[int]:
@@ -52,9 +105,7 @@ def dense_starts(
     lines = col.lines
     if len(lines) < 24 or not 5 <= len(local) <= .35 * len(lines):
         return []
-    confirmed = [e.y for e in local if e.ocr_source == "page_understanding:ordinary_layout_role"
-                 and not (e.word or e.manually_selected or e.ocr_single_cjk or e.ocr_oversized_cjk)
-                 and not get_entry_classification(e).manual_override]
+    confirmed = _confirmed_starts(local)
     anchors = [r for r in lines if r.role == "entry"
                and any(abs(top + r.y0 - y) <= .26 * scale for y in confirmed)]
     if len(anchors) < 5:
