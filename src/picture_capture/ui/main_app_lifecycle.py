@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from .line_edit_lock import block_line_edit_if_locked
 from .section_draft import retry_sections
+from .quick_settings_apply import flush_pending_quick_settings
 from typing import Any
 
 from .review_page_sync import focused_review_save_pending
@@ -101,6 +102,14 @@ def on_close(self, *, deps: dict[str, Any]) -> None:
             retry_sections(self)
             self.save_pdic(silent=True)
             self._save_normalized_ppp(strict=True)
+            if not flush_pending_quick_settings(self):
+                if self._ui_close_requested:
+                    self._ui_close_requested = False
+                    try:
+                        self.deiconify()
+                    except tk.TclError:
+                        pass
+                return
             self.settings.to_json(settings_path(self.project.root))
         else:
             self._flush_deferred_page_save()

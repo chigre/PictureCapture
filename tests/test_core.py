@@ -5007,8 +5007,16 @@ def test_bookmark_controls_and_project_switch_protect_project_settings():
     assert 'columns = ("bookmark", "page", "section", "lined", "fill_status", "illustrations")' in text
     assert '"●" if page_stem in self._bookmark_stems() else ""' in PAGE_INDEX_SOURCE
     block=project_session.split("def _load_project(",1)[1].split("def on_page_select",1)[0]
-    for rule in ("self.after_cancel(pending_quick_job)","self._quick_trace_ready = False","self._display_geometry_cache = None"):
+    for rule in ("flush_pending_quick_settings(self)", "save_previous=save_previous",
+                 "self._quick_trace_ready = False", "self._display_geometry_cache = None"):
         assert rule in block
+    # The outgoing-project guard now flushes through the quick-settings owner,
+    # which retires the pending callback only after durable parameter save.
+    quick = (root / "ui/quick_settings_apply.py").read_text(encoding="utf-8")
+    save_block = quick.split("if persist:", 1)[1].split("self.sync_quick_settings()", 1)[0]
+    assert save_block.index("self.save_settings()") < save_block.index("cancel_quick_autosave(self)")
+    cancel = quick.split("def cancel_quick_autosave(", 1)[1].split("def flush_pending_quick_settings", 1)[0]
+    assert "self.after_cancel(job)" in cancel and "self._quick_autosave_job = None" in cancel
     processing=(root / "processing/__init__.py").read_text(encoding="utf-8")
     assert "refine_separator_y" in processing
 

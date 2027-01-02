@@ -8,6 +8,7 @@ the native static tooltip helper, with runtime patchpoint-compatible delegation.
 from __future__ import annotations
 
 from .section_draft import retry_sections, ready_for_transition
+from .quick_settings_apply import flush_pending_quick_settings
 from ..preprocess.page_pixels import decoder_has_normalized_gray_pixels, normalize_owned_decoder_rgb
 from dataclasses import dataclass
 from tkinter import TclError
@@ -660,6 +661,8 @@ def _load_project(
             retry_sections(self)
             self.save_pdic(silent=True)
             self._save_normalized_ppp(strict=True)
+            if not flush_pending_quick_settings(self):
+                return False
             self.settings.to_json(settings_path(self.project.root))
 
     def observe_sources(project, page):
@@ -673,17 +676,9 @@ def _load_project(
     except (OSError, RuntimeError, ValueError, tk.TclError):
         self.status_var.set("当前项目保存未确认，已取消切换项目；请检查后重试。")
         return
-    pending_quick_job = getattr(self, "_quick_autosave_job", None)
-    if pending_quick_job is not None:
-        try:
-            self.after_cancel(pending_quick_job)
-        except tk.TclError:
-            pass
-        self._quick_autosave_job = None
-        if self.project is not None:
-            self.apply_quick_settings(show_status=False, persist=True, silent_errors=True)
     try:
-        save_previous(flush=False)
+        if save_previous(flush=False) is False:
+            return
     except (OSError, RuntimeError, ValueError, tk.TclError):
         self.status_var.set("当前项目保存未确认，已取消切换项目；请检查后重试。")
         return
@@ -1201,6 +1196,13 @@ def load_page(
                     self._save_current_page_by_mode(sync_editors=not review_saved)
     except (OSError, RuntimeError, ValueError, TclError):
         return cancel_unsaved_page_change()
+    if (self.current_page is not None and self.image is not None
+            and not self._batch_active and reload_required is None
+            and (not skip_current_save or index != self.current_index)
+            and not flush_pending_quick_settings(self)):
+        if self.current_index >= 0:
+            self._set_page_list_selection(self.current_index, ensure_visible=True)
+        return False
     from ..proofreading.transactions import _marker_present, _recovery_path, recover_pending_for_page
     try:
         target_page = self.project.images[index]

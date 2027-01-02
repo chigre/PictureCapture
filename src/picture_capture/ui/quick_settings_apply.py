@@ -171,7 +171,11 @@ def apply_quick_settings(self, show_status: bool = True, persist: bool = False, 
             stage("profile_last_validated_pages", [])
         for name, value in pending.items():
             setattr(self.settings, name, value)
-        if persist: self.save_settings()
+        if persist:
+            self.save_settings()
+            # Explicit save or a transition may win the debounce race.
+            cancel_quick_autosave(self)
+            self._quick_draft_pending = False
         self.sync_quick_settings()
         self.redraw()
         if self.autosave_var.get(): self.toggle_autosave()
@@ -201,7 +205,7 @@ def _quick_percent_parameter_changed(self, name: str, *, deps: dict[str, Any]) -
                 self.quick_pixel_vars[name].set(str(int(pixels)))
             finally:
                 self._quick_syncing = False
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, OverflowError):
         pass
     self._quick_parameter_changed()
 
@@ -222,7 +226,7 @@ def _quick_pixel_parameter_changed(self, name: str, *, deps: dict[str, Any]) -> 
                 self.quick_vars[name].set(_format_layout_percent(percent))
             finally:
                 self._quick_syncing = False
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, OverflowError):
         pass
     self._quick_parameter_changed()
 
@@ -232,14 +236,35 @@ def _quick_parameter_changed(self, *_args, immediate: bool = False, deps: dict[s
         return
     if getattr(self, "_quick_syncing", False):
         return
-    if self._quick_autosave_job is not None:
+    self._quick_draft_pending = True
+    cancel_quick_autosave(self, tk=tk)
+    delay = 1 if immediate else 450
+    self._quick_autosave_job = self.after(delay, self._run_quick_autosave)
+
+def cancel_quick_autosave(self, *, tk=tk) -> None:
+    job = getattr(self, "_quick_autosave_job", None)
+    if job is not None:
         try:
-            self.after_cancel(self._quick_autosave_job)
+            self.after_cancel(job)
         except tk.TclError:
             pass
         self._quick_autosave_job = None
-    delay = 1 if immediate else 450
-    self._quick_autosave_job = self.after(delay, self._run_quick_autosave)
+
+
+def flush_pending_quick_settings(self) -> bool:
+    """Apply a draft against its outgoing image before replacing the view.
+
+    A failed debounce is still a draft even though its timer has fired.
+    Ordinary PDIC/PPP saves remain independent of parameter validation.
+    """
+    if not (getattr(self, "_quick_draft_pending", False)
+            or getattr(self, "_quick_autosave_job", None) is not None):
+        return True
+    if self.apply_quick_settings(show_status=False, persist=True, silent_errors=True):
+        return True
+    self.status_var.set("快捷参数尚未保存，已保留输入；请修正参数或检查保存错误后重试。")
+    return False
+
 
 def _quick_geometry_value(self, name: str, *, deps: dict[str, Any]) -> int:
     """Return one main-panel layout value in the public coordinate contract."""
