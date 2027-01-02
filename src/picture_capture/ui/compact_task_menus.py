@@ -356,15 +356,49 @@ def build_drawing_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
     ordinary = ttk.Frame(panel)
     illustrated = ttk.Frame(panel)
     from ..illustration.profile import effective_page_kind
-    from .illustrated_dictionary_window import open_illustrated_dictionary_editor
-    from .dictionary_pattern_dialog import open_dictionary_pattern_dialog
-    from .attribute_pair_dialog import open_attribute_pair_dialog
+    # The hidden drawing panel is built during every launch because its
+    # editing controls also participate in the existing preprocess lock.
+    # Its optional dialogs, however, are not needed until an action is
+    # invoked. Import them at that boundary, not while building buttons.
+    def open_illustrated(action=None):
+        from .illustrated_dictionary_window import open_illustrated_dictionary_editor
+        if action is None:
+            return open_illustrated_dictionary_editor(app)
+        return open_illustrated_dictionary_editor(app, action=action)
+
+    def open_patterns():
+        from .dictionary_pattern_dialog import open_dictionary_pattern_dialog
+        return open_dictionary_pattern_dialog(app)
+
+    def open_attribute_pair():
+        from .attribute_pair_dialog import open_attribute_pair_dialog
+        return open_attribute_pair_dialog(app)
+
+    def review_adaptive_profile():
+        from .adaptive_profile_review_dialog import open_adaptive_profile_review
+        return open_adaptive_profile_review(app)
+
+    def learn_adaptive_profile():
+        from .adaptive_learning_dialog import open_adaptive_learning
+        return open_adaptive_learning(app)
+
+    def learn_adaptive_archive():
+        from .adaptive_learning_dialog import open_adaptive_archive_learning
+        return open_adaptive_archive_learning(app)
+
+    def preview_ordinary():
+        from .ordinary_preview import preview_current_page
+        return preview_current_page(app)
+
+    def inspect_ocr():
+        from .ocr_detection_inspector import show_ocr_decision_inspector
+        return show_ocr_decision_inspector(app)
 
     guide_row = _row(ordinary)
     _check(guide_row, "手动辅助线模式", app.auxiliary_mode_var, app.toggle_auxiliary_mode)
     _button(guide_row, "撤销辅助线", app._auxiliary_controller.undo)
     pattern_row = _row(ordinary)
-    _button(pattern_row, "图案样本（画/部）", lambda: open_dictionary_pattern_dialog(app))
+    _button(pattern_row, "图案样本（画/部）", open_patterns)
     auto_row = _row(ordinary)
     auxiliary_button = _button(auto_row, "自动辅助线", app.auto_draw_dictionary_auxiliary_lines)
     section_button = _button(auto_row, "自动Section线", app.auto_draw_dictionary_section_lines)
@@ -378,14 +412,11 @@ def build_drawing_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
     audit_row = _row(ordinary)
     _button(audit_row, "只读查辅助线", lambda: auto_draw_dictionary_markers_selected_scope(app, mode="auxiliary", audit_only=True))
     _button(audit_row, "只读查Section", lambda: auto_draw_dictionary_markers_selected_scope(app, mode="section", audit_only=True))
-    _button(_row(ordinary), "词条版式（双图案）", lambda: open_attribute_pair_dialog(app))
-    from .adaptive_profile_review_dialog import open_adaptive_profile_review
-    _button(_row(ordinary), "智能Profile（只读核对）", lambda: open_adaptive_profile_review(app))
-    from .adaptive_learning_dialog import open_adaptive_learning, open_adaptive_archive_learning
-    _button(_row(ordinary), "智能Profile（学习与验证）", lambda: open_adaptive_learning(app))
-    _button(_row(ordinary), "智能Profile（训练包学习）", lambda: open_adaptive_archive_learning(app))
-    from .ordinary_preview import preview_current_page
-    _button(_row(ordinary), "普通画线试画（本页只读）", lambda: preview_current_page(app))
+    _button(_row(ordinary), "词条版式（双图案）", open_attribute_pair)
+    _button(_row(ordinary), "智能Profile（只读核对）", review_adaptive_profile)
+    _button(_row(ordinary), "智能Profile（学习与验证）", learn_adaptive_profile)
+    _button(_row(ordinary), "智能Profile（训练包学习）", learn_adaptive_archive)
+    _button(_row(ordinary), "普通画线试画（本页只读）", preview_ordinary)
     for group in ACTION_GROUPS:
         if group is None:
             _separator(ordinary)
@@ -418,30 +449,29 @@ def build_drawing_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
                 app._ref_box_edit_button = button
                 if app.ref_box_controller.editing:
                     button.configure(text="结束编辑'REF'", style="PC.EditActive.TButton")
-    from .ocr_detection_inspector import show_ocr_decision_inspector
-    _button(_row(ordinary), "OCR／融合画线决策可视化（只读）", lambda: show_ocr_decision_inspector(app))
+    _button(_row(ordinary), "OCR／融合画线决策可视化（只读）", inspect_ocr)
     # Spatial pages have their own operations and never invoke PDIC separator
     # drawing by accident. Traditional controls remain intact and reversible.
     row = _row(illustrated)
-    _button(row, "选择 V", lambda: open_illustrated_dictionary_editor(app, action="select"))
-    _button(row, "画框 B", lambda: open_illustrated_dictionary_editor(app, action="box"))
+    _button(row, "选择 V", lambda: open_illustrated("select"))
+    _button(row, "画框 B", lambda: open_illustrated("box"))
     row = _row(illustrated)
-    _button(row, "显示/隐藏网格", lambda: open_illustrated_dictionary_editor(app, action="grid"))
-    _button(row, "管理辅助线…", lambda: open_illustrated_dictionary_editor(app, action="guides"))
+    _button(row, "显示/隐藏网格", lambda: open_illustrated("grid"))
+    _button(row, "管理辅助线…", lambda: open_illustrated("guides"))
     row = _row(illustrated)
-    _button(row, "对齐 / 分布…", lambda: open_illustrated_dictionary_editor(app, action="align"))
-    _button(row, "组合 / 取消组合…", lambda: open_illustrated_dictionary_editor(app, action="align"))
+    _button(row, "对齐 / 分布…", lambda: open_illustrated("align"))
+    _button(row, "组合 / 取消组合…", lambda: open_illustrated("align"))
     row = _row(illustrated)
-    _button(row, "撤销", lambda: open_illustrated_dictionary_editor(app, action="undo"))
-    _button(row, "重做", lambda: open_illustrated_dictionary_editor(app, action="redo"))
+    _button(row, "撤销", lambda: open_illustrated("undo"))
+    _button(row, "重做", lambda: open_illustrated("redo"))
     _button(_row(illustrated), "主画布文字框编辑 / 校对",
-            lambda: open_illustrated_dictionary_editor(app))
+            open_illustrated)
     _button(_row(illustrated), "全页 OCR 检测与文字组归并",
-            lambda: open_illustrated_dictionary_editor(app, action="detect"))
+            lambda: open_illustrated("detect"))
     _button(_row(illustrated), "接受本页 OCR 候选",
-            lambda: open_illustrated_dictionary_editor(app, action="accept"))
+            lambda: open_illustrated("accept"))
     _button(_row(illustrated), "图解词典多语言索引导出",
-            lambda: open_illustrated_dictionary_editor(app, action="export"))
+            lambda: open_illustrated("export"))
     ttk.Label(
         illustrated,
         text="图解模式在主界面图片上编辑；Shift 多选、标尺拖出辅助线。"
