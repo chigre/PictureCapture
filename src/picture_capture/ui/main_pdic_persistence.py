@@ -108,6 +108,8 @@ def save_pdic(self, silent: bool = False, sync_editors: bool = True, *, deps: di
         if sync_editors:
             self._sync_entry_editor_texts()
         self._sort_entries_reading_order()
+        from ..proofreading.main_ocr_choice_guard import verify_main_ocr_choice_publication
+        verify_main_ocr_choice_publication(self, self.current_page, self.entries)
         changed = write_pdic(pdic_path(self.current_page), self.entries, self.image.width, self.pages_tuple())
     self.__dict__["_deferred_save_snapshot"] = None
     self.__dict__["_deferred_save_page"] = None

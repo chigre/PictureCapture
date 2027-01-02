@@ -305,44 +305,9 @@ def _short_ocr_menu_word(deps: MainEntryActionsDeps, word: str, limit: int = 12)
 def _fill_main_entry_from_ocr(self, deps: MainEntryActionsDeps, entry: WordEntry, editor: tk.Entry | VerticalWordText, candidate: dict,
     engine: str, word: str, menu_button: tk.Menubutton | None = None,
 ) -> None:
-    """Fill one main-page editor from a compact OCR choice and persist it."""
-    if not self._claim_page_for_manual_edit():
-        return
-    word = str(word).strip()
-    if not word:
-        return
-    side = candidate.get(engine, {}) if engine in {"paddle", "tesseract", "lens"} else {}
-    confidence = side.get("confidence") if isinstance(side, dict) else None
-    try:
-        entry.confidence = float(confidence) if confidence is not None else entry.confidence
-    except (TypeError, ValueError):
-        pass
-    entry.word = word
-    entry.ocr_source = engine
-    entry.final_engine = engine
-    entry.manually_selected = True
-    cid = str(candidate.get("candidate_id", ""))
-    if cid:
-        entry.candidate_id = cid
-    candidate["word"] = word
-    candidate["final_engine"] = engine
-    candidate["selected"] = True
-    candidate["decision_reason"] = "main_view_ocr_choice"
-    issues = list(candidate.get("issue_types", []) or [])
-    if "MANUAL_OVERRIDE" not in issues:
-        issues.append("MANUAL_OVERRIDE")
-    candidate["issue_types"] = issues
-    entry.issue_type = ",".join(str(item) for item in issues)
-    editor.delete(0, "end")
-    editor.insert(0, word)
-    editor.icursor("end")
-    self._style_entry_editor(editor, entry, word)
-    # Keep every main-page OCR selector the same compact width.
-    # The selected OCR word belongs in the editor, not on the selector button.
-    self._write_manual_override(candidate, selected=True, word=word, engine=engine)
-    self.save_pdic(silent=True)
-    editor.focus_set()
-    self.status_var.set(f"已填入 OCR 结果：{word}")
+    """Fill one main-page editor through the shared page publication owner."""
+    from .main_ocr_choice import fill_main_ocr_choice
+    fill_main_ocr_choice(self, deps, entry, editor, candidate, engine, word)
 
 def _create_main_ocr_menu(self, deps: MainEntryActionsDeps, entry: WordEntry, editor: tk.Entry | VerticalWordText, candidate: dict | None,
 ) -> tk.Menubutton | None:

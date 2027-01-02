@@ -40,6 +40,8 @@ def flush_deferred_page_save(app, *, write_pdic, pdic_path) -> None:
         before = _bytes_or_absent(pdic)
         if before != pin[1]:
             raise RuntimeError("R3 延迟 PDIC 来源已被其他人修改，拒绝覆盖")
+        from .main_ocr_choice_guard import verify_main_ocr_choice_publication
+        verify_main_ocr_choice_publication(app, page, entries, old_pdic=before)
         try:
             write_pdic(pdic, entries, image_width, pages)
         except Exception:

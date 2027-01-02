@@ -389,6 +389,8 @@ def direct_save_review(review: Any, *, delete_entry=None) -> bool:
         row if row.word == words[id(row)] else replace(row, word=words[id(row)])
         for row in live if row is not delete_entry
     ]
+    from .main_ocr_choice_guard import verify_main_ocr_choice_publication
+    verify_main_ocr_choice_publication(app, page, new_entries, old_pdic=old_pdic)
     new_pdic = native_text_bytes(serialize_pdic_text(new_entries, int(app.image.width), app.pages_tuple()))
     new_sidecar = old_sidecar if records == before_records else native_text_bytes(
         serialize_records_text(page.stem, records, collisions=collisions)

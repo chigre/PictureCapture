@@ -147,6 +147,8 @@ def _flush_pending_manual_override(self, deps: ReviewSelectionDeps) -> None:
     if path is None or payload is None:
         return
     verify_pending_manual_source(self, str(payload.get("page", "")))
+    from ..proofreading.main_ocr_choice_guard import verify_main_ocr_choice_manual_publication
+    verify_main_ocr_choice_manual_publication(self)
     source_pin = self.__dict__["_pending_manual_override_origin"]
     # A same-file atomic replace avoids truncating the original on I/O
     # failure. Byte preflight is optimistic, NOT an OS atomic compare-and-swap.
