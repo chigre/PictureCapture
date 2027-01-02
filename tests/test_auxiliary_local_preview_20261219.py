@@ -1,6 +1,7 @@
 """Auxiliary drag uses native local geometry only in safe editor-free views."""
 from types import SimpleNamespace as NS
 import tkinter as tk
+import weakref
 import pytest
 
 from picture_capture.crop.auxiliary_lines import AuxiliaryLine, AuxiliaryLineEdits
@@ -37,14 +38,21 @@ def build(root, monkeypatch, rotated=False):
              overlay_widgets=[], entry_editor_bindings=[], polygon_label_bindings=[],
              review_window=None, _attach_tooltip=lambda *_: None, status_var=NS(set=lambda *_: None))
     ctrl = owner.AuxiliaryLineController(app)
-    monkeypatch.setattr(ctrl, "_nearest", lambda *_: 0)
-    monkeypatch.setattr(ctrl, "_source_line", lambda x,y: AuxiliaryLine(x,y))
+    # Patch descriptors on the class. Restoring a bound method onto the
+    # instance creates another artificial controller → method → self cycle.
+    monkeypatch.setattr(owner.AuxiliaryLineController, "_nearest", lambda *_: 0)
+    monkeypatch.setattr(owner.AuxiliaryLineController, "_source_line", lambda _, x,y: AuxiliaryLine(x,y))
+    # The mock app owns the redraw callback; do not give that callback a
+    # second strong reference back to the controller and its native Tk root.
+    controller_ref = weakref.ref(ctrl)
     def redraw():
-        canvas.delete("all")
-        for widget in app.overlay_widgets:
+        controller = controller_ref()
+        scene = controller.app
+        scene.canvas.delete("all")
+        for widget in scene.overlay_widgets:
             widget.destroy()
-        app.overlay_widgets.clear()
-        ctrl.redraw()
+        scene.overlay_widgets.clear()
+        controller.redraw()
     app.redraw = redraw
     app.redraw()
     ctrl.click(10,20)
@@ -104,3 +112,28 @@ def test_local_drag_falls_back_for_changed_layer_or_editor(root, monkeypatch, re
     assert calls == [True]
     assert not set(ids) & set(app.canvas.find_withtag("auxiliary-overlay"))
     assert app._auxiliary_edits.lines[0] == AuxiliaryLine(10,20)
+
+
+def test_destroyed_scene_releases_native_root_without_cyclic_gc(create_native_tk, monkeypatch):
+    """A closed synthetic scene must not leave Tcl to a later batch worker."""
+    import gc
+
+    def closed_scene():
+        window = create_native_tk()
+        window.withdraw()
+        try:
+            with monkeypatch.context() as patch:
+                app, ctrl = build(window, patch)
+                refs = tuple(weakref.ref(obj) for obj in (window, app.canvas, ctrl))
+        finally:
+            window.destroy()
+        return refs
+
+    enabled = gc.isenabled()
+    gc.disable()
+    try:
+        refs = closed_scene()
+        assert [ref() is None for ref in refs] == [True, True, True]
+    finally:
+        if enabled:
+            gc.enable()

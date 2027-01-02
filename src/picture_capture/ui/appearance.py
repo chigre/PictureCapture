@@ -14,6 +14,7 @@ from tkinter import ttk
 from PIL import Image
 
 from .rgb_resize import _is_exact_gray_rgb
+from .widgets.vertical_word import VerticalWordText
 
 
 LIGHT_PALETTE = {
@@ -421,6 +422,55 @@ def _configure_appearance_options(widget: tk.Misc, options: dict) -> None:
                 pass
 
 
+_NATIVE_COLOR_KEYS = tk.Misc.keys
+_NATIVE_COLOR_CGET = tk.Misc.cget
+_NATIVE_COLOR_CONFIGURE = tk.Misc.configure
+
+
+def _capture_light_theme_options(widget: tk.Misc, *, is_ttk: bool) -> dict:
+    """Read original colors once from a native classic configuration table."""
+    candidate_options = ("foreground",) if is_ttk else _CLASSIC_COLOR_OPTIONS
+    if (type(widget) in (tk.Entry, tk.Text, VerticalWordText, tk.Label, tk.Button)
+            and getattr(widget.keys, "__func__", None) is _NATIVE_COLOR_KEYS
+            and getattr(widget.cget, "__func__", None) is _NATIVE_COLOR_CGET
+            and getattr(widget.configure, "__func__", None) is _NATIVE_COLOR_CONFIGURE):
+        # Tk's keys() already fetches this entire table. The five-element
+        # canonical record contains the current option as its last element;
+        # the two-element aliases contain only a canonical option name.
+        # Read only the color values, in the legacy order, without another
+        # Tcl cget for each. Custom widgets retain their independent reads.
+        try:
+            split = widget.tk.splitlist
+            table = {}
+            for raw in split(widget.tk.call(widget._w, "configure")):
+                row = split(raw)
+                if len(row) == 5:
+                    table[row[0][1:]] = row[4]
+                elif len(row) != 2:
+                    raise ValueError("Unexpected Tk configuration record")
+            return {option: table[option] for option in candidate_options if option in table}
+        except (tk.TclError, TypeError, ValueError, IndexError):
+            pass
+
+    original = {}
+    try:
+        keys = set(widget.keys())
+    except tk.TclError:
+        keys = set()
+    for option in candidate_options:
+        if option not in keys:
+            continue
+        try:
+            value = widget.cget(option)
+        except tk.TclError:
+            continue
+        # Empty ttk colors mean inherit from Style.
+        if is_ttk and not str(value or "").strip():
+            continue
+        original[option] = value
+    return original
+
+
 def apply_classic_widget_appearance(root: tk.Misc, mode: object) -> None:
     """Theme classic Tk descendants while leaving ttk widgets to ttk.Style.
 
@@ -453,28 +503,7 @@ def apply_classic_widget_appearance(root: tk.Misc, mode: object) -> None:
             continue
 
         if not isinstance(original, dict):
-            original = {}
-            try:
-                keys = set(widget.keys())
-            except tk.TclError:
-                keys = set()
-            candidate_options = (
-                ("foreground",)
-                if is_ttk
-                else _CLASSIC_COLOR_OPTIONS
-            )
-            for option in candidate_options:
-                if option not in keys:
-                    continue
-                try:
-                    value = widget.cget(option)
-                except tk.TclError:
-                    continue
-                # Empty ttk foreground/background values mean “inherit from
-                # Style”; leave those to the global ttk theme.
-                if is_ttk and not str(value or "").strip():
-                    continue
-                original[option] = value
+            original = _capture_light_theme_options(widget, is_ttk=is_ttk)
             try:
                 setattr(widget, "_pc_light_theme_options", original)
             except Exception:
