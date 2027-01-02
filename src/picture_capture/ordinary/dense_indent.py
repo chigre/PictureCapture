@@ -13,16 +13,25 @@ if TYPE_CHECKING:
     from ..models import Entry
 
 
-def _sample(image: Image.Image, left: int, row: LayoutLine, top: int, scale: float) -> np.ndarray | None:
+def _sample(
+    image: Image.Image, left: int, row: LayoutLine, top: int, scale: float, *, check_tip: bool = False,
+) -> np.ndarray | None:
     """Include enough ink beyond the first glyph to exclude a lone bullet."""
     x, y = left + row.first_x, top + row.y0
     right, bottom = x + round(1.5 * scale), top + row.y1
-    if x < 0 or y < 1 or right > image.width or bottom > image.height:
+    pad = 2 if check_tip else 1
+    if x < 0 or y < pad or right > image.width or bottom > image.height:
         return None
-    with image.crop((x, y - 1, right, bottom)) as patch:
+    with image.crop((x, y - pad, right, bottom)) as patch:
         gray = np.asarray(patch.convert("L"))
-    ink = gray[1:] < 145
-    if ((gray[0] < 145).any() or not .23 <= ink.mean() <= .60
+    ink = gray[pad:] < 145
+    above = gray[:pad] < 145
+    if above.any():
+        # A single pixel adjoining an ascender may lie just outside the
+        # row. Require full separation above it and matching ink below.
+        if (not check_tip or above.sum() != 1 or not (above[-1] & ink[0]).any()):
+            return None
+    if (not .23 <= ink.mean() <= .60
             or ink.any(axis=0).sum() < scale):
         return None
     return ink
@@ -143,5 +152,86 @@ def dense_starts(
                 votes += 1
                 if votes == 3:
                     found.append(top + row.y0 - 1)
+                    break
+    return found
+
+
+def _outer_word(row: LayoutLine, head: float, scale: float) -> bool:
+    """A broad joined word or a detached initial in the outer lane."""
+    if (row.role != "body" or row.anchor_x is None or abs(row.first_x - head) > .28 * scale
+            or not .65 * scale <= row.anchor_height <= 1.15 * scale):
+        return False
+    offset = row.anchor_x - row.first_x
+    if row.has_small_prefix:
+        return .4 * scale <= offset <= .85 * scale
+    return abs(offset) <= .1 * scale and row.anchor_width >= 1.8 * scale
+
+
+def repeated_outer_words(
+    image: Image.Image, col: ColumnDesign, top: int, scale: float, local: list[Entry],
+) -> list[int]:
+    """Recover one or two consecutive outer words bracketed by real entries.
+
+    Projected anchor positions drift with page skew. Use the preceding
+    printed edge for local alignment, but insist on additional independent
+    evidence from the same column. Never bootstrap from a recovered row.
+    """
+    if len(local) < 10 or col.body_mode.support < 12:
+        return []
+    modes = [m for m in col.entry_modes if m.support >= 5]
+    body = col.body_mode.center
+    if len(modes) != 1 or not .75 * scale <= body - modes[0].center <= 1.35 * scale:
+        return []
+    head = modes[0].center
+    confirmed = _confirmed_starts(local)
+    lines = col.lines
+    tolerance = round(.22 * scale)
+    found = []
+
+    def witness(r: LayoutLine) -> bool:
+        return r.role == "entry" and any(abs(top + r.y0 - y) <= .26 * scale for y in confirmed)
+
+    def sample(r: LayoutLine) -> np.ndarray | None:
+        return _sample(image, col.left, r, top, scale, check_tip=True)
+
+    for i in range(1, len(lines) - 1):
+        row = lines[i]
+        if not _outer_word(row, head, scale) or not witness(lines[i - 1]):
+            continue
+        end = i + 1
+        if _outer_word(lines[end], head, scale):
+            end += 1
+        # Allow one actual inset continuation before the next known entry.
+        stop = end
+        if stop < len(lines) and lines[stop].role == "body":
+            if not .85 * scale <= lines[stop].first_x - row.first_x <= 1.35 * scale:
+                continue
+            stop += 1
+        if stop >= len(lines) or not witness(lines[stop]):
+            continue
+        run = lines[i - 1:stop + 1]
+        if (any(not .75 * scale <= r.y1 - r.y0 <= 1.3 * scale for r in run)
+                or any(not 0 < b.y0 - a.y1 <= .45 * scale for a, b in zip(run, run[1:]))
+                or any(abs(top + r.y0 - e.y) <= .7 * scale for r in run[1:-1] for e in local)
+                or any(abs(r.first_x - row.first_x) > .16 * scale for r in (*lines[i - 1:end], lines[stop]))):
+            continue
+        candidate = sample(row)
+        if candidate is None:
+            continue
+
+        def matches(r: LayoutLine) -> bool:
+            mask = sample(r)
+            return mask is not None and _same_print(candidate, mask, tolerance)
+
+        if not matches(lines[i - 1]) or (end > i + 1 and not matches(lines[i + 1])):
+            continue
+        if stop == end and not matches(lines[stop]):
+            continue
+        votes = 0
+        for peer in lines[max(0, i - 6):i + 7]:
+            if abs(peer.first_x - row.first_x) <= .2 * scale and witness(peer) and matches(peer):
+                votes += 1
+                if votes == 3:
+                    found.extend(top + r.y0 - 1 for r in lines[i:end])
                     break
     return found

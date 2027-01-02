@@ -376,3 +376,75 @@ def outlying_flecks(
             continue
         result.append(top + row.y0)
     return result
+
+
+def _margin_fragment(
+    image: Image.Image, col: ColumnDesign, row: LayoutLine, top: int, scale: float, head: float,
+    last: bool,
+) -> bool:
+    """Check the complete outer lane for a small stain separated from print."""
+    anchor = col.left + row.anchor_x
+    x = col.left + round(min(head, row.first_x) - .25 * scale)
+    right = anchor + round(3 * scale)
+    y, end = top + row.y0, top + row.y1
+    if not (0 <= x < anchor < right <= min(col.right, image.width) and 1 <= y < end <= image.height):
+        return False
+    with image.crop((x, y - 1, right, end)) as patch:
+        gray = np.asarray(patch.convert("L"))
+    text = gray[1:, anchor - x:] < 160
+    if (not text[:, :round(.1 * scale)].any() or text.any(axis=0).sum() < 1.5 * scale
+            or text.any(axis=1).sum() < .75 * scale):
+        return False
+    lane = gray[:, :anchor - x - round(.1 * scale)]
+    if (lane[0] < 160).any():
+        return False
+    parts = sorted(_rle_components(lane[1:] < 160))
+    if not 1 <= len(parts) <= 2:
+        return False
+    u, v, r, b, area = parts[0]
+    if (abs(x + u - col.left - row.first_x) > .06 * scale or area > .011 * scale**2
+            or b - v > .14 * scale or r - u > .2 * scale or area >= (r - u) * (b - v)):
+        return False
+    if last:
+        return len(parts) == 1 and .3 * scale <= v and b <= .7 * scale and r - u <= .14 * scale
+    if b > .18 * scale or r - u >= 3 * (b - v):
+        return False
+    # Retain a lone mark near the head lane. At this alignment require
+    # a second, very faint fragment farther into the otherwise empty inset.
+    if len(parts) == 1:
+        return row.first_x - head >= .25 * scale
+    a, t, z, d, size = parts[1]
+    return (a - r >= .2 * scale and t >= .4 * scale and anchor - x - z >= .35 * scale
+            and size <= .003 * scale**2 and lane[t + 1:d + 1, a:z].min() >= 80)
+
+
+def inset_fragments(
+    image: Image.Image, col: ColumnDesign, top: int, scale: float, existing: list[int],
+) -> list[int]:
+    """Guard the first and last text edges when an isolated stain creates a role."""
+    head = _stable_head(col, scale, existing)
+    if head is None:
+        return []
+    result = []
+    for prev, row, after in zip(col.lines, col.lines[1:], col.lines[2:]):
+        if (prev.role != "body" or row.role != "entry" or row.anchor_x is None
+                or abs(row.anchor_x - col.body_mode.center) > .22 * scale
+                or not _aligned(prev, row.anchor_x, scale)
+                or not .8 * scale <= row.y1 - row.y0 <= 1.2 * scale
+                or not 0 < row.y0 - prev.y1 <= .45 * scale
+                or not 0 < after.y0 - row.y1 <= .45 * scale):
+            continue
+        last = after.role == "entry"
+        if last:
+            if (row.has_small_prefix or not _aligned(after, head, scale)
+                    or not .65 * scale <= head - row.first_x <= 1.05 * scale):
+                continue
+        elif (after.role != "body" or not row.has_small_prefix or not _aligned(after, row.anchor_x, scale)
+              or not .08 * scale <= row.first_x - head <= .5 * scale):
+            continue
+        if any((r.role == "entry") != any(abs(top + r.y0 - y) <= .26 * scale for y in existing)
+               for r in (prev, row, after)):
+            continue
+        if _margin_fragment(image, col, row, top, scale, head, last):
+            result.append(top + row.y0)
+    return result

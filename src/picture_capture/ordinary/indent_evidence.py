@@ -9,9 +9,9 @@ from PIL import Image
 from ..illustration.detection import _rle_components
 from ..models import Entry
 from ..proofreading.classification import get_entry_classification
-from .dense_indent import dense_starts, wrapped_initials
+from .dense_indent import dense_starts, repeated_outer_words, wrapped_initials
 from .indent_run import (
-    continuation_end, continuation_noise, isolated_indent_debris, outlying_flecks, repeated_start,
+    continuation_end, continuation_noise, inset_fragments, isolated_indent_debris, outlying_flecks, repeated_start,
 )
 
 if TYPE_CHECKING:
@@ -334,6 +334,7 @@ def reconcile_indent_entries(
         extra = _interrupted_heads(image, col, top, scale, existing)
         extra.extend(dense_starts(image, col, top, scale, local))
         extra.extend(wrapped_initials(image, col, top, scale, local))
+        extra.extend(repeated_outer_words(image, col, top, scale, local))
         for y in extra:
             if not any(abs(y - v) <= .7 * scale for v in missing):
                 missing.append(y)
@@ -346,6 +347,7 @@ def reconcile_indent_entries(
         vetoes.extend(continuation_noise(image, col, top, scale, existing, ruled))
         vetoes.extend(isolated_indent_debris(image, col, top, scale, existing))
         vetoes.extend(outlying_flecks(image, col, top, scale, existing))
+        vetoes.extend(inset_fragments(image, col, top, scale, existing))
         for index, (upper, lower) in enumerate(zip(col.lines, col.lines[1:])):
             if upper.role != "entry" or lower.role != "entry":
                 continue

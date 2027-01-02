@@ -240,3 +240,104 @@ def test_fleck_outside_head_lane_requires_independent_inset_text(prev_body, case
         assert result == markers[:-1]
     else:
         assert result is markers
+
+
+@pytest.mark.parametrize("pair", [True, False])
+@pytest.mark.parametrize("case", [
+    "aligned", "drift", "wide_gap", "narrow", "orphan", "pencil", "body_ink",
+    "manual", "same_position", "other_print", "different_pair", "weak", "another_mode",
+])
+def test_short_outer_gap_recovered_as_a_unit_only_with_independent_print_support(pair, case):
+    starts = [0] * 24
+    outer = [10, 11] if pair else [10]
+    starts[12] = 34
+    gray, layout, entries = _column(starts, set(range(24)) - {*outer, 12}, body=34)
+    col = layout.columns[0]
+    for row in col.lines:
+        row.anchor_x = row.first_x
+        row.has_small_prefix = False
+        row.anchor_width = 70
+    col.lines[9].has_small_prefix = col.lines[11 if not pair else 13].has_small_prefix = True
+    target = 450
+    if case == "drift":
+        col.lines[10].first_x = 18
+    elif case == "wide_gap":
+        col.lines[10].y0 += 9
+    elif case == "narrow":
+        col.lines[10].anchor_width = 12
+    elif case == "orphan":
+        col.lines[9].role = "unknown"
+    elif case == "pencil":
+        gray[target - 2:target, 100:105] = 0
+    elif case == "body_ink":
+        gray[target:target + 30, :134] = 255
+    elif case == "manual":
+        register_entry_classification(entries[9], manual_override=True)
+    elif case == "same_position":
+        entries.append(Entry("retained", 100, target - 4))
+    elif case == "other_print":
+        gray[target:target + 30] = np.roll(gray[target:target + 30], 5, axis=1)
+    elif case == "different_pair":
+        gray[target + 40:target + 70] = np.roll(gray[target + 40:target + 70], 5, axis=1)
+    elif case == "weak":
+        col.body_mode.support = 6
+    elif case == "another_mode":
+        col.entry_modes.append(SimpleNamespace(center=15, support=9))
+    image = Image.fromarray(gray)
+    result = reconcile_indent_entries(image, layout, entries)
+    if case == "aligned":
+        assert [e.y for e in result[len(entries):]] == [50 + 40 * i - 1 for i in outer]
+        assert reconcile_indent_entries(image, layout, result) is result
+    else:
+        assert result is entries
+
+
+@pytest.mark.parametrize("position", ["last", "high", "split"])
+@pytest.mark.parametrize("case", [
+    "dirt", "word", "manual", "stroke", "aligned", "dash", "dot", "wrong_anchor",
+    "wide_space", "touches", "inset_shift", "body_missing", "other_mode",
+])
+def test_tiny_margin_fragment_needs_body_alignment_and_clean_surroundings(position, case):
+    last = position == "last"
+    starts = [0] * 12 + [34, 34, 0 if last else 34]
+    gray, layout, entries = _column(starts, set(range(15)) - ({12} if last else {12, 14}), 34)
+    col = layout.columns[0]
+    row = col.lines[13]
+    row.anchor_width, row.anchor_height = 25, 28
+    row.has_small_prefix = not last
+    row.first_x = {"last": -24, "high": 10, "split": 4}[position]
+    x, y = 100 + row.first_x, 570
+    t = y + (14 if last else 2)
+    gray[t:t + 3, x:x + 2] = 0
+    gray[t + 2, x + 2] = 0
+    if position == "split":
+        gray[y + 16:y + 18, x + 12] = 105
+    if case == "word":
+        entries[12].word = "preserve"
+    elif case == "manual":
+        entries[12].manually_selected = True
+    elif case == "stroke":
+        gray[t:t + 8, x:x + 3] = 0
+    elif case == "aligned":
+        gray[y + 12:y + 16, 100:105] = 0
+    elif case == "dash":
+        gray[t, x:x + 9] = 0
+    elif case == "dot":
+        gray[t:t + 4, x:x + 4] = 0
+    elif case == "wrong_anchor":
+        row.anchor_x = 5
+    elif case == "wide_space":
+        col.lines[12].y1 -= 15
+    elif case == "touches":
+        gray[y - 1:y + 1, x:x + 3] = 0
+    elif case == "inset_shift":
+        col.lines[12].first_x = 11
+    elif case == "body_missing":
+        gray[y:y + 30, 133:] = 255
+    elif case == "other_mode":
+        col.entry_modes.append(SimpleNamespace(support=8, center=-15))
+    result = reconcile_indent_entries(Image.fromarray(gray), layout, entries)
+    if case == "dirt":
+        assert result == entries[:12] + entries[13:]
+    else:
+        assert result is entries
