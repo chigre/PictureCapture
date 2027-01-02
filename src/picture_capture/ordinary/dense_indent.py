@@ -1,6 +1,7 @@
 """Recover a repeated printed start mistaken for a detachable prefix."""
 from __future__ import annotations
 
+from bisect import bisect_left
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -15,11 +16,12 @@ if TYPE_CHECKING:
 
 def _sample(
     image: Image.Image, left: int, row: LayoutLine, top: int, scale: float, *, check_tip: bool = False,
+    resampled: bool = False,
 ) -> np.ndarray | None:
     """Include enough ink beyond the first glyph to exclude a lone bullet."""
     x, y = left + row.first_x, top + row.y0
     right, bottom = x + round(1.5 * scale), top + row.y1
-    pad = 2 if check_tip else 1
+    pad = 2 if check_tip or resampled else 1
     if x < 0 or y < pad or right > image.width or bottom > image.height:
         return None
     with image.crop((x, y - pad, right, bottom)) as patch:
@@ -27,23 +29,47 @@ def _sample(
     ink = gray[pad:] < 145
     above = gray[:pad] < 145
     if above.any():
-        # A single pixel adjoining an ascender may lie just outside the
+        # A narrow tip adjoining an ascender may lie just outside the
         # row. Require full separation above it and matching ink below.
-        if (not check_tip or above.sum() != 1 or not (above[-1] & ink[0]).any()):
+        if resampled:
+            tip = np.flatnonzero(above[-1])
+            if (above[0].any() or not 1 <= tip.size <= 2 or np.ptp(tip) > 1
+                    or not ink[0, tip].all()):
+                return None
+        elif not check_tip or above.sum() != 1 or not (above[-1] & ink[0]).any():
             return None
+    if resampled:
+        # A separate speck before the glyph can shift the entire sample.
+        # Never trim a touching stroke or an ordinary narrow initial.
+        blanks = np.flatnonzero(~ink.any(axis=0))
+        if blanks.size and blanks[0] <= .08 * scale:
+            start = int(blanks[0])
+            speck = np.nonzero(ink[:, :start])[0]
+            rest = np.flatnonzero(ink[:, start:].any(axis=0))
+            if (0 < speck.size <= .008 * scale**2 and np.ptp(speck) <= .12 * scale
+                    and rest.size):
+                shift = start + int(rest[0])
+                if shift <= .13 * scale:
+                    ink = np.pad(ink[:, shift:], ((0, 0), (0, shift)))
     if (not .23 <= ink.mean() <= .60
             or ink.any(axis=0).sum() < scale):
         return None
     return ink
 
 
-def _same_print(a: np.ndarray, b: np.ndarray, tolerance: int) -> bool:
+def _same_print(a: np.ndarray, b: np.ndarray, tolerance: int, *, allow_x_shift: bool = False) -> bool:
     """Require heavy overlap even counting ink outside the shared height."""
     required = .85 * (a.sum() + b.sum()) / 2
     for shift in range(-tolerance, tolerance + 1):
         first, second = max(0, shift), max(0, -shift)
         size = min(len(a) - first, len(b) - second)
-        if np.count_nonzero(a[first:first + size] & b[second:second + size]) >= required:
+        u, v = a[first:first + size], b[second:second + size]
+        if np.count_nonzero(u & v) >= required:
+            return True
+        if allow_x_shift and (
+            np.count_nonzero(u[:, 1:] & v[:, :-1]) >= required
+            or np.count_nonzero(u[:, :-1] & v[:, 1:]) >= required
+        ):
             return True
     return False
 
@@ -321,3 +347,99 @@ def depleted_starts(
     if sum(v == 3 for v in support) < .65 * len(outer):
         return []
     return [top + r.y0 - 1 for r, v in zip(outer, support) if v]
+
+
+def resampled_starts(
+    image: Image.Image, col: ColumnDesign, top: int, scale: float, local: list[Entry],
+    recovered: list[int],
+) -> list[int]:
+    """Recheck short gaps using the local printed edge on skewed scans.
+
+    Require separate physical insets and automatic entries on both sides.
+    The immediate neighbors may use a different face or contain a speck,
+    so check each missing row against nearby confirmed print independently.
+    """
+    lines = col.lines
+    modes = [m for m in col.entry_modes if m.support >= 10]
+    if (scale < 24 or len(modes) != 1 or col.body_mode.support < 12
+            or sum(m.support >= 5 for m in col.entry_modes) != 1):
+        return []
+    head, body = modes[0].center, col.body_mode.center
+    if (not .75 * scale <= body - head <= 1.35 * scale
+            or sum(r.role == "body" and abs(r.first_x - body) <= .26 * scale
+                   for r in lines) < 5):
+        return []
+    confirmed = _confirmed_starts(local)
+    if len(confirmed) < 10:
+        return []
+    confirmed.sort()
+
+    def confirmed_at(y: int) -> bool:
+        i = bisect_left(confirmed, y - .26 * scale)
+        return i < len(confirmed) and confirmed[i] <= y + .26 * scale
+
+    witnesses = {i for i, r in enumerate(lines) if r.role == "entry"
+                 and .75 * scale <= r.y1 - r.y0 <= 1.3 * scale and confirmed_at(top + r.y0)}
+    samples: dict[int, np.ndarray | None] = {}
+
+    def mask(i: int) -> np.ndarray | None:
+        if col.left + lines[i].first_x + round(1.5 * scale) > col.right:
+            return None
+        if i not in samples:
+            samples[i] = _sample(image, col.left, lines[i], top, scale, resampled=True)
+        return samples[i]
+
+    def outer(row: LayoutLine, edge: int) -> bool:
+        if (row.role != "body" or row.anchor_x is None
+                or abs(row.first_x - edge) > .16 * scale
+                or not .65 * scale <= row.anchor_height <= 1.15 * scale
+                or row.anchor_width < 1.15 * scale):
+            return False
+        dx = row.anchor_x - row.first_x
+        return .4 * scale <= dx <= .85 * scale if row.has_small_prefix else abs(dx) <= .15 * scale
+
+    def supported(i: int, start: int, end: int) -> bool:
+        candidate = mask(i)
+        if candidate is None:
+            return False
+        before = after = 0
+        for j in range(max(0, start - 7), min(len(lines), end + 7)):
+            if j not in witnesses or abs(lines[j].first_x - lines[i].first_x) > .18 * scale:
+                continue
+            peer = mask(j)
+            if peer is None or not _same_print(candidate, peer, round(.22 * scale), allow_x_shift=True):
+                continue
+            before += j < start
+            after += j >= end
+            if before and after and before + after >= 4:
+                return True
+        return False
+
+    found = []
+    for start in range(1, len(lines) - 1):
+        if start - 1 not in witnesses or lines[start].role != "body":
+            continue
+        edge = lines[start - 1].first_x
+        if abs(edge - head) > .4 * scale:
+            continue
+        end = start
+        while end < len(lines) and end - start < 3 and outer(lines[end], edge):
+            end += 1
+        if start == end:
+            continue
+        stop = end
+        while stop < len(lines) and stop - end < 2 and lines[stop].role == "body":
+            if not .85 * scale <= lines[stop].first_x - edge <= 1.4 * scale:
+                break
+            stop += 1
+        if stop not in witnesses or abs(lines[stop].first_x - edge) > .16 * scale:
+            continue
+        run = lines[start - 1:stop + 1]
+        if (any(not .75 * scale <= r.y1 - r.y0 <= 1.3 * scale for r in run)
+                or any(not 0 < b.y0 - a.y1 <= .45 * scale for a, b in zip(run, run[1:]))
+                or any(abs(top + r.y0 - e.y) <= .7 * scale for r in run[1:-1] for e in local)
+                or any(abs(top + r.y0 - y) <= .7 * scale for r in run[1:-1] for y in recovered)):
+            continue
+        if all(supported(i, start, end) for i in range(start, end)):
+            found.extend(top + r.y0 - 1 for r in lines[start:end])
+    return found

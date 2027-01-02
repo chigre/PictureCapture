@@ -433,3 +433,140 @@ def test_depleted_column_requires_two_lanes_and_repeated_adjacent_print(case):
         assert reconcile_indent_entries(image, layout, result) is result
     else:
         assert result is markers
+
+
+@pytest.mark.parametrize("case", [
+    "triple", "broken_tip", "different", "tall_mark", "touching", "unconfirmed",
+    "overlap", "long", "no_inset", "no_support", "wrong_width", "no_print",
+])
+def test_resampled_outer_run_needs_independent_evidence_for_each_row(case):
+    starts = [34] * 6 + [0] * 14 + [34] * 6
+    heads = set(range(6, 20)) - {11, 12, 13}
+    if case == "long":
+        heads.remove(14)
+    gray, layout, entries = _column(starts, heads, 34)
+    col = layout.columns[0]
+    col.entry_modes[0].center = 9
+    col.body_mode.center = 38
+    # A two-pixel tip still connected to the word, then a disconnected
+    # stain just outside the next start. Neither changes the physical line.
+    first = 50 + 40 * 11
+    gray[first - 1:first + 3, 122:124] = 0
+    last = first + 80
+    gray[last + 5:last + 8, 97] = 0
+    col.lines[13].first_x = -3
+    if case == "broken_tip":
+        gray[first:first + 2, 122:124] = 255
+    elif case == "different":
+        gray[last:last + 30, 100:] = np.roll(gray[last:last + 30, 100:], 5, axis=1)
+    elif case == "tall_mark":
+        gray[last + 2:last + 18, 97] = 0
+    elif case == "touching":
+        gray[first - 2:first, 122:124] = 0
+    elif case == "unconfirmed":
+        register_entry_classification(entries[4], manual_override=True)
+    elif case == "overlap":
+        entries.append(Entry("saved", 100, first + 40))
+    elif case == "no_inset":
+        for row in col.lines:
+            if row.first_x == 34:
+                row.first_x = 65
+    elif case == "no_support":
+        col.body_mode.support = 6
+    elif case == "wrong_width":
+        col.lines[11].anchor_width = 7
+    elif case == "no_print":
+        gray[first + 40:first + 70, :140] = 255
+    im = Image.fromarray(gray)
+    out = reconcile_indent_entries(im, layout, entries)
+    if case == "triple":
+        assert [e.y for e in out[len(entries):]] == [first - 1, first + 39, first + 79]
+        assert reconcile_indent_entries(im, layout, out) is out
+    else:
+        assert out is entries
+
+
+@pytest.mark.parametrize("case", [
+    "two_insets", "mixed_neighbors", "no_right_matches", "shifted", "three_insets",
+    "other_position", "nearby_correction", "same_side", "next_unknown",
+])
+def test_displaced_start_requires_witnesses_on_both_sides(case):
+    starts = [34] * 6 + [0] * 16 + [34] * 6
+    inset = {"two_insets": 2, "three_insets": 3}.get(case, 0)
+    starts[14:14 + inset] = [34] * inset
+    gray, layout, entries = _column(starts, set(range(6, 22)) - set(range(13, 14 + inset)), 38)
+    col = layout.columns[0]
+    col.entry_modes[0].center = 10
+    y = 50 + 40 * 13
+    for i in (12, 14 + inset):
+        a = 50 + 40 * i
+        gray[a:a + 30] = np.roll(gray[a:a + 30], 5, axis=1)
+    if case == "no_right_matches":
+        gray[y + 40:] = np.roll(gray[y + 40:], 5, axis=1)
+    elif case == "shifted":
+        col.lines[13].first_x = 14
+    elif case == "other_position":
+        col.lines[13].anchor_x = 40
+    elif case == "nearby_correction":
+        entries.append(Entry("saved", 100, y - 2))
+    elif case == "same_side":
+        for e in entries:
+            if e.y > y + 40:
+                e.manually_selected = True
+    elif case == "next_unknown":
+        col.lines[14].role = "unknown"
+    out = reconcile_indent_entries(Image.fromarray(gray), layout, entries)
+    if case in ("two_insets", "mixed_neighbors"):
+        assert [e.y for e in out[len(entries):]] == [y - 1]
+    else:
+        assert out is entries
+
+
+@pytest.mark.parametrize("high", [False, True])
+@pytest.mark.parametrize("case", [
+    "dust", "manual", "word", "wide", "attached", "two_dots", "dash",
+    "short_wrap", "drift", "repeated", "real_stroke", "missing_text", "middle",
+])
+def test_small_irregular_speck_inside_extended_continuation(high, case):
+    starts = [0] * 12 + [35] * 5 + [0] * 8
+    gray, layout, entries = _column(starts, set(range(len(starts))) - {12, 13, 15, 16}, 35)
+    col = layout.columns[0]
+    row = col.lines[14]
+    row.first_x = 4 if high else -9
+    row.has_small_prefix = True
+    x, y = 100 + row.first_x, 50 + 14 * 40
+    t = y - 1 if high else y + 7
+    gray[t:t + 2, x:x + 3] = 0
+    gray[t, x + 2] = 255
+    if case == "manual":
+        register_entry_classification(entries[12], manual_override=True)
+    elif case == "word":
+        entries[12].word = "keep"
+    elif case == "wide":
+        gray[t:t + 4, x:x + 5] = 0
+    elif case == "attached":
+        gray[t - 4:t, x] = 0
+    elif case == "two_dots":
+        gray[t + 5:t + 7, x:x + 2] = 0
+    elif case == "dash":
+        gray[t, x:x + 9] = 0
+    elif case == "short_wrap":
+        col.lines[12].role = "entry"
+    elif case == "drift":
+        col.lines[16].first_x += 10
+    elif case == "repeated":
+        gray[50:80] = gray[y:y + 30]
+        gray[49] = gray[y - 1]
+        col.lines[0].first_x = row.first_x
+    elif case == "real_stroke":
+        gray[y + 7:y + 21, 100:103] = 0
+    elif case == "missing_text":
+        gray[y:y + 30, 135:] = 255
+    elif case == "middle":
+        gray[t:t + 2, x:x + 3] = 255
+        gray[y + 10:y + 12, x:x + 3] = 0
+    result = reconcile_indent_entries(Image.fromarray(gray), layout, entries)
+    if case == "dust":
+        assert result == entries[:12] + entries[13:]
+    else:
+        assert result is entries

@@ -448,3 +448,61 @@ def inset_fragments(
         if _margin_fragment(image, col, row, top, scale, head, last):
             result.append(top + row.y0)
     return result
+
+
+def _high_speck(image: Image.Image, col: ColumnDesign, row: LayoutLine,
+                top: int, scale: float, head: float, inset: int) -> bool:
+    """Check the full gap, including the top pixels lost to line segmentation."""
+    left = col.left + round(min(head, row.first_x) - .25 * scale)
+    split = col.left + inset - round(.12 * scale)
+    right = col.left + inset + round(3 * scale)
+    y, end = top + row.y0, top + row.y1
+    if not (0 <= left < split < right <= min(col.right, image.width) and 2 <= y < end <= image.height):
+        return False
+    with image.crop((left, y - 2, right, end)) as patch:
+        ink = np.asarray(patch.convert("L")) < 160
+    margin = ink[:, :split - left]
+    parts = list(_rle_components(margin))
+    if len(parts) != 1:
+        return False
+    x, a, z, b, area = parts[0]
+    if (a == 0 or b - 2 > .31 * scale or abs(left + x - col.left - row.first_x) > .06 * scale
+            or not 2 <= area <= .01 * scale**2 or area >= (z - x) * (b - a)
+            or b - a > .12 * scale or z - x > .16 * scale
+            or split - left - z < .8 * scale):
+        return False
+    text = ink[2:, split - left:]
+    return bool(text[:, :round(.2 * scale)].any() and text.any(axis=0).sum() >= 1.5 * scale
+                and text.any(axis=1).sum() >= .75 * scale)
+
+
+def wrapped_specks(
+    image: Image.Image, col: ColumnDesign, top: int, scale: float, existing: list[int],
+) -> list[int]:
+    """A tiny irregular speck between four aligned continuation lines."""
+    head = _stable_head(col, scale, existing)
+    if head is None:
+        return []
+    result = []
+    for i in range(2, len(col.lines) - 2):
+        row = col.lines[i]
+        if (row.role != "entry" or not row.has_small_prefix or row.anchor_x is None
+                or abs(row.anchor_x - col.body_mode.center) > .22 * scale
+                or not .1 * scale <= abs(row.first_x - head) <= .4 * scale
+                or not 1.0 * scale <= row.anchor_x - row.first_x <= 1.6 * scale
+                or not .8 * scale <= row.y1 - row.y0 <= 1.2 * scale):
+            continue
+        run = col.lines[i - 2:i + 3]
+        if (any(r is not row and (r.role != "body" or not _aligned(r, row.anchor_x, scale))
+                for r in run)
+                or any(not 0 < b.y0 - a.y1 <= round(.45 * scale) for a, b in zip(run, run[1:]))
+                or any((r is row) != any(abs(top + r.y0 - y) <= .26 * scale for y in existing)
+                       for r in run)):
+            continue
+        if not _high_speck(image, col, row, top, scale, head, row.anchor_x):
+            continue
+        if any(r is not row and abs(r.first_x - row.first_x) <= .12 * scale
+               and _high_speck(image, col, r, top, scale, head, row.anchor_x) for r in col.lines):
+            continue
+        result.append(top + row.y0)
+    return result
