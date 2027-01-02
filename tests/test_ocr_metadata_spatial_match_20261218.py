@@ -115,3 +115,19 @@ def test_dense_column_only_considers_local_metadata_for_each_entry():
     # Different rows in the same dictionary column are not eligible. Do
     # not rescan every remaining row's spelling for every PDIC marker.
     assert probes <= 3 * len(entries)
+
+
+def test_optional_score_overflow_or_nonfinite_cannot_interrupt_other_rows():
+    import math
+    invalid = [None, 10**400, float("inf"), float("-inf"), float("nan"),
+               "Infinity", "-Infinity", "nan", "bad", [], {}]
+    entries = [Entry(str(i), 5, i*40) for i in range(len(invalid)+1)]
+    meta = [{"x": e.x, "y": e.y, "word": e.word, "candidate_id": str(i),
+             "confidence": invalid[i], "parser_score": invalid[i]}
+            for i,e in enumerate(entries[:-1])]
+    meta.append({"x": entries[-1].x, "y": entries[-1].y, "word": entries[-1].word,
+                 "candidate_id": "valid", "confidence": "0.83", "parser_score": 0.37})
+    assert _restore(entries, meta) == [str(i) for i in range(len(invalid))] + ["valid"]
+    assert all(e.confidence is None and e.parser_score is None for e in entries[:-1])
+    assert math.isfinite(entries[-1].confidence) and entries[-1].confidence == .83
+    assert entries[-1].parser_score == .37

@@ -2,6 +2,22 @@
 from __future__ import annotations
 
 from itertools import chain
+from math import isfinite
+
+
+def optional_ocr_number(value) -> float | None:
+    """A display-only OCR score is unknown if it cannot be represented finitely.
+
+    Coordinates, source identity and manual publication keep their stricter
+    owners. Do not repair or mutate the source OCR cache here.
+    """
+    if value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if isfinite(number) else None
 
 
 def match_entry_metadata(entries, metadata):

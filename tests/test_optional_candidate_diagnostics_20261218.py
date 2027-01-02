@@ -39,3 +39,12 @@ def test_invalid_proposal_cannot_be_selected_or_scrolled_by_coordinate():
     c = ReviewController(app)
     assert not c.candidate_is_selected(bad)
     c.jump_to_review_candidate(bad)
+
+
+def test_nonfinite_confidence_is_unknown_not_misleading_numeric_label():
+    candidate = {"paddle": {"lemma": "啁", "confidence": "inf"},
+                 "tesseract": {"lemma": "𠯩", "confidence": float("nan")},
+                 "lens": {"lemma": "啁𠯩", "confidence": "0.76"},
+                 "word": "啁𠯩"}
+    rows = text_helpers._candidate_choice_rows(candidate)
+    assert [r[3] for r in rows] == [None, None, .76, None]

@@ -229,6 +229,15 @@ def load_current_final_decisions(cache_path: Path, pdic_file: Path) -> dict[str,
         data = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(data, dict) or data.get("format") != "picture-capture-final-ocr-decisions-v1":
             return None
+        # Older fingerprint-only reports may omit diagnostic collections.
+        # A present but malformed collection cannot be used for annotation,
+        # and must not hide raw proposals or interrupt manual page adoption.
+        for field in ("candidate_decisions", "final_only"):
+            rows = data.get(field, [])
+            if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+                return None
+        if not isinstance(data.get("summary", {}), dict):
+            return None
         # A forced OCR refresh can regenerate proposals without changing the
         # PDIC. Do not attach old decisions to a different source OCR run.
         if not cache_path.exists():
@@ -242,7 +251,7 @@ def load_current_final_decisions(cache_path: Path, pdic_file: Path) -> dict[str,
         if data.get("pdic_rows") != saved_rows:
             return None
         return data
-    except (OSError, ValueError, TypeError, KeyError):
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
         return None
 
 
@@ -250,10 +259,15 @@ def apply_final_review_annotations(
     candidates: list[dict[str, Any]], audit: dict[str, Any] | None,
 ) -> list[dict[str, Any]]:
     """Annotate OCR review rows; never replace editable OCR proposal fields."""
-    if not audit or len(candidates) != len(audit.get("candidate_decisions", [])):
+    if not isinstance(audit, dict) or "candidate_decisions" not in audit:
+        return candidates
+    decisions = audit["candidate_decisions"]
+    if not isinstance(decisions, list) or len(candidates) != len(decisions):
         return candidates
     result = []
-    for item, decision in zip(candidates, audit["candidate_decisions"]):
+    for item, decision in zip(candidates, decisions):
+        if not isinstance(decision, dict) or not isinstance(item, dict):
+            return candidates
         if str(item.get("candidate_id", "")) != str(decision.get("candidate_id", "")):
             return candidates  # Rebuilt OCR cache: sidecar cannot be trusted.
         row = dict(item)

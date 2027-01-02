@@ -353,3 +353,45 @@ def test_ocr_prewrite_snapshot_failure_must_not_overwrite_existing_pdic(tmp_path
     with pytest.raises(OSError):
         backup.preserve_prior_pdic(tmp_path, page, pdic)
     assert pdic.read_bytes() == b"confirmed original annotations"
+
+
+@pytest.mark.parametrize("field,value", [
+    ("candidate_decisions", [None]),
+    ("candidate_decisions", {"candidate_id": "c1"}),
+    ("candidate_decisions", "c1"),
+    ("candidate_decisions", None),
+    ("final_only", [1]),
+    ("final_only", "bad"),
+    ("summary", ["bad"]),
+    ("summary", 123),
+])
+def test_optional_audit_envelope_rejects_invalid_collection_but_preserves_raw_candidates(tmp_path, field, value):
+    import json
+    cache = tmp_path / "p001.json"
+    pdic = tmp_path / "p001.pdic"
+    source = [{"candidate_id": "c1", "source_x": 10, "source_y": 80, "word": "啁𠯩"}]
+    cache.write_text(json.dumps({"signature": "same", "review_candidates": source}), encoding="utf-8")
+    markers = [_entry("啁𠯩", 10, 80, cid="c1")]
+    assert write_pdic(pdic, markers, 1200, ("p001", "@", "@"))
+    record_final_decisions(cache, pdic, markers)
+    path = final_decisions_path(cache)
+    report = json.loads(path.read_text(encoding="utf-8"))
+    report[field] = value
+    path.write_text(json.dumps(report, ensure_ascii=False), encoding="utf-8")
+    original = path.read_bytes()
+    assert load_current_final_decisions(cache, pdic) is None
+    if field == "candidate_decisions":
+        assert apply_final_review_annotations(source, report) is source
+    assert path.read_bytes() == original
+    assert json.loads(cache.read_text(encoding="utf-8"))["review_candidates"] == source
+
+
+def test_deeply_malformed_optional_audit_is_unavailable(tmp_path):
+    cache = tmp_path / "scan.json"
+    pdic = tmp_path / "scan.pdic"
+    source = "[" * 3000 + "0" + "]" * 3000
+    path = final_decisions_path(cache)
+    path.write_text(source, encoding="utf-8")
+    # Parsing the optional report fails before any source or PDIC read.
+    assert load_current_final_decisions(cache, pdic) is None
+    assert path.read_text(encoding="utf-8") == source

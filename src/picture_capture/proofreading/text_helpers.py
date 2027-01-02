@@ -8,6 +8,7 @@ import re
 import unicodedata
 
 from ..models import AppSettings, Entry as WordEntry
+from ..ocr.entry_metadata_matching import optional_ocr_number
 
 
 def _review_editor_font_size(settings: AppSettings) -> int:
@@ -287,11 +288,7 @@ def _candidate_choice_rows(candidate: dict | None) -> list[tuple[str, str, str, 
         word = str(side.get("lemma") or "").strip()
         if not word:
             continue
-        confidence = side.get("confidence")
-        try:
-            confidence_value = float(confidence) if confidence is not None else None
-        except (TypeError, ValueError, OverflowError):
-            confidence_value = None
+        confidence_value = optional_ocr_number(side.get("confidence"))
         rows.append((engine, label, word, confidence_value, False))
     final_word = str(candidate.get("word") or "").strip()
     if final_word:

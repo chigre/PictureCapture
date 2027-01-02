@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 from copy import deepcopy
 from pathlib import Path
 
-from ..ocr.entry_metadata_matching import match_entry_metadata
+from ..ocr.entry_metadata_matching import match_entry_metadata, optional_ocr_number
 from ..proofreading.candidate_delete import _load_unambiguous_json
 from ..proofreading.text_helpers import candidate_source_xy
 from ..proofreading.transactions import _atomic_bytes, _bytes_or_absent
@@ -901,19 +901,12 @@ def _restore_entry_ocr_metadata(self, deps: ReviewSelectionDeps, payload: dict |
     if not meta:
         return
     for entry, item in match_entry_metadata(self.entries, meta):
-        value = item.get("confidence")
-        try:
-            entry.confidence = float(value) if value is not None else None
-        except (TypeError, ValueError):
-            entry.confidence = None
+        entry.confidence = optional_ocr_number(item.get("confidence"))
         entry.ocr_source = str(item.get("ocr_source", ""))
         entry.alphabetical_warning = str(item.get("alphabetical_warning", ""))
         entry.candidate_id = str(item.get("candidate_id", ""))
         entry.final_engine = str(item.get("final_engine", item.get("ocr_source", "")))
         entry.issue_type = str(item.get("issue_type", ""))
-        try:
-            entry.parser_score = float(item.get("parser_score")) if item.get("parser_score") is not None else None
-        except (TypeError, ValueError):
-            entry.parser_score = None
+        entry.parser_score = optional_ocr_number(item.get("parser_score"))
         entry.manually_selected = bool(item.get("manually_selected", False))
 
