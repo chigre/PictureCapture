@@ -91,16 +91,30 @@ def _normalize_indexed_alpha_table_png(image: Image.Image, *, owned_gray_proof=F
 
     if type(image) is not PngImageFile or getattr(image, "n_frames", 1) != 1:
         return None
+    # Pillow 13.1 moves multivalue PNG tRNS into an RGBA palette rather
+    # than info["transparency"]. Both representations carry the same alpha.
     # Avoid repeating load/palette work for ordinary and binary-alpha PNGs.
-    if type(image.info.get("transparency")) is not bytes:
+    if (type(image.info.get("transparency")) is not bytes
+            and getattr(image.palette, "mode", None) != "RGBA"):
         return None
     image.load()
-    alpha = image.info.get("transparency")
-    if (image.mode != "P" or image.palette is None or image.palette.mode != "RGB"
-            or type(alpha) is not bytes or not 0 < len(alpha) <= 256
+    if (image.mode != "P" or image.palette is None
             or image.getexif().get(ExifTags.Base.Orientation, 1) != 1):
         return None
-    palette = image.getpalette("RGB")
+    if image.palette.mode == "RGBA" and "transparency" not in image.info:
+        rgba = image.getpalette("RGBA")
+        if not rgba or len(rgba) % 4 or len(rgba) > 1024:
+            return None
+        alpha = bytes(rgba[3::4])
+        palette = [component for i in range(0, len(rgba), 4)
+                   for component in rgba[i:i + 3]]
+    elif image.palette.mode == "RGB":
+        alpha = image.info.get("transparency")
+        if type(alpha) is not bytes or not 0 < len(alpha) <= 256:
+            return None
+        palette = image.getpalette("RGB")
+    else:
+        return None
     if not palette or len(palette) % 3 or len(palette) > 768:
         return None
     count = len(palette) // 3
@@ -163,7 +177,9 @@ def normalize_page_rgb(image: Image.Image) -> Image.Image:
         oriented = ImageOps.exif_transpose(image)
     transferred = False
     try:
-        has_alpha = "A" in oriented.getbands() or "transparency" in oriented.info
+        has_alpha = ("A" in oriented.getbands() or "transparency" in oriented.info
+                     or (oriented.mode == "P"
+                         and getattr(oriented.palette, "mode", None) == "RGBA"))
         if has_alpha:
             if oriented.mode == "LA":
                 # White compositing is channel-independent. Keep the gray

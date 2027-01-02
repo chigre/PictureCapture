@@ -34,7 +34,7 @@ picture-capture = "picture_capture.bootstrap.application:main"
 picture-capture-cli = "picture_capture.bootstrap.cli:main"
 
 [tool.uv]
-constraint-dependencies = ["aiohttp>=3.14.4", "certifi>=2026.10.18", "filelock>=4.3.0", "multidict>=6.9.1", "Pillow>=13.0.0", "setuptools>=84.1.0"]
+constraint-dependencies = ["aiohttp>=3.14.4", "certifi>=2026.10.18", "filelock>=4.3.0", "multidict>=6.9.1", "Pillow>=13.1.0", "setuptools>=84.1.0"]
 required-version = ">=0.11"
 conflicts = [
     [

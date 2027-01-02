@@ -192,7 +192,7 @@ def test_non_rgb_normalization_keeps_white_backed_pixels(mode, orientation):
             source.info["exif"] = exif.tobytes()
             before = source.tobytes()
             with ImageOps.exif_transpose(source) as oriented:
-                if "A" in oriented.getbands() or "transparency" in oriented.info:
+                if oriented.has_transparency_data:
                     with oriented.convert("RGBA") as overlay, Image.new("RGBA", overlay.size, "white") as white:
                         with Image.alpha_composite(white, overlay) as composed:
                             expected = composed.convert("RGB")
@@ -491,7 +491,7 @@ def test_indexed_png_binary_specialization_rejects_other_cases(tmp_path, case):
     with Image.open(path) as opened:
         assert pixels._normalize_binary_transparent_indexed_png(opened) is None
         with ImageOps.exif_transpose(opened) as oriented:
-            if "A" in oriented.getbands() or "transparency" in oriented.info:
+            if oriented.has_transparency_data:
                 with oriented.convert("RGBA") as overlay:
                     expected = Image.new("RGB", overlay.size, "white")
                     expected.paste(overlay, (0, 0), overlay)
@@ -602,7 +602,7 @@ def test_indexed_png_alpha_table_exact_owned_and_public(tmp_path, count, gray, p
     raw = path.read_bytes()
     with Image.open(path) as opened:
         opened.load()
-        before = (opened.tobytes(), opened.getpalette(), dict(opened.info))
+        before = (opened.tobytes(), opened.getpalette("RGBA"), dict(opened.info))
         with ImageOps.exif_transpose(opened) as oriented, oriented.convert("RGBA") as overlay:
             expected = Image.new("RGB", overlay.size, "white")
             expected.paste(overlay, (0, 0), overlay)
@@ -614,7 +614,7 @@ def test_indexed_png_alpha_table_exact_owned_and_public(tmp_path, count, gray, p
             assert (actual.mode, actual.size, actual.info, actual.tobytes()) == (
                 expected.mode, expected.size, expected.info, expected.tobytes())
             actual.putpixel((0, 0), (1, 2, 3))
-        assert (opened.tobytes(), opened.getpalette(), dict(opened.info)) == before
+        assert (opened.tobytes(), opened.getpalette("RGBA"), dict(opened.info)) == before
     with Image.open(path) as owned:
         owned.load()
         assert not owned.readonly and getattr(owned, "map", None) is None
@@ -677,3 +677,22 @@ def test_alpha_table_unsupported_cases_keep_general_normalizer(tmp_path, monkeyp
                 assert pixels._normalize_indexed_alpha_table_png(plain) is None
             return
         assert pixels._normalize_indexed_alpha_table_png(opened) is None
+
+
+@pytest.mark.parametrize("orientation", [1, 6])
+def test_rgba_palette_without_transparency_info_is_white_backed(orientation):
+    """Pillow 13.1's decoded alpha palette also exists on plain P images."""
+    with Image.new("P", (3, 1)) as source:
+        source.putpalette([0, 0, 0, 0, 0, 0, 255, 128, 17, 31, 47, 255],
+                          rawmode="RGBA")
+        source.putdata([0, 1, 2])
+        if orientation != 1:
+            exif = source.getexif()
+            exif[274] = orientation
+            source.info["exif"] = exif.tobytes()
+        assert "transparency" not in source.info
+        before = source.tobytes(), source.getpalette("RGBA"), dict(source.info)
+        with pixels.normalize_page_rgb(source) as actual:
+            assert actual.size == ((3, 1) if orientation == 1 else (1, 3))
+            assert list(actual.get_flattened_data()) == [(255, 255, 255), (127, 127, 255), (17, 31, 47)]
+        assert (source.tobytes(), source.getpalette("RGBA"), dict(source.info)) == before

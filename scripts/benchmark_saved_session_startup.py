@@ -62,30 +62,25 @@ def _fixture(root: Path, pages: int, reference_words: int, scan_mode: str = "RGB
     row_step = min(120, (HEIGHT - 360) // first_page_rows)
     root.mkdir()
     first = root / "page-0000.png"
-    with Image.new("RGB", (WIDTH, HEIGHT), "white") as image:
+    indexed = scan_mode in {"P", "P-alpha"}
+    # The scan contains exactly three declared neutral colors. Construct
+    # their palette/indexes directly so a codec's quantizer cannot change
+    # the benchmark's input pixels or the transparency assignments.
+    with Image.new("P" if indexed else "RGB", (WIDTH, HEIGHT),
+                   0 if indexed else "white") as image:
+        if indexed:
+            image.putpalette([255, 255, 255, 25, 25, 25, 50, 50, 50])
         draw = ImageDraw.Draw(image)
         for j in range(first_page_rows):
             y = 180 + row_step * j
-            draw.rectangle((80, y, 250, y + 24), fill=(25, 25, 25))
-            draw.rectangle((400, y, 2500, y + 12), fill=(50, 50, 50))
+            draw.rectangle((80, y, 250, y + 24), fill=1 if indexed else (25, 25, 25))
+            draw.rectangle((400, y, 2500, y + 12), fill=2 if indexed else (50, 50, 50))
         if scan_mode == "RGB-color":
             # A single off-grid saturated mark must invalidate the full
             # source-gray proof, even if almost all pixels are neutral.
             image.putpixel((401, 181), (20, 50, 80))
-        if scan_mode in {"P", "P-alpha"}:
-            # Binary and multi-opacity indexed scans exercise dictionary
-            # PNG normalization paths without private scans.
-            with image.quantize(colors=3, dither=Image.Dither.NONE) as scan:
-                white_index = int(scan.getpixel((0, 0)))
-                palette = scan.getpalette("RGB")
-                assert palette[3*white_index:3*white_index+3] == [255, 255, 255]
-                if scan_mode == "P-alpha":
-                    alpha = bytearray([255] * (scan.getextrema()[1] + 1))
-                    for index in range(len(alpha)):
-                        alpha[index] = 0 if index == white_index else (128 if palette[3*index] < 40 else 192)
-                    scan.save(first, transparency=bytes(alpha))
-                else:
-                    scan.save(first, transparency=white_index)
+        if indexed:
+            image.save(first, transparency=bytes([0, 128, 192]) if scan_mode == "P-alpha" else 0)
         else:
             with image.convert("RGB" if scan_mode == "RGB-color" else scan_mode) as scan:
                 scan.save(first)

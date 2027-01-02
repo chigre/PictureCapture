@@ -208,14 +208,19 @@ def test_multi_opacity_indexed_benchmark_fixture_has_exact_white_composite(tmp_p
     benchmark._fixture(project, 1, 5, "P-alpha")
     with Image.open(project / "page-0000.png") as source:
         assert source.mode == "P"
-        alpha = source.info["transparency"]
-        assert type(alpha) is bytes and 0 in alpha and 128 in alpha and 192 in alpha
+        # Pillow releases use either info["transparency"] or an RGBA
+        # palette. Verify the decoded alpha at each declared fixture color.
         with ImageOps.exif_transpose(source) as oriented, oriented.convert("RGBA") as overlay:
+            assert overlay.getpixel((0, 0)) == (255, 255, 255, 0)
+            assert overlay.getpixel((80, 180)) == (25, 25, 25, 128)
+            assert overlay.getpixel((400, 180)) == (50, 50, 50, 192)
             with Image.new("RGB", overlay.size, "white") as expected:
                 expected.paste(overlay, (0, 0), overlay)
                 with normalize_page_rgb(source) as actual:
                     assert actual.size == expected.size and actual.tobytes() == expected.tobytes()
                 assert expected.getpixel((0, 0)) == (255, 255, 255)
+                assert expected.getpixel((80, 180)) == (140, 140, 140)
+                assert expected.getpixel((400, 180)) == (101, 101, 101)
 
 
 def test_rare_cjk_fixture_uses_supplementary_headwords_in_source_and_reference(tmp_path, monkeypatch):

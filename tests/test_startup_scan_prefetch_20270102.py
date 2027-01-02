@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageOps
 
 from picture_capture.preprocess.page_pixels import normalize_page_rgb
 from picture_capture.runtime.source_file_stamp import source_file_stamp
@@ -144,7 +144,7 @@ def test_speculation_refuses_special_file_without_blocking(tmp_path):
         obj.close()
 
 
-@pytest.mark.parametrize("kind", ["rotated-jpeg", "alpha-png"])
+@pytest.mark.parametrize("kind", ["rotated-jpeg", "alpha-png", "indexed-alpha-png", "rotated-indexed-alpha-png"])
 def test_prefetched_orientation_and_white_composite_are_canonical(kind, tmp_path):
     page = tmp_path / ("001.jpg" if kind == "rotated-jpeg" else "001.png")
     if kind == "rotated-jpeg":
@@ -152,9 +152,18 @@ def test_prefetched_orientation_and_white_composite_are_canonical(kind, tmp_path
             exif = scan.getexif()
             exif[274] = 6
             scan.save(page, exif=exif, dpi=(300, 300))
-    else:
+    elif kind == "alpha-png":
         with Image.new("RGBA", (53, 81), (25, 60, 110, 100)) as scan:
             scan.save(page)
+    else:
+        with Image.new("P", (53, 81)) as scan:
+            scan.putpalette([10, 20, 30, 40, 60, 80, 120, 140, 160])
+            scan.putdata([i % 3 for i in range(53 * 81)])
+            exif = scan.getexif()
+            if kind == "rotated-indexed-alpha-png":
+                exif[274] = 6
+            scan.save(page, transparency=bytes([0, 128]), exif=exif)
+    raw = page.read_bytes()
     receipt = owner.StartupScanPrefetch(page)
     try:
         assert receipt._finished.wait(5)
@@ -162,11 +171,13 @@ def test_prefetched_orientation_and_white_composite_are_canonical(kind, tmp_path
         assert taken is not None
         capture, image, _, _ = taken
         try:
-            with Image.open(page) as opened, normalize_page_rgb(opened) as expected:
+            with (Image.open(page) as opened, ImageOps.exif_transpose(opened) as oriented,
+                  oriented.convert("RGBA") as rgba, Image.new("RGB", rgba.size, "white") as expected):
+                expected.paste(rgba, (0, 0), rgba)
                 assert image.mode == expected.mode == "RGB"
                 assert image.size == expected.size
                 assert image.tobytes() == expected.tobytes()
-                assert image.info == expected.info
+            assert page.read_bytes() == raw
         finally:
             capture.close()
             image.close()
