@@ -408,6 +408,8 @@ def update_entry(self, deps: MainEntryActionsDeps, entry: WordEntry, widget: tk.
             # not that the main editor has permission to change the model.
             # The ordinary ReviewWindow remains the sole paired save owner.
             return
+        from ..proofreading.typed_word_save import note_typed_word
+        note_typed_word(self, entry, new_word)
         entry.word = new_word
         # Manual text edits invalidate the OCR confidence for the word itself.
         entry.confidence = None
@@ -415,11 +417,6 @@ def update_entry(self, deps: MainEntryActionsDeps, entry: WordEntry, widget: tk.
         entry.final_engine = "manual"
         entry.manually_selected = True
         entry.alphabetical_warning = ""
-        if entry.candidate_id:
-            cand = self.get_review_candidate(entry.candidate_id)
-            if cand is not None:
-                cand["word"] = new_word; cand["selected"] = True; cand["final_engine"] = "manual"
-                self._write_manual_override(cand, selected=True, word=new_word, engine="manual")
     self._style_entry_editor(widget, entry)
 
 def focus_next(self, deps: MainEntryActionsDeps, widget: tk.Widget) -> str:

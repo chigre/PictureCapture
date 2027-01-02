@@ -307,3 +307,55 @@ def apply_manual_selection_overrides(
         if "MANUAL_OVERRIDE" not in issues:
             issues.append("MANUAL_OVERRIDE")
         item["issue_types"] = issues
+
+
+def guard_pdic_manual_replay(cache_path: Path | None, page: Path):
+    """A selected historical word must not supersede a newer durable human row.
+
+    Only an exact, unique physical row is evidence of a conflict. Ordinary
+    text saves are unaffected. An intentional OCR rerun can proceed after
+    the operator reconciles the two records, without guessing which to keep.
+    """
+    if cache_path is None:
+        return None
+    from ..io.formats import canonical_pdic_word, parse_pdic_bytes, pdic_path
+    from ..proofreading.candidate_delete import _load_unambiguous_json
+    path = pdic_path(page)
+    manual = cache_path.with_name(f"{cache_path.stem}_manual_selection.json")
+    raw = _read_optional_bytes(manual)
+    if raw is None:
+        return None
+    pdic = _read_optional_bytes(path)
+    cached = _read_optional_bytes(cache_path)
+    if pdic is None or cached is None:
+        return None  # Existing guarded replay will check unknown ownership.
+    try:
+        overrides = _load_unambiguous_json(raw)["overrides"]
+        candidates = _candidate_index(_load_unambiguous_json(cached)["review_candidates"])
+        if not isinstance(overrides, dict):
+            raise ValueError("invalid manual record")
+        rows = defaultdict(list)
+        for row in parse_pdic_bytes(path, pdic):
+            rows[(row.x, row.y)].append(row)
+        for cid, record in overrides.items():
+            if not isinstance(record, dict) or record.get("selected") is not True:
+                continue
+            word = record.get("word")
+            found = candidates.get(cid, [])
+            if not isinstance(word, str) or len(found) != 1:
+                continue
+            xy = _source_xy(found[0])
+            matches = rows.get(xy, [])
+            if len(matches) == 1 and matches[0].word != canonical_pdic_word(word):
+                raise _manual_replay_error("已保存PDIC原词与旧人工选择记录不一致")
+    except (KeyError, TypeError, ValueError, UnicodeError, AttributeError) as exc:
+        raise _manual_replay_error("PDIC或人工选择来源不可信") from exc
+    return path, pdic, manual, raw
+
+
+def verify_pdic_manual_replay(witness):
+    if witness is None:
+        return
+    path, pdic, manual, raw = witness
+    if _read_optional_bytes(path) != pdic or _read_optional_bytes(manual) != raw:
+        raise _manual_replay_error("识别期间PDIC或人工选择来源变化")

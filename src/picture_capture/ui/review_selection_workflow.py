@@ -14,7 +14,7 @@ from copy import deepcopy
 from pathlib import Path
 
 from ..ocr.entry_metadata_matching import match_entry_metadata, optional_ocr_number
-from ..proofreading.candidate_delete import _load_unambiguous_json
+from ..proofreading.manual_selection_source import _validated_manual_selection
 from ..proofreading.text_helpers import candidate_source_xy
 from ..proofreading.transactions import _atomic_bytes, _bytes_or_absent
 from .page_load_payload import ocr_mapping_rows, read_optional_page_ocr
@@ -48,26 +48,6 @@ def _paddle_cache_path(self, deps: ReviewSelectionDeps) -> Path | None:
 def _manual_selection_path(self, deps: ReviewSelectionDeps) -> Path | None:
     cache = self._paddle_cache_path()
     return cache.with_name(f"{cache.stem}_manual_selection.json") if cache else None
-
-def _validated_manual_selection(path: Path, stem: str) -> tuple[bytes | None, dict]:
-    """A display fallback must never authorize wiping human selection bytes."""
-    source = _bytes_or_absent(path)
-    if source is None:
-        return None, {"version": 1, "overrides": {}}
-    try:
-        document = _load_unambiguous_json(source)
-    except (UnicodeError, ValueError, TypeError) as exc:
-        raise RuntimeError("R3 人工候选选择文件损坏或含歧义字段，拒绝覆盖") from exc
-    if (
-        not isinstance(document, dict)
-        or type(document.get("version", 1)) is not int
-        or document.get("version", 1) != 1
-        or ("page" in document and document["page"] != stem)
-        or not isinstance(document.get("overrides"), dict)
-    ):
-        raise RuntimeError("R3 人工候选选择格式或页归属不可信，拒绝覆盖")
-    document.setdefault("version", 1)
-    return source, document
 
 
 def _manual_override_preflight(self, cand: dict | None = None) -> bool:
@@ -911,4 +891,9 @@ def _restore_entry_ocr_metadata(self, deps: ReviewSelectionDeps, payload: dict |
         entry.issue_type = str(item.get("issue_type", ""))
         entry.parser_score = optional_ocr_number(item.get("parser_score"))
         entry.manually_selected = bool(item.get("manually_selected", False))
+    if callable(ocr_cache_root) and getattr(self.project, "root", None) is not None:
+        from ..proofreading.typed_word_save import restore_typed_metadata
+        cache = ocr_cache_root(self.project.root) / f"{self.current_page.stem}.json"
+        restore_typed_metadata(self, cache.with_name(f"{cache.stem}_manual_selection.json"),
+                               ocr_mapping_rows(payload.get("review_candidates")))
 

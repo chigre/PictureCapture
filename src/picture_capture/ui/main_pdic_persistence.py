@@ -110,6 +110,8 @@ def save_pdic(self, silent: bool = False, sync_editors: bool = True, *, deps: di
         self._sort_entries_reading_order()
         from ..proofreading.main_ocr_choice_guard import verify_main_ocr_choice_publication
         verify_main_ocr_choice_publication(self, self.current_page, self.entries)
+        from ..proofreading.typed_word_save import prepare_typed_words, finish_typed_words
+        typed_plan = prepare_typed_words(self, self.current_page, self.entries)
         changed = write_pdic(pdic_path(self.current_page), self.entries, self.image.width, self.pages_tuple())
     self.__dict__["_deferred_save_snapshot"] = None
     self.__dict__["_deferred_save_page"] = None
@@ -123,6 +125,7 @@ def save_pdic(self, silent: bool = False, sync_editors: bool = True, *, deps: di
         # publication while this human sidecar is unverified.
         self.__dict__["_deferred_save_uncertain"] = True
         raise
+    finish_typed_words(self, typed_plan)
     flush_optional_proofreading_evidence(self)
     if changed:
         refresh_saved_page_status(self, self.current_index, line_count=len(self.entries))
@@ -152,7 +155,9 @@ def _sync_entry_editor_texts(self, *, deps: dict[str, Any]) -> None:
         if previous is not None and previous[1] != text:
             raise RuntimeError("主界面同一词条存在不同人工输入；文字仍保留，请核对后保存")
         staged[id(entry)] = (entry, text)
+    from ..proofreading.typed_word_save import note_typed_word
     for entry, text in staged.values():
+        note_typed_word(self, entry, text)
         entry.word = text
 
 def toggle_autosave(self, *, deps: dict[str, Any]) -> None:

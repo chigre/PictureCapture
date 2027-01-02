@@ -278,6 +278,8 @@ def fill_main_ocr_choice(app, deps, entry, editor, candidate, engine, raw_word):
         return
     entry.word = word
     _metadata(entry, candidate, cid, engine, word)
+    from ..proofreading.typed_word_save import complete_explicit_choice
+    complete_explicit_choice(app, entry)
     try:
         app._style_entry_editor(editor, entry, word)
         editor.focus_set()

@@ -18,7 +18,12 @@ import pytest
     *[name + "-redraw-after-action" for name in ("review-repeat", "review-other",
         "review-write-failure", "review-manual-failure", "review-after-replace",
         "review-equal", "retry-dirty", "review-simplified", "review-simplified-failure",
-        "review-reopen-repeat")]])
+        "review-reopen-repeat")],
+    "typed-first-focus", "typed-repeat-focus", "typed-explicit", "review-typed-first",
+    "review-typed-repeat", "typed-coalesce", "review-typed-coalesce", "typed-foreign",
+    "typed-sidecar-failure", "review-typed-sidecar-failure", "typed-pdic-failure",
+    "typed-sidecar-newer", "typed-sidecar-after-replace", "typed-deferred", "typed-reopen",
+    "typed-other-menu", "review-typed-other-menu"])
 def test_native_choice_transaction(tmp_path, scenario):
     env = {**os.environ, **dict.fromkeys(("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
         "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"), str(tmp_path))}
@@ -80,10 +85,18 @@ def _exercise(home, scenario):
                           640, (page.stem, "@", "@"))
     cache = ocr_cache_root(root) / "001.json"
     cache.parent.mkdir(parents=True, exist_ok=True)
+    final_entries = [{"candidate_id": "c0" if scenario not in ("missing-owner-exact", "ambiguous-owner") else "",
+                      "x": 80, "y": 76, "word": old_word, "confidence": .8, "ocr_source": "paddle"}]
+    candidates = [candidate]
+    if "other-menu" in scenario:
+        candidates.append({"candidate_id": "c1", "source_x": 85, "source_y": 182,
+                           "word": "第二", "selected": True, "final_engine": "paddle",
+                           "confidence": .8, "issue_types": []})
+        final_entries.append({"candidate_id": "c1", "x": 85, "y": 182, "word": "第二",
+                              "confidence": .8, "ocr_source": "paddle"})
     cache.write_text(json.dumps({"signature": "same-revision",
-        "final_entries": [{"candidate_id": "c0" if scenario not in ("missing-owner-exact", "ambiguous-owner") else "",
-                           "x": 80, "y": 76, "word": old_word, "confidence": .8, "ocr_source": "paddle"}],
-        "review_candidates": [candidate]}, ensure_ascii=False), encoding="utf8")
+        "final_entries": final_entries, "review_candidates": candidates},
+        ensure_ascii=False), encoding="utf8")
     source = {p: p.read_bytes() for p in [*pages, cache]}
     AppSettings(columns=1, column_width=500, review_network_lookup_enabled=False,
                 review_main_show_ocr_choices=True).to_json(settings_path(root))
@@ -198,6 +211,109 @@ def _exercise(home, scenario):
         cand = app._candidate_for_entry(entry)
         assert cand is not None
         menu = actual_menu(editor, entry, cand)
+        if "other-menu" in scenario:
+            if review is not None:
+                review.vars[1].set("第二人工𠯩")
+                app.update()
+            else:
+                other_editor = next(w for w, e in app.entry_editor_bindings if e.x == 85)
+                other_editor.insert("end", "人工𠯩")
+            editor, entry, cand, menu = current_choice_menu()
+            invoke(menu)
+            assert_saved(persisted, "第二人工𠯩")
+            records = json.loads(app._manual_selection_path().read_text(encoding="utf8"))["overrides"]
+            assert records["c0"]["engine"] == "tesseract"
+            assert records["c1"] == {"word": "第二人工𠯩", "selected": True, "engine": "manual"}
+            assert all(p.read_bytes() == data for p, data in source.items())
+            return 0
+        if scenario.startswith("typed-") or scenario.startswith("review-typed-"):
+            fresh = scenario in ("typed-first-focus", "review-typed-first")
+            if not fresh:
+                invoke(menu)
+                assert_saved(persisted)
+            before = disk()
+            manual_path = app._manual_selection_path()
+            before_manual = manual_path.read_bytes() if manual_path.exists() else None
+            if scenario == "typed-foreign":
+                foreign = json.dumps({"page": "001", "version": 1, "overrides": {
+                    "c0": {"word": "外部", "selected": True, "engine": "manual", "unknown": 1}
+                }}).encode()
+                manual_path.write_bytes(foreign)
+                before_manual = foreign
+            def type_word(word):
+                if review is not None:
+                    review.vars[0].set(word)
+                else:
+                    live_editor, _ = bound()
+                    live_editor.delete(0, "end")
+                    live_editor.insert(0, word)
+                    if scenario in ("typed-first-focus", "typed-repeat-focus", "typed-coalesce"):
+                        live_editor.event_generate("<FocusOut>")
+                # Explicit Save cases deliberately do not deliver FocusOut.
+            type_word("人工𠯩")
+            if "coalesce" in scenario:
+                type_word("最终𠯩")
+            expected = "最终𠯩" if "coalesce" in scenario else "人工𠯩"
+            assert disk() == before
+            assert (manual_path.read_bytes() if manual_path.exists() else None) == before_manual
+            assert not errors
+            def save():
+                return review.save() if review is not None else app.save_pdic(silent=True)
+            if scenario == "typed-pdic-failure":
+                with patch.object(app_module, "write_pdic", side_effect=OSError("test PDIC failure")):
+                    try:
+                        save()
+                    except OSError:
+                        pass
+                assert disk() == before and manual_path.read_bytes() == before_manual
+                assert visible_word() == expected
+            if "sidecar-" in scenario:
+                from picture_capture.proofreading import transactions
+                actual_write = transactions._atomic_bytes
+                def fail_typed_manual(path, payload):
+                    if path == manual_path:
+                        if scenario == "typed-sidecar-after-replace":
+                            actual_write(path, payload)
+                        raise OSError("test manual failure")
+                    return actual_write(path, payload)
+                with patch.object(transactions, "_atomic_bytes", fail_typed_manual):
+                    assert save() is not False
+                assert disk()[0][0] == expected
+                if scenario == "typed-sidecar-after-replace":
+                    assert manual()["word"] == expected
+                else:
+                    assert manual_path.read_bytes() == before_manual
+                assert "人工" in app.status_var.get()
+                if scenario == "typed-sidecar-newer":
+                    expected = "再改𠯩"
+                    type_word(expected)
+            if scenario == "typed-deferred":
+                app._schedule_deferred_page_save(sync_editors=True)
+                app._flush_deferred_page_save()
+            else:
+                assert save() is not False
+            app.update()
+            if scenario == "typed-foreign":
+                assert disk()[0][0] == expected and manual_path.read_bytes() == before_manual
+                assert "人工" in app.status_var.get()
+            else:
+                assert_saved(expected)
+                assert manual()["engine"] == "manual"
+                assert entry.confidence is None and cand.get("confidence") is None
+                assert entry.final_engine == cand["final_engine"] == "manual"
+            if scenario == "typed-reopen":
+                assert app.load_page(1) is not False
+                assert app.load_page(0) is not False
+                wait(lambda: app.current_page == pages[0] and len(app.entry_editor_bindings) == 2)
+                editor, entry = bound()
+                assert editor.get() == entry.word == disk()[0][0] == manual()["word"] == expected
+                assert entry.confidence is None and entry.final_engine == "manual"
+                cand = app._candidate_for_entry(entry)
+                # Existing durable typed choice is the prior source for a new menu choice.
+                invoke(actual_menu(editor, entry, cand), 2)
+                assert_saved(second)
+            assert all(p.read_bytes() == data for p, data in source.items())
+            return 0
         if scenario == "review-dirty":
             review.editors[0].insert("end", "尾")
             app.update()

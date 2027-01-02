@@ -173,6 +173,8 @@ def detect_pages(self, indices: list[int], *, method: str, force_refresh: bool, 
             stages["ocr_image_load"] = time.perf_counter() - trace_tick
             trace_tick = time.perf_counter()
         cache_path = ocr_cache_root(project.root) / f"{page.stem}.json" if method in {"paddleocr", "combined"} else None
+        from ..ocr.review_manual_selection import guard_pdic_manual_replay, verify_pdic_manual_replay
+        replay = guard_pdic_manual_replay(cache_path, page)
         sections = read_page_sections(page)
         entries, _geometry = detect_entries(
             image, settings, paddle_cache_path=cache_path,
@@ -216,6 +218,7 @@ def detect_pages(self, indices: list[int], *, method: str, force_refresh: bool, 
             # Preserve manual PDIC before automated OCR overwrites it.
             from ..ocr.pdic_preservation import preserve_prior_pdic
             preserve_prior_pdic(project.root, page, saved_pdic)
+        verify_pdic_manual_replay(replay)
         write_pdic(saved_pdic, entries, image.width, pages_info[index])
         if tracing:
             stages["ocr_preserve_and_pdic"] = time.perf_counter() - trace_tick

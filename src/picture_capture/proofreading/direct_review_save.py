@@ -392,6 +392,11 @@ def direct_save_review(review: Any, *, delete_entry=None) -> bool:
     from .main_ocr_choice_guard import verify_main_ocr_choice_publication
     verify_main_ocr_choice_publication(app, page, new_entries, old_pdic=old_pdic)
     new_pdic = native_text_bytes(serialize_pdic_text(new_entries, int(app.image.width), app.pages_tuple()))
+    from .typed_word_save import note_typed_word, prepare_typed_words, finish_typed_words
+    for row in live:
+        if row is not delete_entry:
+            note_typed_word(app, row, words[id(row)])
+    typed_plan = prepare_typed_words(app, page, new_entries, new_pdic, old_pdic=old_pdic)
     new_sidecar = old_sidecar if records == before_records else native_text_bytes(
         serialize_records_text(page.stem, records, collisions=collisions)
     )
@@ -446,6 +451,7 @@ def direct_save_review(review: Any, *, delete_entry=None) -> bool:
         lambda parent, entries: reconcile_main_editors_after_review(parent, entries, main_before),
         canonical_editors=canonical_editors, simplified_before=simplified_before,
     )
+    finish_typed_words(app, typed_plan)
     if auxiliary_failed:
         add_review_save_warning(app, AUXILIARY_WARNING)
     if shared:

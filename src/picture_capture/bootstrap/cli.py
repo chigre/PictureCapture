@@ -96,6 +96,8 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 page_index = project.images.index(page)
                 sections = read_page_sections(page)
+                from ..ocr.review_manual_selection import guard_pdic_manual_replay, verify_pdic_manual_replay
+                replay = guard_pdic_manual_replay(cache_path, page)
                 entries, _ = detect_entries(
                     image, project.settings, paddle_cache_path=cache_path,
                     paddle_filter_rules_path=headword_filter_rules_path(project.root, HEADWORD_FILTER_RULES_FILENAME),
@@ -117,6 +119,7 @@ def main(argv: list[str] | None = None) -> int:
                     )
                     if [(int(entry.x), int(entry.y)) for entry in entries] != original_coords:
                         raise RuntimeError("融合画线自动补字不得修改任何画线坐标")
+                verify_pdic_manual_replay(replay)
                 write_pdic(pdic_path(page), entries, image.width, _neighbors(project, page))
                 fill_text = (
                     f"，普通救漏补字 {int(fill_stats.get('filled', 0))} 条"
@@ -141,6 +144,7 @@ def main(argv: list[str] | None = None) -> int:
                 for entry, text in zip(entries, texts):
                     entry.word = text
                 export_ocred(qt_root(project.root) / f"{page.stem}.OCRed", texts)
+                verify_pdic_manual_replay(replay)
                 write_pdic(pdic_path(page), entries, image.width, _neighbors(project, page))
                 print(f"[{number}/{len(pages)}] {page.name}: OCR {len(texts)} 个词条")
             elif args.command == "split-lines":

@@ -46,6 +46,16 @@ def add_review_save_warning(app, warning: str) -> None:
         )
 
 
+def clear_review_save_warning(app, warning: str) -> None:
+    remaining = tuple(item for item in _current_warnings(app) if item != warning)
+    if remaining:
+        app.__dict__["_review_save_warning_state"] = (
+            app.__dict__.get("project"), app.__dict__.get("current_page"), remaining,
+        )
+    elif _current_warnings(app):
+        app.__dict__.pop("_review_save_warning_state", None)
+
+
 def review_save_warning_suffix(app) -> str:
     return "".join(" " + warning for warning in _current_warnings(app))
 

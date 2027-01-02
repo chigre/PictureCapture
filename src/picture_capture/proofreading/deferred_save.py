@@ -24,6 +24,8 @@ def flush_deferred_page_save(app, *, write_pdic, pdic_path) -> None:
     if app.__dict__.get("_deferred_save_uncertain", False):
         raise RuntimeError("R3 PDIC write outcome uncertain; refusing stale deferred save")
     snapshot = getattr(app, "_deferred_save_snapshot", None)
+    typed_plan = None
+    from .typed_word_save import prepare_typed_words, finish_typed_words
     if snapshot is not None:
         from .transactions import _recovery_path, _marker_present
         if _marker_present(_recovery_path(snapshot[0])):
@@ -42,6 +44,7 @@ def flush_deferred_page_save(app, *, write_pdic, pdic_path) -> None:
             raise RuntimeError("R3 延迟 PDIC 来源已被其他人修改，拒绝覆盖")
         from .main_ocr_choice_guard import verify_main_ocr_choice_publication
         verify_main_ocr_choice_publication(app, page, entries, old_pdic=before)
+        typed_plan = prepare_typed_words(app, page, entries, old_pdic=before)
         try:
             write_pdic(pdic, entries, image_width, pages)
         except Exception:
@@ -63,6 +66,7 @@ def flush_deferred_page_save(app, *, write_pdic, pdic_path) -> None:
         if snapshot is not None:
             app.__dict__["_deferred_save_uncertain"] = True
         raise
+    finish_typed_words(app, typed_plan)
     app._deferred_save_snapshot = None
     app._deferred_save_page = None
     app.__dict__.pop("_deferred_save_pdic_origin", None)
