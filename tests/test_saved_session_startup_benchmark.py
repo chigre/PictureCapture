@@ -359,3 +359,24 @@ def test_startup_rejects_invalid_native_retention_count(bad):
     row.update(main_initial_editor_count=128, main_retained_editor_count=bad)
     with pytest.raises(RuntimeError, match="retention"):
         benchmark._summarize([row], "maximized", ("candidate",))
+
+
+
+def test_startup_summary_reports_actual_optional_scan_adoption():
+    baseline, candidate = _latency_sample("baseline"), _latency_sample("candidate")
+    baseline.update(startup_scan_prefetch_attempts=0, startup_scan_prefetch_adoptions=0)
+    candidate.update(startup_scan_prefetch_attempts=1, startup_scan_prefetch_adoptions=1)
+    summary = benchmark._summarize([baseline, candidate], "maximized", ("baseline", "candidate"))
+    assert summary["exact_output_parity"]
+    assert summary["startup_scan_prefetch"] == {
+        "baseline": {"attempts": [0], "adoptions": [0]},
+        "candidate": {"attempts": [1], "adoptions": [1]},
+    }
+
+
+@pytest.mark.parametrize("attempts,adoptions", [(0, 1), (2, 1), (True, 0), (1, -1)])
+def test_startup_summary_rejects_invalid_prefetch_witness(attempts, adoptions):
+    row = _latency_sample()
+    row.update(startup_scan_prefetch_attempts=attempts, startup_scan_prefetch_adoptions=adoptions)
+    with pytest.raises(RuntimeError, match="prefetch"):
+        benchmark._summarize([row], "maximized", ("candidate",))

@@ -24,6 +24,7 @@ from .page_metadata_timer import schedule_page_metadata_step
 from .startup_page_target import startup_page_index
 from .startup_review_seed import StartupScanCapture, clear_startup_review_seed, install_startup_review_seed
 from .startup_project_words import prepare_restore_words
+from .startup_scan_prefetch import detach_startup_scan_prefetch
 from .project_switch_guard import parameter_editor_blocker, prepare_project_switch, verify_project_page_ready
 from typing import TYPE_CHECKING
 
@@ -697,22 +698,30 @@ def _load_project(
     startup_fit = _startup_preset_fit(self)
     appearance_mode = self.appearance_mode
     capture_review = previous_project is None and (target_page is not None or target_index is not None)
+    prefetch = detach_startup_scan_prefetch(
+        self, root, eligible=capture_review and not migrate and not launch_profile_setup,
+        project_type=ProjectState, open_image=Image.open, normalize=normalize_page_rgb,
+    )
     self.status_var.set(f"正在后台打开项目：{root}")
 
     def worker():
-        migration_detail = ""
-        if migrate:
-            from .. import __version__
-            report = migrate_legacy_project(root, __version__)
-            migration_detail = f"已整理 {report.files_copied} 个文件到 {STORAGE_DIRNAME}"
-            if report.warnings:
-                migration_detail += f"；{len(report.warnings)} 项旧文件未能清理，可稍后手工检查"
-        # Only ordinary saved-session restoration overlaps independent reads.
-        # New projects, migration and injected project openers remain serial.
-        with prepare_restore_words(
-            ProjectState, root, overlap=capture_review and not migrate and not launch_profile_setup,
-        ) as (project, finish_words):
-            return prepare_first_page(project, finish_words, migration_detail)
+        try:
+            migration_detail = ""
+            if migrate:
+                from .. import __version__
+                report = migrate_legacy_project(root, __version__)
+                migration_detail = f"已整理 {report.files_copied} 个文件到 {STORAGE_DIRNAME}"
+                if report.warnings:
+                    migration_detail += f"；{len(report.warnings)} 项旧文件未能清理，可稍后手工检查"
+            # Only ordinary saved-session restoration overlaps independent reads.
+            # New projects, migration and injected project openers remain serial.
+            with prepare_restore_words(
+                ProjectState, root, overlap=capture_review and not migrate and not launch_profile_setup,
+            ) as (project, finish_words):
+                return prepare_first_page(project, finish_words, migration_detail)
+        finally:
+            if prefetch is not None:
+                prefetch.close()
 
     def prepare_first_page(project, finish_words, migration_detail):
         if launch_profile_setup:
@@ -739,13 +748,18 @@ def _load_project(
         review_seed = None
         transferred = False
         try:
-            image, source_dpi, grayscale = decode_observed_page(
-                page, before, open_image=capture.open if capture.enabled else Image.open, dpi=image_dpi,
-                normalize=lambda opened: capture.normalize(
-                    opened, normalize_owned=normalize_owned_decoder_rgb, normalize_rgb=normalize_page_rgb,
-                ),
-                grayscale=lambda opened: decoder_has_normalized_gray_pixels(opened, normalize_page_rgb),
-            )
+            prefetched = prefetch.take(page, before) if prefetch is not None else None
+            if prefetched is not None:
+                capture.close()
+                capture, image, source_dpi, grayscale = prefetched
+            else:
+                image, source_dpi, grayscale = decode_observed_page(
+                    page, before, open_image=capture.open if capture.enabled else Image.open, dpi=image_dpi,
+                    normalize=lambda opened: capture.normalize(
+                        opened, normalize_owned=normalize_owned_decoder_rgb, normalize_rgb=normalize_page_rgb,
+                    ),
+                    grayscale=lambda opened: decoder_has_normalized_gray_pixels(opened, normalize_page_rgb),
+                )
             entries = read_observed_pdic(pdic_path(page), before, reader=read_pdic)
             polygons = read_observed_ppp(ppp_read_path_for_image(page), before, reader=read_ppp)
             sections = prepare_observed_sections(
@@ -1093,9 +1107,17 @@ def _load_project(
             "project-load", worker, done, failed, wait_on_close=True,
         )
     except (OSError, RuntimeError, tk.TclError):
+        if prefetch is not None:
+            prefetch.close()
         self.status_var.set("后台项目加载未能启动，已保留当前项目；请重试。")
         return
+    except BaseException:
+        if prefetch is not None:
+            prefetch.close()
+        raise
     if isinstance(generation, int) and generation < 0:
+        if prefetch is not None:
+            prefetch.close()
         self.status_var.set("后台项目加载未能启动，已保留当前项目；请重试。")
 
 

@@ -225,14 +225,19 @@ def read_noncomment_lines(path: Path) -> list[str]:
 _NATIVE_PROJECT_OPEN = ProjectState.open.__func__
 
 
+def native_project_restore_eligible(project_type):
+    """Only the original project-opening provider supports speculative reads."""
+    return (project_type is ProjectState
+            and getattr(project_type.open, "__func__", None) is _NATIVE_PROJECT_OPEN)
+
+
 def prepare_project_restore(project_type, root):
     """Prepare a private native project for overlapping read-only startup work.
 
     Alternate/injected ProjectState.open implementations retain their original
     invocation and result, with no new keyword or concurrency requirement.
     """
-    if (project_type is not ProjectState
-            or getattr(project_type.open, "__func__", None) is not _NATIVE_PROJECT_OPEN):
+    if not native_project_restore_eligible(project_type):
         return project_type.open(root), None
     return _project_state_opening.open_project_state(ProjectState, root, deps={
         "project_page_images": project_page_images,

@@ -108,6 +108,7 @@ class SessionController:
             pass
 
     def restore_last_session(self) -> None:
+        from ..startup_scan_prefetch import clear_startup_scan_prefetch
         app = self.app
         # Startup restoration is a convenience, not a new navigation intent.
         # A delayed idle callback must not replace a manually selected project
@@ -118,10 +119,12 @@ class SessionController:
                 or getattr(app, "_ui_close_requested", False)
                 or getattr(app, "_ui_worker_shutdown", False)
                 or (callable(active) and active("project-load"))):
+            clear_startup_scan_prefetch(app)
             return
         state = app._last_session or {}
         root_text = str(state.get("last_project") or "").strip()
         if not root_text:
+            clear_startup_scan_prefetch(app)
             app._restore_workspace_layout()
             return
         try:
@@ -130,10 +133,12 @@ class SessionController:
         except (OSError, RuntimeError, ValueError):
             # An unavailable home directory or malformed path is not a reason
             # to skip restoring the workspace or block manual project opening.
+            clear_startup_scan_prefetch(app)
             app.status_var.set("上次项目路径无效，请重新选择项目。")
             app._restore_workspace_layout()
             return
         if not available:
+            clear_startup_scan_prefetch(app)
             app.status_var.set(f"上次项目不可用：{root}")
             app._restore_workspace_layout()
             return
@@ -162,3 +167,5 @@ class SessionController:
             )
         except Exception as exc:
             app.status_var.set(f"无法恢复上次项目：{exc}")
+        finally:
+            clear_startup_scan_prefetch(app)

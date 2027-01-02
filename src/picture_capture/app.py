@@ -1855,6 +1855,8 @@ class PictureCaptureApp(tk.Tk):
         )
 
     def destroy(self) -> None:
+        from .ui.startup_scan_prefetch import clear_startup_scan_prefetch
+        clear_startup_scan_prefetch(self)
         close_nonbmp_unicode_input(self)
         super().destroy()
 

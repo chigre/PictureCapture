@@ -356,30 +356,32 @@ def initialize_main_app(self, *, deps) -> None:
     self.project_controller = ProjectController(self)
     self.page_controller = PageController(self)
     self.review_controller = ReviewController(self)
-    self._build_ui()
-    self.bind_class("Toplevel", "<Map>", self._appearance_toplevel_mapped, add="+")
-    # Explicit light startup already installed this theme and its workspace
-    # styles before widget construction. Keep the post-build widget refresh,
-    # without asking ttk to reinstall the same global styles again.
-    self._startup_light_styles_prepared = requested_appearance == "light"
-    try:
-        self.set_appearance_mode(requested_appearance, persist=False)
-    finally:
-        self.__dict__.pop("_startup_light_styles_prepared", None)
-    self.protocol("WM_DELETE_WINDOW", self.on_close)
-    self.toggle_autosave()
-    # Avoid maximize -> restore-to-compact flicker during session startup.
-    if self.workspace_mode == "最大":
-        self.after_idle(self._maximize_main_window)
-    self.after_idle(self._ensure_sidebar_navigation_width)
-    # The navigation-width callback drains idle geometry itself. Queue
-    # restoration on the next event turn, not reentrantly from its update.
-    def restore_after_geometry():
-        if self.project is None and not self._ui_worker_key_active("project-load"):
-            self.restore_last_session()
+    from .startup_scan_prefetch import startup_scan_prefetch_guard
+    with startup_scan_prefetch_guard(self, self._last_session, image_module=Image):
+        self._build_ui()
+        self.bind_class("Toplevel", "<Map>", self._appearance_toplevel_mapped, add="+")
+        # Explicit light startup already installed this theme and its workspace
+        # styles before widget construction. Keep the post-build widget refresh,
+        # without asking ttk to reinstall the same global styles again.
+        self._startup_light_styles_prepared = requested_appearance == "light"
+        try:
+            self.set_appearance_mode(requested_appearance, persist=False)
+        finally:
+            self.__dict__.pop("_startup_light_styles_prepared", None)
+        self.protocol("WM_DELETE_WINDOW", self.on_close)
+        self.toggle_autosave()
+        # Avoid maximize -> restore-to-compact flicker during session startup.
+        if self.workspace_mode == "最大":
+            self.after_idle(self._maximize_main_window)
+        self.after_idle(self._ensure_sidebar_navigation_width)
+        # The navigation-width callback drains idle geometry itself. Queue
+        # restoration on the next event turn, not reentrantly from its update.
+        def restore_after_geometry():
+            if self.project is None and not self._ui_worker_key_active("project-load"):
+                self.restore_last_session()
 
-    if self.workspace_mode in {"最大", "紧凑", "极简"}:
-        self.after_idle(lambda: self.after(0, restore_after_geometry))
-    else:
-        self.after_idle(self.restore_last_session)
-    attach_nonbmp_unicode_input(self)
+        if self.workspace_mode in {"最大", "紧凑", "极简"}:
+            self.after_idle(lambda: self.after(0, restore_after_geometry))
+        else:
+            self.after_idle(self.restore_last_session)
+        attach_nonbmp_unicode_input(self)

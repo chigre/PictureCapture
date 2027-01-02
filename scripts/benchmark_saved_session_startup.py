@@ -161,6 +161,26 @@ def _measure_stages(targets):
 
 
 @contextmanager
+def _observe_startup_scan_take():
+    """Count actual private scan adoptions without retaining their pixels."""
+    observed = []
+    owner = sys.modules.get("picture_capture.ui.startup_scan_prefetch")
+    if owner is None:
+        yield observed  # Older comparison trees have no early predecode.
+        return
+    original = owner.StartupScanPrefetch.take
+
+    @wraps(original)
+    def take(*args, **kwargs):
+        result = original(*args, **kwargs)
+        observed.append(result is not None)
+        return result
+
+    with patch.object(owner.StartupScanPrefetch, "take", take):
+        yield observed
+
+
+@contextmanager
 def _measure_worker_turns(app_class, enabled):
     """Distinguish worker execution from scheduling and Tk delivery delay."""
     samples = {}
@@ -347,7 +367,8 @@ def _trial(project: Path, mode: str, reference_words: int, checkout: Path,
                    if target[0] in {"review_tk_crop_photo", "review_owned_gray_theme"}]
     with (patch.object(module.PictureCaptureApp, fit_name, measured_fit),
           _measure_stages(targets) as stages,
-          _measure_worker_turns(module.PictureCaptureApp, profile_stages) as turns):
+          _measure_worker_turns(module.PictureCaptureApp, profile_stages) as turns,
+          _observe_startup_scan_take() as scan_takes):
         constructor_start = perf_counter()
         app = module.PictureCaptureApp()
         constructor_done = perf_counter()
@@ -456,6 +477,8 @@ def _trial(project: Path, mode: str, reference_words: int, checkout: Path,
                 "platform": platform.platform(),
                 "package_root": str(package_root),
                 "view_scale": app.view_scale, "viewport": viewport,
+                "startup_scan_prefetch_attempts": len(scan_takes),
+                "startup_scan_prefetch_adoptions": sum(scan_takes),
                 "main_initial_editor_count": len(initial_editors),
                 "main_retained_editor_count": retained_editors,
                 "ready_seconds": ready - start,
@@ -579,6 +602,18 @@ def _summarize(samples: list[dict], mode: str, labels, *, expected_repeats=None)
                     evidence[f"observed_p{percentile}_seconds"] = ordered[
                         math.ceil(len(times) * percentile / 100) - 1]
             summary["actionable_latency"][label] = evidence
+    prefetch_keys = ("startup_scan_prefetch_attempts", "startup_scan_prefetch_adoptions")
+    if any(any(key in row for key in prefetch_keys) for row in samples):
+        for row in samples:
+            if (not all(type(row.get(key)) is int for key in prefetch_keys)
+                    or not 0 <= row["startup_scan_prefetch_adoptions"]
+                    <= row["startup_scan_prefetch_attempts"] <= 1):
+                raise RuntimeError("invalid startup scan prefetch witness")
+        summary["startup_scan_prefetch"] = {
+            label: {"attempts": [row[prefetch_keys[0]] for row in rows],
+                    "adoptions": [row[prefetch_keys[1]] for row in rows]}
+            for label, rows in grouped.items()
+        }
     editor_keys = ("main_initial_editor_count", "main_retained_editor_count")
     if any(any(key in row for key in editor_keys) for row in samples):
         for row in samples:

@@ -57,6 +57,41 @@ class PageSourceChanged(OSError):
     """The observed page no longer matches its privately decoded source."""
 
 
+def decode_observed_source(source, page, expected, *, open_image, normalize, dpi, grayscale,
+                           accept=None, should_continue=None):
+    """Decode from an already opened, caller-owned regular source handle."""
+    image = None
+    changed = "源图在后台加载期间发生变化，请重新加载页面后重试。"
+    try:
+        if should_continue is not None and not should_continue():
+            return None
+        before = source_file_stamp(source)
+        if should_continue is not None and not should_continue():
+            return None
+        if expected is not None and expected[0] != (str(Path(page)), *before):
+            raise PageSourceChanged(changed)
+        with duplicate_source_reader(source) as decoder:
+            if should_continue is not None and not should_continue():
+                return None
+            with open_image(decoder) as opened:
+                if should_continue is not None and not should_continue():
+                    return None
+                # Optional neighbor work may reject a scan by decoder
+                # dimensions before allocating its full pixel buffer.
+                if accept is not None and not accept(opened):
+                    return None
+                source_dpi = dpi(opened.info)
+                image = normalize(opened)
+                known_gray = grayscale(opened)
+        if source_file_stamp(source) != before:
+            raise PageSourceChanged(changed)
+        return image, source_dpi, known_gray
+    except BaseException:
+        if image is not None:
+            image.close()
+        raise
+
+
 def decode_observed_page(page, expected, *, open_image, normalize, dpi, grayscale, accept=None, should_continue=None):
     """Decode only the source witnessed by the initial page observation.
 
@@ -67,40 +102,22 @@ def decode_observed_page(page, expected, *, open_image, normalize, dpi, grayscal
     should_continue predicate permits cancellation before identity and header
     work; accept remains the decoder-specific header predicate.
     """
-    image = None
-    changed = "源图在后台加载期间发生变化，请重新加载页面后重试。"
+    decoded = None
     try:
         if should_continue is not None and not should_continue():
             return None
         with Path(page).open("rb") as source:
-            if should_continue is not None and not should_continue():
-                return None
-            before = source_file_stamp(source)
-            if should_continue is not None and not should_continue():
-                return None
-            if expected is not None and expected[0] != (str(Path(page)), *before):
-                raise PageSourceChanged(changed)
-            with duplicate_source_reader(source) as decoder:
-                if should_continue is not None and not should_continue():
-                    return None
-                with open_image(decoder) as opened:
-                    if should_continue is not None and not should_continue():
-                        return None
-                    # Optional neighbor work may reject a scan by decoder
-                    # dimensions before allocating its full pixel buffer.
-                    if accept is not None and not accept(opened):
-                        return None
-                    source_dpi = dpi(opened.info)
-                    image = normalize(opened)
-                    known_gray = grayscale(opened)
-            if source_file_stamp(source) != before:
-                raise PageSourceChanged(changed)
-        return image, source_dpi, known_gray
+            decoded = decode_observed_source(
+                source, page, expected, open_image=open_image, normalize=normalize,
+                dpi=dpi, grayscale=grayscale, accept=accept, should_continue=should_continue,
+            )
+        return decoded
     except BaseException:
-        if image is not None:
-            image.close()
+        # Closing the outer witness can fail after the source helper has
+        # returned ownership. Keep the existing failure cleanup boundary.
+        if decoded is not None:
+            decoded[0].close()
         raise
-
 
 
 def read_observed_primary_bytes(path, expected, index, description):
