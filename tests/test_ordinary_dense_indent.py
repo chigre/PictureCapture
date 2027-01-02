@@ -570,3 +570,80 @@ def test_small_irregular_speck_inside_extended_continuation(high, case):
         assert result == entries[:12] + entries[13:]
     else:
         assert result is entries
+
+
+@pytest.mark.parametrize("case", [
+    "chapter", "column_head", "first_entry", "near_body", "asymmetric", "disconnected",
+    "too_small", "with_caption", "border", "manual", "confirmed", "other_source",
+    "override", "outside", "shallow", "extra_column", "wrong_role", "skewed",
+])
+def test_chapter_straddling_the_gutter_needs_one_isolated_oversized_component(case):
+    gray, layout, markers = _column([0, 33] * 12, range(0, 24, 2), 33)
+    left = layout.columns[0]
+    right = deepcopy(left)
+    layout.columns.append(right)
+    right.left, right.right = 680, 1200
+    gray = np.pad(gray, ((400, 0), (0, 650)), constant_values=255)
+    gray[:, 650:] = gray[:, 70:720].copy()
+    layout.body_top = 245
+    for col in layout.columns:
+        for row in col.lines:
+            row.y0 += 185
+            row.y1 += 185
+    for e in markers:
+        e.y += 400
+    for e in deepcopy(markers):
+        e.x += 580
+        markers.append(e)
+    row = SimpleNamespace(y0=6, y1=36, first_x=-30, anchor_x=0, anchor_width=25,
+                          anchor_height=30, has_small_prefix=False, role="entry")
+    right.lines.insert(0, row)
+    auto = "page_understanding:ordinary_layout_role"
+    top = Entry("", 680, 249, ocr_source=auto)
+    markers.insert(0, top)
+    # A single display glyph with ink across the gutter and a serif in
+    # the right column. Only its lower edge was assigned an entry role.
+    gray[175:280, 640:660] = 0
+    gray[175:194, 595:705] = 0
+    gray[264:280, 590:710] = 0
+    if case == "column_head":
+        gray[150:300] = np.roll(gray[150:300], 90, axis=1)
+    elif case == "first_entry":
+        row.first_x = 0
+    elif case == "near_body":
+        right.lines[1].y0 -= 140
+    elif case == "asymmetric":
+        left.lines[0].y0 += 80
+    elif case == "disconnected":
+        gray[200:225] = 255
+    elif case == "too_small":
+        gray[150:224] = 255
+    elif case == "with_caption":
+        gray[258:275, 735:811] = 0
+    elif case == "border":
+        gray[110:410, 649:651] = 0
+    elif case == "manual":
+        top.manually_selected = True
+    elif case == "confirmed":
+        top.word = "A"
+    elif case == "other_source":
+        top.ocr_source = "symbol"
+    elif case == "override":
+        register_entry_classification(top, manual_override=True)
+    elif case == "outside":
+        top.y = 300
+    elif case == "shallow":
+        layout.body_top = 3
+    elif case == "extra_column":
+        layout.columns.append(deepcopy(left))
+    elif case == "wrong_role":
+        row.role = "body"
+    elif case == "skewed":
+        layout.transform.kind = "vertical"
+    image = Image.fromarray(gray)
+    result = reconcile_indent_entries(image, layout, markers)
+    if case == "chapter":
+        assert result == markers[1:]
+        assert reconcile_indent_entries(image, layout, result) is result
+    else:
+        assert result is markers

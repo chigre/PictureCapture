@@ -308,6 +308,50 @@ def _ruled_gutter_continuations(
     return result
 
 
+def _spanning_initial(image: Image.Image, layout: DictionaryPageLayout, scale: float) -> int | None:
+    """Reject the clipped foot of a display glyph spanning the gutter.
+
+    A chapter initial may start above the estimated body top. Insist on a
+    single connected shape in the original image and a shared, much lower
+    start of both text columns. Keep column-local heads and short entries.
+    """
+    if len(layout.columns) != 2:
+        return None
+    left, right = layout.columns
+    if (not left.lines or len(right.lines) < 2 or not 0 < right.left - left.right <= 3 * scale
+            or min(left.right - left.left, right.right - right.left) < 7 * scale):
+        return None
+    row, following = right.lines[:2]
+    if (row.role != "entry" or not 0 <= row.y0 <= scale
+            or not .5 * scale <= -row.first_x <= 2 * scale
+            or not .6 * scale <= row.y1 - row.y0 <= 1.4 * scale
+            or abs(left.lines[0].y0 - following.y0) > .6 * scale
+            or min(left.lines[0].y0, following.y0) - row.y1 < 3 * scale):
+        return None
+    y = layout.body_top + row.y0
+    start, end = y - round(5 * scale), layout.body_top + row.y1 + round(2 * scale)
+    if not 0 <= start < end <= image.height:
+        return None
+    with image.crop((0, start, image.width, end)) as band:
+        ink = np.asarray(band.convert("L")) < 160
+    # Exclude text bands, ruling, clipped shapes and detached captions.
+    columns = np.flatnonzero(ink.any(axis=0))
+    if (not columns.size or columns[-1] - columns[0] > 6 * scale
+            or columns[0] > left.right - .25 * scale or columns[-1] < right.left + .25 * scale
+            or abs((columns[0] + columns[-1] - left.right - right.left) / 2) > .5 * scale):
+        return None
+    parts = list(_rle_components(ink[:, columns[0]:columns[-1] + 1]))
+    if len(parts) != 1:
+        return None
+    x, a, z, b, area = parts[0]
+    if (a < .5 * scale or not 2.4 * scale <= b - a <= 5 * scale
+            or not .55 <= (z - x) / (b - a) <= 1.6
+            or not .08 <= area / ((z - x) * (b - a)) <= .65
+            or abs(start + b - layout.body_top - row.y1) > .25 * scale):
+        return None
+    return y
+
+
 def _automatic(entry: Entry) -> bool:
     return (entry.ocr_source == "page_understanding:ordinary_layout_role"
             and not (entry.word or entry.manually_selected or entry.ocr_single_cjk
@@ -325,6 +369,7 @@ def reconcile_indent_entries(
     top = layout.body_top
     added = []
     rejected = set()
+    initial = _spanning_initial(image, layout, scale)
     for col_index, col in enumerate(layout.columns):
         body = getattr(col, "body_mode", None)
         if body is None or body.support < 6 or col.right - col.left < 7 * scale:
@@ -349,6 +394,8 @@ def reconcile_indent_entries(
         vetoes = _ruled_gutter_continuations(image, col, top, scale) if col_index else []
         ruled = {y for y in vetoes if not any(abs(e.y - y) <= .26 * scale and not _automatic(e)
                                               for e in local)}
+        if col_index == 1 and initial is not None:
+            vetoes.append(initial)
         vetoes.extend(continuation_noise(image, col, top, scale, existing, ruled))
         vetoes.extend(isolated_indent_debris(image, col, top, scale, existing))
         vetoes.extend(outlying_flecks(image, col, top, scale, existing))
