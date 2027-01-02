@@ -106,12 +106,24 @@ jobs:
               --scan-mode "$mode" --mode maximized --mode compact --repeats 4 \
               --json "../startup-batch-$mode.json"
           done
+      - name: Install isolated historical alpha baseline runtime
+        working-directory: alpha-baseline
+        env:
+          UV_PROJECT_ENVIRONMENT: ${{ github.workspace }}/alpha-baseline/.venv
+        run: |
+          # The immutable historical source predates Pillow's RGBA palette change.
+          # Its own lock is used only on generated fixtures, never for the
+          # candidate, user scans, release packaging or dependency audit.
+          uv sync --locked --python 3.13 --group dev --no-install-project
+          uv pip check --python .venv/bin/python
       - name: Exact-parent startup comparison for multi-opacity indexed scans
         working-directory: candidate
         run: |
-          uv run --locked --no-sync python -m compileall -q ../alpha-baseline/src/picture_capture src/picture_capture
+          ../alpha-baseline/.venv/bin/python -m compileall -q ../alpha-baseline/src/picture_capture
+          uv run --locked --no-sync python -m compileall -q src/picture_capture
           xvfb-run -a uv run --locked --no-sync python scripts/benchmark_saved_session_startup.py \
-            --baseline ../alpha-baseline --candidate . --pages 1000 --reference-words 360000 \
+            --baseline ../alpha-baseline --baseline-python ../alpha-baseline/.venv/bin/python \
+            --candidate . --pages 1000 --reference-words 360000 \
             --scan-mode P-alpha --mode maximized --mode compact --repeats 4 \
             --json ../startup-alpha-table-comparison.json
       - name: Rare CJK reference index and first-input comparison

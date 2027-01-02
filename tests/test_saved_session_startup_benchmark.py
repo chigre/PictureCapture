@@ -385,3 +385,109 @@ def test_startup_summary_rejects_invalid_prefetch_witness(attempts, adoptions):
     row.update(startup_scan_prefetch_attempts=attempts, startup_scan_prefetch_adoptions=adoptions)
     with pytest.raises(RuntimeError, match="prefetch"):
         benchmark._summarize([row], "maximized", ("candidate",))
+
+
+def test_baseline_python_keeps_venv_path_and_candidate_interpreter(tmp_path):
+    import sys
+    from types import SimpleNamespace
+    env_python = tmp_path / "baseline-venv" / "bin" / "python"
+    env_python.parent.mkdir(parents=True)
+    try:
+        env_python.symlink_to(sys.executable)
+    except (OSError, NotImplementedError):
+        env_python.touch()
+    args = SimpleNamespace(baseline_python=env_python)
+    assert benchmark._trial_python(args, "baseline") == str(env_python.absolute())
+    assert benchmark._trial_python(args, "candidate") == sys.executable
+    args.baseline_python = tmp_path / "missing"
+    with pytest.raises(ValueError, match="missing"):
+        benchmark._trial_python(args, "baseline")
+    args.baseline_python = None
+    assert benchmark._trial_python(args, "baseline") == sys.executable
+
+
+def test_independent_rgb_source_witness_handles_alpha_and_rejects_drift(tmp_path):
+    from PIL import Image
+    scan = tmp_path / "indexed.png"
+    with Image.new("P", (3, 1)) as im:
+        im.putpalette([10, 20, 30, 0, 0, 255, 17, 31, 47])
+        im.putdata([0, 1, 2])
+        im.save(scan, transparency=bytes([0, 128]))
+    with Image.new("RGB", (3, 1)) as expected:
+        expected.putdata([(255, 255, 255), (127, 127, 255), (17, 31, 47)])
+        assert benchmark._fixture_rgb_witness(scan) == benchmark._image_rgb_witness(expected)
+        expected.putpixel((0, 0), (10, 20, 30))
+        assert benchmark._fixture_rgb_witness(scan) != benchmark._image_rgb_witness(expected)
+
+
+def test_shared_parity_still_requires_stable_independent_runtime_witnesses():
+    a = {**_latency_sample("baseline"), "source_rgb_sha256": "oracle",
+         "runtime": {"pillow": "13.0"}}
+    b = {**_latency_sample("candidate"), "source_rgb_sha256": "oracle",
+         "runtime": {"pillow": "13.1"}}
+    assert benchmark._summarize([a, b], "maximized", ("baseline", "candidate"))["exact_output_parity"]
+    with pytest.raises(RuntimeError, match="Output parity"):
+        benchmark._summarize([a, {**b, "source_rgb_sha256": "wrong"}], "maximized", ("baseline", "candidate"))
+    with pytest.raises(RuntimeError, match="Inconsistent runtime identity"):
+        benchmark._summarize([a, b, {**a, "runtime": {"pillow": "13.1"}}],
+                             "maximized", ("baseline", "candidate"))
+
+
+def test_real_trial_command_uses_separate_baseline_runtime_and_oracle(tmp_path, monkeypatch):
+    import json
+    import sys
+    from types import SimpleNamespace
+    candidate, baseline = tmp_path / "candidate", tmp_path / "baseline"
+    for checkout in (candidate, baseline):
+        package = checkout / "src" / "picture_capture"
+        package.mkdir(parents=True)
+        (package / "__init__.py").touch()
+    py = tmp_path / "old-python"
+    py.touch()
+    calls = []
+    def fixture(root, *_):
+        from PIL import Image
+        root.mkdir()
+        with Image.new("RGB", (2, 2), "white") as im:
+            im.save(root / "page-0000.png")
+    def run(command, **kwargs):
+        if command[0] == "git":
+            return SimpleNamespace(stdout="", returncode=0)
+        label = "baseline" if command[0] == str(py) else "candidate"
+        calls.append((label, command[0]))
+        assert kwargs["env"]["PYTHONPATH"].split(__import__("os").pathsep)[0] == str(
+            (baseline if label == "baseline" else candidate) / "src")
+        oracle = command[command.index("--expected-source-rgb") + 1]
+        row = {**_latency_sample(label), "source_rgb_sha256": oracle,
+               "runtime": {"pillow": "13.0" if label == "baseline" else "13.1"}}
+        return SimpleNamespace(returncode=0, stdout=json.dumps(row), stderr="")
+    monkeypatch.setattr(benchmark, "_fixture", fixture)
+    monkeypatch.setattr(benchmark.subprocess, "run", run)
+    monkeypatch.setattr(benchmark, "_record_process_launch", lambda *_: None)
+    args = SimpleNamespace(candidate=candidate, baseline=baseline, baseline_python=py,
+                           baseline_installed=None, candidate_installed=None, pages=1,
+                           reference_words=1, scan_mode="P-alpha", reference_script="basic-cjk",
+                           first_page_rows=1, mode=["maximized"], repeats=2,
+                           appearance_mode="light", profile_stages=False, profile_theme_only=False)
+    report = benchmark._run(args)
+    assert calls == [("baseline", str(py)), ("candidate", sys.executable),
+                     ("candidate", sys.executable), ("baseline", str(py))]
+    assert report["runtime_by_case"] == {"baseline": {"pillow": "13.0"},
+                                         "candidate": {"pillow": "13.1"}}
+    assert report["comparison_environment"].startswith("separate baseline runtime")
+    assert report["summary"]["maximized"]["exact_output_parity"]
+
+
+def test_alpha_workflow_retains_frozen_source_and_isolates_its_locked_runtime():
+    workflow = (SCRIPT.parents[1] / ".github" / "workflows" / "startup-readiness-diagnostic.yml").read_text()
+    assert "ref: 66a86ff87904f4e90215104dde45407699cd98c4" in workflow
+    install = workflow.split("- name: Install isolated historical alpha baseline runtime", 1)[1].split(
+        "- name: Exact-parent startup comparison", 1)[0]
+    assert "working-directory: alpha-baseline" in install
+    assert "UV_PROJECT_ENVIRONMENT: ${{ github.workspace }}/alpha-baseline/.venv" in install
+    assert "uv sync --locked --python 3.13 --group dev --no-install-project" in install
+    compare = workflow.split("- name: Exact-parent startup comparison", 1)[1].split("- name:", 1)[0]
+    assert "working-directory: candidate" in compare
+    assert "uv run --locked --no-sync python scripts/benchmark_saved_session_startup.py" in compare
+    assert "--baseline ../alpha-baseline --baseline-python ../alpha-baseline/.venv/bin/python" in compare
+    assert "--scan-mode P-alpha --mode maximized --mode compact --repeats 4" in compare

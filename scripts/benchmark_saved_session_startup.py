@@ -119,6 +119,35 @@ def _fixture(root: Path, pages: int, reference_words: int, scan_mode: str = "RGB
     (root / FIXTURE_MARKER).write_text("generated synthetic data only", encoding="utf-8")
 
 
+def _image_rgb_witness(image) -> str:
+    """Hash dimensions, RGB mode and pixels rather than a codec's encoding."""
+    if image.mode != "RGB":
+        raise RuntimeError("Expected canonical RGB source for startup comparison")
+    digest = hashlib.sha256()
+    digest.update(str((image.size, image.mode)).encode("ascii"))
+    digest.update(image.tobytes())
+    return digest.hexdigest()
+
+
+def _fixture_rgb_witness(path: Path) -> str:
+    """Independent white-composite oracle, never the application's decoder."""
+    from PIL import Image, ImageOps
+    with (Image.open(path) as source, ImageOps.exif_transpose(source) as oriented,
+          oriented.convert("RGBA") as rgba, Image.new("RGB", rgba.size, "white") as expected):
+        expected.paste(rgba, (0, 0), rgba)
+        return _image_rgb_witness(expected)
+
+
+def _trial_python(args, label: str) -> str:
+    """Keep the venv path itself: resolving its symlink loses the environment."""
+    if label == "baseline" and args.baseline_python is not None:
+        executable = args.baseline_python.absolute()
+        if not executable.is_file():
+            raise ValueError(f"Baseline Python is missing: {executable}")
+        return str(executable)
+    return sys.executable
+
+
 def _isolated_environment(home: Path, checkout: Path, import_root: Path | None = None) -> dict[str, str]:
     env = dict(os.environ)
     env.update({
@@ -311,13 +340,15 @@ def _seed_pixel_bytes(app):
 def _trial(project: Path, mode: str, reference_words: int, checkout: Path,
            import_root: Path | None = None, source_hash: str | None = None, *,
            profile_stages: bool = False, appearance_mode: str = "light",
-           profile_theme_only: bool = False) -> dict:
+           profile_theme_only: bool = False, expected_source_rgb: str | None = None) -> dict:
     home = Path(os.environ["HOME"]).resolve()
     if (not (project / FIXTURE_MARKER).is_file() or not (home / FIXTURE_MARKER).is_file()
             or project.resolve().parent != home.parent):
         raise ValueError("only a generated synthetic fixture and isolated trial home are permitted")
     if source_hash is None:
         raise ValueError("a parent-computed source digest is required")
+    if expected_source_rgb is None:
+        raise ValueError("a parent-computed independent RGB source witness is required")
     start = perf_counter()
     script_setup_seconds = start - _SCRIPT_ENTRY_NS / 1e9
     import picture_capture
@@ -466,7 +497,18 @@ def _trial(project: Path, mode: str, reference_words: int, checkout: Path,
                     reference_digest.update(int(position).to_bytes(8, "little"))
             if hashlib.sha256(source.read_bytes()).hexdigest() != source_hash:
                 raise RuntimeError("benchmark source scan was modified")
+            # Outside all timed phases; both arms must independently match the
+            # same white-composited source, not merely agree with each other.
+            canonical_rgb = _image_rgb_witness(app.image)
+            if canonical_rgb != expected_source_rgb:
+                raise RuntimeError("Independent canonical RGB source parity failed")
+            import PIL
+            import numpy
             return {
+                "source_rgb_sha256": canonical_rgb,
+                "runtime": {"executable": sys.executable, "prefix": sys.prefix,
+                            "python": sys.version.split()[0], "pillow": PIL.__version__,
+                            "numpy": numpy.__version__},
                 "mode": mode, "appearance_mode": appearance_mode, "python": sys.version.split()[0],
                 "tk": str(app.tk.call("package", "provide", "Tk")),
                 "platform": platform.platform(),
@@ -554,13 +596,18 @@ def _summarize(samples: list[dict], mode: str, labels, *, expected_repeats=None)
                    "view_scale", "viewport")
     # Older stored reports do not contain these new witnesses; fresh trials
     # always produce them. Mixed or mismatched witnesses invalidate comparison.
-    for key in ("appearance_mode", "review_display_sha256", "review_crop_pixels"):
+    for key in ("appearance_mode", "review_display_sha256", "review_crop_pixels", "source_rgb_sha256"):
         if any(key in row for row in samples):
             if not all(key in row for row in samples):
                 raise RuntimeError(f"Output parity witness missing for {mode}: {key}")
             parity_keys += (key,)
     if not all(all(r[key] == reference[key] for key in parity_keys) for r in samples):
         raise RuntimeError(f"Output parity failed for {mode}; timing comparison is invalid")
+    if any("runtime" in row for row in samples):
+        for label, rows in grouped.items():
+            if not all("runtime" in row for row in rows) or any(
+                    row["runtime"] != rows[0]["runtime"] for row in rows):
+                raise RuntimeError(f"Inconsistent runtime identity for {mode} {label}")
     metrics = ("ready_seconds", "settled_marker_seconds", "startup_to_editable_seconds",
                "review_from_marker_seconds", "startup_to_reference_index_seconds",
                "review_from_click_to_accepted_input_seconds", "startup_to_accepted_input_seconds")
@@ -675,13 +722,16 @@ def _run(args) -> dict:
             raise ValueError(f"Not a PictureCapture package root: {root}")
     package_identities = {label: _package_identity(root, getattr(args, label + "_installed") is not None)
                           for label, root in import_roots.items()}
+    interpreters = {label: _trial_python(args, label) for label in checkouts}
     results = []
     summaries = {}
     with tempfile.TemporaryDirectory(prefix="pc-startup-benchmark-") as directory:
         base = Path(directory)
         fixture = base / "fixture"
         _fixture(fixture, args.pages, args.reference_words, args.scan_mode, args.reference_script, args.first_page_rows)
-        source_hash = hashlib.sha256((fixture / "page-0000.png").read_bytes()).hexdigest()
+        source = fixture / "page-0000.png"
+        source_hash = hashlib.sha256(source.read_bytes()).hexdigest()
+        expected_source_rgb = _fixture_rgb_witness(source)
         for mode in args.mode:
             if baseline is None:
                 sequence = ["candidate"] * args.repeats
@@ -704,10 +754,11 @@ def _run(args) -> dict:
                     env = _isolated_environment(home, checkout, import_roots[label])
                     launch_ns = perf_counter_ns()
                     result = subprocess.run(
-                        [sys.executable, "-P", str(Path(__file__).resolve()), "--trial",
+                        [interpreters[label], "-P", str(Path(__file__).resolve()), "--trial",
                          str(project), "--checkout", str(checkout), "--mode", mode,
                          "--reference-words", str(args.reference_words),
                          "--import-root", str(import_roots[label]), "--source-hash", source_hash,
+                         "--expected-source-rgb", expected_source_rgb,
                          "--appearance-mode", args.appearance_mode,
                          *(["--profile-stages"] if args.profile_stages else []),
                          *(["--profile-theme-only"] if args.profile_theme_only else [])],
@@ -720,11 +771,26 @@ def _run(args) -> dict:
                                            f"{result.stdout[-4000:]}\n{result.stderr[-4000:]}")
                     # Runtime diagnostic prints can precede the final JSON.
                     record = json.loads(result.stdout.strip().splitlines()[-1])
+                    if record.get("source_rgb_sha256") != expected_source_rgb or not isinstance(record.get("runtime"), dict):
+                        raise RuntimeError(f"{mode} {label} missing independent source/runtime witness")
                     _record_process_launch(record, launch_ns)
                     record["case"] = label
                     results.append(record)
             samples = [r for r in results if r["mode"] == mode]
             summaries[mode] = _summarize(samples, mode, checkouts, expected_repeats=args.repeats)
+    runtime_by_case = {}
+    for row in results:
+        previous = runtime_by_case.setdefault(row["case"], row["runtime"])
+        if previous != row["runtime"]:
+            raise RuntimeError(f"Inconsistent runtime across modes for {row['case']}")
+    # Checkout lock digests are provenance, not proof that an arbitrary
+    # supplied interpreter was installed from those bytes; runtime versions
+    # above come from the actual timed child processes.
+    lock_digests = {
+        label: hashlib.sha256((checkout / "uv.lock").read_bytes()).hexdigest()
+        if (checkout / "uv.lock").is_file() else None
+        for label, checkout in checkouts.items()
+    }
     return {"synthetic": True, "filesystem_cache": "fixture copied; not cold-disk",
             "scan_mode": args.scan_mode, "pages": args.pages, "image_size": [WIDTH, HEIGHT],
             "appearance_mode": args.appearance_mode, "first_page_rows": args.first_page_rows,
@@ -732,6 +798,11 @@ def _run(args) -> dict:
             "repeats_per_case": args.repeats,
             "revisions": {label: _revision(checkout) for label, checkout in checkouts.items()},
             "packages": package_identities,
+            "comparison_environment": ("separate baseline runtime; end-to-end revision and runtime comparison"
+                                       if args.baseline_python else "shared candidate runtime"),
+            "runtime_by_case": runtime_by_case,
+            "checkout_lock_sha256": lock_digests,
+            "expected_source_rgb_sha256": expected_source_rgb,
             "summary": summaries, "trials": results}
 
 
@@ -741,6 +812,8 @@ def main() -> int:
     parser.add_argument("--candidate", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--baseline-installed", type=Path, help="installed package root for baseline")
     parser.add_argument("--candidate-installed", type=Path, help="installed package root for candidate")
+    parser.add_argument("--baseline-python", type=Path,
+                        help="isolated historical Python runtime for baseline only; candidate uses this process")
     parser.add_argument("--scan-mode", choices=["RGB", "RGB-color", "1", "L", "LA", "RGBA", "P", "P-alpha"], default="RGB")
     parser.add_argument("--reference-script", choices=["basic-cjk", "rare-cjk"], default="basic-cjk")
     parser.add_argument("--mode", choices=MODES, action="append")
@@ -757,16 +830,20 @@ def main() -> int:
     parser.add_argument("--checkout", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--import-root", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--source-hash", help=argparse.SUPPRESS)
+    parser.add_argument("--expected-source-rgb", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.trial is not None:
         print(json.dumps(_trial(args.trial, args.mode[0], args.reference_words, args.checkout,
                                 args.import_root, args.source_hash, profile_stages=args.profile_stages,
-                                appearance_mode=args.appearance_mode, profile_theme_only=args.profile_theme_only),
+                                appearance_mode=args.appearance_mode, profile_theme_only=args.profile_theme_only,
+                                expected_source_rgb=args.expected_source_rgb),
                          ensure_ascii=True))
         return 0
     args.mode = list(dict.fromkeys(args.mode or ["maximized"]))
     if args.baseline_installed and not args.baseline:
         parser.error("--baseline-installed requires --baseline for revision provenance")
+    if args.baseline_python and not args.baseline:
+        parser.error("--baseline-python requires --baseline for revision provenance")
     if args.pages < 1 or args.reference_words < 1 or args.repeats < 1:
         parser.error("pages, reference words and repeats must be positive")
     if args.baseline and args.repeats % 2:
