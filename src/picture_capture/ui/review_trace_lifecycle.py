@@ -77,6 +77,39 @@ class _CropDelivery:
 _crop_delivery = ContextVar("review_crop_delivery", default=None)
 
 
+class _ProvenGrayReviewCrops(list):
+    """A private worker delivery of RGB crops from an exact gray source."""
+
+
+def native_gray_review_crops(crops):
+    """Carry gray provenance only for wholly native, opaque RGB outputs.
+
+    The caller has proved the source and native resampling path; this
+    shape check rejects a noncanonical output. This list is private until
+    the existing delivery/owner witness accepts it.
+    """
+    from PIL.Image import Image
+
+    if all(type(crop) is Image and crop.mode == "RGB"
+           and "transparency" not in crop.info for crop in crops):
+        return _ProvenGrayReviewCrops(crops)
+    return crops
+
+
+def review_delivery_proves_gray(review, index, crop):
+    """Only trust the exact adopted crop during its own synchronous paint.
+
+    A borrowed list, another view, old delivery, later theme repaint or a
+    row-height replacement has no proof. Do not persist crop provenance or
+    retain additional Pillow objects after the delivery callback.
+    """
+    delivery = _crop_delivery.get()
+    return (delivery is not None and delivery.review is review
+            and delivery.adopted and type(delivery.crops) is _ProvenGrayReviewCrops
+            and 0 <= index < len(delivery.crops)
+            and delivery.crops[index] is crop)
+
+
 @contextmanager
 def owned_review_crop_delivery(review, crops):
     """Release private worker pixels if the native renderer refuses adoption.

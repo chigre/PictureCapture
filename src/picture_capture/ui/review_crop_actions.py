@@ -6,8 +6,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
-from PIL import Image as _PillowImage
+from PIL import Image as _PillowImage, ImageTk as _PillowImageTk
+from contextlib import closing
+from .appearance import (
+    themed_display_image as _native_themed_display_image,
+    _dark_grayscale_display_image, normalize_appearance_mode,
+)
+from .review_trace_lifecycle import review_delivery_proves_gray
 from .rgb_resize import resize_review_crop
+
+_NATIVE_PHOTO = _PillowImageTk.PhotoImage
 
 if TYPE_CHECKING:
     from PIL import ImageTk
@@ -281,6 +289,15 @@ def _ordinary_review_photo(self, deps: ReviewCropDeps, index: int) -> ImageTk.Ph
     ImageTk = deps.ImageTk
     themed_display_image = deps.themed_display_image
     crop = self._review_display_crops[index]
+    mode = self.parent.appearance_mode
+    if (themed_display_image is _native_themed_display_image
+            and ImageTk is _PillowImageTk and ImageTk.PhotoImage is _NATIVE_PHOTO
+            and normalize_appearance_mode(mode) == "dark"
+            and review_delivery_proves_gray(self, index, crop)):
+        # The owned gray-source crop is already canonical RGB. Skip the
+        # HSV split/composite/merge and the redundant per-strip gray proof.
+        with closing(crop.getchannel("R")) as gray, closing(_dark_grayscale_display_image(gray)) as themed:
+            return ImageTk.PhotoImage(themed)
     themed = themed_display_image(crop, self.parent.appearance_mode)
     try:
         return ImageTk.PhotoImage(themed)

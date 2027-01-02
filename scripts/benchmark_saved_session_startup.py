@@ -47,7 +47,7 @@ FIXTURE_MARKER = ".pc-synthetic-startup-benchmark"
 
 
 def _fixture(root: Path, pages: int, reference_words: int, scan_mode: str = "RGB",
-             reference_script: str = "basic-cjk") -> None:
+             reference_script: str = "basic-cjk", first_page_rows: int = 32) -> None:
     from PIL import Image, ImageDraw
     from picture_capture import __version__
     from picture_capture.io.formats import pdic_path, write_pdic
@@ -56,14 +56,21 @@ def _fixture(root: Path, pages: int, reference_words: int, scan_mode: str = "RGB
     from picture_capture.proofreading.classification import SIDECAR_FORMAT, classification_sidecar_path
 
     prefix = {"basic-cjk": "字典詞", "rare-cjk": "啁𠯩"}[reference_script]
+    if not 1 <= first_page_rows <= 128:
+        raise ValueError("first-page rows must be 1–128")
+    row_step = min(120, (HEIGHT - 360) // first_page_rows)
     root.mkdir()
     first = root / "page-0000.png"
     with Image.new("RGB", (WIDTH, HEIGHT), "white") as image:
         draw = ImageDraw.Draw(image)
-        for j in range(32):
-            y = 180 + 120 * j
+        for j in range(first_page_rows):
+            y = 180 + row_step * j
             draw.rectangle((80, y, 250, y + 24), fill=(25, 25, 25))
             draw.rectangle((400, y, 2500, y + 12), fill=(50, 50, 50))
+        if scan_mode == "RGB-color":
+            # A single off-grid saturated mark must invalidate the full
+            # source-gray proof, even if almost all pixels are neutral.
+            image.putpixel((401, 181), (20, 50, 80))
         if scan_mode in {"P", "P-alpha"}:
             # Binary and multi-opacity indexed scans exercise dictionary
             # PNG normalization paths without private scans.
@@ -79,7 +86,7 @@ def _fixture(root: Path, pages: int, reference_words: int, scan_mode: str = "RGB
                 else:
                     scan.save(first, transparency=white_index)
         else:
-            with image.convert(scan_mode) as scan:
+            with image.convert("RGB" if scan_mode == "RGB-color" else scan_mode) as scan:
                 scan.save(first)
     ensure_project_storage(root, __version__)
     AppSettings(
@@ -97,7 +104,7 @@ def _fixture(root: Path, pages: int, reference_words: int, scan_mode: str = "RGB
         if i:
             shutil.copyfile(first, page)
         rows = (
-            [Entry(f"{prefix}{j:06d}", 80, 180 + 120 * j) for j in range(32)]
+            [Entry(f"{prefix}{j:06d}", 80, 180 + row_step * j) for j in range(first_page_rows)]
             if i == 0
             else [Entry(f"詞{j}", 20 + 40 * (j % 8), 20 + 40 * j) for j in range(96)]
         )
@@ -211,6 +218,7 @@ def _profile_targets(module):
     from picture_capture.crop import publish
     from picture_capture.ui import project_session_workflow, review_workspace_workflow, review_reference_workflow, review_crop_geometry
     from picture_capture.ui.startup_review_seed import StartupScanCapture, StartupReviewSeed
+    from picture_capture.ui import appearance, review_crop_actions
     app = module.PictureCaptureApp
     review = module.ReviewWindow
     return [
@@ -257,6 +265,12 @@ def _profile_targets(module):
         ("review_source_verify", review_workspace_workflow, "source_file_digest"),
         ("review_crop_geometry", review_crop_geometry, "_review_crop_context"),
         ("review_tk_rows", review, "render_rows"),
+        ("review_tk_crop_photo", review, "_ordinary_review_photo"),
+        ("dark_gray_theme", appearance, "_dark_grayscale_display_image"),
+        # The Review owner has its own native function alias; profiling the
+        # appearance module alone misses these direct proven-gray calls.
+        *(([("review_owned_gray_theme", review_crop_actions, "_dark_grayscale_display_image")])
+          if hasattr(review_crop_actions, "_dark_grayscale_display_image") else []),
         ("review_initial_layout", review, "_initialize_review_layout_and_rows"),
         ("review_crop_decode", review_workspace_workflow, "normalize_owned_decoder_rgb"),
         ("review_crop_resize", review_workspace_workflow, "resize_review_crop"),
@@ -280,7 +294,8 @@ def _seed_pixel_bytes(app):
 
 def _trial(project: Path, mode: str, reference_words: int, checkout: Path,
            import_root: Path | None = None, source_hash: str | None = None, *,
-           profile_stages: bool = False) -> dict:
+           profile_stages: bool = False, appearance_mode: str = "light",
+           profile_theme_only: bool = False) -> dict:
     home = Path(os.environ["HOME"]).resolve()
     if (not (project / FIXTURE_MARKER).is_file() or not (home / FIXTURE_MARKER).is_file()
             or project.resolve().parent != home.parent):
@@ -306,7 +321,7 @@ def _trial(project: Path, mode: str, reference_words: int, checkout: Path,
     session_path.write_text(json.dumps({
         "last_project": str(project), "last_page": "page-0000.png", "last_page_index": 0,
         "image_suffix": ".png", "view_zoom_percent": 35, "workspace_mode": MODES[mode],
-        "appearance_mode": "light",
+        "appearance_mode": appearance_mode,
     }, ensure_ascii=False), encoding="utf-8")
     source = project / "page-0000.png"
     # Exclude the artificial session write from launch latency. The parent
@@ -323,7 +338,12 @@ def _trial(project: Path, mode: str, reference_words: int, checkout: Path,
         finally:
             fit_times.append(perf_counter() - then)
 
-    targets = _profile_targets(module) if profile_stages else []
+    targets = _profile_targets(module) if profile_stages or profile_theme_only else []
+    if profile_theme_only:
+        # Full profiling wraps resampler functions, intentionally disabling
+        # the native identity proof. Isolate the painter diagnostic instead.
+        targets = [target for target in targets
+                   if target[0] in {"review_tk_crop_photo", "review_owned_gray_theme"}]
     with (patch.object(module.PictureCaptureApp, fit_name, measured_fit),
           _measure_stages(targets) as stages,
           _measure_worker_turns(module.PictureCaptureApp, profile_stages) as turns):
@@ -397,6 +417,15 @@ def _trial(project: Path, mode: str, reference_words: int, checkout: Path,
             for crop in review._review_display_crops:
                 digest.update(str((crop.size, crop.mode)).encode("ascii"))
                 digest.update(crop.tobytes())
+            # Verify the actual themed Tk crop images, not only canonical
+            # Pillow crops. Keep this readback outside the measured interval.
+            if len(review.thumbnails) != len(review._review_display_crops) or len(review.thumbnails) != len(rows):
+                raise RuntimeError("Review displayed crop/row cardinality changed")
+            review_display_digest = hashlib.sha256()
+            for photo in review.thumbnails:
+                with closing(ImageTk.getimage(photo)) as displayed:
+                    review_display_digest.update(str((displayed.size, displayed.mode)).encode("ascii"))
+                    review_display_digest.update(displayed.tobytes())
             reference_digest = hashlib.sha256()
             # Hash outside the timed interval, including stable tie order
             # and exact occurrences rather than just index cardinality.
@@ -417,7 +446,7 @@ def _trial(project: Path, mode: str, reference_words: int, checkout: Path,
             if hashlib.sha256(source.read_bytes()).hexdigest() != source_hash:
                 raise RuntimeError("benchmark source scan was modified")
             return {
-                "mode": mode, "python": sys.version.split()[0],
+                "mode": mode, "appearance_mode": appearance_mode, "python": sys.version.split()[0],
                 "tk": str(app.tk.call("package", "provide", "Tk")),
                 "platform": platform.platform(),
                 "package_root": str(package_root),
@@ -432,7 +461,7 @@ def _trial(project: Path, mode: str, reference_words: int, checkout: Path,
                 "startup_to_reference_index_seconds": indexed - start,
                 "native_fit_seconds": fit_times,
                 **({"inclusive_stage_seconds": {name: list(times) for name, times in {**stages, **turns}.items()}}
-                   if profile_stages else {}),
+                   if profile_stages or profile_theme_only else {}),
                 # Disjoint wall-clock intervals, not nested CPU attribution.
                 "script_entry_ns": _SCRIPT_ENTRY_NS,
                 "phase_seconds": {
@@ -449,6 +478,8 @@ def _trial(project: Path, mode: str, reference_words: int, checkout: Path,
                 },
                 "rows": rows, "crop_sha256": digest.hexdigest(), "source_sha256": source_hash,
                 "main_display_sha256": display_digest.hexdigest(),
+                "review_display_sha256": review_display_digest.hexdigest(),
+                "review_crop_pixels": [crop.width * crop.height for crop in review._review_display_crops],
                 "reference_sha256": reference_digest.hexdigest(),
             }
         finally:
@@ -496,6 +527,13 @@ def _summarize(samples: list[dict], mode: str, labels, *, expected_repeats=None)
     reference = samples[0]
     parity_keys = ("rows", "crop_sha256", "source_sha256", "main_display_sha256", "reference_sha256",
                    "view_scale", "viewport")
+    # Older stored reports do not contain these new witnesses; fresh trials
+    # always produce them. Mixed or mismatched witnesses invalidate comparison.
+    for key in ("appearance_mode", "review_display_sha256", "review_crop_pixels"):
+        if any(key in row for row in samples):
+            if not all(key in row for row in samples):
+                raise RuntimeError(f"Output parity witness missing for {mode}: {key}")
+            parity_keys += (key,)
     if not all(all(r[key] == reference[key] for key in parity_keys) for r in samples):
         raise RuntimeError(f"Output parity failed for {mode}; timing comparison is invalid")
     metrics = ("ready_seconds", "settled_marker_seconds", "startup_to_editable_seconds",
@@ -592,7 +630,7 @@ def _run(args) -> dict:
     with tempfile.TemporaryDirectory(prefix="pc-startup-benchmark-") as directory:
         base = Path(directory)
         fixture = base / "fixture"
-        _fixture(fixture, args.pages, args.reference_words, args.scan_mode, args.reference_script)
+        _fixture(fixture, args.pages, args.reference_words, args.scan_mode, args.reference_script, args.first_page_rows)
         source_hash = hashlib.sha256((fixture / "page-0000.png").read_bytes()).hexdigest()
         for mode in args.mode:
             if baseline is None:
@@ -620,7 +658,9 @@ def _run(args) -> dict:
                          str(project), "--checkout", str(checkout), "--mode", mode,
                          "--reference-words", str(args.reference_words),
                          "--import-root", str(import_roots[label]), "--source-hash", source_hash,
-                         *(["--profile-stages"] if args.profile_stages else [])],
+                         "--appearance-mode", args.appearance_mode,
+                         *(["--profile-stages"] if args.profile_stages else []),
+                         *(["--profile-theme-only"] if args.profile_theme_only else [])],
                         cwd=home, env=env,
                         capture_output=True, text=True, encoding="utf-8",
                         timeout=150,
@@ -637,6 +677,7 @@ def _run(args) -> dict:
             summaries[mode] = _summarize(samples, mode, checkouts, expected_repeats=args.repeats)
     return {"synthetic": True, "filesystem_cache": "fixture copied; not cold-disk",
             "scan_mode": args.scan_mode, "pages": args.pages, "image_size": [WIDTH, HEIGHT],
+            "appearance_mode": args.appearance_mode, "first_page_rows": args.first_page_rows,
             "reference_words": args.reference_words, "reference_script": args.reference_script,
             "repeats_per_case": args.repeats,
             "revisions": {label: _revision(checkout) for label, checkout in checkouts.items()},
@@ -650,14 +691,18 @@ def main() -> int:
     parser.add_argument("--candidate", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--baseline-installed", type=Path, help="installed package root for baseline")
     parser.add_argument("--candidate-installed", type=Path, help="installed package root for candidate")
-    parser.add_argument("--scan-mode", choices=["RGB", "1", "L", "LA", "RGBA", "P", "P-alpha"], default="RGB")
+    parser.add_argument("--scan-mode", choices=["RGB", "RGB-color", "1", "L", "LA", "RGBA", "P", "P-alpha"], default="RGB")
     parser.add_argument("--reference-script", choices=["basic-cjk", "rare-cjk"], default="basic-cjk")
     parser.add_argument("--mode", choices=MODES, action="append")
+    parser.add_argument("--appearance-mode", choices=("light", "dark"), default="light")
+    parser.add_argument("--first-page-rows", type=int, default=32)
     parser.add_argument("--pages", type=int, default=1000)
     parser.add_argument("--reference-words", type=int, default=360000)
     parser.add_argument("--repeats", type=int, default=4)
     parser.add_argument("--json", type=Path)
     parser.add_argument("--profile-stages", action="store_true", help="separate diagnostic; inclusive timings, not comparable to uninstrumented trials")
+    parser.add_argument("--profile-theme-only", action="store_true",
+                        help="profile the native Review painter without wrapping its resampler proof")
     parser.add_argument("--trial", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--checkout", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--import-root", type=Path, help=argparse.SUPPRESS)
@@ -665,7 +710,8 @@ def main() -> int:
     args = parser.parse_args()
     if args.trial is not None:
         print(json.dumps(_trial(args.trial, args.mode[0], args.reference_words, args.checkout,
-                                args.import_root, args.source_hash, profile_stages=args.profile_stages),
+                                args.import_root, args.source_hash, profile_stages=args.profile_stages,
+                                appearance_mode=args.appearance_mode, profile_theme_only=args.profile_theme_only),
                          ensure_ascii=True))
         return 0
     args.mode = list(dict.fromkeys(args.mode or ["maximized"]))
@@ -680,7 +726,7 @@ def main() -> int:
     if args.json:
         args.json.write_text(rendered + "\n", encoding="utf-8")
     print(json.dumps(report["summary"], indent=2, ensure_ascii=False))
-    if args.profile_stages:
+    if args.profile_stages or args.profile_theme_only:
         for trial in report["trials"]:
             print("Inclusive stage diagnostic (not additive):", json.dumps({
                 name: {"calls": len(times), "seconds": sum(times)}

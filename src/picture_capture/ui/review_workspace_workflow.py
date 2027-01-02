@@ -16,7 +16,8 @@ from .rgb_resize import (
 )
 from .overlay_layout_helpers import review_auto_fit_zoom as _canonical_review_auto_fit_zoom
 from .review_initial_priority import finish_initial_crop_priority, release_initial_crop_priority
-from .review_trace_lifecycle import note_review_crop_delivery, owned_review_crop_delivery
+from .review_trace_lifecycle import note_review_crop_delivery, owned_review_crop_delivery, native_gray_review_crops
+from PIL import Image as _PillowImage
 from .startup_review_seed import current_startup_review_seed
 
 from dataclasses import dataclass
@@ -36,6 +37,11 @@ if TYPE_CHECKING:
 
 
 _NATIVE_TEXT_INSERT = _NativeText.insert
+_NATIVE_GRAY_CROP_STEPS = (
+    compact_review_crop, dense_review_gray_source, finish_compact_review_crop, resize_review_crop,
+    _PillowImage.Image.crop, _PillowImage.Image.resize, _PillowImage.Image.convert,
+    _PillowImage.Image.getchannel,
+)
 
 
 def _read_crop_source_bytes(path: Path) -> bytes:
@@ -734,6 +740,17 @@ def _request_render_rows(
         crops: list[Image.Image] = []
         gray_page = None
         compact_source = seeded is not None and grayscale and image.mode == "L"
+        # Native crop/resample operations cannot introduce unequal RGB
+        # bands into a proven gray source. Injected pixel adapters keep
+        # their historical theme path, even when they return RGB.
+        native_gray = (
+            grayscale and getattr(deps, "compact_seed_allowed", False)
+            and Image is _PillowImage and type(image) is _PillowImage.Image
+            and all(current is native for current, native in zip(
+                (compact_review_crop, dense_review_gray_source, finish_compact_review_crop, resize_review_crop,
+                 _PillowImage.Image.crop, _PillowImage.Image.resize, _PillowImage.Image.convert,
+                 _PillowImage.Image.getchannel), _NATIVE_GRAY_CROP_STEPS, strict=True))
+        )
         transferred = False
         try:
             try:
@@ -843,8 +860,12 @@ def _request_render_rows(
                 return None
             if witness[1] != source_digest:
                 raise OSError("源图已变化，请重新加载页面后重试")
+            # Source bytes and geometry have been independently verified.
+            # Let the synchronous native painter reuse the gray proof only
+            # during this exact delivery (not future replacement crops).
+            result_crops = native_gray_review_crops(crops) if native_gray else crops
             transferred = True
-            return crops, effective_zoom, witness
+            return result_crops, effective_zoom, witness
         finally:
             if not transferred:
                 for crop in crops:

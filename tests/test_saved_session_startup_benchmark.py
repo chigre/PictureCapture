@@ -320,3 +320,22 @@ def test_startup_summary_rejects_missing_process_or_phase_measurements():
     candidate["phase_seconds"] = {}
     with pytest.raises(RuntimeError, match="inconsistent phase timing"):
         benchmark._summarize([baseline, candidate], "maximized", ("baseline", "candidate"))
+
+
+@pytest.mark.parametrize("key", ["appearance_mode", "review_display_sha256", "review_crop_pixels"])
+def test_new_theme_witness_drift_or_missing_invalidates_comparison(key):
+    first = dict(case="baseline", rows=[("字", 1, 2)], crop_sha256="pixels",
+                 source_sha256="source", main_display_sha256="main", reference_sha256="ref",
+                 view_scale=0.35, viewport=[900, 600], ready_seconds=1,
+                 settled_marker_seconds=2, startup_to_editable_seconds=3,
+                 review_from_marker_seconds=1, startup_to_reference_index_seconds=4,
+                 review_from_click_to_accepted_input_seconds=1.1, startup_to_accepted_input_seconds=3.1,
+                 appearance_mode="dark", review_display_sha256="theme", review_crop_pixels=[20000])
+    second = {**first, "case": "candidate"}
+    assert benchmark._summarize([first, second], "maximized", ("baseline", "candidate"))["exact_output_parity"]
+    second[key] = "changed"
+    with pytest.raises(RuntimeError, match="Output parity"):
+        benchmark._summarize([first, second], "maximized", ("baseline", "candidate"))
+    del second[key]
+    with pytest.raises(RuntimeError, match="Output parity"):
+        benchmark._summarize([first, second], "maximized", ("baseline", "candidate"))
