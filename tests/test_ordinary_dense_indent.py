@@ -647,3 +647,10 @@ def test_chapter_straddling_the_gutter_needs_one_isolated_oversized_component(ca
         assert reconcile_indent_entries(image, layout, result) is result
     else:
         assert result is markers
+
+
+@pytest.mark.parametrize("empty_side", [0, 1])
+def test_spanning_initial_ignores_column_without_a_body_model(empty_side):
+    gray, layout, markers = _column([0, 34] * 12, range(0, 24, 2), 34)
+    layout.columns.insert(empty_side, SimpleNamespace(body_mode=None))
+    assert reconcile_indent_entries(Image.fromarray(gray), layout, markers) is markers

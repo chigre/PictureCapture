@@ -317,6 +317,9 @@ def _spanning_initial(image: Image.Image, layout: DictionaryPageLayout, scale: f
     """
     if len(layout.columns) != 2:
         return None
+    # A column with no usable body model may have no line geometry.
+    if any(getattr(col, "body_mode", None) is None for col in layout.columns):
+        return None
     left, right = layout.columns
     if (not left.lines or len(right.lines) < 2 or not 0 < right.left - left.right <= 3 * scale
             or min(left.right - left.left, right.right - right.left) < 7 * scale):
