@@ -87,6 +87,11 @@ from . import wizard_bootstrap as _wizard_bootstrap
 from . import wizard_template_interactions as _wizard_template_interactions
 
 
+# Keep the injected historical writer seam for compatibility; native saves
+# use a single verified Settings/Profile transaction.
+_NATIVE_SETTINGS_TO_JSON = AppSettings.to_json
+_NATIVE_WRITE_PROJECT_PROFILE = write_project_profile
+
 # Preserve public setup globals and their runtime monkeypatch hooks.
 OCR_LANGUAGE_LABEL_TO_VALUE = _wizard_catalog.OCR_LANGUAGE_LABEL_TO_VALUE
 OCR_TO_INDEX_LANGUAGE = _wizard_catalog.OCR_TO_INDEX_LANGUAGE
@@ -648,6 +653,13 @@ class ProjectProfileWizard(tk.Toplevel):
             "settings_path": settings_path,
             "write_project_profile": write_project_profile,
             "project_profile_path": project_profile_path,
+            "publish_profile_pair": (
+                _wizard_persistence.publish_current_profile_pair
+                if type(getattr(vars(self).get("parent"), "settings", None)) is AppSettings
+                and AppSettings.to_json is _NATIVE_SETTINGS_TO_JSON
+                and write_project_profile is _NATIVE_WRITE_PROJECT_PROFILE
+                else None
+            ),
         })
 
     def _save_profile_progress(

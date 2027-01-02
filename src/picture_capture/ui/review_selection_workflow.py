@@ -5,14 +5,19 @@ bindings are captured afresh by a frozen per-call dependency snapshot.
 """
 from __future__ import annotations
 
+from .line_edit_lock import block_line_edit_if_locked
+
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from copy import deepcopy
 from pathlib import Path
 
-from ..proofreading.candidate_delete import _load_unambiguous_json
+from ..ocr.entry_metadata_matching import match_entry_metadata, optional_ocr_number
+from ..proofreading.manual_selection_source import _validated_manual_selection
+from ..proofreading.text_helpers import candidate_source_xy
 from ..proofreading.transactions import _atomic_bytes, _bytes_or_absent
+from .page_load_payload import ocr_mapping_rows, read_optional_page_ocr
 
 if TYPE_CHECKING:
     import tkinter as tk
@@ -43,26 +48,6 @@ def _paddle_cache_path(self, deps: ReviewSelectionDeps) -> Path | None:
 def _manual_selection_path(self, deps: ReviewSelectionDeps) -> Path | None:
     cache = self._paddle_cache_path()
     return cache.with_name(f"{cache.stem}_manual_selection.json") if cache else None
-
-def _validated_manual_selection(path: Path, stem: str) -> tuple[bytes | None, dict]:
-    """A display fallback must never authorize wiping human selection bytes."""
-    source = _bytes_or_absent(path)
-    if source is None:
-        return None, {"version": 1, "overrides": {}}
-    try:
-        document = _load_unambiguous_json(source)
-    except (UnicodeError, ValueError, TypeError) as exc:
-        raise RuntimeError("R3 人工候选选择文件损坏或含歧义字段，拒绝覆盖") from exc
-    if (
-        not isinstance(document, dict)
-        or type(document.get("version", 1)) is not int
-        or document.get("version", 1) != 1
-        or ("page" in document and document["page"] != stem)
-        or not isinstance(document.get("overrides"), dict)
-    ):
-        raise RuntimeError("R3 人工候选选择格式或页归属不可信，拒绝覆盖")
-    document.setdefault("version", 1)
-    return source, document
 
 
 def _manual_override_preflight(self, cand: dict | None = None) -> bool:
@@ -142,6 +127,8 @@ def _flush_pending_manual_override(self, deps: ReviewSelectionDeps) -> None:
     if path is None or payload is None:
         return
     verify_pending_manual_source(self, str(payload.get("page", "")))
+    from ..proofreading.main_ocr_choice_guard import verify_main_ocr_choice_manual_publication
+    verify_main_ocr_choice_manual_publication(self)
     source_pin = self.__dict__["_pending_manual_override_origin"]
     # A same-file atomic replace avoids truncating the original on I/O
     # failure. Byte preflight is optimistic, NOT an OS atomic compare-and-swap.
@@ -217,7 +204,7 @@ def _queue_proofreading_add_evidence(self, deps: ReviewSelectionDeps, x: int, y:
     source = verified_ocr_preedit_fingerprints(cache, pdic_path(page))
     state["_pending_evidence_add"] = (page, old, (int(x), int(y)), source)
 
-def _flush_proofreading_add_evidence(self, deps: ReviewSelectionDeps) -> None:
+def _flush_proofreading_add_evidence(self, deps: ReviewSelectionDeps) -> bool | None:
     """Record the manual click only after a successfully saved PDIC."""
     snapshot = self.__dict__.pop("_pending_evidence_add", None)
     if not isinstance(snapshot, tuple):
@@ -241,6 +228,7 @@ def _flush_proofreading_add_evidence(self, deps: ReviewSelectionDeps) -> None:
         status = getattr(self, "status_var", None)
         if status is not None:
             status.set("词条已保存，但本地新增词条日志写入失败。")
+        return False
 
 def _queue_proofreading_candidate_evidence(self, deps: ReviewSelectionDeps, cand: dict, selected: bool) -> None:
     """Keep one pre-save checkbox snapshot; coalesced edits are ambiguous."""
@@ -269,7 +257,7 @@ def _queue_proofreading_candidate_evidence(self, deps: ReviewSelectionDeps, cand
             str(cand.get("word", "")),
             int(cand.get("source_x", 0)), int(cand.get("source_y", 0)),
         )
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, OverflowError):
         return
     if override is None:
         return
@@ -308,7 +296,7 @@ def _queue_proofreading_candidate_evidence(self, deps: ReviewSelectionDeps, cand
         position_switch, source,
     )
 
-def _flush_proofreading_candidate_evidence(self, deps: ReviewSelectionDeps) -> None:
+def _flush_proofreading_candidate_evidence(self, deps: ReviewSelectionDeps) -> bool | None:
     """Only after PDIC and delayed manual-selection sidecar are both saved."""
     snapshot = self.__dict__.pop("_pending_evidence_toggle", None)
     if not isinstance(snapshot, tuple):
@@ -352,11 +340,11 @@ def _flush_proofreading_candidate_evidence(self, deps: ReviewSelectionDeps) -> N
         status = getattr(self, "status_var", None)
         if status is not None:
             status.set("候选选择已保存，但本地校对日志写入失败。")
+        return False
 
 def _schedule_deferred_page_save(self, deps: ReviewSelectionDeps, *, sync_editors: bool = True) -> None:
     """Coalesce rapid checkbox edits while preserving an exact page snapshot."""
     replace = deps.replace
-    tk = deps.tk
     project = self.__dict__.get("project")
     current_page = self.__dict__.get("current_page")
     image = self.__dict__.get("image")
@@ -389,16 +377,29 @@ def _schedule_deferred_page_save(self, deps: ReviewSelectionDeps, *, sync_editor
         self.pages_tuple(),
         int(self.current_index),
     )
+    deferred_job = self.__dict__.get("_deferred_save_job")
+    job = None
+
+    def flush_if_current():
+        if (job is not None and self.__dict__.get("_deferred_save_job") == job
+                and self.__dict__.get("_deferred_save_snapshot") is snapshot):
+            self._flush_deferred_page_save()
+
+    # A failed replacement registration must not change the previously
+    # queued owner's pin, snapshot or timer.
+    job = self.after(self._deferred_save_delay_ms, flush_if_current)
+    if not job:
+        raise RuntimeError("未能注册延迟保存")
     self._deferred_save_page = current_page
     self._deferred_save_snapshot = snapshot
     self._deferred_save_pdic_origin = source_pin
-    deferred_job = self.__dict__.get("_deferred_save_job")
+    self._deferred_save_job = job
     if deferred_job is not None:
         try:
             self.after_cancel(deferred_job)
-        except tk.TclError:
+        except Exception:
+            # A stale callback is inert even if Tk could not cancel it.
             pass
-    self._deferred_save_job = self.after(self._deferred_save_delay_ms, self._flush_deferred_page_save)
 
 _PENDING_MANUAL_KEYS = (
     "_pending_manual_override_path",
@@ -450,10 +451,9 @@ def _owned_entry_for_candidate(self, cand: dict):
         return owners[0]
     # No verified owner: do not create a second Entry at an occupied
     # coordinate under a different/legacy blank candidate_id.
-    try:
-        xy = (int(cand.get("source_x", 0)), int(cand.get("source_y", 0)))
-    except (TypeError, ValueError) as exc:
-        raise RuntimeError("候选缺少可信原图 X/Y") from exc
+    xy = candidate_source_xy(cand)
+    if xy is None:
+        raise RuntimeError("候选缺少可信原图 X/Y")
     if any((int(row.x), int(row.y)) == xy for row in self.entries):
         raise RuntimeError("候选原图坐标已由其他或无主词头占用")
     return None
@@ -480,7 +480,27 @@ def set_candidate_selected(self, deps: ReviewSelectionDeps, cand: dict, selected
         if selected and group and row is not cand and isinstance(row, dict)
         and str(row.get("position_group_id", "")) == group
     ]
+    # Tk delegates missing attributes to its interpreter; use Python instance
+    # state so root windows and not-yet-initialized test roots cannot recurse.
+    lock_app = self.__dict__.get("parent") or self
+    if bool(vars(lock_app).get("_line_edit_locked", False)):
+        try:
+            existing_entry = _owned_entry_for_candidate(self, cand)
+            sibling_entries = [_owned_entry_for_candidate(self, row) for row in siblings]
+        except RuntimeError as exc:
+            self.status_var.set(f"候选未更改：{exc}")
+            return False
+        changes_geometry = (
+            (selected and existing_entry is None)
+            or (not selected and existing_entry is not None)
+            or any(entry is not None for entry in sibling_entries)
+        )
+        if changes_geometry:
+            block_line_edit_if_locked(lock_app, "通过OCR候选新增或删除词条画线")
+            return False
     try:
+        if any(candidate_source_xy(row) is None for row in (cand, *siblings)):
+            raise RuntimeError("候选缺少可信原图 X/Y")
         if not _manual_override_preflight(self, cand):
             return False
         for sibling in siblings:
@@ -547,7 +567,7 @@ def set_candidate_selected(self, deps: ReviewSelectionDeps, cand: dict, selected
         page = getattr(self, "current_page", None)
         if page is not None:
             verify_pending_manual_source(self, page.stem)
-    except (OSError, ValueError, TypeError, RuntimeError, AttributeError) as exc:
+    except (OSError, ValueError, TypeError, OverflowError, RuntimeError, AttributeError) as exc:
         _restore_pending_manual(self, pending_before)
         _restore_pending_evidence(self, evidence_before)
         self.status_var.set(f"候选未更改：人工选择未能完整暂存，{exc}")
@@ -570,6 +590,7 @@ def set_candidate_selected(self, deps: ReviewSelectionDeps, cand: dict, selected
                 pass
     removed_entries: list[WordEntry] = []
     added_entries: list[WordEntry] = []
+    overlays_touched = False
     try:
         for sibling in siblings:
             sibling_entry = _owned_entry_for_candidate(self, sibling)
@@ -596,6 +617,7 @@ def set_candidate_selected(self, deps: ReviewSelectionDeps, cand: dict, selected
         target_var = self.candidate_check_vars.get(cid)
         if target_var is not None:
             target_var.set(bool(selected))
+        overlays_touched = True
         self._update_entry_overlays_local(
             removed=removed_entries, added=added_entries,
         )
@@ -616,10 +638,18 @@ def set_candidate_selected(self, deps: ReviewSelectionDeps, cand: dict, selected
                 pass
         _restore_pending_manual(self, pending_before)
         _restore_pending_evidence(self, evidence_before)
-        # A previous timer may already have been cancelled. Refuse further
-        # stale writes rather than guessing whether that callback survives.
-        self.__dict__["_deferred_save_uncertain"] = True
-        self.status_var.set(f"候选未更改：界面/延迟保存失败，请重开页面核对：{exc}")
+        view_needs_refresh = False
+        if overlays_touched:
+            try:
+                self._update_entry_overlays_local(
+                    removed=added_entries, added=removed_entries,
+                )
+            except Exception:
+                view_needs_refresh = True
+        # Only in-memory staging was attempted. The earlier timer is still
+        # owned by its original snapshot; a retry is safe without reopening.
+        hint = "请刷新界面后重试" if view_needs_refresh else "可直接重试"
+        self.status_var.set(f"候选未更改：界面/延迟保存失败，{hint}：{exc}")
         return False
     variant = str(cand.get("position_variant", "refined"))
     if selected and variant in {"original", "anchor"}:
@@ -637,6 +667,14 @@ def apply_candidate_choice(
         return
     if self.__dict__.get("_deferred_save_uncertain", False):
         self.status_var.set("候选未更改：先前 PDIC/人工选择保存不确定，请重开页面核对。")
+        return
+    # Preserve the raw candidate inventory: a malformed duplicate is still
+    # a duplicate and cannot authorize an otherwise irreversible manual choice.
+    cid = str(cand.get("candidate_id") or "")
+    if not cid or sum(str(row.get("candidate_id") or "") == cid
+                      for row in getattr(self, "ocr_review_candidates", ())
+                      if isinstance(row, dict)) != 1:
+        self.status_var.set("候选未更改：候选 ID 缺失或归属不唯一。")
         return
     try:
         if not _manual_override_preflight(self, cand):
@@ -672,7 +710,7 @@ def apply_candidate_choice(
             parser_score=(float(updated.get("score")) if updated.get("score") is not None else None),
             manually_selected=True,
         )
-    except (OSError, ValueError, TypeError, RuntimeError, AttributeError) as exc:
+    except (OSError, ValueError, TypeError, OverflowError, RuntimeError, AttributeError) as exc:
         self.status_var.set(f"候选未更改：OCR 替代来源无效，{exc}")
         return
 
@@ -681,6 +719,15 @@ def apply_candidate_choice(
         old_entry = _owned_entry_for_candidate(self, cand)
     except RuntimeError as exc:
         self.status_var.set(f"候选未更改：{exc}")
+        return
+    # Tk delegates missing attributes to its interpreter; use Python instance
+    # state so root windows and not-yet-initialized test roots cannot recurse.
+    lock_app = self.__dict__.get("parent") or self
+    if bool(vars(lock_app).get("_line_edit_locked", False)) and (
+        old_entry is None
+        or (int(new_entry.x), int(new_entry.y)) != (int(old_entry.x), int(old_entry.y))
+    ):
+        block_line_edit_if_locked(lock_app, "通过OCR候选新增或移动词条画线")
         return
     original_entries = list(self.entries)
     original_candidate = deepcopy(cand)
@@ -697,7 +744,7 @@ def apply_candidate_choice(
             cand, selected=True, word=word, engine=engine, defer=True,
         )
         verify_pending_manual_source(self, page.stem)
-    except (OSError, ValueError, TypeError, RuntimeError, AttributeError) as exc:
+    except (OSError, ValueError, TypeError, OverflowError, RuntimeError, AttributeError) as exc:
         _restore_pending_manual(self, pending_before)
         self.status_var.set(f"候选未更改：人工决定未完成暂存，{exc}")
         return
@@ -816,64 +863,37 @@ def _restore_entry_ocr_metadata(self, deps: ReviewSelectionDeps, payload: dict |
         return
     if payload is None:
         path = ocr_cache_root(self.project.root) / f"{self.current_page.stem}.json"
-        if not path.exists():
-            return
-        try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
-        except Exception:
-            return
+        payload = read_optional_page_ocr(path, json_module=json)
     try:
-        meta = list(payload.get("final_entries") or [])
+        meta = ocr_mapping_rows(payload.get("final_entries"))
         # Review candidates may have been manually toggled after the last OCR
         # cache write; use them as metadata fallback for PDIC rows.
-        for cand in payload.get("review_candidates") or []:
-            if not isinstance(cand, dict):
-                continue
+        for cand in ocr_mapping_rows(payload.get("review_candidates")):
+            issue_types = cand.get("issue_types")
             meta.append({
                 "word": cand.get("word", ""), "x": cand.get("source_x", 0), "y": cand.get("source_y", 0),
                 "confidence": cand.get("confidence"), "ocr_source": cand.get("final_engine", ""),
                 "alphabetical_warning": cand.get("alphabetical_warning", ""),
                 "candidate_id": cand.get("candidate_id", ""), "final_engine": cand.get("final_engine", ""),
-                "issue_type": ",".join(cand.get("issue_types", []) or []), "parser_score": cand.get("score"),
+                "issue_type": ",".join(x for x in issue_types if isinstance(x, str))
+                if isinstance(issue_types, list) else "", "parser_score": cand.get("score"),
             })
     except Exception:
         return
     if not meta:
         return
-    used: set[int] = set()
-    for entry in self.entries:
-        best = None
-        best_distance = None
-        for i, item in enumerate(meta):
-            if i in used:
-                continue
-            try:
-                x = int(item.get("x", entry.x)); y = int(item.get("y", entry.y))
-            except (TypeError, ValueError):
-                continue
-            if abs(x - entry.x) > 12:
-                continue
-            word = str(item.get("word", ""))
-            word_penalty = 0 if not entry.word or not word or entry.word.casefold() == word.casefold() else 12
-            distance = abs(y - entry.y) + word_penalty
-            if distance <= 18 and (best_distance is None or distance < best_distance):
-                best = (i, item); best_distance = distance
-        if best is None:
-            continue
-        i, item = best; used.add(i)
-        value = item.get("confidence")
-        try:
-            entry.confidence = float(value) if value is not None else None
-        except (TypeError, ValueError):
-            entry.confidence = None
+    for entry, item in match_entry_metadata(self.entries, meta):
+        entry.confidence = optional_ocr_number(item.get("confidence"))
         entry.ocr_source = str(item.get("ocr_source", ""))
         entry.alphabetical_warning = str(item.get("alphabetical_warning", ""))
         entry.candidate_id = str(item.get("candidate_id", ""))
         entry.final_engine = str(item.get("final_engine", item.get("ocr_source", "")))
         entry.issue_type = str(item.get("issue_type", ""))
-        try:
-            entry.parser_score = float(item.get("parser_score")) if item.get("parser_score") is not None else None
-        except (TypeError, ValueError):
-            entry.parser_score = None
+        entry.parser_score = optional_ocr_number(item.get("parser_score"))
         entry.manually_selected = bool(item.get("manually_selected", False))
+    if callable(ocr_cache_root) and getattr(self.project, "root", None) is not None:
+        from ..proofreading.typed_word_save import restore_typed_metadata
+        cache = ocr_cache_root(self.project.root) / f"{self.current_page.stem}.json"
+        restore_typed_metadata(self, cache.with_name(f"{cache.stem}_manual_selection.json"),
+                               ocr_mapping_rows(payload.get("review_candidates")))
 

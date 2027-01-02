@@ -217,3 +217,22 @@ def test_shortcuts_are_located_and_wired_in_permanent_main_toolbar():
     assert 'row=9 + index if extreme else 3' in source
     assert "refresh_workspace_mode_shortcut_buttons(self)" in pointer_source
     assert "app.workspace_edit_shortcut_buttons.append(button)" in source
+
+
+def test_layout_shortcut_refuses_unreadable_draft_before_changing_flags():
+    from picture_capture.ui import workspace_mode_shortcuts as shortcuts
+
+    notices = []
+    app = SimpleNamespace(
+        entry_editor_bindings=[(object(), object())],
+        review_window=None,
+        status_var=SimpleNamespace(set=notices.append),
+    )
+
+    def refused():
+        raise RuntimeError("draft retained")
+
+    app._sync_entry_editor_texts = refused
+    shortcuts.toggle_workspace_layout(app)
+    assert notices == ["draft retained"]
+    assert not hasattr(app, "_layout_visualization_previous_hide_value")

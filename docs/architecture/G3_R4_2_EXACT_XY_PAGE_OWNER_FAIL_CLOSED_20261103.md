@@ -5,14 +5,14 @@
 ## Verified fail-first counterexample
 Previously `int(change["x"])` and `int(change["y"])` truncated nonintegral values, and numeric strings also aliased valid row coordinates. A crafted `x=3.9, y=4` change could write to the actual marker at (3,4), despite never identifying that exact source pixel. The low-level writer also did not reject a page argument different from `pages[page_index]`, ignored a conflicting `change["page_index"]`, and wrote/reformatted an unchanged PDIC when the input batch was empty.
 
-Test-only [`e68d0559`](https://github.com/chigre/Picture_Capture/commit/e68d055972d0d493ca8e2655c7d57ecc30dcdbda) introduces 11 synthetic cases: fractional XY, bool XY, string XY, wrong page, wrong per-change page, out-of-range index, zero edits and a valid integer positive control. [RED CI #41610202553](https://github.com/chigre/Picture_Capture/actions/runs/41610202553) failed all six OS/Python jobs on the 10 intended negative/no-op cases; Ubuntu3.13 **10 failed/5450 passed/3 skipped**; RED Risk-tier gate failed as expected. This is evidence of old bugs, not passing acceptance.
+Test-only [`e68d0559`](https://github.com/chigre/PictureCapture/commit/e68d055972d0d493ca8e2655c7d57ecc30dcdbda) introduces 11 synthetic cases: fractional XY, bool XY, string XY, wrong page, wrong per-change page, out-of-range index, zero edits and a valid integer positive control. [RED CI #41610202553](https://github.com/chigre/PictureCapture/actions/runs/41610202553) failed all six OS/Python jobs on the 10 intended negative/no-op cases; Ubuntu3.13 **10 failed/5450 passed/3 skipped**; RED Risk-tier gate failed as expected. This is evidence of old bugs, not passing acceptance.
 
 ## Bounded source fix and exact-head verification
-[`b4ed2bad`](https://github.com/chigre/Picture_Capture/commit/b4ed2bad40c39e00732c55ba25323104444660de) limits source XY to real integral coordinates (`operator.index`, explicit bool refusal), validates `page_index`, matching page and per-change ownership, and returns `([], [])` for an empty batch without reading or writing PDIC. The canonical source file and call-time injected writer stay in place; there is no schema migration.
+[`b4ed2bad`](https://github.com/chigre/PictureCapture/commit/b4ed2bad40c39e00732c55ba25323104444660de) limits source XY to real integral coordinates (`operator.index`, explicit bool refusal), validates `page_index`, matching page and per-change ownership, and returns `([], [])` for an empty batch without reading or writing PDIC. The canonical source file and call-time injected writer stay in place; there is no schema migration.
 
-- [CI #41610298182](https://github.com/chigre/Picture_Capture/actions/runs/41610298182): six Windows/macOS/Ubuntu × Python3.10/3.13 jobs **SUCCESS**, Risk tier and Risk-tier CI gate **SUCCESS**; Ubuntu Python3.13 **5460 passed/3 skipped**.
-- [OCR #41610298176](https://github.com/chigre/Picture_Capture/actions/runs/41610298176): Windows/macOS/Ubuntu **3/3 SUCCESS**.
-- [CodeQL #41610293695](https://github.com/chigre/Picture_Capture/actions/runs/41610293695): Analyze Python/Actions **2/2 SUCCESS**.
+- [CI #41610298182](https://github.com/chigre/PictureCapture/actions/runs/41610298182): six Windows/macOS/Ubuntu × Python3.10/3.13 jobs **SUCCESS**, Risk tier and Risk-tier CI gate **SUCCESS**; Ubuntu Python3.13 **5460 passed/3 skipped**.
+- [OCR #41610298176](https://github.com/chigre/PictureCapture/actions/runs/41610298176): Windows/macOS/Ubuntu **3/3 SUCCESS**.
+- [CodeQL #41610293695](https://github.com/chigre/PictureCapture/actions/runs/41610293695): Analyze Python/Actions **2/2 SUCCESS**.
 - Documentation architecture check **SKIPPED, NOT PASS**. The later docs checkpoint has its own HEAD and must independently pass exact-head gates.
 
 ## Unchanged safety boundaries

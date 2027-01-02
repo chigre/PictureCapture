@@ -15,6 +15,8 @@ def dispatch_readonly_ui_worker(
     worker: Callable[..., Any],
     on_done: Callable[[Any], None],
     on_failed: Callable[[Any, Any], None],
+    *,
+    on_discard: Callable[[Any], None] | None = None,
 ) -> bool:
     """Deliver at most one terminal callback only after launch acknowledgement.
 
@@ -27,12 +29,29 @@ def dispatch_readonly_ui_worker(
     buffered = [None]
     claimed = [False]
 
+    def discard(payload):
+        if on_discard is not None:
+            on_discard(payload)
+
+    def reject_launch():
+        launch_state[0] = "rejected"
+        early = buffered[0]
+        buffered[0] = None
+        if early is not None and early[0] == "done":
+            discard(early[1])
+        on_failed(None, None)
+        return False
+
     def terminal(kind: str, payload: Any) -> None:
         if claimed[0] or launch_state[0] == "rejected":
+            if kind == "done":
+                discard(payload)
             return
         if launch_state[0] == "pending":
             if buffered[0] is None:
                 buffered[0] = (kind, payload)
+            elif kind == "done" and not (buffered[0][0] == "done" and buffered[0][1] is payload):
+                discard(payload)
             return
         claimed[0] = True
         if kind == "done":
@@ -49,16 +68,10 @@ def dispatch_readonly_ui_worker(
     try:
         generation = start_worker(key, worker, done, failed)
     except Exception:
-        launch_state[0] = "rejected"
-        buffered[0] = None
-        on_failed(None, None)
-        return False
+        return reject_launch()
 
     if generation == -1:
-        launch_state[0] = "rejected"
-        buffered[0] = None
-        on_failed(None, None)
-        return False
+        return reject_launch()
 
     launch_state[0] = "accepted"
     if buffered[0] is not None:

@@ -289,6 +289,12 @@ def suppress_proven_bracket_body_continuations(
                 )
                 if first_x is None or first_x <= eligible[index]:
                     continue
+                # Mode centers are drift-normalized, while first_x is raw.
+                # A slanted column can move both adjacent starts past the
+                # nominal body threshold. Require a real local inset too.
+                prior_x = _first_ink_after_separator(gray, int(previous.y), left, reference)
+                if prior_x is not None and first_x - prior_x < reference * .25:
+                    continue
                 rejected.add(id(item))
                 events.append({
                     "column": index,

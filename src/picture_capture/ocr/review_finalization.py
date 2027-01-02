@@ -314,7 +314,10 @@ def _deduplicate_selected_cjk_review_candidates(
         # pronunciation/radical metadata inside the same entry.
         left_v = int(left.get("_axis_v", left.get("source_y", 0)))
         right_v = int(right.get("_axis_v", right.get("source_y", 0)))
-        if single_cjk_special:
+        if keeper.get("manual_override"):
+            # Keep the entire manually selected point, including rotated axes.
+            position_row = keeper
+        elif single_cjk_special:
             position_row = left if left_v <= right_v else right
         else:
             position_row = left if left_v >= right_v else right
@@ -327,7 +330,7 @@ def _deduplicate_selected_cjk_review_candidates(
             if position_row.get(key) is not None:
                 keeper[key] = position_row.get(key)
         for engine in ("paddle", "tesseract", "lens"):
-            if not (keeper.get(engine, {}) or {}).get("y") and (loser.get(engine, {}) or {}).get("y") is not None:
+            if (keeper.get(engine, {}) or {}).get("y") is None and (loser.get(engine, {}) or {}).get("y") is not None:
                 keeper[engine] = dict(loser.get(engine, {}) or {})
         issues = list(keeper.get("issue_types", []) or [])
         if "NEAR_Y_DUPLICATE_MERGED" not in issues:

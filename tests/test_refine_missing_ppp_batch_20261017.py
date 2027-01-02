@@ -88,14 +88,13 @@ def test_refine_existing_ppp_still_uses_existing_mask_and_does_not_redetect(
     image.close()
 
 
-def test_missing_ppp_in_generic_layout_still_fails_closed(tmp_path):
+def test_missing_ppp_in_generic_layout_continues_unmasked(tmp_path):
     from picture_capture.layout.illustration_mask import mask_large_illustrations_for_layout
-    settings = AppSettings()
-    settings.layout_mask_illustrations = True
-    settings.layout_mask_illustrations_use_existing = True
-    page = tmp_path / "scan.png"
-    with pytest.raises(FileNotFoundError):
-        mask_large_illustrations_for_layout(
-            Image.new("RGB", (120, 160), "white"), settings,
-            source_image_path=page,
+    settings = AppSettings(layout_mask_illustrations=True,
+                           layout_mask_illustrations_use_existing=True)
+    with Image.new("RGB", (120, 160), "white") as image:
+        result, stats = mask_large_illustrations_for_layout(
+            image, settings, source_image_path=tmp_path / "scan.png",
         )
+        assert result is image
+        assert stats.reuse_skipped_reason

@@ -74,6 +74,8 @@ def delete_owned_review_candidate(
     # after sorting the Entries.
     candidates[0]["selected"] = False
     app.entries[:] = [row for row in app.entries if row is not entry]
+    from .review_structural_redraw import remember_committed_membership
+    remember_committed_membership(review)
     check = getattr(app, "candidate_check_vars", {}).get(cid)
     if check is not None:
         try:

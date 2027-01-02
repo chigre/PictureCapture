@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 import subprocess
 import sys
@@ -83,7 +84,20 @@ def test_gui_and_worker_profiles_share_one_core_composition_root() -> None:
 
     assert "from .core import CoreServices, build_core_services" in bootstrap_init
     assert "from .core import build_core_services" in gui
-    assert "core_services = build_core_services()" in gui
+    owner = next(node for node in ast.parse(gui).body
+                 if isinstance(node, ast.FunctionDef) and node.name == "prepare_gui_application")
+    calls = [node for node in ast.walk(owner) if isinstance(node, ast.Call)
+             and isinstance(node.func, ast.Name) and node.func.id == "build_core_services"]
+    assert len(calls) == 1
+    # The cold-start composition call must execute directly before importing
+    # the GUI app, rather than merely appearing in a comment or nested branch.
+    direct = [node for node in owner.body
+              if (isinstance(node, ast.Expr) and node.value is calls[0])
+              or (isinstance(node, ast.Assign) and node.value is calls[0])]
+    assert len(direct) == 1
+    app_import = next(node for node in owner.body if isinstance(node, ast.ImportFrom)
+                      and node.level == 2 and any(name.name == "app" for name in node.names))
+    assert direct[0].lineno < app_import.lineno
     assert "from .core import build_core_services" in worker
     assert "core_services = build_core_services()" in worker
 

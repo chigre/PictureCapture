@@ -25,7 +25,12 @@ IDENTITY_FIELDS = frozenset({
     "dictionary_full_name", "dictionary_abbreviation", "dictionary_isbn",
     "dictionary_body_page_range", "image_suffix", "page_bookmarks",
     "wordslist_path", "illustrated_page_overrides",
+    # These describe a specific volume's workflow and test evidence, not
+    # a reusable recognition or layout parameter.
+    "focused_review_page_range", "profile_setup_version",
+    "profile_last_validated_pages",
 })
+CROP_PAGE_FIELDS = frozenset({"special_pages", "page_overrides"})
 
 
 def default_template_path() -> Path:
@@ -44,7 +49,7 @@ def _crop_parameters(project_root: Path | None) -> dict[str, Any]:
         return {}
     # Page-specific crop overrides belong to the source volume.
     return {key: value for key, value in loaded.items()
-            if key not in {"special_pages", "page_overrides"}}
+            if key not in CROP_PAGE_FIELDS}
 
 
 def capture_parameters(
@@ -94,12 +99,25 @@ def load_parameters(
 ) -> dict[str, Any] | None:
     if source_project is None:
         return _read_snapshot(default_template_path() if default_path is None else default_path)
-    settings_file = settings_path(Path(source_project))
+    from ..persistence.configuration_scope import (
+        configuration_directory_scope, require_clear_configuration_routes,
+    )
+    root = Path(source_project).expanduser().resolve()
+    require_clear_configuration_routes(root)
+    settings_file = settings_path(root)
     if not settings_file.is_file():
         raise FileNotFoundError(f"现有项目没有已保存的参数：{settings_file}")
-    return capture_parameters(
-        AppSettings.from_json(settings_file), Path(source_project),
-    )
+    # Do not read a half-published native Wizard pair or a superseded
+    # legacy route. This scope coordinates Settings/Profile, not crop writers.
+    with configuration_directory_scope(settings_file.parent):
+        def verify_route():
+            require_clear_configuration_routes(root)
+            if settings_path(root) != settings_file:
+                raise RuntimeError("Project configuration route changed; reopen source project")
+        verify_route()
+        snapshot = capture_parameters(AppSettings.from_json(settings_file), root)
+        verify_route()
+        return snapshot
 
 
 def apply_parameters_to_project(
@@ -117,7 +135,10 @@ def apply_parameters_to_project(
         if name in AppSettings.__dataclass_fields__ and name not in IDENTITY_FIELDS:
             setattr(project.settings, name, value)
     project.settings.to_json(settings_path(project.root))
-    crop = snapshot["crop_settings"]
+    # Old user templates may contain volume-specific crop keys. Filter at
+    # application as well as capture; never trust an old snapshot's scope.
+    crop = {key: value for key, value in snapshot["crop_settings"].items()
+            if key not in CROP_PAGE_FIELDS}
     if crop:
         file = crop_settings_path(project.root, CROP_FILENAME)
         # Never propagate old page-specific fields or overwrite existing
@@ -151,7 +172,7 @@ def save_dialog_parameters_as_default(dialog: Any) -> None:
     messagebox.showinfo(
         "默认参数已保存",
         "以后新建项目将自动使用这些布局、OCR、切图等参数。"
-        "词典名称、图片格式、当前页书签和旧卷逐页数据不会复制。",
+        "词典名称、图片格式、书签、校对页码范围、Profile 验证记录和旧卷逐页数据不会复制。",
         parent=dialog,
     )
 

@@ -263,6 +263,12 @@ def infer_dictionary_page_layout(
     )
     seed = max(8.0, float(getattr(page_settings, "character_height", 26) or 26))
 
+    if len(starts) > 1 and effective.layout_column_separator_mode != "absent":
+        from ..geometry.layout_gutter_rule import exclude_crossing_divider
+
+        for previous_right, left in zip(rights, starts[1:]):
+            exclude_crossing_divider(page_ink, previous_right, left, top, seed)
+
     def column_strips(
         scale: float,
         limit_bottom: int,

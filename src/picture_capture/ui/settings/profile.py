@@ -382,15 +382,24 @@ def on_profile_language_changed(
         dialog.vars.get("ocr_language").get()
         if dialog.vars.get("ocr_language") else ""
     )
+    writing = (
+        str(dialog.vars["layout_writing_mode"].get())
+        if dialog.vars.get("layout_writing_mode") else "horizontal-tb"
+    )
+    context = (language, writing)
+    # A focus-out with the same language is not a request to reset the
+    # backend overrides. Actual context changes still remap defaults.
+    if update_profile_paddle and context == getattr(dialog, "_last_profile_language_context", None):
+        dialog._refresh_sort_choices()
+        dialog._refresh_profile_summary()
+        dialog._refresh_profile_status()
+        return
+    dialog._last_profile_language_context = context
     base = next((part.strip() for part in language.split("+") if part.strip()), "")
     if update_profile_paddle and dialog.vars.get("paddle_language") is not None:
         recommended = profile.paddle_language_by_language.get(base)
         if recommended:
             dialog.vars["paddle_language"].set(recommended)
-    writing = (
-        str(dialog.vars.get("layout_writing_mode").get())
-        if dialog.vars.get("layout_writing_mode") else "horizontal-tb"
-    )
     for name, value in language_effective_settings(language, writing).items():
         if name in dialog.vars and (
             update_profile_paddle or name != "paddle_language"

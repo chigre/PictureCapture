@@ -10,6 +10,11 @@ dialog class without creating a dependency back into ``app.py``.
 """
 
 FIELDS = [
+        ("复合大字头最低墨迹高度比", "ordinary_compound_head_min_height_ratio", float),
+        ("复合大字头栏首检测宽度比", "ordinary_compound_head_lane_width_ratio", float),
+        ("主界面图片滚动键", "keyboard_scroll_main_mode", str),
+        ("校对界面滚动键", "keyboard_scroll_review_mode", str),
+        ("方向键滚动步长", "keyboard_scroll_units", int),
         ("共享分析图去噪强度", "analysis_denoise_strength", str),
         ("词典完整名称", "dictionary_full_name", str),
         ("词典缩写名称", "dictionary_abbreviation", str),
@@ -22,7 +27,7 @@ FIELDS = [
         ("单栏宽距", "column_width", float), ("起始点 Y", "start_y", float),
         ("正文结束 Y", "bottom_y", int), ("首栏 X", "manual_x", float),
         ("正文缩进", "body_indent", float), ("单行字高", "character_height", float),
-        ("行间空白", "row_padding", float), ("向右比例 %", "right_ratio", float),
+        ("行间空白", "row_padding", float), ("横线显示长度（%栏宽）", "right_ratio", float),
         ("切图宽度(%栏)", "crop_width_percent", float),
         ("VB 向右比例 1/x", "ordinary_right_divisor", float),
         ("物理行墨迹投影采样宽度（%栏宽）", "physical_row_projection_width_percent", float),
@@ -197,13 +202,13 @@ CHECK_GROUPS = [
         ("共享分析图自适应去噪", "analysis_denoise_enabled"),
         ("Layout 专用去噪", "layout_denoise_enabled"),
         ("启用按原图尺寸缩图估计（实验）", "layout_scale_enabled"),
-        ("50% 可用：分栏数", "layout_scale_columns"),
-        ("50% 可用：单栏宽", "layout_scale_column_width"),
-        ("50% 可用：栏间距", "layout_scale_gutter"),
-        ("50% 可用：正文起始 Y", "layout_scale_start_y"),
-        ("50% 可用：首栏 X", "layout_scale_manual_x"),
-        ("50% 可用：字高", "layout_scale_character_height"),
-        ("50% 可用：行间空", "layout_scale_row_padding"),
+        ("缩图可用：分栏数", "layout_scale_columns"),
+        ("缩图可用：单栏宽", "layout_scale_column_width"),
+        ("缩图可用：栏间距", "layout_scale_gutter"),
+        ("缩图可用：正文起始 Y", "layout_scale_start_y"),
+        ("缩图可用：首栏 X", "layout_scale_manual_x"),
+        ("缩图可用：字高", "layout_scale_character_height"),
+        ("缩图可用：行间空", "layout_scale_row_padding"),
             ("使用自动版面参数", "ordinary_auto_layout"),
             ("分栏数", "ordinary_auto_columns"),
             ("正文起始Y", "ordinary_auto_start_y"),
@@ -243,7 +248,7 @@ COMMON_FIELDS = (
     )
 
 NORMAL_COMMON_FIELDS = (
-        "body_indent", "horizontal_tolerance", "character_height", "row_padding",
+        "body_indent", "horizontal_tolerance",
     )
 
 NORMAL_ADVANCED_FIELDS = (
@@ -257,7 +262,7 @@ NORMAL_ADVANCED_FIELDS = (
     )
 
 OCR_COMMON_FIELDS = (
-        "ocr_language", "paddle_preprocessing",
+        "paddle_preprocessing",
         "paddle_band_width_ratio", "paddle_left_tolerance",
     )
 
@@ -283,7 +288,7 @@ DISPLAY_FIELDS = (
 
 PROJECT_RUNTIME_FIELDS = (
         "batch_interval", "tesseract_language",
-        "paddle_ocr_version", "paddle_max_input_side",
+        "paddle_ocr_version",
     )
 
 EXPERT_FIELDS = (
@@ -312,8 +317,14 @@ SETTING_UNITS = {
         "upward_ratio": "1/x", "analysis_left": "% 图宽", "analysis_right": "% 图宽",
         "row_step_multiplier": "×行高", "column_track_radius": "% 单栏宽",
         "column_track_block_height": "% 正文高度", "column_track_max_step": "% 分块高度",
+        "paddle_height_ratio": "× 中位字高", "paddle_boldness_ratio": "墨迹密度比",
+        "paddle_min_candidate_score": "综合分", "paddle_rec_score_threshold": "0–1",
+        "paddle_alignment_min_similarity": "0–1",
+        "paddle_header_rule_ink_ratio": "墨迹比例 0–1",
+        "paddle_lens_default_confidence": "0–1", "paddle_lens_timeout": "秒",
         "paddle_band_width_ratio": "%", "paddle_band_left_margin": "原图px",
         "paddle_left_tolerance": "% 单栏宽", "paddle_max_input_side": "px",
+        "paddle_separator_search_ratio": "× 行高", "separator_y_max_shift_ratio": "× 行高",
         "paddle_separator_safety_px": "原图px", "paddle_separator_band_radius": "原图px",
         "paddle_separator_roi_width_ratio": "%", "paddle_separator_column_margin": "原图px",
         "paddle_header_search_height": "% 图高", "paddle_header_rule_margin": "原图px",
@@ -328,11 +339,20 @@ SETTING_UNITS = {
         "illustration_outline_width": "px",
         "illustration_label_border_width": "px",
         "illustration_label_font_size": "pt", "main_entry_font_size": "pt",
+        "ref_box_width_lines": "×行高", "ref_box_height_lines": "×行高",
+        "ref_match_threshold": "0.60–0.999", "ref_match_scale_tolerance_percent": "±%",
+        "ref_box_font_size": "pt", "ref_text_label_gap": "px", "ref_text_label_padding": "px",
+        "ref_box_fill_opacity": "%", "ref_box_filled_opacity": "%",
+        "ref_text_label_background_opacity": "%",
+        "main_entry_x_ratio": "栏宽比 0–1.25",
         "review_entry_font_size": "pt", "review_entry_vertical_padding": "px",
         "review_single_cjk_line_height": "原图px", "review_zoom_percent": "%",
     }
 
 SETTING_SPIN = {
+        "ordinary_compound_head_min_height_ratio": (0.90, 1.60, 0.05),
+        "ordinary_compound_head_lane_width_ratio": (1.30, 2.20, 0.05),
+        "keyboard_scroll_units": (1, 10, 1),
         "separator_y_ink_safe_max_fraction": (0.01, 0.30, 0.01),
         "separator_y_ink_safe_ink_threshold": (0, 255, 1),
         "separator_y_ink_safe_existing_ink_ratio": (0.0, 0.20, 0.005),
@@ -355,9 +375,16 @@ SETTING_SPIN = {
         "column_track_radius": (0.5, 50.0, 0.5),
         "column_track_block_height": (0.5, 25.0, 0.5),
         "column_track_max_step": (0.5, 50.0, 0.5),
+        "paddle_height_ratio": (0.5, 3.0, 0.05), "paddle_boldness_ratio": (0.5, 3.0, 0.05),
+        "paddle_min_candidate_score": (0.0, 12.0, 0.1),
+        "paddle_rec_score_threshold": (0.0, 1.0, 0.01),
+        "paddle_alignment_min_similarity": (0.0, 1.0, 0.01),
+        "paddle_header_rule_ink_ratio": (0.05, 0.98, 0.01),
+        "paddle_lens_default_confidence": (0.0, 1.0, 0.01),
         "paddle_band_width_ratio": (1.0, 100.0, 0.1), "paddle_band_left_margin": (0, 5000, 1),
         "paddle_left_tolerance": (0.0, 100.0, 0.1), "paddle_max_input_side": (256, 20000, 64),
-        "paddle_separator_safety_px": (0, 1000, 1),
+        "paddle_separator_search_ratio": (0.05, 0.80, 0.05),
+        "paddle_separator_safety_px": (0, 50, 1),
         "paddle_separator_band_radius": (0, 200, 1),
         "paddle_separator_roi_width_ratio": (10.0, 100.0, 0.1),
         "paddle_separator_column_margin": (0, 2000, 1),
@@ -374,20 +401,35 @@ SETTING_SPIN = {
         "illustration_outline_width": (1, 20, 1),
         "illustration_label_border_width": (1, 20, 1),
         "illustration_label_font_size": (5, 200, 1),
+        "ref_box_width_lines": (0.25, 20.0, 0.25),
+        "ref_box_height_lines": (0.25, 20.0, 0.25),
+        "ref_match_threshold": (0.60, 0.999, 0.01),
+        "ref_match_scale_tolerance_percent": (0.0, 50.0, 1.0),
+        "ref_box_font_size": (6, 72, 1),
+        "ref_text_label_gap": (0, 60, 1), "ref_text_label_padding": (0, 24, 1),
+        "ref_box_fill_opacity": (0.0, 100.0, 5.0),
+        "ref_box_filled_opacity": (0.0, 100.0, 5.0),
+        "ref_text_label_background_opacity": (0.0, 100.0, 5.0),
         "main_entry_font_size": (5, 200, 1), "review_entry_font_size": (6, 200, 1),
+        "main_entry_x_ratio": (0.0, 1.25, 0.01),
         "review_entry_vertical_padding": (0, 30, 1),
         "review_single_cjk_line_height": (0, 500, 1), "review_zoom_percent": (0.0, 250.0, 0.5),
     }
 
 SETTING_HELP_IMAGES = _help_catalog.SETTING_HELP_IMAGES
 
+_SCROLL_KEY_CHOICES = {"方向键 + Page Up/Down（默认）": "both",
+                       "仅方向键": "arrows", "仅 Page Up/Down": "pages", "关闭": "off"}
 SETTING_CHOICES = {
+        "keyboard_scroll_main_mode": dict(_SCROLL_KEY_CHOICES),
+        "keyboard_scroll_review_mode": dict(_SCROLL_KEY_CHOICES),
         "ref_box_action_position": {
             "上方靠右（默认）": "above_right",
             "上方靠左": "above_left",
             "右侧": "right_side",
         },
         "analysis_denoise_strength": {"关闭": "off", "弱": "weak", "自动": "auto", "强": "strong"},
+        "illustration_detect_size_unit": {"%": "%", "px": "px"},
         "analysis_threshold_mode": {
             "自动（推荐，等同 Otsu）": "auto",
             "Otsu 全页阈值": "otsu",
@@ -462,13 +504,13 @@ NORMAL_CHECKS = (
         ("共享分析图自适应去噪", "analysis_denoise_enabled"),
         ("Layout 专用去噪", "layout_denoise_enabled"),
         ("启用按原图尺寸缩图估计（实验）", "layout_scale_enabled"),
-        ("50% 可用：分栏数", "layout_scale_columns"),
-        ("50% 可用：单栏宽", "layout_scale_column_width"),
-        ("50% 可用：栏间距", "layout_scale_gutter"),
-        ("50% 可用：正文起始 Y", "layout_scale_start_y"),
-        ("50% 可用：首栏 X", "layout_scale_manual_x"),
-        ("50% 可用：字高", "layout_scale_character_height"),
-        ("50% 可用：行间空", "layout_scale_row_padding"),
+        ("缩图可用：分栏数", "layout_scale_columns"),
+        ("缩图可用：单栏宽", "layout_scale_column_width"),
+        ("缩图可用：栏间距", "layout_scale_gutter"),
+        ("缩图可用：正文起始 Y", "layout_scale_start_y"),
+        ("缩图可用：首栏 X", "layout_scale_manual_x"),
+        ("缩图可用：字高", "layout_scale_character_height"),
+        ("缩图可用：行间空", "layout_scale_row_padding"),
         ("跟随栏左缘倾斜/弯曲", "follow_column_deformation"),
         ("使用自动版面参数", "ordinary_auto_layout"),
         ("分栏数", "ordinary_auto_columns"),

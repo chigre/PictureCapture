@@ -12,6 +12,7 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 import base64
+import errno
 import json
 import os
 import stat
@@ -19,6 +20,7 @@ import tempfile
 from typing import Any
 
 from ..io.formats import parse_pdic_bytes, pdic_path
+from ..persistence.file_lock import exclusive_file_lock
 from ..persistence.project_storage import (
     note_page_artifact_edit,
     page_sections_read_path_for_image,
@@ -48,9 +50,6 @@ class SavedSnapshot:
     section_bytes: bytes | None = None
     profile_path: Path | None = None
     profile_bytes: bytes | None = None
-    # Save authority is independent of optional in-memory replay evidence.
-    # An incomplete history witness can never authorize Undo/Redo.
-    history_complete: bool = True
 
     def rows(self) -> dict[int, tuple[Any, str, int, int]]:
         return {id(item[0]): item for item in self.entries}
@@ -72,8 +71,7 @@ def _bytes_or_absent(path: Path | None) -> bytes | None:
 
 
 def snapshot_review(
-    review: Any, *, allow_unbound: bool = False, allow_evidence: bool = False,
-    allow_incomplete_history: bool = False,
+    review: Any, *, allow_unbound: bool = False,
 ) -> SavedSnapshot | None:
     """Require exact saved PDIC and object identities, no pending OCR owners."""
     app = review.parent
@@ -83,7 +81,7 @@ def snapshot_review(
             or getattr(review, "_rendered_page_stem", "") != page.stem
             or getattr(app, "_batch_active", False)
             or getattr(app, "_pending_manual_override_payload", None) is not None
-            or (getattr(app.settings, "proofreading_event_capture", False) and not allow_evidence)):
+            or getattr(app.settings, "proofreading_event_capture", False)):
         return None
     try:
         pdic = pdic_path(page)
@@ -113,31 +111,15 @@ def snapshot_review(
             return None
         manual_fn = getattr(app, "_manual_selection_path", None)
         ocr_fn = getattr(app, "_paddle_cache_path", None)
-        # Candidate reprs and Entry owners are replay evidence, not the
-        # disk-source witness used by the ordinary paired save transaction.
-        history_complete = not (
-            allow_incomplete_history
-            and getattr(app.settings, "proofreading_event_capture", False)
-        )
-        candidates = ()
-        owner_ids = ()
-        if history_complete:
-            try:
-                candidates = tuple(sorted(
-                    (str(c.get("candidate_id", "")), repr(c))
-                    for c in getattr(app, "ocr_review_candidates", ())
-                    if isinstance(c, dict)
-                ))
-                owner_ids = tuple(sorted(
-                    (id(entry), str(getattr(entry, "candidate_id", "") or ""))
-                    for entry in app.entries
-                ))
-            except (AttributeError, TypeError, ValueError, RuntimeError):
-                if not allow_incomplete_history:
-                    return None
-                history_complete = False
-                candidates = ()
-                owner_ids = ()
+        candidates = tuple(sorted(
+            (str(c.get("candidate_id", "")), repr(c))
+            for c in getattr(app, "ocr_review_candidates", ())
+            if isinstance(c, dict)
+        ))
+        owner_ids = tuple(sorted(
+            (id(entry), str(getattr(entry, "candidate_id", "") or ""))
+            for entry in app.entries
+        ))
         manual_path = manual_fn() if callable(manual_fn) else None
         ocr_path = ocr_fn() if callable(ocr_fn) else None
         section_path = page_sections_read_path_for_image(page)
@@ -149,7 +131,7 @@ def snapshot_review(
             simplified_bytes=_bytes_or_absent(simplified_review_path_for_image(page)),
             ocr_bytes=_bytes_or_absent(ocr_path),
             candidates=candidates,
-            owner_ids=owner_ids, history_complete=history_complete,
+            owner_ids=owner_ids,
             manual_path=manual_path, ocr_path=ocr_path,
             section_path=section_path, section_bytes=_bytes_or_absent(section_path),
             profile_path=profile_file, profile_bytes=_bytes_or_absent(profile_file),
@@ -165,8 +147,7 @@ def snapshot_review(
 def _undoable_committed_change(
     before: SavedSnapshot, after: SavedSnapshot, *, allow_reversal: bool = False,
 ) -> bool:
-    if (not before.history_complete or not after.history_complete
-            or before.page != after.page or not before.image_sha
+    if (before.page != after.page or not before.image_sha
             or before.image_sha != after.image_sha
             or before.candidates != after.candidates
             or before.manual_bytes != after.manual_bytes
@@ -256,6 +237,12 @@ def _recovery_path(page: Path) -> Path:
     return pdic_path(page).with_name(f".{pdic_path(page).name}.r3-inflight.json")
 
 
+def _review_publication_lock(page: Path):
+    """Serialize ordinary direct publication and recovery in this PDIC directory."""
+    lock = pdic_path(page).with_name(".r3-review-publication.lock")
+    return exclusive_file_lock(lock, timeout=0, busy_message="校对文件正在写入或恢复，请稍后重试")
+
+
 def _marker_present(marker: Path) -> bool:
     """Treat even dangling symlinks as pending R3 ownership.
 
@@ -290,30 +277,66 @@ def _valid_manual_path(page: Path, path: Path | None) -> bool:
     )
 
 
-def _create_exclusive_recovery_marker(marker: Path, data: bytes) -> None:
-    """Claim the recovery journal pathname once, without replacing a peer.
-
-    O_EXCL|O_CREAT makes marker ownership exclusive on cooperating local
-    filesystems, including Windows. A crash during writing can leave a
-    partial/empty marker: retain it to quarantine the page, never infer that
-    it is safe to start another transaction. The reader will reject invalid
-    JSON instead of deleting the marker or guessing rollback bytes.
-    """
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
-    try:
-        descriptor = os.open(marker, flags, 0o600)
-    except FileExistsError as conflict:
-        raise RuntimeError("Unresolved R3 recovery marker; refusing new undo") from conflict
+def _write_marker_bytes(descriptor: int, data: bytes) -> None:
     with os.fdopen(descriptor, "wb") as handle:
         handle.write(data)
         handle.flush()
         os.fsync(handle.fileno())
 
 
+def _claim_marker_without_replace(staged: Path, marker: Path) -> None:
+    if os.name == "nt":
+        # Native Windows rename refuses an existing destination.
+        os.rename(staged, marker)
+    else:
+        # POSIX rename would overwrite a peer; a hard link cannot.
+        os.link(staged, marker)
+
+
+def _create_exclusive_recovery_marker(marker: Path, data: bytes) -> None:
+    """Publish durable recovery bytes atomically without replacing a peer."""
+    descriptor, name = tempfile.mkstemp(
+        dir=marker.parent, prefix=f".{marker.name}.", suffix=".stage",
+    )
+    staged = Path(name)
+    try:
+        _write_marker_bytes(descriptor, data)
+        try:
+            _claim_marker_without_replace(staged, marker)
+        except OSError as error:
+            if os.name == "nt" or error.errno not in {
+                errno.ENOSYS, errno.ENOTSUP, errno.EPERM, errno.EXDEV, errno.EMLINK,
+            }:
+                raise
+            # Some removable/network filesystems don't support hard links.
+            # Keep the former exclusive claim and conservative quarantine
+            # rather than overwriting a live journal or preventing all saves.
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+            _write_marker_bytes(os.open(marker, flags, 0o600), data)
+    except FileExistsError as conflict:
+        raise RuntimeError("Unresolved R3 recovery marker; refusing new undo") from conflict
+    finally:
+        try:
+            staged.unlink(missing_ok=True)
+        except OSError:
+            # A private staging file is never a recovery marker. Its cleanup
+            # must not turn successful publication into an ambiguous failure.
+            pass
+
+
 def _stage_recovery(
     page: Path, changes: list[tuple[str, bytes | None, bytes | None]],
     *, manual_path: Path | None = None, rollback_required: bool = False,
 ) -> Path:
+    return _stage_recovery_intent(
+        page, changes, manual_path=manual_path, rollback_required=rollback_required,
+    )[0]
+
+
+def _stage_recovery_intent(
+    page: Path, changes: list[tuple[str, bytes | None, bytes | None]],
+    *, manual_path: Path | None = None, rollback_required: bool = False,
+) -> tuple[Path, bytes]:
     marker = _recovery_path(page)
     if _marker_present(marker):
         raise RuntimeError("Unresolved R3 recovery marker; refusing new undo")
@@ -346,7 +369,7 @@ def _stage_recovery(
     # Never write owned page files unless the rollback intent is durable.
     if _bytes_or_absent(marker) != marker_bytes:
         raise RuntimeError("R3 recovery marker readback mismatch")
-    return marker
+    return marker, marker_bytes
 
 
 def _verified_recovery(
@@ -421,6 +444,16 @@ def recover_pending_for_page(page: Path, *, manual_path: Path | None = None) -> 
     A complete after-state wins; a mixed old/new state is rolled back to the
     before-state. Unexpected third-party modification requires manual action.
     """
+    if not _marker_present(_recovery_path(page)):
+        return True
+    try:
+        with _review_publication_lock(page):
+            return _recover_locked(page, manual_path=manual_path)
+    except TimeoutError:
+        return False
+
+
+def _recover_locked(page: Path, *, manual_path: Path | None = None) -> bool:
     pending = _verified_recovery(page, manual_path=manual_path)
     if pending is None:
         return True
@@ -711,8 +744,7 @@ def _live_source_bindings_match(review: Any, expected: SavedSnapshot) -> bool:
 
 def _same_live_state(current: SavedSnapshot, expected: SavedSnapshot) -> bool:
     return (
-        current.history_complete and expected.history_complete
-        and current.page == expected.page
+        current.page == expected.page
         and current.pdic_bytes == expected.pdic_bytes
         and current.image_sha == expected.image_sha
         and current.manual_bytes == expected.manual_bytes
@@ -794,7 +826,6 @@ class ReviewSessionHistory:
             # A genuine changed source is stale forever and must invalidate
             # history; only unchanged saved bytes with temporarily stale Tk
             # bindings are allowed to retry after async repaint.
-            page = getattr(review.parent, "current_page", None)
             try:
                 stale_source = (
                     not _live_source_bindings_match(review, expected)
@@ -861,9 +892,6 @@ class ReviewSessionHistory:
         cache = getattr(review, "_simplified_page_cache", None)
         if isinstance(cache, dict):
             cache.pop(expected.page.stem, None)
-        pins = review.__dict__.get("_r3_simplified_source_bytes")
-        if isinstance(pins, dict):
-            pins.pop(expected.page.stem, None)
         getattr(review, "_simplified_dirty_pages", set()).discard(expected.page.stem)
         stack.pop()
         (self.undo_stack if redo else self.redo_stack).append(frame)

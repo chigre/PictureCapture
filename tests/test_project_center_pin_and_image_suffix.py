@@ -1,6 +1,10 @@
 """Project Center count is selected image format and pin order persists."""
+import ast
 import json
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
 
 from picture_capture.persistence.project_storage import settings_path
 from picture_capture.project.recent_projects import (
@@ -45,12 +49,72 @@ def test_pin_unpin_changes_recent_order_and_survives_reload(tmp_path):
     assert unpinned[0]["path"] == str(second)
 
 
-def test_project_center_ui_exposes_pin_context_action():
+@pytest.mark.parametrize("pinned", [False, True])
+@pytest.mark.parametrize("fails", [False, True])
+def test_project_center_ui_exposes_pin_context_action(pinned, fails):
     src = (Path(__file__).resolve().parents[1]
            / "src" / "picture_capture" / "ui/project_session_workflow.py").read_text(encoding="utf-8")
     start = src.index("def open_recent_project(")
     end = src.index("\ndef _attach_tooltip(", start)
     part = src[start:end]
-    assert 'label="取消置顶" if pinned else "置顶项目"' in part
-    assert "set_recent_project_pinned(root, not pinned)" in part
     assert '("📌 " if row.get("pinned") else "")' in part
+
+    # Exercise the actual menu callback and shared mutation handler without
+    # opening a desktop window or relying on the callback's parameter names.
+    tree = ast.parse(src)
+    outer = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
+                 and node.name == "open_recent_project")
+    owners = [next(node for node in tree.body if isinstance(node, ast.FunctionDef)
+                   and node.name == "_apply_recent_registry_changes")]
+    owners.extend(next(node for node in outer.body if isinstance(node, ast.FunctionDef)
+                       and node.name == name) for name in ("change_recent", "card_menu"))
+    commands = {}
+    events = []
+    root = Path("dictionary")
+    dialog = object()
+
+    class Menu:
+        def __init__(self, parent, *, tearoff):
+            assert parent is dialog and not tearoff
+
+        def add_command(self, *, label, command):
+            commands[label] = command
+
+        def add_separator(self):
+            pass
+
+        def tk_popup(self, *args):
+            pass
+
+    def pin(path, value):
+        events.append(("pin", path, value))
+        if fails:
+            raise OSError("registry unavailable")
+
+    def showerror(title, detail, *, parent):
+        assert parent is dialog
+        events.append(("error", title, detail))
+
+    namespace = {
+        "__package__": "picture_capture.ui", "Path": Path,
+        "ttk": SimpleNamespace(Button=object), "tk": SimpleNamespace(Menu=Menu),
+        "state": {"rows": [{"path": str(root), "pinned": pinned}]},
+        "dialog": dialog, "self": SimpleNamespace(_apply_current_appearance=lambda menu: None),
+        "set_recent_project_pinned": pin,
+        "refresh_recent_data": lambda: events.append(("refresh",)),
+        "messagebox": SimpleNamespace(showerror=showerror),
+    }
+    exec(compile(ast.Module(body=owners, type_ignores=[]), "<project-center-callbacks>", "exec"), namespace)
+    button = SimpleNamespace(winfo_rootx=lambda: 0, winfo_rooty=lambda: 0, winfo_height=lambda: 0)
+    namespace["card_menu"](button, root)
+    label = "取消置顶" if pinned else "置顶项目"
+    assert label in commands
+    assert ("置顶项目" if pinned else "取消置顶") not in commands
+    assert events == []
+    commands[label]()
+    expected = [("pin", root, not pinned)]
+    if fails:
+        expected.append(("error", "最近项目记录未能保存", "registry unavailable"))
+    else:
+        expected.append(("refresh",))
+    assert events == expected

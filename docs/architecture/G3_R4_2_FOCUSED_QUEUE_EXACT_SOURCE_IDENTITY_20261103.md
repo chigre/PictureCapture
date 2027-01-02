@@ -8,15 +8,15 @@ The downstream PDIC writer previously acquired exact-integer checks but its UI c
 
 ## Executed RED-first evidence
 
-The only test change in [`a40c7b7f`](https://github.com/chigre/Picture_Capture/commit/a40c7b7f5f1db6f5e9fd7869813c7b2bdf5c6e84) adds nine invalid page/XY cases (fractional, boolean, numeric text) and one normal integer control. The expectation is that malformed targets cannot modify `_filter_pending_changes`, schedule a writer or mutate `current_word`. [CI #41628494277](https://github.com/chigre/Picture_Capture/actions/runs/41628494277) completed all six Windows/macOS/Ubuntu × Python3.10/3.13 jobs with exactly nine intended failures each. Ubuntu3.13: 9 failed/5502 passed/3 skipped; Windows3.10: 9 failed/5503 passed/2 skipped. Risk-tier CI gate FAILURE on RED is not accepted.
+The only test change in [`a40c7b7f`](https://github.com/chigre/PictureCapture/commit/a40c7b7f5f1db6f5e9fd7869813c7b2bdf5c6e84) adds nine invalid page/XY cases (fractional, boolean, numeric text) and one normal integer control. The expectation is that malformed targets cannot modify `_filter_pending_changes`, schedule a writer or mutate `current_word`. [CI #41628494277](https://github.com/chigre/PictureCapture/actions/runs/41628494277) completed all six Windows/macOS/Ubuntu × Python3.10/3.13 jobs with exactly nine intended failures each. Ubuntu3.13: 9 failed/5502 passed/3 skipped; Windows3.10: 9 failed/5503 passed/2 skipped. Risk-tier CI gate FAILURE on RED is not accepted.
 
 ## Minimal fix and GREEN source-head gates
 
-[`00167584`](https://github.com/chigre/Picture_Capture/commit/00167584d552dbb58c5c341af3cf5661e1e55a1e) changes one UI module (15 additions/2 deletions). It reuses `_source_page_index` from source fingerprinting and `_exact_page_coordinate` from the PDIC owner and returns before editing or queuing for a malformed page/XY. There is an optional visible status message; valid true-integer page/XY values retain existing behavior. No schema, crop image, OCR arbitration, canvas coordinate, PDIC serializer, or worker timing changed.
+[`00167584`](https://github.com/chigre/PictureCapture/commit/00167584d552dbb58c5c341af3cf5661e1e55a1e) changes one UI module (15 additions/2 deletions). It reuses `_source_page_index` from source fingerprinting and `_exact_page_coordinate` from the PDIC owner and returns before editing or queuing for a malformed page/XY. There is an optional visible status message; valid true-integer page/XY values retain existing behavior. No schema, crop image, OCR arbitration, canvas coordinate, PDIC serializer, or worker timing changed.
 
-- [CI #41629160886](https://github.com/chigre/Picture_Capture/actions/runs/41629160886): all six matrix **SUCCESS**, Risk tier/gate **SUCCESS**.
-- [OCR #41629160918](https://github.com/chigre/Picture_Capture/actions/runs/41629160918): three OS **SUCCESS**.
-- [CodeQL #41629155015](https://github.com/chigre/Picture_Capture/actions/runs/41629155015): Python/Actions **SUCCESS**.
+- [CI #41629160886](https://github.com/chigre/PictureCapture/actions/runs/41629160886): all six matrix **SUCCESS**, Risk tier/gate **SUCCESS**.
+- [OCR #41629160918](https://github.com/chigre/PictureCapture/actions/runs/41629160918): three OS **SUCCESS**.
+- [CodeQL #41629155015](https://github.com/chigre/PictureCapture/actions/runs/41629155015): Python/Actions **SUCCESS**.
 - Documentation architecture check **SKIPPED**, not a passing check. New documentation HEAD must be verified independently.
 
 ## Limits / resumption

@@ -165,3 +165,36 @@ def test_unchanged_project_session_still_commits_valid_human_edit(tmp_path):
     assert case.parent.entries[0].word == "human"
     assert case.review._filter_pending_changes == {}
     assert case.closes == []
+
+
+def test_invalidated_epoch_before_autosave_reports_refusal_once_and_preserves_edit(tmp_path):
+    case = _case(tmp_path, close_after_save=True)
+    case.review._filter_scan_epoch_invalidated = True
+    before = case.pdic.read_bytes()
+    for _ in range(3):
+        workflow._flush_focused_changes(case.review, case.deps)
+    assert case.dispatch == [] and case.writes == []
+    assert case.pdic.read_bytes() == before
+    assert case.review._filter_pending_changes[0][(3, 4)] is case.change
+    assert case.target["original_word"] == "old"
+    assert not case.review._filter_save_running
+    assert not case.review._filter_close_after_save
+    assert len(case.dialogs) == 1 and case.dialogs[0][0] == "error"
+    assert "保存失败" in case.dialogs[0][1][0]
+    assert "human" not in str(case.dialogs)
+    case.review._filter_save_explicit_retry = True
+    workflow._flush_focused_changes(case.review, case.deps)
+    assert len(case.dialogs) == 2
+    assert case.dispatch == [] and case.pdic.read_bytes() == before
+
+
+def test_recovered_session_clears_preflight_notice_without_bypassing_owner(tmp_path):
+    case = _case(tmp_path)
+    case.parent.project = case.replacement
+    workflow._flush_focused_changes(case.review, case.deps)
+    assert len(case.dialogs) == 1 and not case.dispatch
+    case.parent.project = case.owner
+    workflow._flush_focused_changes(case.review, case.deps)
+    assert case.review._filter_save_session_refusal is None
+    assert len(case.dispatch) == 1
+    assert case.review._filter_save_running

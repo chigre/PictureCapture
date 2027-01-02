@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import closing
 from typing import Any
 import os
 
@@ -10,6 +11,10 @@ from .adaptive_denoise import adaptive_speck_remove_mask, resolve_denoise_streng
 from .page_pixels import normalize_page_rgb, _box_sum, _generic_analysis_ink
 
 
+from .analysis_snapshot import reuse_analysis_image
+
+
+@reuse_analysis_image
 def build_analysis_image(
     image: Image.Image,
     settings: Any | None = None,
@@ -38,55 +43,62 @@ def build_analysis_image(
             and image.info.get("_picture_capture_analysis_strength") == requested):
         return image.copy()
     source = normalize_page_rgb(image)
-    gray_image = ImageOps.grayscale(source)
+    result = None
     try:
-        gray = np.asarray(gray_image, dtype=np.uint8)
         if ink_mask is None:
-            ink = _generic_analysis_ink(gray_image, gray)
+            with closing(ImageOps.grayscale(source)) as gray_image:
+                ink = _generic_analysis_ink(gray_image, np.asarray(gray_image, dtype=np.uint8))
         else:
+            # The supplied mask already describes normalized page coordinates.
+            # Dimensions are sufficient; no grayscale conversion is needed.
             ink = np.asarray(ink_mask, dtype=bool)
-            if ink.shape != gray.shape:
+            if ink.shape != (source.height, source.width):
                 raise ValueError("analysis ink mask must match page dimensions")
 
-        # The ink mask is independent of the grayscale buffer. Release both
-        # before allocating full-page denoise count arrays.
-        del gray
+        if ink.size == 0 or not bool(np.any(ink)):
+            result = source
+            return result
+
+        remove, profile = adaptive_speck_remove_mask(ink, strength=requested)
+        del ink
+
+        # Keep diagnostics attached to the in-memory analysis image.  This is
+        # deliberately metadata only; no detector depends on it.
+        profile_payload = {
+            "requested": profile.requested,
+            "effective_scale": profile.effective_scale,
+            "ink_pixels": profile.ink_pixels,
+            "sparse_ratio": profile.sparse_ratio,
+            "local5_limit": profile.local5_limit,
+            "local11_limit": profile.local11_limit,
+            "directional_limit": profile.directional_limit,
+            "near_text_limit": profile.near_text_limit,
+            "candidate_pixels": profile.candidate_pixels,
+            "removed_pixels": profile.removed_pixels,
+        }
+
+        if not bool(np.any(remove)):
+            source.info["analysis_denoise_profile"] = profile_payload
+            source.info["_picture_capture_analysis_strength"] = requested
+            result = source
+            return result
+
+        # Keep the fresh-image/EXIF contract. The normalized source may have
+        # a cached EXIF object; a new image is required when removing pixels.
+        cleaned = source.copy()
+        try:
+            source.close()
+            source = None
+            cleaned.info.clear()
+            with closing(Image.fromarray(remove)) as mask:
+                cleaned.paste((255, 255, 255), (0, 0, *cleaned.size), mask)
+            cleaned.info["analysis_denoise_profile"] = profile_payload
+            cleaned.info["_picture_capture_analysis_strength"] = requested
+        except BaseException:
+            cleaned.close()
+            raise
+        result = cleaned
+        return result
     finally:
-        gray_image.close()
-
-    if ink.size == 0 or not bool(np.any(ink)):
-        return source
-
-    strength = requested
-    remove, profile = adaptive_speck_remove_mask(ink, strength=strength)
-
-    # Keep diagnostics attached to the in-memory analysis image.  This is
-    # deliberately metadata only; no detector depends on it.
-    profile_payload = {
-        "requested": profile.requested,
-        "effective_scale": profile.effective_scale,
-        "ink_pixels": profile.ink_pixels,
-        "sparse_ratio": profile.sparse_ratio,
-        "local5_limit": profile.local5_limit,
-        "local11_limit": profile.local11_limit,
-        "directional_limit": profile.directional_limit,
-        "near_text_limit": profile.near_text_limit,
-        "candidate_pixels": profile.candidate_pixels,
-        "removed_pixels": profile.removed_pixels,
-    }
-
-    if not bool(np.any(remove)):
-        source.info["analysis_denoise_profile"] = profile_payload
-        source.info["_picture_capture_analysis_strength"] = requested
-        return source
-
-    # Preserve the previous fresh-image ownership and metadata contract,
-    # without exporting and copying full-resolution RGB NumPy arrays.
-    cleaned = source.copy()
-    source.close()
-    cleaned.info.clear()
-    with Image.fromarray(remove) as mask:
-        cleaned.paste((255, 255, 255), (0, 0, *cleaned.size), mask)
-    cleaned.info["analysis_denoise_profile"] = profile_payload
-    cleaned.info["_picture_capture_analysis_strength"] = requested
-    return cleaned
+        if source is not None and result is not source:
+            source.close()

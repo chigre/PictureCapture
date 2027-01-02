@@ -36,12 +36,15 @@ def close_review(review: Any, *, showerror: Callable) -> None:
                 parent=review,
             )
             return
-        if getattr(review, "_filter_save_launch_failed", False):
+        if (
+            getattr(review, "_filter_save_launch_failed", False)
+            or getattr(review, "_filter_save_uncertain_pages", None)
+        ):
             # A rejected/ambiguous dispatch must not inherit a prior close
             # request even if the visible editor was later reverted.
             review._filter_close_after_save = False
             review.parent.status_var.set(
-                "筛选校对保存启动状态未确认，窗口保持打开；请核对后重试。"
+                "筛选校对保存状态未确认，窗口保持打开；请核对后重试。"
             )
             return
         if review._filter_save_running:

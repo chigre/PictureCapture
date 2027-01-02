@@ -126,3 +126,52 @@ def test_no_ocr_engine_selected_keeps_original_explicit_failure(monkeypatch):
             core.detect_paddle_headwords(image, Geometry(), settings)
     finally:
         image.close()
+
+@pytest.mark.parametrize("mode", ["RGB", "L", "RGBA", "CMYK"])
+@pytest.mark.parametrize("alias", [False, True])
+def test_normalized_array_snapshot_preserves_pixels_and_borrowed_source(mode, alias):
+    import numpy as np
+
+    with Image.effect_noise((17, 23), 35) as noise:
+        image = noise.convert(mode)
+    normalized = image if alias else image.copy()
+    try:
+        expected = np.asarray(normalized)
+        actual = owner._normalized_rgb_snapshot(image, lambda _: normalized)
+        assert actual.dtype == expected.dtype
+        assert actual.shape == expected.shape
+        assert actual.flags.writeable == expected.flags.writeable
+        assert actual.tobytes() == expected.tobytes()
+        if not alias:
+            with pytest.raises(ValueError):
+                normalized.getpixel((0, 0))
+        assert image.getpixel((0, 0)) is not None
+        # A later caller-owned pixel edit cannot alter the earlier snapshot.
+        image.paste(0, (0, 0, *image.size))
+        assert actual.tobytes() == expected.tobytes()
+    finally:
+        if not alias:
+            normalized.close()
+        image.close()
+
+
+@pytest.mark.parametrize("alias", [False, True])
+def test_snapshot_conversion_error_releases_only_private_pixels(monkeypatch, alias):
+    image = Image.new("RGB", (8, 8), "red")
+    normalized = image if alias else image.copy()
+
+    def fail(*args, **kwargs):
+        raise ValueError("injected array failure")
+
+    monkeypatch.setattr(owner.np, "asarray", fail)
+    try:
+        with pytest.raises(ValueError, match="injected array failure"):
+            owner._normalized_rgb_snapshot(image, lambda _: normalized)
+        assert image.getpixel((0, 0)) == (255, 0, 0)
+        if not alias:
+            with pytest.raises(ValueError):
+                normalized.getpixel((0, 0))
+    finally:
+        if not alias:
+            normalized.close()
+        image.close()

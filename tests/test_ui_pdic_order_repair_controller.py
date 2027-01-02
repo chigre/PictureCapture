@@ -1,6 +1,8 @@
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from PIL import Image
 
 from picture_capture.models import AppSettings, Entry
@@ -225,3 +227,69 @@ def test_repair_wiring_is_app_wrapper_with_existing_ui_binding() -> None:
     assert 'write_pdic_atomic(' in repair_method
     menu = (root / "src/picture_capture/ui/compact_task_menus.py").read_text(encoding="utf-8")
     assert '("修复排序", "repair_pdic_order_selected_scope")' in menu
+
+@pytest.mark.parametrize("current", [0, 1, 2])
+@pytest.mark.parametrize("late_write", [False, True])
+@pytest.mark.parametrize("reload_fails", [False, True])
+def test_repair_partial_failure_reloads_confirmed_or_uncertain_page(
+    monkeypatch, tmp_path, current, late_write, reload_fails,
+):
+    pages = _pages(tmp_path, ("001.jpg", "002.jpg", "003.jpg"))
+    app = _RepairApp(tmp_path, pages)
+    app.current_index = current
+    app.current_page = pages[current]
+    app._batch_reload_required_page = None
+    monkeypatch.setattr(export_module, "pdic_path", lambda page: page.with_suffix(".pdic"))
+    monkeypatch.setattr(export_module.messagebox, "askyesno", lambda *a, **k: True)
+    monkeypatch.setattr(export_module, "derive_nominal_geometry", lambda *_: object())
+    monkeypatch.setattr(export_module, "read_page_sections", lambda _: [])
+    monkeypatch.setattr(export_module, "sort_entries_column_y",
+                        lambda entries, *_: sorted(entries, key=lambda e: e.y))
+    real_writer = export_module.write_pdic_atomic
+    for index, page in enumerate(pages):
+        real_writer(page.with_suffix(".pdic"),
+                    [Entry("later", 10, 150), Entry("earlier", 20, 50)],
+                    120, app.pages_tuple(index))
+
+    def writer(path, entries, width, meta):
+        if path.stem == "002" and not late_write:
+            raise OSError("before publication")
+        real_writer(path, entries, width, meta)
+        if path.stem == "002":
+            raise OSError("after publication")
+
+    monkeypatch.setattr(export_module, "write_pdic_atomic", writer)
+    observed = []
+    def reload(index, *, skip_current_save):
+        assert skip_current_save
+        assert app._batch_reload_required_page == pages[index]
+        observed.append(index)
+        if reload_fails:
+            return False
+        app._batch_reload_required_page = None
+        return True
+
+    app.load_page = reload
+    ExportController(app).repair_pdic_order_selected_scope()
+    _, _, worker, done, _ = app.batch
+    result = worker(0, 1, 3)
+    with pytest.raises(OSError) as exc:
+        worker(1, 2, 3)
+    done(1, 3, False, [result], (exc.value, "injected failure"))
+
+    assert observed == ([current] if current in (0, 1) else [])
+    assert app._batch_reload_required_page == (
+        pages[current] if current in (0, 1) and reload_fails else None
+    )
+    words = [[e.word for e in export_module.read_pdic(page.with_suffix(".pdic"))]
+             for page in pages]
+    assert words == [
+        ["earlier", "later"],
+        ["earlier", "later"] if late_write else ["later", "earlier"],
+        ["later", "earlier"],
+    ]
+    if current in (0, 1) and reload_fails:
+        assert not app.status_var.values
+    else:
+        assert "修复排序发生错误：处理 1/3 页" in app.status_var.values[-1]
+        assert "仅统计已确认页面" in app.status_var.values[-1]

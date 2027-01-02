@@ -19,6 +19,7 @@ from ..layout.physical_indent import (
 from .profile_anchor import anchor_resolved_layout_to_profile
 from ..profile.indent_ui import indent_type_label
 from .step_trace import LayoutStepTrace
+from .physical_snapshot import native_ops, physical_snapshot_key, read_physical_snapshot, remember_physical_snapshot
 
 
 def infer_composed_physical_page_layout(
@@ -35,7 +36,12 @@ def infer_composed_physical_page_layout(
     applies Project/Profile anchoring once, followed by physical role
     normalization at the legacy policy-finalizer boundary.
     """
-    selected_ops = explicit_physical_layout_ops() if ops is None else ops
+    selected_ops = native_ops(explicit_physical_layout_ops) if ops is None else ops
+    reuse_key = (physical_snapshot_key(image, settings, page_index, selected_ops)
+                 if trace is None else None)
+    prepared = read_physical_snapshot(reuse_key)
+    if prepared is not None:
+        return prepared
     projection_batches: list[list[dict[str, Any]]] | None = (
         [] if trace is not None else None
     )
@@ -110,7 +116,9 @@ def infer_composed_physical_page_layout(
             details={"profile_indent_mode": indent_type_label(page_settings),
                      "role_status": "provisional"},
         )
-    return layout, page_settings, applied
+    result = (layout, page_settings, applied)
+    remember_physical_snapshot(reuse_key, result)
+    return result
 
 
 def understand_composed_page(
@@ -127,7 +135,7 @@ def understand_composed_page(
     """
     from ..layout import page_understanding as page_understanding
 
-    ops = explicit_physical_layout_ops()
+    ops = native_ops(explicit_physical_layout_ops)
 
     def infer_layout(page_image: Image.Image, page_settings: Any, *, page_index: int = 0):
         return infer_composed_physical_page_layout(

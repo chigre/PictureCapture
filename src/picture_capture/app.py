@@ -147,6 +147,8 @@ from .ui import main_display_cache as _main_display_cache
 from .ui import main_pdic_persistence as _main_pdic_persistence
 from .ui import main_dialog_lifecycle as _main_dialog_lifecycle
 from .ui import canvas_pointer_workflow as _canvas_pointer
+from .ui import dictionary_marker_workflow as _dictionary_marker_workflow
+from .ui.line_edit_lock import toggle_line_edit_lock as _toggle_line_edit_lock
 from .ui import main_appearance_policy as _main_appearance_policy
 from .ui import main_sidebar_sections as _sidebar_sections
 from .ui import review_crop_geometry as _review_crop_geometry
@@ -208,29 +210,17 @@ from .profile.semantics import (
 from .preprocess.analysis_image import normalize_page_rgb
 from .ui import preprocess_workflow as _preprocess_ui
 from .ui import batch_workflow as _batch_workflow
-from .preprocess.pipeline import (
-    PreprocessAnalysis,
-    analysis_is_current as preprocess_analysis_is_current,
-    analyze_preprocess_path,
-    clear_manual_perspective_quad,
-    geometry_corrected_image,
-    load_analysis as load_preprocess_analysis,
-    load_manual_perspective_quad,
-    overlay_excluded_regions,
-    output_canvas_info,
-    preprocess_metadata_output_root,
-    preview_output_root as preprocess_preview_output_root,
-    processed_output_root as preprocess_processed_output_root,
-    promote_processed_pages,
-    result_summary as preprocess_result_summary,
-    save_analysis as save_preprocess_analysis,
+from .preprocess.models import PreprocessAnalysis
+from .preprocess.persistence import (
+    clear_manual_perspective_quad, load_analysis as load_preprocess_analysis,
+    load_manual_perspective_quad, save_analysis as save_preprocess_analysis,
     save_manual_perspective_quad,
-    save_processed_page,
-    save_review_preview,
-    export_diagnostic_json,
-    export_summary_csv,
 )
-from .preprocess.geometry import perspective_from_quad
+from .preprocess.canvas import output_canvas_info
+from .preprocess.storage import (
+    preview_output_root as preprocess_preview_output_root,
+    processed_output_root as preprocess_processed_output_root, promote_processed_pages,
+)
 from .persistence.page_sections import (
     PageSection, read_page_sections, write_page_sections, v_is_inside_sections,
 )
@@ -1063,9 +1053,9 @@ class ReviewWindow(tk.Toplevel):
     # Thin class-level UI delegation; the transaction service owns decisions.
     from .ui.review_transaction_actions import undo_saved_review, redo_saved_review
 
-    def _commit_edits(self) -> None:
+    def _commit_edits(self) -> bool:
         from .proofreading.main_editor_sync import commit_proofread_entries
-        commit_proofread_entries(self)
+        return commit_proofread_entries(self)
 
     def _open_proofreading_visual_verification(self) -> None:
         """User-initiated scan preview and independent judgment, never OCR."""
@@ -1373,6 +1363,16 @@ class ReviewWindow(tk.Toplevel):
 
 
 
+def __getattr__(name):
+    # Preserve only the existing optional preprocessing exports. No eager
+    # geometry pipeline, namespace copying or wrapper identity substitution.
+    return _preprocess_ui.resolve_pipeline_dependency(name)
+
+
+def _preprocess_dependency(name):
+    return globals()[name] if name in globals() else __getattr__(name)
+
+
 def _preprocess_ui_deps() -> _preprocess_ui.PreprocessUiDeps:
     """Snapshot original app module binding and monkeypatch state."""
     return _preprocess_ui.PreprocessUiDeps(
@@ -1394,26 +1394,26 @@ def _preprocess_ui_deps() -> _preprocess_ui.PreprocessUiDeps:
         normalize_page_rgb=normalize_page_rgb,
         themed_display_image=themed_display_image,
         PreprocessAnalysis=PreprocessAnalysis,
-        preprocess_analysis_is_current=preprocess_analysis_is_current,
-        analyze_preprocess_path=analyze_preprocess_path,
+        preprocess_analysis_is_current=_preprocess_dependency("preprocess_analysis_is_current"),
+        analyze_preprocess_path=_preprocess_dependency("analyze_preprocess_path"),
         clear_manual_perspective_quad=clear_manual_perspective_quad,
-        geometry_corrected_image=geometry_corrected_image,
+        geometry_corrected_image=_preprocess_dependency("geometry_corrected_image"),
         load_preprocess_analysis=load_preprocess_analysis,
         load_manual_perspective_quad=load_manual_perspective_quad,
-        overlay_excluded_regions=overlay_excluded_regions,
+        overlay_excluded_regions=_preprocess_dependency("overlay_excluded_regions"),
         output_canvas_info=output_canvas_info,
-        preprocess_metadata_output_root=preprocess_metadata_output_root,
+        preprocess_metadata_output_root=_preprocess_dependency("preprocess_metadata_output_root"),
         preprocess_preview_output_root=preprocess_preview_output_root,
         preprocess_processed_output_root=preprocess_processed_output_root,
         promote_processed_pages=promote_processed_pages,
-        preprocess_result_summary=preprocess_result_summary,
+        preprocess_result_summary=_preprocess_dependency("preprocess_result_summary"),
         save_preprocess_analysis=save_preprocess_analysis,
         save_manual_perspective_quad=save_manual_perspective_quad,
-        save_processed_page=save_processed_page,
-        save_review_preview=save_review_preview,
-        export_diagnostic_json=export_diagnostic_json,
-        export_summary_csv=export_summary_csv,
-        perspective_from_quad=perspective_from_quad,
+        save_processed_page=_preprocess_dependency("save_processed_page"),
+        save_review_preview=_preprocess_dependency("save_review_preview"),
+        export_diagnostic_json=_preprocess_dependency("export_diagnostic_json"),
+        export_summary_csv=_preprocess_dependency("export_summary_csv"),
+        perspective_from_quad=_preprocess_dependency("perspective_from_quad"),
         _screen_work_area=_screen_work_area,
         ocr_cache_root=ocr_cache_root,
         ppp_read_path_for_image=ppp_read_path_for_image,
@@ -1475,6 +1475,14 @@ def _project_session_deps() -> _project_session.ProjectSessionDeps:
     )
 
 
+# An alternate geometry or crop callback may inspect RGB pixels. Only the
+# original built-in pipeline may receive an independently owned gray seed.
+_COMPACT_REVIEW_OWNERS = (
+    _review_crop_context, _review_line_box, _review_crop_settings, derive_geometry,
+    line_box, effective_page_settings, page_template_analysis_image, replace,
+)
+
+
 def _review_workspace_deps() -> _review_workspace.ReviewWorkspaceDeps:
     """Capture live legacy module patchpoints for review layout and rows."""
     return _review_workspace.ReviewWorkspaceDeps(
@@ -1497,6 +1505,12 @@ def _review_workspace_deps() -> _review_workspace.ReviewWorkspaceDeps:
         simplified_entry_key=simplified_entry_key,
         replace=replace,
         appearance_palette=appearance_palette,
+        compact_seed_allowed=all(a is b for a, b in zip(
+            (_review_crop_context, _review_line_box, _review_crop_settings,
+             derive_geometry, line_box, effective_page_settings,
+             page_template_analysis_image, replace),
+            _COMPACT_REVIEW_OWNERS,
+        )),
     )
 
 
@@ -1841,6 +1855,8 @@ class PictureCaptureApp(tk.Tk):
         )
 
     def destroy(self) -> None:
+        from .ui.startup_scan_prefetch import clear_startup_scan_prefetch
+        clear_startup_scan_prefetch(self)
         close_nonbmp_unicode_input(self)
         super().destroy()
 
@@ -1920,7 +1936,7 @@ class PictureCaptureApp(tk.Tk):
         """Stable main-window Tk callback, physically implemented under ui/."""
         return _main_appearance_policy.set_appearance_mode(self, mode,persist=persist, deps={"normalize_appearance_preference": normalize_appearance_preference, "APPEARANCE_MODE_LABELS": APPEARANCE_MODE_LABELS})
 
-    def _apply_resolved_appearance(self, mode: object) -> None:
+    def _apply_resolved_appearance(self, mode: object) -> bool:
         """Historical public appearance entrypoint with live UI dependencies."""
         return _appearance_resolution.apply_resolved_appearance(
             self, mode, deps={
@@ -2151,7 +2167,7 @@ class PictureCaptureApp(tk.Tk):
         return _word_fill_status._clear_word_fill_checks_for_indices(self, _word_fill_status_deps(), indices, persist=persist)
 
     def _preprocess_mode_active(self) -> bool:
-        return _preprocess_ui._preprocess_mode_active(self, _preprocess_ui_deps())
+        return _preprocess_ui._preprocess_mode_active(self, None)
 
     def _preprocess_config(self) -> tuple[int, bool, str]:
         return _preprocess_ui._preprocess_config(self, _preprocess_ui_deps())
@@ -2454,7 +2470,9 @@ class PictureCaptureApp(tk.Tk):
     def _ppp_read_path(page: Path) -> Path:
         return ppp_read_path_for_image(page)
 
-    def _save_normalized_ppp(self) -> bool:
+    def _save_normalized_ppp(self, *, strict: bool = False) -> bool:
+        if strict:
+            return self._illustration_controller_for_call().persist_current(strict=True)
         return self._illustration_controller_for_call().persist_current()
 
     def associate_illustrations(self) -> None:
@@ -2775,6 +2793,18 @@ class PictureCaptureApp(tk.Tk):
             self.ref_box_controller.stop_edit()
         self._auxiliary_controller.toggle_mode()
 
+    def toggle_line_edit_lock(self) -> None:
+        return _toggle_line_edit_lock(self)
+
+    def auto_draw_dictionary_auxiliary_lines(self) -> None:
+        return _dictionary_marker_workflow.auto_draw_dictionary_markers_selected_scope(self, mode="auxiliary")
+
+    def auto_draw_dictionary_section_lines(self) -> None:
+        return _dictionary_marker_workflow.auto_draw_dictionary_markers_selected_scope(self, mode="section")
+
+    def auto_draw_dictionary_markers(self) -> None:
+        return _dictionary_marker_workflow.auto_draw_dictionary_markers_selected_scope(self, mode="both")
+
     def toggle_ref_box_edit(self) -> None:
         self.ref_box_controller.toggle_edit()
 
@@ -2893,7 +2923,7 @@ class PictureCaptureApp(tk.Tk):
         return _review_selection._queue_proofreading_add_evidence(self, _review_selection_deps(), x, y)
 
 
-    def _flush_proofreading_add_evidence(self) -> None:
+    def _flush_proofreading_add_evidence(self) -> bool | None:
         return _review_selection._flush_proofreading_add_evidence(self, _review_selection_deps())
 
 
@@ -2901,7 +2931,7 @@ class PictureCaptureApp(tk.Tk):
         return _review_selection._queue_proofreading_candidate_evidence(self, _review_selection_deps(), cand, selected)
 
 
-    def _flush_proofreading_candidate_evidence(self) -> None:
+    def _flush_proofreading_candidate_evidence(self) -> bool | None:
         return _review_selection._flush_proofreading_candidate_evidence(self, _review_selection_deps())
 
 

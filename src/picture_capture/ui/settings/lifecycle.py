@@ -7,6 +7,14 @@ import re
 import tkinter as tk
 from tkinter import messagebox
 
+from .publication_guard import publication_warning
+
+
+def edited_control_variables(values: dict[str, Any], saved_inputs: dict[str, str]) -> dict[str, Any]:
+    """Only edited fields may block a save; legacy values remain intact."""
+    return {name: var for name, var in values.items()
+            if name not in saved_inputs or str(var.get()) != saved_inputs[name]}
+
 
 def validate_projection_width(values: dict[str, Any]) -> None:
     """Reject invalid values before the Settings Center mutates the project.
@@ -25,6 +33,23 @@ def validate_projection_width(values: dict[str, Any]) -> None:
         ) from exc
     if not 10.0 <= requested <= 100.0:
         raise ValueError("物理行墨迹投影采样宽度必须在 10–100% 单栏宽之间。")
+
+
+def validate_compound_and_keyboard_controls(values: dict[str, Any]) -> None:
+    """Validate typed spinbox values before updating any settings."""
+    for name, lower, upper in (
+        ("ordinary_compound_head_min_height_ratio", .90, 1.60),
+        ("ordinary_compound_head_lane_width_ratio", 1.30, 2.20),
+        ("keyboard_scroll_units", 1, 10),
+    ):
+        if name not in values:
+            continue
+        try:
+            number = float(values[name].get())
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"{name} 必须是有效数字。") from exc
+        if not lower <= number <= upper or (name == "keyboard_scroll_units" and not number.is_integer()):
+            raise ValueError(f"{name} 必须在 {lower}–{upper} 之间；滚动步长须为整数。")
 
 
 def validate_separator_gap_controls(values: dict[str, Any]) -> None:
@@ -109,6 +134,17 @@ def validate_ref_box_controls(values: dict[str, Any]) -> None:
 def schedule_autosave(dialog: Any) -> None:
     if not getattr(dialog, "_autosave_ready", False):
         return
+    if publication_warning(dialog):
+        job = getattr(dialog, "_autosave_job", None)
+        if job is not None:
+            try:
+                dialog.after_cancel(job)
+            except tk.TclError:
+                pass
+            dialog._autosave_job = None
+        if hasattr(dialog, "_settings_save_status_var"):
+            dialog._settings_save_status_var.set("⚠ 磁盘配置未确认；自动保存暂停")
+        return
     if hasattr(dialog, "_settings_save_status_var"):
         dialog._settings_save_status_var.set("● 有改动，正在自动保存…")
     job = getattr(dialog, "_autosave_job", None)
@@ -122,6 +158,12 @@ def schedule_autosave(dialog: Any) -> None:
 
 def _save_without_partial_settings(dialog: Any, *, close: bool, show_errors: bool) -> bool:
     """A rejected save must not leave some settings changed in memory."""
+    warning = publication_warning(dialog)
+    if warning:
+        dialog._last_settings_error = warning
+        if show_errors:
+            messagebox.showerror("参数保存未确认", warning, parent=dialog)
+        return False
     settings = dialog.parent.settings
     snapshot = {
         field.name: deepcopy(getattr(settings, field.name))
@@ -139,8 +181,10 @@ def run_autosave(dialog: Any) -> None:
     ok = _save_without_partial_settings(dialog, close=False, show_errors=False)
     if hasattr(dialog, "_settings_save_status_var"):
         dialog._settings_save_status_var.set(
-            "✓ 已自动保存"
+            (getattr(dialog, "_settings_refresh_warning", "") or "✓ 已自动保存")
             if ok
+            else "⚠ 磁盘配置未确认；自动保存暂停"
+            if publication_warning(dialog)
             else "⚠ 当前输入暂未保存；关闭时会提示需要修正的项目"
         )
 
@@ -149,7 +193,9 @@ def validate_settings_now(dialog: Any) -> bool:
     ok = _save_without_partial_settings(dialog, close=False, show_errors=True)
     if hasattr(dialog, "_settings_save_status_var"):
         dialog._settings_save_status_var.set(
-            "✓ 当前设置有效并已保存" if ok else "⚠ 请修正无效设置"
+            (getattr(dialog, "_settings_refresh_warning", "") or "✓ 当前设置有效并已保存") if ok else
+            "⚠ 磁盘配置未确认；请核对并重新加载项目"
+            if publication_warning(dialog) else "⚠ 请修正无效设置"
         )
     return ok
 
@@ -172,3 +218,15 @@ def close_validated(dialog: Any) -> None:
         default="no",
     ):
         dialog.destroy()
+
+
+def close_for_profile(dialog: Any) -> bool:
+    """Transfer editor ownership without discarding an invalid draft."""
+    job = getattr(dialog, "_autosave_job", None)
+    if job is not None:
+        try:
+            dialog.after_cancel(job)
+        except tk.TclError:
+            pass
+        dialog._autosave_job = None
+    return _save_without_partial_settings(dialog, close=True, show_errors=True)

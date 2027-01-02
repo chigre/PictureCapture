@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import pytest
 from pathlib import Path
 import subprocess
 import sys
@@ -420,3 +421,107 @@ def test_core_composition_installs_classification_for_non_gui_consumers():
     )
     assert "install_processing_entry_classification" not in core_source
     assert "entry_classification_runtime" not in core_source
+
+
+def test_classification_exact_match_does_not_scan_remaining_rows(monkeypatch):
+    from picture_capture.proofreading import classification
+
+    entry = Entry(word="詞", x=10, y=20)
+    rows = [{"x": 10, "y": 21}, {"x": 10, "y": 20}, {"x": 10, "y": 20}]
+    calls = []
+    original = classification._distance
+
+    def measure(entry, row):
+        calls.append(row)
+        return original(entry, row)
+
+    monkeypatch.setattr(classification, "_distance", measure)
+    used = set()
+    assert classification._match_row(entry, rows, used) is rows[1]
+    assert used == {1}
+    assert len(calls) == 2
+    calls.clear()
+    assert classification._match_row(entry, rows, used) is rows[2]
+    assert used == {1, 2}
+    assert len(calls) == 2
+
+
+def test_classification_matching_matches_exhaustive_reference():
+    import random
+    from picture_capture.proofreading import classification
+
+    rng = random.Random(719)
+    # Include duplicate coordinates, equal-distance ties, invalid metadata,
+    # already consumed rows, and nearest versus exact matching.
+    for _ in range(150):
+        rows = [{"x": rng.randint(-30, 30), "y": rng.randint(-30, 30)} for _ in range(25)]
+        rows.extend([dict(rows[0]), {"x": None, "y": "invalid"}, {"x": 0, "y": 12}])
+        used = set(rng.sample(range(len(rows)), rng.randint(0, len(rows))))
+        entry = Entry(word="詞", x=rng.randint(-30, 30), y=rng.randint(-30, 30))
+        if rng.randrange(2):
+            row = rng.choice(rows[:25])
+            entry.x, entry.y = row["x"], row["y"]
+        expected_used = set(used)
+        available = [(i, classification._distance(entry, row))
+                     for i, row in enumerate(rows) if i not in used]
+        expected = None
+        if available:
+            i, distance = min(available, key=lambda pair: pair[1])
+            if distance <= 24:
+                expected = rows[i]
+                expected_used.add(i)
+        assert classification._match_row(entry, rows, used) is expected
+        assert used == expected_used
+
+@pytest.mark.parametrize("height", ["broken", [], {}, "NaN", "Infinity", -1, 0, "42.5"])
+def test_optional_classification_height_does_not_prevent_pdic_edit(tmp_path, height):
+    from picture_capture.bootstrap.application import build_application
+    from picture_capture.proofreading.classification import SIDECAR_FORMAT
+    module = build_application()
+    pdic = tmp_path / "page.pdic"
+    pdic.write_text("啁𠯩#40#100\n詞#70#200", encoding="utf-8")
+    sidecar = classification_sidecar_path(pdic)
+    sidecar.parent.mkdir(parents=True)
+    sidecar.write_text(json.dumps({"format": SIDECAR_FORMAT, "entries": [
+        {"x": 40, "y": 100, "entry_source": "manual", "entry_scale": "oversized",
+         "detected_head_height": height, "manual_override": True},
+        {"x": 70, "y": 200, "entry_source": "ocr", "entry_scale": "regular",
+         "detected_head_height": 35, "manual_override": False},
+    ]}), encoding="utf-8")
+    before = (pdic.read_bytes(), sidecar.read_bytes())
+    entries = module.read_pdic(pdic)
+    assert [(e.word, e.x, e.y) for e in entries] == [("啁𠯩", 40, 100), ("詞", 70, 200)]
+    meta = get_entry_classification(entries[0])
+    expected = 42.5 if height == "42.5" else 0.0
+    assert (meta.entry_source, meta.entry_scale, meta.manual_override, meta.detected_head_height) == (
+        "manual", "oversized", True, expected,
+    )
+    assert (pdic.read_bytes(), sidecar.read_bytes()) == before
+    # No inherited runtime registry metadata: an ordinary writer still must
+    # retain the matching manual classification and accept a headword edit.
+    edited = [Entry("啁", 40, 100), entries[1]]
+    module.write_pdic(pdic, edited, 800, ("page", "@", "@"))
+    restored = module.read_pdic(pdic)
+    assert [(e.word, e.x, e.y) for e in restored] == [("啁", 40, 100), ("詞", 70, 200)]
+    assert restored[0].entry_scale == "oversized"
+    assert restored[0].entry_scale_manual is True
+    assert restored[0].detected_head_height == expected
+    assert restored[1].detected_head_height == 35
+    assert json.loads(sidecar.read_text(encoding="utf-8"))["entries"][0]["detected_head_height"] == expected
+
+
+def test_invalid_classification_coordinate_does_not_block_valid_match(tmp_path):
+    from picture_capture.bootstrap.application import build_application
+    from picture_capture.proofreading.classification import SIDECAR_FORMAT
+    module = build_application()
+    pdic = tmp_path / "page.pdic"
+    pdic.write_text("詞#40#100", encoding="utf-8")
+    sidecar = classification_sidecar_path(pdic)
+    sidecar.parent.mkdir(parents=True)
+    sidecar.write_text(json.dumps({"format": SIDECAR_FORMAT, "entries": [
+        {"x": float("inf"), "y": 100, "manual_override": True, "entry_scale": "regular"},
+        {"x": 40, "y": 100, "manual_override": True, "entry_scale": "oversized"},
+    ]}), encoding="utf-8")
+    before = sidecar.read_bytes()
+    assert module.read_pdic(pdic)[0].entry_scale == "oversized"
+    assert sidecar.read_bytes() == before

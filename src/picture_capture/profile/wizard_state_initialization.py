@@ -73,11 +73,11 @@ def build_vars(self, *, deps) -> None:
     )
     column_width_px = max(1, int(getattr(s, "column_width", 700) or 700))
     left_tolerance_percent = (
-        float(getattr(s, "paddle_left_tolerance", 34) or 34)
+        float(getattr(s, "paddle_left_tolerance", 34))
         * 100.0 / column_width_px
     )
     self.headword_left_tolerance_var = tk.DoubleVar(
-        value=max(0.0, min(100.0, round(left_tolerance_percent, 2)))
+        value=max(0.0, min(100.0, left_tolerance_percent))
     )
     self.headword_height_ratio_var = tk.DoubleVar(
         value=max(0.5, float(getattr(s, "paddle_height_ratio", 1.08) or 1.08))
@@ -86,7 +86,7 @@ def build_vars(self, *, deps) -> None:
         value=max(0.5, float(getattr(s, "paddle_boldness_ratio", 1.12) or 1.12))
     )
     self.headword_min_score_var = tk.DoubleVar(
-        value=max(0.0, float(getattr(s, "paddle_min_candidate_score", 1.0) or 1.0))
+        value=max(0.0, float(getattr(s, "paddle_min_candidate_score", 1.0)))
     )
 
     self.profile_choices = ordered_headword_profiles(self.custom_name_var.get())

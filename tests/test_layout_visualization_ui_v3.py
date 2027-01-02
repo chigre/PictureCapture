@@ -64,15 +64,24 @@ def test_layout_visualization_is_wired_statically_in_app() -> None:
     assert 'app._layout_visualization_var = tk.BooleanVar(' in state
     assert 'check(row, "显示Layout", layout_var, toggle_layout)' in compact
     assert render_source.count("draw_layout_visualization_if_enabled(self)") >= 4
-    assert (
-        "draw_ocr_crop_preview(self)\n"
-        "        draw_layout_visualization_if_enabled(self)\n"
-        "        return"
-    ) in render_source
-    assert (
-        "draw_ocr_crop_preview(self)\n"
-        "    draw_layout_visualization_if_enabled(self)"
-    ) in render_source
+    # Assert sibling call order, not the indentation of a surrounding scope.
+    import ast
+    redraw = next(node for node in ast.parse(render_source).body
+                  if isinstance(node, ast.FunctionDef) and node.name == "redraw")
+    def call_name(node):
+        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
+            return getattr(node.value.func, "id", None)
+        return None
+    pairs = []
+    for node in ast.walk(redraw):
+        body = getattr(node, "body", None)
+        if not isinstance(body, list):
+            continue
+        for i, statement in enumerate(body[:-1]):
+            if (call_name(statement) == "draw_ocr_crop_preview"
+                    and call_name(body[i + 1]) == "draw_layout_visualization_if_enabled"):
+                pairs.append(i + 2 < len(body) and isinstance(body[i + 2], ast.Return))
+    assert sorted(pairs) == [False, True]
     assert "install_layout_visualization(app_module)" not in gui
     assert "cls._section_frame =" not in helper
     assert "cls._build_quick_settings =" not in helper

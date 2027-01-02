@@ -207,3 +207,95 @@ def test_review_controller_wiring_keeps_picture_capture_app_compatibility_method
         assert f"def {app_method}(" in app
         assert f"self._review_controller_for_call().{controller_method}" in app
         assert f"def {controller_method}(" in controller
+
+
+def test_candidate_matching_computes_geometry_tolerance_once_and_keeps_first_match():
+    app = _App()
+    calls = []
+    app._quick_geometry_value = lambda name: calls.append(name) or 20.0
+    earlier = SimpleNamespace(candidate_id="other", x=100, y=203)
+    later = SimpleNamespace(candidate_id="id", x=900, y=900)
+    app.entries = [SimpleNamespace(candidate_id="", x=100, y=500 + i)
+                   for i in range(100)] + [earlier, later]
+    controller = ReviewController(app)
+    candidate = {"candidate_id": "id", "source_x": 100, "source_y": 200}
+    assert controller.entry_for_candidate(candidate) is earlier
+    assert calls == ["character_height"]
+    calls.clear()
+    assert controller.candidate_is_selected(candidate)
+    assert calls == ["character_height"]
+    calls.clear()
+    app.entries = [later]
+    assert controller.entry_for_candidate(candidate) is later
+    assert calls == []
+
+
+def test_review_highlight_releases_owned_pixels_and_publishes_only_live_photo():
+    import tkinter as tk
+
+    import pytest
+    from PIL import Image
+    from picture_capture.ui.main_canvas_render_workflow import _draw_review_entry_highlight
+
+    for failed_step in (None, "copy", "create", "raise"):
+        app = _App()
+        page = Image.new("RGB", (100, 200), "white")
+        app.image = page
+        app.settings = object()
+        app._review_entry_highlight_target = (3, 20, 40)
+        app.entries = [SimpleNamespace(x=20, y=40)]
+        app._ordered_entries_reading_order = lambda: app.entries
+        captured = []
+        photo = object()
+        published = []
+        raised = []
+
+        def copy(overlay):
+            captured.append(overlay)
+            assert overlay.size == (20, 10)
+            assert overlay.getpixel((0, 0)) == (255, 238, 128, 92)
+            if failed_step == "copy":
+                raise tk.TclError("copy failed")
+            return photo
+
+        def create(x, y, **kwargs):
+            assert (x, y) == (5, 15)
+            assert kwargs == {
+                "anchor": "nw", "image": photo,
+                "tags": ("proofread-entry-highlight",),
+            }
+            if failed_step == "create":
+                raise tk.TclError("create failed")
+            published.append(photo)
+            return 17
+
+        def raise_item(item, above):
+            raised.append((item, above))
+            if failed_step == "raise":
+                raise tk.TclError("raise failed")
+
+        app.canvas.winfo_width = lambda: 800
+        app.canvas.create_image = create
+        app.canvas.tag_raise = raise_item
+        deps = SimpleNamespace(
+            tk=tk, Image=Image, ImageTk=SimpleNamespace(PhotoImage=copy),
+            _review_crop_settings=lambda *a: app.settings,
+            _review_line_box=lambda *a: (10, 30, 50, 50),
+        )
+        try:
+            if failed_step in ("copy", "create"):
+                with pytest.raises(tk.TclError, match=f"{failed_step} failed"):
+                    _draw_review_entry_highlight(app, deps)
+                assert app._review_entry_highlight_photo is None
+                assert published == [] and raised == []
+            else:
+                _draw_review_entry_highlight(app, deps)
+                assert app._review_entry_highlight_photo is photo
+                assert published == [photo] and raised == [(17, "page")]
+            assert app.canvas.deleted == ["proofread-entry-highlight"]
+            assert len(captured) == 1
+            with pytest.raises(ValueError):
+                captured[0].getpixel((0, 0))
+            assert page.getpixel((0, 0)) == (255, 255, 255)
+        finally:
+            page.close()

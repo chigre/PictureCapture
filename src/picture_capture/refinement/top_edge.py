@@ -9,9 +9,11 @@ from typing import Any
 
 import numpy as np
 
+from ..preprocess.gray_histogram import gray_histogram
+
 
 def _otsu_ink_threshold(region: np.ndarray) -> int:
-    hist = np.bincount(region.ravel(), minlength=256).astype(np.float64)
+    hist = gray_histogram(region)
     total = hist.sum()
     if not total:
         return 185
@@ -32,6 +34,44 @@ def _runs(mask: np.ndarray) -> list[tuple[int, int]]:
 
 
 def refine_existing_marker_to_ink_top(
+    gray: np.ndarray,
+    coarse_y: int,
+    line_height: int,
+    settings: Any,
+    *,
+    anchor_x: int,
+    column_left: int,
+    column_right: int,
+    lower_bound: int = 0,
+    upper_bound: int | None = None,
+) -> tuple[int, dict[str, Any]]:
+    """Refine once, refusing a move that immediately proposes its own reversal.
+
+    A shifted observation window can change the local Otsu threshold. Check
+    reciprocal proposals without changing the original candidate ranking,
+    safety gates or single-invocation movement budget. No-op proposals do
+    not need a second scan. This is not a general convergence guarantee.
+    """
+    coarse = int(coarse_y)
+    bounds = dict(anchor_x=anchor_x, column_left=column_left,
+                  column_right=column_right, lower_bound=lower_bound,
+                  upper_bound=upper_bound)
+    chosen, details = _refine_existing_marker_once(
+        gray, coarse, line_height, settings, **bounds)
+    if chosen == coarse:
+        return chosen, details
+    reverse, reverse_details = _refine_existing_marker_once(
+        gray, chosen, line_height, settings, **bounds)
+    if reverse == coarse:
+        return coarse, {
+            "method": details["method"], "reason": "reciprocal_move_rejected",
+            "shift": 0, "proposed_y": chosen, "proposed_details": details,
+            "reverse_details": reverse_details,
+        }
+    return chosen, details
+
+
+def _refine_existing_marker_once(
     gray: np.ndarray,
     coarse_y: int,
     line_height: int,
@@ -121,12 +161,14 @@ def refine_existing_marker_to_ink_top(
         band: list[tuple[int, int, int, int, int]] = []
         for y in range(low, high + 1):
             i = y - y0
-            triple = full_ink[i - 1:i + 2]
-            if len(triple) != 3:
-                continue
-            candidate = (ink_top - y, int(triple.sum()),
+            # Bounds above guarantee three rows. Read their integer counts
+            # directly instead of creating a slice and two NumPy reductions
+            # for every candidate, including the reciprocal scan.
+            before, center, after = (int(full_ink[i - 1]), int(full_ink[i]),
+                                     int(full_ink[i + 1]))
+            candidate = (ink_top - y, before + center + after,
                          abs(y - coarse), y, ink_top)
-            if np.all(triple <= allowed):
+            if before <= allowed and center <= allowed and after <= allowed:
                 white.append(candidate)
             band.append(candidate)
 

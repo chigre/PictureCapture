@@ -172,3 +172,24 @@ def test_marker_crop_keeps_physical_source_pixels_and_oversized_flag(monkeypatch
     assert output.getpixel((0, 0)) == (255, 255, 255)
     assert is_large
     output.close()
+
+
+def test_auto_layout_no_selected_fields_skips_detector_without_mutating_project(monkeypatch):
+    from dataclasses import replace
+    from picture_capture.layout import detection
+    from picture_capture.ordinary.auto_layout_policy import ordinary_page_layout_settings
+    fields = (("columns", "ordinary_auto_columns"), ("start_y", "ordinary_auto_start_y"),
+              ("manual_x", "ordinary_auto_manual_x"), ("column_width", "ordinary_auto_column_width"),
+              ("gutter", "ordinary_auto_gutter"), ("character_height", "ordinary_auto_character_height"),
+              ("row_padding", "ordinary_auto_row_padding"))
+    settings = AppSettings(ordinary_auto_layout=True, manual_columns=True,
+                           **{switch: False for _, switch in fields})
+    def forbidden(*args):
+        raise AssertionError("no selected fields can consume a layout estimate")
+    monkeypatch.setattr(detection, "detect_layout_parameters", forbidden)
+    with Image.new("RGB", (20, 30)) as image:
+        result, applied = ordinary_page_layout_settings(
+            image, settings, replace_fn=replace, field_switches=fields)
+    assert applied == {}
+    assert result == replace(settings, manual_columns=False)
+    assert settings.manual_columns is True

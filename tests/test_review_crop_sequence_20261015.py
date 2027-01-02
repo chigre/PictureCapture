@@ -20,6 +20,7 @@ class Widget:
         self.options = kwargs
         self.grid_args = None
         self.bindings = {}
+        self.bind_calls = []
         self.children = []
         self.alive = True
         if hasattr(parent, "children"):
@@ -29,6 +30,7 @@ class Widget:
         self.grid_args = kwargs
 
     def bind(self, event, handler):
+        self.bind_calls.append(event)
         self.bindings[event] = handler
 
     def destroy(self):
@@ -103,7 +105,10 @@ def test_review_crop_sequence_reuses_main_format_and_style_bottom_aligned(fake_t
     assert container.grid_args["column"] == 0
     assert picture.parent is container
     assert badge.parent is container
-    assert all(e in badge.bindings for e in ("<MouseWheel>", "<Button-4>", "<Button-5>"))
+    for widget in (picture, badge, container):
+        assert widget.bind_calls == ["<MouseWheel>", "<Button-4>", "<Button-5>"]
+        assert set(widget.bindings) == set(widget.bind_calls)
+        assert widget.bindings["<MouseWheel>"] is review.scroll_rows
 
 
 @pytest.mark.parametrize("total,index,expected", [
@@ -166,14 +171,18 @@ def test_render_and_delete_bindings_stay_in_existing_review_window():
     assert "create_review_crop_with_index(" in render
     assert "picture, sequence_label, crop_row =" in render
     assert "self._review_row_pictures.append(picture)" in render
+    assert (
+        "bind_review_wheel_widgets( self, delete_button, editor_frame, editor, "
+        "simplified_editor, simplified_search_button, stable_host=self.rows,"
+    ) in " ".join(render.split())
+    assert "for widget in (picture, sequence_label, crop_row," not in render
     assert "for child in self.rows.winfo_children():" in render
     assert "child.destroy()" in render
-    assert "row for row in self.parent.entries if row is not entry" in remove
-    assert "commit_review_bundle(self, transaction_before)" in remove
+    assert "direct_save_review(self, delete_entry=entry)" in remove
     assert "self._request_render_rows(focus_index=self.active_index)" in remove
 
 
-def test_sequence_font_does_not_change_with_zoom_or_editor_settings(fake_tk):
+def test_sequence_font_does_not_change_with_zoom_or_editor_settings(fake_tk, monkeypatch):
     review, rows = _fixture()
     _pic, badge, _host = sequence.create_review_crop_with_index(
         review, rows, photo=object(), index=1, total=120,
@@ -185,3 +194,12 @@ def test_sequence_font_does_not_change_with_zoom_or_editor_settings(fake_tk):
         review, rows, photo=object(), index=1, total=120,
     )
     assert badge.options["font"] == badge2.options["font"] == ("Arial", 9, "bold")
+    # The synchronous page render passes the already-resolved fixed font.
+    # Standalone callers above retain the default resolution path.
+    monkeypatch.setattr(sequence, "fixed_overlay_control_font",
+                        lambda *_: pytest.fail("page font must be reused"))
+    _pic3, badge3, _host3 = sequence.create_review_crop_with_index(
+        review, rows, photo=object(), index=1, total=120,
+        control_font=badge.options["font"],
+    )
+    assert badge3.options["font"] == badge.options["font"]

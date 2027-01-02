@@ -120,3 +120,27 @@ def test_quality_summary_uses_call_time_publisher(monkeypatch, tmp_path):
     assert len(published) == 1
     assert published[0][0].name == "_quality_summary.tsv"
     assert published[0][2] == {"encoding": "utf-8"}
+
+@pytest.mark.parametrize("word,manual_y,auto_y", [("atlas", 100, 103), ("播", 106, 100)])
+def test_manual_selected_marker_never_moves_during_automatic_duplicate_merge(word, manual_y, auto_y):
+    human = row(word, manual_y, score=1., height=12.)
+    human.update(manual_override=True, candidate_id="human", source_x=77,
+                 _axis_u=7, _coarse_axis_v=manual_y-2, coarse_source_x=75,
+                 coarse_source_y=manual_y-2)
+    automatic = row(word, auto_y, score=99., height=12.)
+    automatic["line_dedup_tolerance"] = 5
+    keys = ("source_x", "source_y", "_axis_u", "_axis_v", "_coarse_axis_v",
+            "coarse_source_x", "coarse_source_y")
+    before = {key: human[key] for key in keys}
+    assert core._deduplicate_selected_cjk_review_candidates([human, automatic]) == 1
+    assert human["selected"] and not automatic["selected"]
+    assert {key: human[key] for key in keys} == before
+    entries = core._entries_from_review_candidates([human, automatic])
+    assert [(item.x, item.y, item.candidate_id) for item in entries] == [(77, manual_y, "human")]
+
+
+def test_zero_engine_y_is_not_missing_when_duplicate_evidence_merges():
+    first = row("atlas", 0, score=9.)
+    second = row("atlas", 2, score=2.)
+    assert core._deduplicate_selected_cjk_review_candidates([first, second]) == 1
+    assert first["paddle"]["y"] == 0

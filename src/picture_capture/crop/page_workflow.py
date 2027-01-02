@@ -13,9 +13,11 @@ from typing import TYPE_CHECKING
 import json
 
 import numpy as np
+from .output_ownership import stale_page_crops
 from PIL import Image, ImageDraw
 
 from ..models import AppSettings, Entry, PolygonRegion
+from ..preprocess.page_pixels import normalize_owned_decoder_rgb
 from ..persistence.page_sections import PageSection
 
 if TYPE_CHECKING:
@@ -68,6 +70,8 @@ class CropWorkflowDeps:
     _publish_temp_path: object
     _whitefill_polygons: object
     _save_union_crop: object
+    native_geometry_reuse: bool = False
+    entry_bounds_from_geometry: object = None
 
 
 def _base_entry_crop_pieces(
@@ -77,6 +81,7 @@ def _base_entry_crop_pieces(
     entry_left_padding: int = 0, entry_right_padding: int = 0,
     profile_page_index: int = 0,
     page_sections: list[PageSection] | None = None,
+    geometry_out: list | None = None,
 ) -> tuple[list[Entry], list[EntryCropPiecePlan]]:
     EntryCropPiecePlan = deps.EntryCropPiecePlan
     _page_geometry_context = deps._page_geometry_context
@@ -91,114 +96,137 @@ def _base_entry_crop_pieces(
     source, effective, _analysis_source, geometry = _page_geometry_context(
         image, settings, profile_page_index,
     )
-    canonical_width = geometry.transform.canonical_size(source.size)[0]
-    character_height = _source_px(effective.character_height)
-    row_padding = _source_px(effective.row_padding)
-    row_height = max(1, character_height + row_padding)
-    if page_sections:
-        # Explicit page SECTIONs are the authoritative crop range for that page.
-        # This lets Section=1 replace the former per-page crop top/bottom override
-        # while Section>=2 additionally contributes reading-lane gaps/order.
-        sections = normalize_page_sections(page_sections, geometry.top, geometry.bottom)
-        top, bottom = sections[0].top_v, sections[-1].bottom_v
-    else:
-        top, bottom = entry_crop_bounds(
-            source, effective, top_y=top_y, bottom_y=bottom_y,
-        )
-        sections = normalize_page_sections(None, top, bottom)
-    column_count = max(1, len(geometry.column_starts))
-    lanes = build_reading_lanes(column_count, top, bottom, sections)
-    ordered = sort_entries_reading_order(entries, geometry, sections)
-    row_guard = round(row_height * 0.6)
-    pieces: list[EntryCropPiecePlan] = []
-    piece_counts: dict[int, int] = {}
+    try:
+        if geometry_out is not None:
+            # Geometry is detached coordinate data, not an image owner.
+            geometry_out.append(geometry)
+        if (_analysis_source is not source and _analysis_source is not image
+                and isinstance(_analysis_source, Image.Image)):
+            _analysis_source.close()
+            _analysis_source = None
+        character_height = _source_px(effective.character_height)
+        row_padding = _source_px(effective.row_padding)
+        row_height = max(1, character_height + row_padding)
+        if page_sections:
+            # Explicit page SECTIONs are the authoritative crop range for that page.
+            # This lets Section=1 replace the former per-page crop top/bottom override
+            # while Section>=2 additionally contributes reading-lane gaps/order.
+            sections = normalize_page_sections(page_sections, geometry.top, geometry.bottom)
+            top, bottom = sections[0].top_v, sections[-1].bottom_v
+        else:
+            # No SpecialPage lookup is requested here. Only the transform
+            # and canonical dimensions are used to resolve the literal crop
+            # bounds, not paths fitted to the unmasked source. The existing
+            # Profile-resolved geometry already has those same dimensions.
+            if deps.native_geometry_reuse and deps.entry_bounds_from_geometry is not None:
+                top, bottom = deps.entry_bounds_from_geometry(
+                    source, effective, geometry, top_y=top_y, bottom_y=bottom_y,
+                )
+            else:
+                top, bottom = entry_crop_bounds(
+                    source, effective, top_y=top_y, bottom_y=bottom_y,
+                )
+            sections = normalize_page_sections(None, top, bottom)
+        column_count = max(1, len(geometry.column_starts))
+        lanes = build_reading_lanes(column_count, top, bottom, sections)
+        ordered = sort_entries_reading_order(entries, geometry, sections)
+        row_guard = round(row_height * 0.6)
+        pieces: list[EntryCropPiecePlan] = []
+        piece_counts: dict[int, int] = {}
 
-    def lane_box(lane_index: int, y0: int, y1: int) -> tuple[int, int, int, int]:
-        lane = lanes[lane_index]
-        return _entry_crop_box_for_column(
-            source, effective, geometry, lane.column_index, y0, y1,
-            extra_left=entry_left_padding, extra_right=entry_right_padding,
-        )
+        def lane_box(lane_index: int, y0: int, y1: int) -> tuple[int, int, int, int]:
+            lane = lanes[lane_index]
+            return _entry_crop_box_for_column(
+                source, effective, geometry, lane.column_index, y0, y1,
+                extra_left=entry_left_padding, extra_right=entry_right_padding,
+            )
 
-    def add(output_index: int, entry_ref: int | None, word: str, box, suffix: str | None = None):
-        if box[3] - box[1] <= 1:
-            return
-        if suffix is None:
-            piece_counts[output_index] = piece_counts.get(output_index, 0) + 1
-            suffix = f"({piece_counts[output_index]})"
-        pieces.append(EntryCropPiecePlan(output_index, entry_ref, word, box, suffix))
+        def add(output_index: int, entry_ref: int | None, word: str, box, suffix: str | None = None):
+            if box[3] - box[1] <= 1:
+                return
+            if suffix is None:
+                piece_counts[output_index] = piece_counts.get(output_index, 0) + 1
+                suffix = f"({piece_counts[output_index]})"
+            pieces.append(EntryCropPiecePlan(output_index, entry_ref, word, box, suffix))
 
-    def locate(entry: Entry) -> tuple[int, int]:
-        _u, raw_v = geometry.source_to_canonical(entry.x, entry.y)
-        column = column_index(entry.x, geometry, entry.y)
-        lane_index = reading_lane_index(
-            raw_v, column, column_count, top, bottom, sections,
-        )
-        lane = lanes[lane_index]
-        # Markers should normally lie inside a SECTION. If an older PDIC marker
-        # sits in a gap, attach it to the nearest lane but never crop the gap.
-        clipped_v = max(lane.top_v, min(lane.bottom_v, int(raw_v)))
-        return lane_index, clipped_v
+        def locate(entry: Entry) -> tuple[int, int]:
+            _u, raw_v = geometry.source_to_canonical(entry.x, entry.y)
+            column = column_index(entry.x, geometry, entry.y)
+            lane_index = reading_lane_index(
+                raw_v, column, column_count, top, bottom, sections,
+            )
+            lane = lanes[lane_index]
+            # Markers should normally lie inside a SECTION. If an older PDIC marker
+            # sits in a gap, attach it to the nearest lane but never crop the gap.
+            clipped_v = max(lane.top_v, min(lane.bottom_v, int(raw_v)))
+            return lane_index, clipped_v
 
-    if not ordered:
-        for lane_index, lane in enumerate(lanes):
+        if not ordered:
+            for lane_index, lane in enumerate(lanes):
+                add(
+                    0, None, "_上页末词条_",
+                    lane_box(lane_index, lane.top_v, lane.bottom_v),
+                    f"(0-{lane_index + 1})",
+                )
+            return ordered, pieces
+
+        first_lane_index, first_v = locate(ordered[0])
+        for lane_index in range(first_lane_index):
+            lane = lanes[lane_index]
             add(
                 0, None, "_上页末词条_",
                 lane_box(lane_index, lane.top_v, lane.bottom_v),
                 f"(0-{lane_index + 1})",
             )
+        first_lane = lanes[first_lane_index]
+        if first_v - first_lane.top_v > row_guard:
+            add(
+                0, None, "_上页末词条_",
+                lane_box(first_lane_index, first_lane.top_v, first_v),
+                f"(0-{first_lane_index + 1})",
+            )
+
+        for index, entry in enumerate(ordered):
+            lane_index, entry_v = locate(entry)
+            lane = lanes[lane_index]
+            next_entry = ordered[index + 1] if index + 1 < len(ordered) else None
+            if next_entry is not None:
+                next_lane_index, next_v = locate(next_entry)
+            else:
+                next_lane_index, next_v = len(lanes), bottom
+
+            y0 = max(lane.top_v, entry_v - abs(row_padding))
+            y1 = next_v if next_entry is not None and next_lane_index == lane_index else lane.bottom_v
+            add(index, index, entry.word, lane_box(lane_index, y0, y1))
+
+            if next_entry is not None and next_lane_index > lane_index:
+                for continuation_lane in range(lane_index + 1, next_lane_index):
+                    current = lanes[continuation_lane]
+                    add(
+                        index, index, entry.word,
+                        lane_box(continuation_lane, current.top_v, current.bottom_v),
+                    )
+                target = lanes[next_lane_index]
+                if next_v - target.top_v > row_guard:
+                    add(
+                        index, index, entry.word,
+                        lane_box(next_lane_index, target.top_v, next_v),
+                    )
+            elif next_entry is None:
+                for continuation_lane in range(lane_index + 1, len(lanes)):
+                    current = lanes[continuation_lane]
+                    add(
+                        index, index, entry.word,
+                        lane_box(continuation_lane, current.top_v, current.bottom_v),
+                    )
         return ordered, pieces
+    finally:
+        if source is not image and isinstance(source, Image.Image):
+            source.close()
+        if (_analysis_source is not source and _analysis_source is not image
+                and isinstance(_analysis_source, Image.Image)):
+            _analysis_source.close()
 
-    first_lane_index, first_v = locate(ordered[0])
-    for lane_index in range(first_lane_index):
-        lane = lanes[lane_index]
-        add(
-            0, None, "_上页末词条_",
-            lane_box(lane_index, lane.top_v, lane.bottom_v),
-            f"(0-{lane_index + 1})",
-        )
-    first_lane = lanes[first_lane_index]
-    if first_v - first_lane.top_v > row_guard:
-        add(
-            0, None, "_上页末词条_",
-            lane_box(first_lane_index, first_lane.top_v, first_v),
-            f"(0-{first_lane_index + 1})",
-        )
-
-    for index, entry in enumerate(ordered):
-        lane_index, entry_v = locate(entry)
-        lane = lanes[lane_index]
-        next_entry = ordered[index + 1] if index + 1 < len(ordered) else None
-        if next_entry is not None:
-            next_lane_index, next_v = locate(next_entry)
-        else:
-            next_lane_index, next_v = len(lanes), bottom
-
-        y0 = max(lane.top_v, entry_v - abs(row_padding))
-        y1 = next_v if next_entry is not None and next_lane_index == lane_index else lane.bottom_v
-        add(index, index, entry.word, lane_box(lane_index, y0, y1))
-
-        if next_entry is not None and next_lane_index > lane_index:
-            for continuation_lane in range(lane_index + 1, next_lane_index):
-                current = lanes[continuation_lane]
-                add(
-                    index, index, entry.word,
-                    lane_box(continuation_lane, current.top_v, current.bottom_v),
-                )
-            target = lanes[next_lane_index]
-            if next_v - target.top_v > row_guard:
-                add(
-                    index, index, entry.word,
-                    lane_box(next_lane_index, target.top_v, next_v),
-                )
-        elif next_entry is None:
-            for continuation_lane in range(lane_index + 1, len(lanes)):
-                current = lanes[continuation_lane]
-                add(
-                    index, index, entry.word,
-                    lane_box(continuation_lane, current.top_v, current.bottom_v),
-                )
-    return ordered, pieces
 
 
 def build_page_crop_plan(
@@ -224,7 +252,7 @@ def build_page_crop_plan(
     polygon_intersects_box = deps.polygon_intersects_box
     _box_intersection_area = deps._box_intersection_area
     illustration_polygon_box = deps.illustration_polygon_box
-    _base_entry_crop_pieces = deps._base_entry_crop_pieces
+    base_entry_crop_pieces = deps._base_entry_crop_pieces
     """Plan entry and PPP crops before any pixels are written.
 
     Canonical PPP labels link by explicit page + zero-based PDIC ordinal;
@@ -233,20 +261,35 @@ def build_page_crop_plan(
     linked PPPs completely outside become standalone P images. Unlinked PPPs are
     standalone and are removed from ordinary entry crops.
     """
-    ordered, pieces = _base_entry_crop_pieces(
-        image, entries, settings, top_y=top_y, bottom_y=bottom_y,
+    options = dict(top_y=top_y, bottom_y=bottom_y,
         entry_left_padding=entry_left_padding, entry_right_padding=entry_right_padding,
-        profile_page_index=profile_page_index, page_sections=page_sections,
-    )
+        profile_page_index=profile_page_index, page_sections=page_sections)
+    geometry_out = []
+    if auxiliary_lines and deps.native_geometry_reuse:
+        ordered, pieces = _base_entry_crop_pieces(
+            deps, image, entries, settings, geometry_out=geometry_out, **options,
+        )
+    else:
+        ordered, pieces = base_entry_crop_pieces(image, entries, settings, **options)
     auxiliary_gaps: list[tuple[int, int, int, int]] = []
     if auxiliary_lines:
         from .auxiliary_partition import partition_entry_pieces
-        _source, _effective, _analysis, geometry = _page_geometry_context(
-            image, settings, profile_page_index,
-        )
-        pieces = partition_entry_pieces(
-            pieces, auxiliary_lines, geometry, auxiliary_gaps=auxiliary_gaps,
-        )
+        if geometry_out:
+            pieces = partition_entry_pieces(
+                pieces, auxiliary_lines, geometry_out[0], auxiliary_gaps=auxiliary_gaps,
+            )
+        else:
+            _source, _effective, _analysis, geometry = _page_geometry_context(
+                image, settings, profile_page_index,
+            )
+            try:
+                pieces = partition_entry_pieces(
+                    pieces, auxiliary_lines, geometry, auxiliary_gaps=auxiliary_gaps,
+                )
+            finally:
+                for owned in {id(im): im for im in (_source, _analysis)
+                              if im is not image and isinstance(im, Image.Image)}.values():
+                    owned.close()
     boxes_by_entry: dict[int,list[tuple[int,int,int,int]]] = {}
     piece_indices_by_entry: dict[int,list[int]] = {}
     for pos,piece in enumerate(pieces):
@@ -347,19 +390,26 @@ def write_page_crop_plan(
     _publish_file_transaction = deps._publish_file_transaction
     _stage_page_crop_plan = deps._stage_page_crop_plan
     temp, path = _stage_page_crop_plan(root, page_stem, plan)
-    _publish_file_transaction([(temp, path)])
+    _publish_file_transaction([(temp, path)], project_root=root, page_stem=page_stem)
     return path
 
 
 def _whitefill_polygons(
     deps: CropWorkflowDeps, image: Image.Image, polygons: list[PolygonRegion], skip: set[int] | None = None) -> Image.Image:
-    out=image.copy().convert("RGB")
-    draw=ImageDraw.Draw(out)
-    skip=skip or set()
-    for i,region in enumerate(polygons):
-        if i in skip or len(region.points)<3: continue
-        draw.polygon(region.points,fill=(255,255,255))
-    return out
+    # convert() already returns a detached image, even for RGB input.
+    # Avoid the additional full-page copy and release on a malformed region.
+    out = image.convert("RGB")
+    try:
+        draw = ImageDraw.Draw(out)
+        skip = skip or set()
+        for i, region in enumerate(polygons):
+            if i in skip or len(region.points) < 3:
+                continue
+            draw.polygon(region.points, fill=(255, 255, 255))
+        return out
+    except BaseException:
+        out.close()
+        raise
 
 
 def _save_union_crop(
@@ -370,19 +420,25 @@ def _save_union_crop(
     boxes=[base_box]+[b for r in regions if (b:=_polygon_bbox(r)) is not None]
     union=(min(b[0] for b in boxes),min(b[1] for b in boxes),max(b[2] for b in boxes),max(b[3] for b in boxes))
     union=clamp_box(union,image)
-    crop=image.crop(union).convert("RGB")
-    mask=Image.new("L",crop.size,0); d=ImageDraw.Draw(mask)
-    d.rectangle((base_box[0]-union[0],base_box[1]-union[1],base_box[2]-union[0],base_box[3]-union[1]),fill=255)
-    for region in regions:
-        d.polygon([(x-union[0],y-union[1]) for x,y in region.points],fill=255)
-    white=Image.new("RGB",crop.size,"white"); white.paste(crop,(0,0),mask); path.parent.mkdir(parents=True,exist_ok=True)
-    result = prepare_crop_background(white, transparent=True) if transparent_background else white
+    raw = crop = mask = white = result = None
     try:
+        raw = image.crop(union)
+        crop = raw if raw.mode == "RGB" else raw.convert("RGB")
+        mask = Image.new("L", crop.size, 0)
+        draw = ImageDraw.Draw(mask)
+        draw.rectangle((base_box[0]-union[0], base_box[1]-union[1],
+                        base_box[2]-union[0], base_box[3]-union[1]), fill=255)
+        for region in regions:
+            draw.polygon([(x-union[0], y-union[1]) for x, y in region.points], fill=255)
+        white = Image.new("RGB", crop.size, "white")
+        white.paste(crop, (0, 0), mask)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        result = prepare_crop_background(white, transparent=True) if transparent_background else white
         result.save(path, "PNG")
     finally:
-        if result is not white:
-            result.close()
-        crop.close(); mask.close(); white.close()
+        for temporary in {id(im): im for im in (raw, crop, mask, white, result)
+                          if im is not image and isinstance(im, Image.Image)}.values():
+            temporary.close()
     return union
 
 
@@ -411,22 +467,26 @@ def split_whole_entries(
     _whitefill_polygons = deps._whitefill_polygons
     _save_union_crop = deps._save_union_crop
     with Image.open(image_path) as opened:
-        image = normalize_page_rgb(opened)
-    polygons = list(polygons or [])
-    if page_sections is None:
-        page_sections = read_page_sections(image_path)
-    plan = build_page_crop_plan(
-        image, entries, polygons, settings, top_y=top_y, bottom_y=bottom_y,
-        entry_left_padding=entry_left_padding, entry_right_padding=entry_right_padding,
-        integrate_illustrations=integrate_illustrations,
-        profile_page_index=profile_page_index, page_sections=page_sections,
-        auxiliary_lines=read_auxiliary_lines(image_path),
-        page_stem=image_path.stem, previous_entry_ref=previous_entry_ref,
-    )
-    output_dir.mkdir(parents=True, exist_ok=True)
-    records: list[CropRecord] = []
-    replacements: list[tuple[Path, Path]] = []
-    staged: list[Path] = []
+        image = normalize_owned_decoder_rgb(opened, normalize_page_rgb)
+    try:
+        polygons = list(polygons or [])
+        if page_sections is None:
+            page_sections = read_page_sections(image_path)
+        plan = build_page_crop_plan(
+            image, entries, polygons, settings, top_y=top_y, bottom_y=bottom_y,
+            entry_left_padding=entry_left_padding, entry_right_padding=entry_right_padding,
+            integrate_illustrations=integrate_illustrations,
+            profile_page_index=profile_page_index, page_sections=page_sections,
+            auxiliary_lines=read_auxiliary_lines(image_path),
+            page_stem=image_path.stem, previous_entry_ref=previous_entry_ref,
+        )
+        output_dir.mkdir(parents=True, exist_ok=True)
+        records: list[CropRecord] = []
+        replacements: list[tuple[Path, Path]] = []
+        staged: list[Path] = []
+    except BaseException:
+        image.close()
+        raise
 
     try:
         if not integrate_illustrations:
@@ -534,8 +594,13 @@ def split_whole_entries(
         )
         staged.append(plan_temp)
         replacements.append((plan_temp, plan_target))
-        stale = list(output_dir.glob(f"{image_path.stem}_WW_*.png"))
-        _publish_file_transaction(replacements, stale_paths=stale)
+        def stale():
+            return stale_page_crops(output_dir, image_path.stem, "_WW_")
+
+        _publish_file_transaction(
+            replacements, stale_paths=stale, project_root=image_path.parent,
+            page_stem=image_path.stem,
+        )
         return ordered_records
     except Exception:
         for temp in staged:

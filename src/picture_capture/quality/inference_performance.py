@@ -9,6 +9,7 @@ from dataclasses import dataclass
 import os
 
 from ..runtime.environment import resolve_paddle_device, runtime_setting
+from ..runtime.resource_budget import effective_cpu_count
 
 
 def _choice(env_name: str, setting_name: str, default: str, allowed: set[str]) -> str:
@@ -39,19 +40,19 @@ class InferencePolicy:
         return self.device == "cpu" and self.mkldnn != "off"
 
 
-def resolve_inference_policy(*, page_count: int = 1) -> InferencePolicy:
+def resolve_inference_policy(*, page_count: int = 1, device: str | None = None) -> InferencePolicy:
     """Resolve local runtime settings, not project-persisted preferences.
 
     Auto MKL-DNN optimistically enables acceleration; constructors can retry
     with it disabled if a known backend incompatibility prevents startup.
     """
-    device = resolve_paddle_device()
+    device = resolve_paddle_device() if device is None else device
     mkldnn = _choice(
         "PICTURE_CAPTURE_PADDLE_MKLDNN", "paddle_mkldnn",
         "auto", {"auto", "on", "off"},
     )
     raw_workers = str(os.environ.get("PICTURE_CAPTURE_PADDLE_CPU_WORKERS") or runtime_setting("paddle_cpu_workers", "auto") or "auto").strip().lower()
-    cpu_count = max(1, os.cpu_count() or 1)
+    cpu_count = effective_cpu_count()
     if raw_workers == "auto":
         # Conservative until per-process model memory is measured.
         count = max(1, min(cpu_count // 4, int(page_count)))
@@ -61,11 +62,16 @@ def resolve_inference_policy(*, page_count: int = 1) -> InferencePolicy:
         except ValueError:
             requested = max(1, cpu_count // 4)
         count = max(1, min(requested, cpu_count, max(1, int(page_count))))
-    # Prevent six workers from *each* using all available CPU threads.
-    default_threads = max(1, min(4, cpu_count // max(1, count)))
+    # A GPU predictor may not be replicated on the basis of CPU count.
+    if device != "cpu":
+        count = 1
+    # Explicit threads and workers share the SAME budget, not independent
+    # ceilings. GPU constructors never receive the CPU-specific arguments.
+    thread_ceiling = max(1, cpu_count // count)
+    default_threads = min(4, thread_ceiling)
     threads = _positive_int(
         "PICTURE_CAPTURE_PADDLE_CPU_THREADS", "paddle_cpu_threads",
-        default_threads, cpu_count,
+        default_threads, thread_ceiling,
     )
     return InferencePolicy(
         device=device, mkldnn=mkldnn, cpu_workers=count,

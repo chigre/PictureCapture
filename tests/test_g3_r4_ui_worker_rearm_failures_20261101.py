@@ -337,7 +337,7 @@ def test_main_close_reopens_after_save_failure_and_allows_retry():
             raise error
 
     app.save_pdic = save
-    app._save_normalized_ppp = lambda: calls.append("ppp")
+    app._save_normalized_ppp = lambda *, strict: calls.append("ppp") if strict else pytest.fail("close must use strict PPP save")
     app._save_session_state = lambda: calls.append("session")
     app._cancel_system_appearance_poll = lambda: calls.append("cancel")
     app.deiconify = lambda: calls.append("visible")

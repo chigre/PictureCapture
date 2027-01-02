@@ -165,20 +165,74 @@ def test_auto_refresh_does_not_reassign_stale_coordinates(fault):
         rows[1].x, rows[1].y = rows[0].x, rows[0].y
     original = view.simplified_vars[0].get()
     owner._refresh_simplified_for_index(view, deps, 0)
+    view._refresh_simplified_for_index = lambda index: owner._refresh_simplified_for_index(view, deps, index)
+    owner._refresh_all_simplified(view, deps)
     assert view.simplified_vars[0].get() == original
     assert records == {} and view._simplified_dirty_pages == set()
 
 
 def test_auto_refresh_normal_reordered_rows_uses_original_pixel_identity():
-    view, deps, _, records, calls, _ = case()
+    view, deps, rows, records, calls, _ = case()
+    # An untouched historical manual value must match the actual rendered
+    # buffer. A different buffer is current human input, not auto-refresh.
+    view.simplified_actual_values[0] = "manual0"
+    view.simplified_manual_flags[0] = True
+    view._simplified_display_from_value = lambda *args: owner._simplified_display_from_value(deps, *args)
+    records["10:20"] = {"x": 10, "y": 20, "source_word": "old-word",
+                        "text": "manual0", "manual": True}
+    view.parent.entries.reverse()
     view.simplified_auto_refresh_flags[0] = True
     owner._refresh_simplified_for_index(view, deps, 0)
     assert records == {"10:20": {"x": 10, "y": 20, "source_word": "word0",
                                  "text": "auto:word0", "manual": False}}
-    # The rendered display can legitimately be a check-mark placeholder;
-    # the actual converted bytes and source X/Y must still match.
-    assert view.simplified_vars[0].get() == "√"
+    assert view.simplified_vars[0].get() == "auto:word0"
     assert view.simplified_actual_values[0] == "auto:word0"
+
+
+def test_bulk_refresh_and_visibility_validate_whole_page_once(monkeypatch):
+    view, deps, rows, records, calls, _ = case(n=8)
+    view._simplified_display_from_value = lambda *args: owner._simplified_display_from_value(deps, *args)
+    # Match the untouched rendered buffer to its old value. Missing records
+    # now exercise automatic conversion rather than an unreported paste.
+    view.simplified_actual_values[:] = [var.get() for var in view.simplified_vars]
+    checks = []
+    original = owner._owned_rendered_simplified_rows
+
+    def counted(review):
+        checks.append(True)
+        return original(review)
+
+    monkeypatch.setattr(owner, "_owned_rendered_simplified_rows", counted)
+    view._refresh_simplified_for_index = lambda i: owner._refresh_simplified_for_index(view, deps, i)
+    view.parent.entries.reverse()  # rendered identity, not model order
+    owner._refresh_all_simplified(view, deps)
+    assert len(checks) == 1
+    assert [records[f"{row.x}:{row.y}"]["text"] for row in rows] == [
+        "auto:" + row.word for row in rows
+    ]
+
+    class Widget:
+        def grid(self):
+            calls.append("show")
+        def grid_remove(self):
+            calls.append("hide")
+        def columnconfigure(self, *_a, **_kw):
+            pass
+
+    deps.tk = SimpleNamespace(TclError=RuntimeError)
+    view.review_show_simplified_var = Var(True)
+    view.editor_frames = [Widget() for _ in rows]
+    view.simplified_editors = [Widget() for _ in rows]
+    view.simplified_search_buttons = []
+    checks.clear()
+    owner._apply_simplified_visibility(view, deps)
+    assert len(checks) == 1
+    assert calls.count("show") == len(rows)
+    checks.clear()
+    view.review_show_simplified_var.set(False)
+    owner._apply_simplified_visibility(view, deps)
+    assert checks == []
+    assert calls.count("hide") == len(rows)
 
 
 @pytest.mark.parametrize("fault", [
@@ -233,98 +287,12 @@ def test_regenerate_claim_race_does_not_replace_human_values(fault):
     assert view.simplified_actual_values == [None, None]
     assert view.simplified_manual_flags == [False, False]
 
-
-@pytest.mark.parametrize("dirty_before", [False, True])
-@pytest.mark.parametrize("failure", ["before_publish", "after_partial_ui", "foreign_in_cache"])
-def test_regenerate_failed_persist_restores_existing_manual_page(
-    dirty_before, failure,
-):
-    """A refused whole-page save must not masquerade as regenerated manual text."""
+def test_regenerate_failed_write_keeps_current_conversion_for_retry():
     view, deps, rows, records, calls, _ = case()
-    original = {
-        "10:20": {"x": 10, "y": 20, "source_word": "word0",
-                  "text": "hand0", "manual": True},
-        "20:30": {"x": 20, "y": 30, "source_word": "word1",
-                  "text": "hand1", "manual": True},
-        "999:999": {"text": "unrelated human entry"},
-    }
-    records.update({k: dict(v) for k, v in original.items()})
-    for i in range(2):
-        view.simplified_vars[i].set(f"hand{i}")
-    view.simplified_actual_values[:] = ["hand0", "hand1"]
-    view.simplified_manual_flags[:] = [True, True]
-    view.simplified_auto_refresh_flags[:] = [True, True]
-    if dirty_before:
-        view._simplified_dirty_pages.add("page")
-    def persist(_stem):
-        calls.append("persist_called")
-        if failure == "foreign_in_cache":
-            # Simulate synchronous editor reentrancy while disk commit refuses.
-            records["999:999"] = {"text": "third-party newer edit"}
-        raise RuntimeError(failure)
-    view._persist_simplified_page = persist
-    with pytest.raises(RuntimeError, match=failure):
-        owner.regenerate_simplified_current_page(view, deps)
-    assert [v.get() for v in view.simplified_vars] == ["hand0", "hand1"]
-    assert view.simplified_actual_values == ["hand0", "hand1"]
-    assert view.simplified_manual_flags == [True, True]
-    assert view.simplified_auto_refresh_flags == [True, True]
-    assert records["10:20"] == original["10:20"]
-    assert records["20:30"] == original["20:30"]
-    assert records["999:999"] == (
-        {"text": "third-party newer edit"} if failure == "foreign_in_cache"
-        else original["999:999"]
-    )
-    assert view._simplified_dirty_pages == (
-        {"page"} if dirty_before or failure == "foreign_in_cache" else set()
-    )
-    assert not any(isinstance(x, tuple) and x[0] == "refresh" for x in calls)
-    assert not view.parent.status_var.get().startswith("已重新简体化")
-
-
-def test_regenerate_widget_exception_midpage_restores_prior_human_values():
-    view, deps, _, records, calls, _ = case()
-    before = {
-        "10:20": {"text": "human0", "source_word": "word0"},
-        "20:30": {"text": "human1", "source_word": "word1"},
-    }
-    records.update({k: dict(v) for k, v in before.items()})
-    view.simplified_manual_flags[:] = [True, True]
-    view.simplified_actual_values[:] = ["human0", "human1"]
-    view.simplified_auto_refresh_flags[:] = [True, True]
-    class FailingOnce(Var):
-        def __init__(self, value):
-            super().__init__(value)
-            self.fail = True
-        def set(self, value):
-            if self.fail:
-                self.fail = False
-                raise RuntimeError("Tk widget removed mid-regeneration")
-            super().set(value)
-    view.simplified_vars[1] = FailingOnce("manual1")
-    with pytest.raises(RuntimeError, match="Tk widget removed"):
-        owner.regenerate_simplified_current_page(view, deps)
-    assert [v.get() for v in view.simplified_vars] == ["manual0", "manual1"]
-    assert view.simplified_actual_values == ["human0", "human1"]
-    assert view.simplified_manual_flags == [True, True]
-    assert view.simplified_auto_refresh_flags == [True, True]
-    assert records == before
-    assert "page" not in view._simplified_dirty_pages
-    assert not any(isinstance(x, tuple) and x[0] == "persist" for x in calls)
-
-
-def test_regenerate_failure_preserves_newer_reentrant_widget_text():
-    view, deps, _, records, calls, _ = case()
-    records["10:20"] = {"text": "human0", "source_word": "word0"}
-    view.simplified_manual_flags[:] = [True, True]
-    view.simplified_actual_values[:] = ["human0", "human1"]
-    def persist(_stem):
-        view.simplified_vars[0].set("newer typing")
-        records["10:20"] = {"text": "newer saved edit", "manual": True}
-        raise RuntimeError("concurrent edit")
-    view._persist_simplified_page = persist
-    with pytest.raises(RuntimeError, match="concurrent edit"):
-        owner.regenerate_simplified_current_page(view, deps)
-    assert view.simplified_vars[0].get() == "newer typing"
-    assert records["10:20"]["text"] == "newer saved edit"
-    assert "page" in view._simplified_dirty_pages
+    def fail(_stem):
+        raise OSError("synthetic disk full")
+    view._persist_simplified_page = fail
+    owner.regenerate_simplified_current_page(view, deps)
+    assert view._rendered_page_stem in view._simplified_dirty_pages
+    assert records["10:20"]["text"] == "converted:word0"
+    assert "重试" in view.parent.status_var.get()

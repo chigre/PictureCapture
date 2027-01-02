@@ -3,6 +3,7 @@ from __future__ import annotations
 import tkinter as tk
 from tkinter import messagebox, simpledialog, ttk
 
+from ...proofreading.text_helpers import candidate_source_xy
 from ..compat import fit_window_to_work_area
 from .common import _build_modern_dialog_heading
 
@@ -121,13 +122,21 @@ class OCRConflictReviewDialog(tk.Toplevel):
         for item in self.tree.get_children(): self.tree.delete(item)
         shown = 0
         for cand in self.parent.ocr_review_candidates:
-            issues = list(cand.get("issue_types", []) or [])
+            if candidate_source_xy(cand) is None:
+                continue
+            try:
+                column = int(cand.get("column", 0))
+            except (TypeError, ValueError, OverflowError):
+                continue
+            raw_issues = cand.get("issue_types")
+            issues = [item for item in raw_issues if isinstance(item, str)] if isinstance(raw_issues, list) else []
             if self.only_issues.get() and not (issues or cand.get("needs_review")):
                 continue
-            p = cand.get("paddle", {}) or {}; t = cand.get("tesseract", {}) or {}; lens = cand.get("lens", {}) or {}
+            p, t, lens = (side if isinstance(side, dict) else {}
+                          for side in (cand.get("paddle"), cand.get("tesseract"), cand.get("lens")))
             values = (
                 "✓" if self.parent._candidate_is_selected(cand) else "",
-                int(cand.get("column", 0)) + 1,
+                column + 1,
                 cand.get("source_y", ""),
                 ",".join(issues),
                 p.get("lemma", ""), t.get("lemma", ""), lens.get("lemma", ""), cand.get("word", ""),
@@ -153,7 +162,7 @@ class OCRConflictReviewDialog(tk.Toplevel):
         cand = self._selected_candidate()
         if not cand: return
         side = cand.get(engine, {}) or {}
-        if side.get("y") is None:
+        if not isinstance(side, dict) or side.get("y") is None:
             messagebox.showinfo("无此结果", f"该候选没有 {engine} 结果。", parent=self)
             return
         self.parent.apply_candidate_choice(cand, engine, str(side.get("lemma") or ""))

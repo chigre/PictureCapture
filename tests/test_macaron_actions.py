@@ -89,7 +89,8 @@ def test_header_footer_use_same_palette_and_keep_their_callbacks():
     assert '("普通画线", app.run_normal_draw_action)' in source
     assert '("OCR画线", app.run_ocr_draw_action)' in source
     assert '("词条校对", app.open_review)' in source
-    assert '("存", app.save_current_page, "保存当前页")' in source
+    assert '("禁", app.toggle_line_edit_lock,' in source
+    assert '("存", app.save_current_page, "保存当前页")' not in source
     assert '("保存当前页", app.save_current_page)' not in source
     footer = source.split("    quick_actions = (", 1)[1].split(
         "    app.workspace_quick_action_buttons = []", 1
@@ -101,7 +102,8 @@ def test_header_footer_use_same_palette_and_keep_their_callbacks():
     assert footer.count("app.run_ocr_draw_action") == 1
     assert footer.count("app.open_review") == 1
     assert "save_current_page" not in footer
-    assert header.count("app.save_current_page") == 1
+    assert header.count("app.save_current_page") == 0
+    assert header.count("app.toggle_line_edit_lock") == 1
     for command in ("app.run_normal_draw_action", "app.run_ocr_draw_action", "app.open_review"):
         assert command in source
     assert 'button._pc_skip_classic_appearance = True' in source

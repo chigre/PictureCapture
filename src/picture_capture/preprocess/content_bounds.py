@@ -1,6 +1,7 @@
 """Preprocessing content frames and projection fallback with explicit detectors."""
 from __future__ import annotations
 
+from contextlib import closing
 from typing import Callable, Iterable
 
 import numpy as np
@@ -21,18 +22,29 @@ def _smooth_1d(values: np.ndarray, width: int) -> np.ndarray:
 
 
 
+def _projection_gray(image: Image.Image, limit: float) -> tuple[np.ndarray, float, tuple[int, int]]:
+    """Detach the grayscale sample and release private RGB pixels before analysis."""
+    with closing(normalize_page_rgb(image)) as source:
+        size = source.size
+        scale = min(1.0, limit / max(1, max(size)))
+        work = source.resize(
+            (max(1, round(source.width * scale)), max(1, round(source.height * scale))),
+            Image.Resampling.BILINEAR,
+        ) if scale < 1.0 else source
+        try:
+            with closing(ImageOps.grayscale(work)) as gray:
+                return np.asarray(gray, dtype=np.uint8), scale, size
+        finally:
+            if work is not source:
+                work.close()
+
+
 def _projection_content_box(
     image: Image.Image, settings: AppSettings, *,
     ink_mask_builder: Callable,
 ) -> tuple[int, int, int, int]:
     """Find a conservative nonblank content envelope without OCR recognition."""
-    source = normalize_page_rgb(image)
-    scale = min(1.0, 1800.0 / max(1, max(source.size)))
-    work = source.resize(
-        (max(1, round(source.width * scale)), max(1, round(source.height * scale))),
-        Image.Resampling.BILINEAR,
-    ) if scale < 1.0 else source
-    gray = np.asarray(ImageOps.grayscale(work), dtype=np.uint8)
+    gray, scale, (source_width, source_height) = _projection_gray(image, 1800.0)
     ink = ink_mask_builder(gray, settings).copy()
     h, w = ink.shape
 
@@ -67,8 +79,8 @@ def _projection_content_box(
     return (
         max(0, round(int(active_x[0]) * back)),
         max(0, round(int(active_y[0]) * back)),
-        min(source.width, round(int(active_x[-1] + 1) * back)),
-        min(source.height, round(int(active_y[-1] + 1) * back)),
+        min(source_width, round(int(active_x[-1] + 1) * back)),
+        min(source_height, round(int(active_y[-1] + 1) * back)),
     )
 
 
@@ -158,31 +170,43 @@ def _projection_skew_fallback(
     ink_mask_builder: Callable,
 ) -> float:
     """Slow but dependency-free skew fallback used only when Paddle gives no boxes."""
-    source = normalize_page_rgb(image)
-    scale = min(1.0, 1000.0 / max(1, max(source.size)))
-    work = source.resize(
-        (max(1, round(source.width * scale)), max(1, round(source.height * scale))),
-        Image.Resampling.BILINEAR,
-    ) if scale < 1.0 else source
-    gray = np.asarray(ImageOps.grayscale(work), dtype=np.uint8)
-    ink = ink_mask_builder(gray, settings).astype(np.uint8) * 255
+    gray, _, _ = _projection_gray(image, 1000.0)
+    ink = ink_mask_builder(gray, settings)
+    binary = type(ink) is np.ndarray and ink.dtype == np.bool_
+    ink = ink.astype(np.uint8) * 255
     mask = Image.fromarray(ink, mode="L")
+    del gray, ink
     vertical = str(writing_mode or "horizontal-tb").startswith("vertical")
 
-    def score(angle: float) -> float:
-        rotated = mask.rotate(
-            angle, resample=Image.Resampling.NEAREST, expand=False, fillcolor=0
-        )
-        array = np.asarray(rotated, dtype=np.float32) / 255.0
-        projection = array.sum(axis=0 if vertical else 1)
-        return float(np.square(np.diff(projection)).sum())
+    scores = {}
 
-    coarse = [step * 0.25 for step in range(-10, 11)]
-    coarse_scores = [score(angle) for angle in coarse]
-    best = coarse[int(np.argmax(coarse_scores))]
-    fine = [best - 0.25 + step * 0.05 for step in range(11)]
-    fine_scores = [score(angle) for angle in fine]
-    return float(fine[int(np.argmax(fine_scores))])
+    def score(angle: float) -> float:
+        if angle in scores:
+            return scores[angle]
+        with closing(mask.rotate(
+            angle, resample=Image.Resampling.NEAREST, expand=False, fillcolor=0
+        )) as rotated:
+            axis = 0 if vertical else 1
+            if binary:
+                # Nearest-neighbor rotation preserves 0/255. At this sample
+                # size, float32 sums of 0/1 are exact in either direction.
+                projection = np.asarray(rotated).sum(axis=axis, dtype=np.int32).astype(np.float32) / 255.0
+            else:
+                # Preserve the historical arithmetic for injected non-bool masks.
+                array = np.asarray(rotated, dtype=np.float32) / 255.0
+                projection = array.sum(axis=axis)
+            result = float(np.square(np.diff(projection)).sum())
+        # Coarse and fine searches overlap at exactly equal angles.
+        scores[angle] = result
+        return result
+
+    with closing(mask):
+        coarse = [step * 0.25 for step in range(-10, 11)]
+        coarse_scores = [score(angle) for angle in coarse]
+        best = coarse[int(np.argmax(coarse_scores))]
+        fine = [best - 0.25 + step * 0.05 for step in range(11)]
+        fine_scores = [score(angle) for angle in fine]
+        return float(fine[int(np.argmax(fine_scores))])
 
 
 

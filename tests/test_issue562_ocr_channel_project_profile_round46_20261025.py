@@ -1,12 +1,13 @@
 """Issue #562 Round 46: OCR/pagediscovery physical owners and Tk validation."""
 from __future__ import annotations
+import ast
 import inspect
 import queue
 from types import SimpleNamespace
 import pytest
 from PIL import Image
 from picture_capture import models, ocr_channel
-from picture_capture.ocr import channel_preparation, channel_results
+from picture_capture.ocr import band_preprocessing, channel_preparation, channel_results
 from picture_capture.project import page_discovery
 from picture_capture.profile.setup import ProjectProfileWizard
 from picture_capture.profile import wizard_validation_controls
@@ -25,7 +26,26 @@ def test_canonical_ocr_owners_retain_root_signatures():
         fn = getattr(ocr_channel, name)
         assert fn.__module__ == "picture_capture.ocr_channel"
         assert "return _channel_" in inspect.getsource(fn)
-        assert len(inspect.getsource(getattr(mod, implementation)).splitlines()) >= 9
+        owner = getattr(mod, implementation)
+        if name in {"_ocr_input_otsu_threshold", "prepare_ocr_input"}:
+            # Round 46 extracted the OCR channel implementation from the root.
+            # The shared band owner now also serves the historical core; keep
+            # both compatibility seams and require a direct one-hop delegate
+            # rather than duplicating the actual pixel algorithm.
+            target_name = "otsu_threshold" if name == "_ocr_input_otsu_threshold" else "prepare_ocr_band"
+            node = ast.parse(inspect.getsource(owner)).body[0]
+            assert len(node.body) == 2
+            assert isinstance(node.body[0], ast.Expr)
+            assert isinstance(node.body[1], ast.Return)
+            call = node.body[1].value
+            assert isinstance(call, ast.Call)
+            assert ast.unparse(call.func) == f"_band_preprocessing.{target_name}"
+            assert channel_preparation._band_preprocessing is band_preprocessing
+            shared_owner = getattr(band_preprocessing, target_name)
+            assert shared_owner.__module__ == "picture_capture.ocr.band_preprocessing"
+            assert len(inspect.getsource(shared_owner).splitlines()) >= 9
+        else:
+            assert len(inspect.getsource(owner).splitlines()) >= 9
     assert tuple(inspect.signature(ocr_channel.prepare_ocr_input).parameters) == (
         "image", "max_long_side", "mode",
     )

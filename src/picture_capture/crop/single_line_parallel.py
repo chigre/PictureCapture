@@ -16,9 +16,9 @@ from typing import Any, Callable
 
 from ..io import formats
 from ..persistence.page_sections import read_page_sections
-from ..processing import append_crop_log, resolve_crop_worker_count, split_single_lines
+from ..processing import _export_single_line_crops, append_crop_log, resolve_crop_worker_count, split_single_lines
 from ..persistence.project_storage import crop_settings_path, qt_root
-from .single_line_merge_settings import load_merge_by_page, merge_page_line_images
+from .single_line_merge_settings import SingleLinePageMerge, load_merge_by_page
 
 
 CROP_SETTINGS_FILENAME = "_CropSettings.json"
@@ -53,21 +53,22 @@ def single_line_page_job(
     output_dir = Path(output_dir)
     entries = formats.read_pdic(formats.pdic_path(image_path))
     sections = read_page_sections(image_path)
-    records = split_single_lines(
-        image_path,
-        entries,
-        settings,
-        output_dir,
-        profile_page_index=int(page_index),
-        page_sections=sections,
-        write_manifest=False,  # 后期制作只输出图片，不生成 .PSWords。
-    )
-    merged = False
     if merge_by_page:
-        merged = merge_page_line_images(
-            image_path, records, output_dir, write_manifest=False,
-        ) is not None
-    return int(page_index), image_path.name, list(records), bool(merged)
+        merge = SingleLinePageMerge()
+        records = _export_single_line_crops(
+            image_path, entries, settings, output_dir,
+            profile_page_index=int(page_index), page_sections=sections,
+            write_manifest=False, merge=merge,
+        )
+        merged = merge.has_output
+    else:
+        records = split_single_lines(
+            image_path, entries, settings, output_dir,
+            profile_page_index=int(page_index), page_sections=sections,
+            write_manifest=False,  # 后期制作只输出图片，不生成 .PSWords。
+        )
+        merged = False
+    return int(page_index), image_path.name, list(records), merged
 
 
 def run_single_line_pages(

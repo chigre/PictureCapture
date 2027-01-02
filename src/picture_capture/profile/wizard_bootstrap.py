@@ -15,9 +15,6 @@ if TYPE_CHECKING:
 def initialize_wizard(self, parent, *, new_project: bool = False, deps) -> None:
     replace = deps["replace"]
     _screen_work_area = deps["_screen_work_area"]
-    ImageTk = deps["ImageTk"]
-    ttk = deps["ttk"]
-    tk = deps["tk"]
     queue = deps["queue"]
     threading = deps["threading"]
     suggested_body_page_range = deps["suggested_body_page_range"]

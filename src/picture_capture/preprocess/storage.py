@@ -18,7 +18,7 @@ from .export_proof import (
 )
 from .persistence import check_analysis_source_current
 from .promotion_recovery import (
-    JOURNAL, ORIGINAL_STAGE, WORKING_STAGE, promotion_backup, promotion_pending,
+    ORIGINAL_STAGE, WORKING_STAGE, promotion_backup, promotion_pending,
     recover_promotion, write_promotion_journal,
 )
 
@@ -71,7 +71,9 @@ def _publication_lock(directory: Path) -> ContextManager[None]:
 def _recover_publications(directory: Path, output_root: Path) -> None:
     for state in ("pending", "committed"):
         for journal in sorted(directory.glob(f".preprocess-publish-*.{state}.json")):
-            recover_journal(journal, allowed_root=output_root)
+            recover_journal(
+                journal, allowed_root=output_root, defer_committed_cleanup=(state == "committed"),
+            )
 
 
 def recover_incomplete_preprocess_promotions(project_root: Path) -> None:
@@ -128,7 +130,7 @@ def publish_processed_page(
         record_export_proof(staged_diagnostic, page, staged_image, source_digest)
         with _publication_lock(directory):
             if promotion_pending(Path(project_root)):
-                raise RuntimeError("发现未完成的预处理切换，请重新打开项目恢复后再导出")
+                raise RuntimeError("预处理切换或清理尚未完成。请关闭可能占用文件的程序，再重新打开项目后导出。")
             _recover_publications(directory, output_root)
             for target in (image_path, diagnostic_path):
                 if target.is_symlink() or (target.exists() and not target.is_file()):
@@ -218,16 +220,21 @@ def _promote_verified_pages(
     new_stage = root / WORKING_STAGE
     if promotion_pending(root):
         raise RuntimeError(
-            "发现未完成的预处理切换；请重新打开项目恢复后再重试。"
+            "预处理切换或清理尚未完成。请关闭可能占用文件的程序，再重新打开项目后重试。"
         )
 
     backup_preexisted = backup.exists()
     payload = {
-        "version": 1, "state": "pending", "backup": backup.name,
-        "backup_preexisted": backup_preexisted, "pages": [],
+        "version": 1, "state": "preparing", "backup": backup.name,
+        "backup_preexisted": backup_preexisted,
+        "pages": [{"name": page.name} for page in page_list],
     }
     try:
+        # Claim the staging directory before creating it. A crash during a
+        # copy can leave partial bytes, but cannot have moved any originals.
+        write_promotion_journal(root, payload)
         new_stage.mkdir()
+        verified_pages = []
         source_digests: dict[Path, str] = {}
         for page in page_list:
             staged = new_stage / page.name
@@ -235,13 +242,14 @@ def _promote_verified_pages(
             with Image.open(staged) as opened:
                 opened.verify()
             source_digests[page] = verify_export_proof(processed_root.parent / "meta", page, staged)
-            payload["pages"].append({
+            verified_pages.append({
                 "name": page.name, "source": source_digests[page], "output": content_digest(staged),
             })
 
         for page in page_list:
             require_source_digest(page, source_digests[page])
         # Before any original is moved, persist the complete recovery evidence.
+        payload.update(state="pending", pages=verified_pages)
         write_promotion_journal(root, payload)
         backup_stage.mkdir()
         for page in page_list:
@@ -264,11 +272,7 @@ def _promote_verified_pages(
         payload["state"] = "committed"
         write_promotion_journal(root, payload)
     except Exception:
-        if (root / JOURNAL).exists():
-            recover_promotion(root)
-        else:
-            # No original could have moved before the durable pending marker.
-            shutil.rmtree(new_stage, ignore_errors=True)
+        recover_promotion(root)
         raise
     recover_promotion(root)
     return backup, tuple(page_list)

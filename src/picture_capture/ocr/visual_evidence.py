@@ -842,7 +842,6 @@ def _cjk_visual_projection_runs(
         index = end
 
     runs = _true_runs(np.asarray(active_list, dtype=bool))
-    runtime_width = max(1, int(gray.shape[1]))
     expected_body = max(
         8.0,
         float(settings.character_height),

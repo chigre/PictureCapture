@@ -98,6 +98,14 @@ def detect_entries_impl(
             and list(getattr(understanding.layout, "columns", []) or [])
         ):
             geometry = _geometry_from_page_understanding(understanding)
+            from ..ordinary.compound_heads import compound_head_mode_enabled
+            strategy = getattr(understanding, "ordinary_strategy", {})
+            compound_mode = (strategy.get("selected") == "compound_attributes"
+                             if strategy else compound_head_mode_enabled(
+                                 understanding.layout, effective, cjk=uses_cjk_role_model(effective),
+                             ))
+            if debug_trace is not None and strategy:
+                debug_trace["ordinary_strategy"] = dict(strategy)
             y_refine_diagnostics = [] if replay_trace is not None else None
             entries = _ordinary_entries_from_layout_roles(
                 understanding,
@@ -137,17 +145,26 @@ def detect_entries_impl(
                 debug_trace, "layout_role_materialization", entries,
             )
             _mark("inner_role_materialization")
+            from ..ordinary.screened_heading import mixed_display_enabled
+            mixed_display = (not compound_mode and uses_cjk_script(effective)
+                             and mixed_display_enabled(effective, understanding.layout))
             # Large ideographs may generate several spurious Layout entry
             # rows inside one glyph; veto only image-confirmed duplicates.
             if uses_cjk_role_model(effective) and str(getattr(understanding.layout.transform, "kind", "identity")) == "identity":
                 from ..ordinary.oversized_head_guard import suppress_oversized_head_fragment_entries
                 columns = understanding.layout.columns
+                before_fragments = entries
                 entries = suppress_oversized_head_fragment_entries(
                     entries, analysis_image,
                     [int(column.left) for column in columns],
                     [int(column.right - column.left) for column in columns],
                     float(understanding.layout.ordinary_line_height),
                 )
+                if mixed_display and len(entries) < len(before_fragments):
+                    from ..ordinary.circle_lane import preserve_circle_rows
+                    entries = preserve_circle_rows(
+                        before_fragments, entries, analysis_image, understanding.layout, effective,
+                    )
                 _record_ordinary_debug_stage(
                     debug_trace, "oversized_fragment_veto", entries,
                 )
@@ -162,10 +179,17 @@ def detect_entries_impl(
                 and str(getattr(understanding.layout.transform, "kind", "identity")) == "identity"
             ):
                 from ..ordinary.crossing_separator import adjust_page_coherent_crossing_separators
+                original_entries = entries
                 entries, _visual_y_shift = adjust_page_coherent_crossing_separators(
                     entries, analysis_image,
                     float(understanding.layout.ordinary_line_height),
                 )
+                if mixed_display and _visual_y_shift:
+                    from ..ordinary.heading_alignment import circle_lane_contradicts_shift
+                    if circle_lane_contradicts_shift(
+                        analysis_image, understanding.layout, effective, original_entries, entries,
+                    ):
+                        entries, _visual_y_shift = original_entries, 0
                 _record_ordinary_debug_stage(
                     debug_trace, "coherent_separator_y_refinement", entries,
                     shift=_visual_y_shift,
@@ -173,7 +197,8 @@ def detect_entries_impl(
                     rationale="先纠正穿过大字的初始线，供后续【】匹配去重",
                 )
             if (
-                uses_cjk_script(effective)
+                not compound_mode
+                and uses_cjk_script(effective)
                 and bool(getattr(effective, "profile_cjk_allow_bracketed_headword", True))
             ):
                 from ..ordinary.bracket_pair import recover_bracketed_ordinary_entries
@@ -192,6 +217,7 @@ def detect_entries_impl(
                         int(layout.body_top), int(layout.body_bottom),
                         float(layout.ordinary_line_height),
                         transform=layout.transform, source_size=layout.source_size,
+                        mixed_display=mixed_display,
                         **({"candidate_debug": bracket_visual_candidates}
                            if bracket_visual_candidates is not None else {}),
                     )
@@ -206,16 +232,21 @@ def detect_entries_impl(
             elif replay_trace is not None:
                 replay_trace.add_note(
                     "bracketed_headword_not_run", "【】词头恢复：本页未执行",
-                    "实际普通画线流程跳过了此步骤：当前页面不是 CJK 脚本，"
+                    "实际普通画线流程跳过了此步骤：复合大字头专用版式、非 CJK 脚本，"
                     "或 Profile 的【】词头恢复开关未开启。"
                     "这不代表检测到候选后被拒绝。",
                     details={
+                        "compound_attributes": compound_mode,
                         "cjk_script": bool(uses_cjk_script(effective)),
                         "profile_cjk_allow_bracketed_headword": bool(
                             getattr(effective, "profile_cjk_allow_bracketed_headword", True)
                         ),
                     },
                 )
+            if mixed_display:
+                from ..ordinary.heading_alignment import align_split_headings
+                entries = align_split_headings(analysis_image, understanding.layout, entries)
+                _record_ordinary_debug_stage(debug_trace, "split_heading_alignment", entries)
             # Keep proven lemma-indentation evidence from a second physical
             # analyzer when the primary normalization lost an entire column.
             if not uses_cjk_role_model(effective):
@@ -224,6 +255,9 @@ def detect_entries_impl(
                     analysis_image, effective, understanding, entries,
                     page_index=profile_page_index,
                 )
+                if not compound_mode:
+                    from ..ordinary.indent_evidence import reconcile_indent_entries
+                    entries = reconcile_indent_entries(analysis_image, understanding.layout, entries)
             _mark("inner_entry_recovery")
             entries = _allowed_entries(
                 entries,
@@ -271,6 +305,20 @@ def detect_entries_impl(
                 understanding.layout.reason += (
                     f"; final_blank_before_proven={removed_blank}"
                 )
+            if not compound_mode:
+                from ..ordinary.chapter_margin import suppress_chapter_margin
+                from ..ordinary.intro_grid import suppress_intro_grid
+                from ..ordinary.row_evidence import correct_margin_artifacts
+                entries, margin_marks = correct_margin_artifacts(
+                    analysis_image, effective, understanding.layout, entries,
+                )
+                entries, grid_marks = suppress_intro_grid(analysis_image, understanding.layout, entries)
+                margin_marks.extend(grid_marks)
+                entries, chapter_marks = suppress_chapter_margin(analysis_image, understanding.layout, entries)
+                margin_marks.extend(chapter_marks)
+                _record_ordinary_debug_stage(
+                    debug_trace, "margin_artifacts", entries, corrections=margin_marks,
+                )
             if last_mile["repaired_columns"]:
                 understanding.layout.reason += (
                     f"; final_visual_repaired={last_mile['repaired_columns']}"
@@ -298,6 +346,18 @@ def detect_entries_impl(
                 debug_trace, "final_reading_order", sorted_entries,
             )
             _mark("inner_sort")
+            if debug_trace is not None or replay_trace is not None:
+                from ..ordinary.compound_heads import audit_compound_output
+                review = audit_compound_output(understanding, sorted_entries)
+                if review:
+                    if debug_trace is not None:
+                        debug_trace["compound_output_review"] = review
+                    if replay_trace is not None:
+                        replay_trace.add_note(
+                            "compound_output_review", "复合大字头最终画线复核",
+                            "核对已证实的字形范围与最终线；只提示漏画、排除或切入，不绕过页面排除规则。",
+                            details=review,
+                        )
             if _timing:
                 from ..quality.draw_performance_profile import record_page
                 record_page("<substage>", profile_page_index, _nested,

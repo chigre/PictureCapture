@@ -7,6 +7,7 @@ when a process exits. No stale PID or timeout-based lock stealing is needed.
 """
 
 from contextlib import contextmanager
+import errno
 import os
 from pathlib import Path
 import time
@@ -43,6 +44,13 @@ def exclusive_file_lock(
                 acquire()
                 break
             except OSError as exc:
+                # Only contention and interrupted acquisition are retryable.
+                # Permanent I/O failures must retain their original errno.
+                retryable = {errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EINTR}
+                if os.name == "nt":
+                    retryable.add(errno.EDEADLK)
+                if exc.errno not in retryable:
+                    raise
                 if time.monotonic() >= deadline:
                     raise TimeoutError(f"{busy_message}：{lock}") from exc
                 time.sleep(0.025)

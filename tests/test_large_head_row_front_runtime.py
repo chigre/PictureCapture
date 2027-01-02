@@ -98,3 +98,24 @@ def test_static_large_head_detector_reuses_left_safety_without_losing_semantics(
     assert "semantic_box" in evidence
     assert "strict_candidate_starts_at_row_front(" in evidence
     assert not (root / "src/picture_capture/ordinary_large_head_runtime.py").exists()
+
+def test_no_indent_bimodal_display_rows_do_not_inflate_body_reference():
+    # Anonymized height distribution measured from a sparse dictionary page:
+    # thirteen ordinary rows and thirteen oversized rows. Their joint median
+    # is 97 px, but the ordinary glyph cluster supports the 70.5 px baseline.
+    heights = [62, 65, 65, 69, 70, 70, 70, 71, 71, 72, 72, 74, 75,
+               119, 119, 120, 120, 123, 127, 128, 128, 128, 128, 128, 129, 130]
+    lines = [_line(i * 150, i * 150 + height, 2) for i, height in enumerate(heights)]
+    layout = SimpleNamespace(ordinary_line_height=70.5, indent_type="none",
+                             columns=[SimpleNamespace(lines=lines)])
+    assert observed_body_line_reference(layout) == 70.5
+    layout.indent_type = "body"
+    assert observed_body_line_reference(layout) == 97.0
+
+
+def test_no_indent_true_underestimate_still_recovers_body_scale():
+    layout = SimpleNamespace(ordinary_line_height=39.0, indent_type="none",
+                             columns=[SimpleNamespace(lines=[
+                                 _line(i * 80, i * 80 + 58, 2) for i in range(12)
+                             ])])
+    assert observed_body_line_reference(layout) == 58.0

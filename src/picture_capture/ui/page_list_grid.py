@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import tkinter as tk
 from tkinter import ttk
-from typing import Any, Callable
+from typing import Any
 
 
 LIGHT_GRID = "#dee5ec"
@@ -65,6 +65,10 @@ def page_grid_segments(tree: Any) -> list[tuple[int, int, int, int]]:
             current = row(y)
             if current != preceding and preceding:
                 segments.append((0, y - 1, width, 1))
+                # Native data rows are contiguous. At the bottom of a laid-out
+                # list, the blank tail cannot contain any further row borders.
+                if native_rows and not current and tree.yview()[1] >= 1.0:
+                    break
             preceding = current
             y += 1
 
@@ -78,7 +82,7 @@ def page_grid_segments(tree: Any) -> list[tuple[int, int, int, int]]:
             displayed = tuple(
                 str(item) for item in tree.tk.splitlist(tree.cget("displaycolumns"))
             )
-            if not displayed or displayed == ("#all",):
+            if displayed == ("#all",) or (not displayed and not native_rows):
                 displayed = tuple(
                     str(item) for item in tree.tk.splitlist(tree.cget("columns"))
                 )
@@ -120,7 +124,7 @@ class PageListGrid:
     def __init__(self, tree: Any):
         self.tree = tree
         self._lines: list[tk.Frame] = []
-        self._active = 0
+        self._segments: list[tuple[int, int, int, int]] = []
 
     def clear(self) -> None:
         for frame in self._lines:
@@ -128,7 +132,7 @@ class PageListGrid:
                 frame.place_forget()
             except tk.TclError:
                 pass
-        self._active = 0
+        self._segments.clear()
 
     def _relay(self, event: tk.Event, sequence: str) -> None:
         try:
@@ -170,16 +174,17 @@ class PageListGrid:
                 line = self._lines[index]
                 if str(line.cget("background")) != color:
                     line.configure(background=color)
-                line.place(x=x, y=y, width=width, height=height)
-            for line in self._lines[len(segments):]:
+                if index >= len(self._segments) or self._segments[index] != (x, y, width, height):
+                    line.place(x=x, y=y, width=width, height=height)
+            for line in self._lines[len(segments):len(self._segments)]:
                 line.place_forget()
-            self._active = len(segments)
+            self._segments = segments
         except tk.TclError:
             self.clear()
 
     @property
     def visible_segment_count(self) -> int:
-        return self._active
+        return len(self._segments)
 
 
 __all__ = ["PageListGrid", "page_grid_segments", "LIGHT_GRID", "DARK_GRID"]

@@ -35,7 +35,7 @@ def test_processing_review_unsaved_text_not_masked_by_ppp_success():
         _batch_active=False, project=object(), current_page=page,
         review_window=review, status_var=SimpleNamespace(set=statuses.append),
         _last_pdic_write_changed=False,
-        _save_normalized_ppp=lambda: True,
+        _save_normalized_ppp=lambda **kw: True,
         save_pdic=lambda **_kwargs: (_ for _ in ()).throw(AssertionError("stale main write")),
         toggle_autosave=lambda: rearms.append(True),
     )

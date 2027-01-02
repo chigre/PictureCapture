@@ -36,7 +36,7 @@ def _fake_main(*, guard=True):
         entries=[object(), object()],
         redraw=lambda: events.append(("redraw",)),
         save_pdic=lambda: events.append(("pdic",)),
-        _save_normalized_ppp=lambda: events.append(("ppp",)),
+        _save_normalized_ppp=lambda *, strict=False: events.append(("ppp", strict)),
         status_var=_Status(events),
     )
     return fake, events
@@ -110,7 +110,7 @@ def test_save_all_is_guarded_and_never_swallows_or_reorders_failure():
 
     allowed, events = _fake_main()
     shell.PictureCaptureApp.save_all(allowed)
-    assert events == [("guard",), ("pdic",), ("ppp",)]
+    assert events == [("guard",), ("pdic",), ("ppp", True)]
 
     failing, events = _fake_main()
     def failed_save():

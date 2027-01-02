@@ -148,3 +148,68 @@ def test_editing_association_suffix_reuses_original_region_identity(tmp_path):
     assert app.polygons[0] is original_region
     assert app.polygons[0].label == "P_02|080123|007|AUTO_01"
     assert read_ppp(app.current_page.with_suffix(".ppp"))[0].label == app.polygons[0].label
+
+
+@pytest.mark.parametrize("post_write", [False, True])
+@pytest.mark.parametrize("action", ["add", "label"])
+def test_manual_failures_retain_one_edit_for_transition_retry(tmp_path, monkeypatch, post_write, action):
+    from picture_capture.ui.canvas_pointer_workflow import canvas_right_click
+
+    app = FakeApp(tmp_path)
+    ctl = ui.IllustrationController(app)
+    app._illustration_controller_for_call = lambda: ctl
+    app._save_normalized_ppp = ctl.persist_current
+    ctl.persist_current()
+    target = app._ppp_write_path(app.current_page)
+    original = target.read_bytes()
+    def fail(*args):
+        if post_write:
+            write_ppp(*args)
+        raise PermissionError("PPP failed")
+    monkeypatch.setattr(ui, "write_ppp", fail)
+    if action == "add":
+        app.ref_box_controller = SimpleNamespace(pointer_active=False)
+        app._preprocess_mode_active = lambda: False
+        app.auxiliary_mode_var = Bool()
+        app._section_editing = False
+        app.polygon_draw_var = Bool(True)
+        app.new_polygon = [(5, 100), (85, 100), (85, 120)]
+        app.redraw = lambda: None
+        canvas_right_click(app, None, object())
+        assert len(app.polygons) == 3 and not app.new_polygon
+        assert app.polygons[-1].points == [(5, 100), (85, 100), (85, 120)]
+    else:
+        assert not ctl.update_label(app.polygons[0], "P_99|forged|007")
+        assert app.polygons[0].label == "P_02|080123|007|AUTO_01"
+    assert app.errors and "仍保留" in app.statuses[-1]
+    assert (target.read_bytes() != original) == post_write
+    from picture_capture.ui.controllers.illustration import retry_pending_ppp
+    app.polygon_draw_var = Bool(False)
+    with pytest.raises(RuntimeError):
+        retry_pending_ppp(app)
+    monkeypatch.setattr(ui, "write_ppp", write_ppp)
+    page = app.current_page
+    app.current_page = tmp_path / "002.png"
+    with pytest.raises(RuntimeError):
+        retry_pending_ppp(app)
+    assert not app.current_page.with_suffix(".ppp").exists()
+    app.current_page = page
+    retry_pending_ppp(app)
+    assert read_ppp(target) == app.polygons
+    assert len(app.polygons) == (3 if action == "add" else 2)
+    assert app._pending_ppp_page is None
+
+
+def test_committed_manual_polygon_does_not_become_dirty_when_repaint_fails(tmp_path):
+    app = FakeApp(tmp_path)
+    ctl = ui.IllustrationController(app)
+    points = [(5, 100), (85, 100), (85, 120)]
+
+    def failed_redraw():
+        raise RuntimeError("Tk display rebuild failed")
+
+    app.redraw = failed_redraw
+    assert ctl.add_manual_polygon(points)
+    assert app._pending_ppp_page is None
+    assert [row.points for row in read_ppp(app._ppp_write_path(app.current_page))].count(points) == 1
+    assert any("已保存" in title for title, _ in app.errors)

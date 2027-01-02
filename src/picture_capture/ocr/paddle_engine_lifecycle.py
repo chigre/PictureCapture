@@ -4,6 +4,8 @@ Historical paddle_headwords_core keeps engine cache identity and runtime hooks.
 All production callbacks and mutable cache structures are injected per call.
 """
 from __future__ import annotations
+from concurrent.futures import Future
+from threading import get_ident
 from typing import Any, TYPE_CHECKING
 if TYPE_CHECKING:
     from PIL import Image
@@ -11,7 +13,7 @@ if TYPE_CHECKING:
     from .headword_models import OCRRecord
 
 
-def clear_paddle_engine_cache_impl(*, keep_key: tuple[str, str, str, bool] | None = None, cache: dict[Any, Any], lock: Any, gc_module: Any) -> None:
+def clear_paddle_engine_cache_impl(*, keep_key: tuple | None = None, cache: dict[Any, Any], lock: Any, gc_module: Any) -> None:
     """Drop cached Paddle engines that are no longer the active configuration.
 
     Local references held by an in-flight OCR call remain valid, so cache
@@ -41,59 +43,85 @@ def get_paddle_engine_impl(settings: AppSettings, *, deps: dict[str, Any]) -> An
     language = _paddle_language(settings)
     orientation = bool(settings.paddle_use_textline_orientation)
     device = resolve_paddle_device()
-    key = (language, device, settings.paddle_ocr_version, orientation)
+    version = settings.paddle_ocr_version
+    from ..quality.inference_performance import resolve_inference_policy
+    policy = resolve_inference_policy(device=device)
+    strict_child = os.environ.get("PICTURE_CAPTURE_ORDINARY_CPU_POOL_WORKER") == "1"
+    if strict_child and device != "cpu":
+        raise RuntimeError("CPU 普通画线进程拒绝启动 GPU OCR 模型")
+    # CPU thread configuration is part of predictor identity. A cached
+    # model constructed with a previous budget cannot satisfy a new one.
+    key = (language, device, version, orientation,
+           policy.cpu_threads if device == "cpu" else None)
+    pending = deps["initializations"]
     with _ENGINE_CACHE_LOCK:
         cached = _ENGINE_CACHE.get(key)
-    if cached is not None:
-        return cached
-    # Layout analysis and full OCR use separate Paddle pipelines. Once formal
-    # OCR starts, the detection-only model is no longer needed and may otherwise
-    # pin a second large CPU/GPU allocation for the rest of the session.
-    from ..layout.detection import clear_text_detection_cache
-    clear_text_detection_cache()
-    # Avoid the PaddlePaddle 3.3.x CPU PIR/oneDNN incompatibility also for
-    # ordinary OCR, not only the separate layout detector.
-    os.environ["FLAGS_enable_pir_api"] = "0"
-    from ..runtime.windows_gpu import configure_windows_nvidia_dlls
-    configure_windows_nvidia_dlls()
+        if cached is not None:
+            return cached
+        active = pending.get(key)
+        if active is None:
+            result = Future()
+            pending[key] = (get_ident(), result)
+    if active is not None:
+        owner, waiting = active
+        if owner == get_ident():
+            raise RuntimeError("PaddleOCR 初始化期间发生递归调用")
+        return waiting.result()
+
+    # Different configurations may construct concurrently. Waiters keep
+    # their own result reference even if another key evicts it immediately.
     try:
-        from paddleocr import PaddleOCR
-    except ImportError as exc:
-        raise RuntimeError(
-            "尚未安装 PaddleOCR。请运行当前平台的 OCR 安装脚本，或在受支持平台执行：uv sync --extra ocr-cpu"
-        ) from exc
-    try:
-        kwargs = dict(
-            lang=language,
-            ocr_version=settings.paddle_ocr_version,
-            device=device,
-            use_doc_orientation_classify=False,
-            use_doc_unwarping=False,
-            use_textline_orientation=orientation,
-            enable_mkldnn=False,
-        )
+        # Layout analysis and full OCR use separate Paddle pipelines. Once formal
+        # OCR starts, the detection-only model is no longer needed and may otherwise
+        # pin a second large CPU/GPU allocation for the rest of the session.
+        from ..layout.detection import clear_text_detection_cache
+        clear_text_detection_cache()
+        # Avoid the PaddlePaddle 3.3.x CPU PIR/oneDNN incompatibility also for
+        # ordinary OCR, not only the separate layout detector.
+        os.environ["FLAGS_enable_pir_api"] = "0"
+        from ..runtime.windows_gpu import configure_windows_nvidia_dlls
+        configure_windows_nvidia_dlls()
         try:
-            engine = PaddleOCR(**kwargs)
-        except TypeError:
-            # Compatibility with older PaddleOCR 3.x builds that do not expose
-            # enable_mkldnn on PaddleOCR itself.
-            kwargs.pop("enable_mkldnn", None)
-            engine = PaddleOCR(**kwargs)
-    except Exception as exc:
-        raise RuntimeError(
-            f"PaddleOCR 初始化失败（语言={language}，设备={device}，"
-            f"版本={settings.paddle_ocr_version}）：{exc}"
-        ) from exc
-    # Only one configuration needs to remain strongly referenced by the cache.
-    # An older engine that is still in use elsewhere stays alive through that
-    # caller's local reference and is collected only after the call finishes.
-    clear_paddle_engine_cache(keep_key=key)
-    with _ENGINE_CACHE_LOCK:
-        existing = _ENGINE_CACHE.get(key)
-        if existing is not None:
-            return existing
-        _ENGINE_CACHE[key] = engine
-    return engine
+            from paddleocr import PaddleOCR
+        except ImportError as exc:
+            raise RuntimeError(
+                "尚未安装 PaddleOCR。请运行当前平台的 OCR 安装脚本，或在受支持平台执行：uv sync --extra ocr-cpu"
+            ) from exc
+        try:
+            kwargs = dict(
+                lang=language,
+                ocr_version=version,
+                device=device,
+                use_doc_orientation_classify=False,
+                use_doc_unwarping=False,
+                use_textline_orientation=orientation,
+                enable_mkldnn=False,
+            )
+            if device == "cpu":
+                kwargs["cpu_threads"] = policy.cpu_threads
+            try:
+                engine = PaddleOCR(**kwargs)
+            except TypeError:
+                # Compatibility with older PaddleOCR 3.x builds that do not expose
+                # enable_mkldnn on PaddleOCR itself.
+                kwargs.pop("enable_mkldnn", None)
+                engine = PaddleOCR(**kwargs)
+        except Exception as exc:
+            raise RuntimeError(
+                f"PaddleOCR 初始化失败（语言={language}，设备={device}，"
+                f"版本={version}）：{exc}"
+            ) from exc
+        with _ENGINE_CACHE_LOCK:
+            clear_paddle_engine_cache(keep_key=key)
+            _ENGINE_CACHE[key] = engine
+        result.set_result(engine)
+        return engine
+    except BaseException as exc:
+        result.set_exception(exc)
+        raise
+    finally:
+        with _ENGINE_CACHE_LOCK:
+            pending.pop(key, None)
 
 
 def run_paddle_band_impl(band: Image.Image, settings: AppSettings, engine: Any | None = None, *, deps: dict[str, Any]) -> list[OCRRecord]:
@@ -163,6 +191,10 @@ def create_paddle_engine_impl(
     orientation = bool(getattr(settings, "paddle_use_textline_orientation", False))
     policy = resolve_inference_policy_fn()
     device = policy.device
+    import os
+    strict_child = os.environ.get("PICTURE_CAPTURE_ORDINARY_CPU_POOL_WORKER") == "1"
+    if strict_child and device != "cpu":
+        raise RuntimeError("CPU 普通画线进程拒绝启动 GPU OCR 模型")
     version = str(getattr(settings, "paddle_ocr_version", "PP-OCRv5") or "PP-OCRv5")
     key = (language, device, version, orientation, policy.mkldnn, policy.cpu_threads)
     with cache_lock:
@@ -170,69 +202,72 @@ def create_paddle_engine_impl(
         if existing is not None:
             return existing
 
-    # Preserve the mature runner's process bootstrap before constructing a new
-    # PaddleOCR pipeline. TextDetection and general OCR keep separate caches;
-    # dropping the former avoids retaining two heavyweight Paddle pipelines.
-    from ..layout.detection import clear_text_detection_cache
-    clear_text_detection_cache()
+        # Keep the existing reentrant cache lock through construction and
+        # publication. A second cold caller must see the published engine instead
+        # of allocating another heavyweight model for the same configuration.
+        # The eviction callback reenters this lock; inference itself runs outside it.
+        # Preserve the mature runner's process bootstrap before constructing a new
+        # PaddleOCR pipeline. TextDetection and general OCR keep separate caches;
+        # dropping the former avoids retaining two heavyweight Paddle pipelines.
+        from ..layout.detection import clear_text_detection_cache
+        clear_text_detection_cache()
 
-    # Paddle 3.x may otherwise re-enable the PIR path after another pipeline has
-    # run in the same process. Windows pip-wheel CUDA DLLs also need their
-    # directories registered before importing PaddleOCR.
-    import os
-    os.environ["FLAGS_enable_pir_api"] = "0"
-    from ..runtime.windows_gpu import configure_windows_nvidia_dlls
-    configure_windows_nvidia_dlls()
+        # Paddle 3.x may otherwise re-enable the PIR path after another pipeline has
+        # run in the same process. Windows pip-wheel CUDA DLLs also need their
+        # directories registered before importing PaddleOCR.
+        os.environ["FLAGS_enable_pir_api"] = "0"
+        from ..runtime.windows_gpu import configure_windows_nvidia_dlls
+        configure_windows_nvidia_dlls()
 
-    try:
-        from paddleocr import PaddleOCR
-    except Exception as exc:
-        raise RuntimeError(
-            "尚未安装 PaddleOCR。请运行当前平台的 OCR 安装脚本，或在受支持平台执行："
-            "uv sync --extra ocr-cpu"
-        ) from exc
-    kwargs = dict(
-        lang=language,
-        ocr_version=version,
-        use_doc_orientation_classify=False,
-        use_doc_unwarping=False,
-        use_textline_orientation=orientation,
-    )
-    last_exc: Exception | None = None
-    engine = None
-    for candidate in constructor_variants_fn(kwargs, policy):
         try:
-            engine = PaddleOCR(**candidate)
-            break
-        except TypeError as exc:
-            # Older builds may lack acceleration tuning arguments. Preserve
-            # the selected device instead of silently defaulting to GPU.
-            last_exc = exc
-            legacy = {k: v for k, v in candidate.items()
-                      if k not in {"enable_mkldnn", "cpu_threads"}}
-            if legacy == candidate:
-                continue
-            try:
-                engine = PaddleOCR(**legacy)
-                break
-            except Exception as retry_exc:
-                last_exc = retry_exc
+            from paddleocr import PaddleOCR
         except Exception as exc:
-            last_exc = exc
-            # When Auto oneDNN fails, the next candidate disables it.
-            continue
-    if engine is None:
-        raise RuntimeError(
-            f"PaddleOCR 初始化失败（语言={language}，设备={device}，版本={version}）：{last_exc}"
-        ) from last_exc
+            raise RuntimeError(
+                "尚未安装 PaddleOCR。请运行当前平台的 OCR 安装脚本，或在受支持平台执行："
+                "uv sync --extra ocr-cpu"
+            ) from exc
+        kwargs = dict(
+            lang=language,
+            ocr_version=version,
+            use_doc_orientation_classify=False,
+            use_doc_unwarping=False,
+            use_textline_orientation=orientation,
+        )
+        last_exc: Exception | None = None
+        engine = None
+        for candidate in constructor_variants_fn(kwargs, policy):
+            try:
+                engine = PaddleOCR(**candidate)
+                break
+            except TypeError as exc:
+                # Older builds may lack acceleration tuning arguments. Preserve
+                # the selected device instead of silently defaulting to GPU.
+                last_exc = exc
+                if strict_child:
+                    # No compatibility retry may silently drop the explicit
+                    # thread budget in a multi-process inference worker.
+                    continue
+                legacy = {k: v for k, v in candidate.items()
+                          if k not in {"enable_mkldnn", "cpu_threads"}}
+                if legacy == candidate:
+                    continue
+                try:
+                    engine = PaddleOCR(**legacy)
+                    break
+                except Exception as retry_exc:
+                    last_exc = retry_exc
+            except Exception as exc:
+                last_exc = exc
+                # When Auto oneDNN fails, the next candidate disables it.
+                continue
+        if engine is None:
+            raise RuntimeError(
+                f"PaddleOCR 初始化失败（语言={language}，设备={device}，版本={version}）：{last_exc}"
+            ) from last_exc
 
-    from ..quality.inference_monitor import record_model_event
-    record_model_event("PaddleOCR", policy.device, policy.mkldnn, policy.cpu_threads)
+        from ..quality.inference_monitor import record_model_event
+        record_model_event("PaddleOCR", policy.device, policy.mkldnn, policy.cpu_threads)
 
-    clear_cache_fn(keep_key=key)
-    with cache_lock:
-        existing = cache.get(key)
-        if existing is not None:
-            return existing
+        clear_cache_fn(keep_key=key)
         cache[key] = engine
-    return engine
+        return engine

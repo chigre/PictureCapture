@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from .line_edit_lock import block_line_edit_if_locked
+
 """Source-native entry overlay rendering isolated from the main GUI shell.
 
 The original PictureCaptureApp instance method is imported as an ordinary
@@ -24,6 +26,8 @@ from .overlay_opacity import create_alpha_canvas_line
 from ..proofreading.text_helpers import _entry_font_spec
 from .compat import resolve_content_font_family
 from .overlay_delete_button import create_overlay_delete_button, fixed_overlay_control_font
+from .widgets.headword_delete import bind_headword_keyboard
+from .widgets.event_aliases import bind_event_aliases
 from .widgets.vertical_word import VerticalWordText
 
 
@@ -97,16 +101,17 @@ def draw_entry_overlay(
     # available when users hide all text editors and sequence numbers.
     delete_button = None
     delete_req_width = 0
+    line_locked = bool(getattr(self, "_line_edit_locked", False))
     if show_markers:
         delete_button = create_overlay_delete_button(
             self.canvas,
             command=lambda e=entry: self.delete_entry(e),
             attach_tooltip=self._attach_tooltip,
-            tooltip="点击删除该画线!",
+            tooltip=("画线已锁定；点击主界面【禁】解除后可删除。" if line_locked else "点击删除该画线!"),
             ocr_language=self.settings.ocr_language,
             kind="entry",
         )
-        if processing_readonly:
+        if processing_readonly or line_locked:
             delete_button.configure(state="disabled")
         self.overlay_widgets.append(delete_button)
         record["widgets"].append(delete_button)
@@ -172,24 +177,24 @@ def draw_entry_overlay(
         else:
             editor.configure(state="disabled", disabledforeground="#555555")
     editor.bind("<FocusOut>", lambda _e, e=entry, w=editor: self.update_entry(e, w))
-    editor.bind("<KeyPress>", self._entry_keypress_batch_guard)
-    editor.bind("<<Paste>>", lambda _e: None if self._claim_page_for_manual_edit() else "break")
-    editor.bind("<<Cut>>", lambda _e: None if self._claim_page_for_manual_edit() else "break")
+    bind_headword_keyboard(
+        editor, self._entry_keypress_batch_guard,
+        clipboard_guard=lambda _e: None if self._claim_page_for_manual_edit() else "break",
+    )
     editor.bind(
         "<KeyRelease>",
         lambda _e, e=entry, w=editor: self._style_entry_editor(w, e, w.get().strip()),
     )
-    editor.bind("<Return>", lambda e: self.focus_next(e.widget))
-    editor.bind("<Tab>", lambda e: self.focus_next(e.widget))
-    editor.bind("<Shift-Tab>", lambda e: self.focus_previous(e.widget))
-    editor.bind("<Down>", lambda e: self.focus_next(e.widget))
-    editor.bind("<Up>", lambda e: self.focus_previous(e.widget))
-    # Tk Entry keeps its native <Delete> binding: remove a character/selection,
-    # never the entire PDIC entry or its separator. [X] owns entry deletion.
+    bind_event_aliases(editor, ("<Return>", "<Tab>", "<Down>"), lambda e: self.focus_next(e.widget))
+    bind_event_aliases(editor, ("<Shift-Tab>", "<Up>"), lambda e: self.focus_previous(e.widget))
+    # Delete edits a character/selection only; [X] owns marker removal.
     editor.bind("<KeyPress-grave>", lambda _e, e=entry: self.delete_entry(e))
     self.overlay_widgets.append(editor)
     record["widgets"].append(editor)
     self.entry_editor_bindings.append((editor, entry))
+    if not processing_readonly:
+        from ..proofreading.main_editor_sync import bind_main_word_preview
+        bind_main_word_preview(self, editor, entry)
     editor_req_width = max(1, editor.winfo_reqwidth())
     editor_req_height = max(1, editor.winfo_reqheight())
     editor_anchor = "nw"
@@ -257,12 +262,11 @@ def draw_entry_overlay(
         )
         record["canvas_items"].append(item)
 
-    candidate = self._candidate_for_entry(entry)
     # OCR-line candidate acceptance/rejection is a separate workflow owned
     # by the detection review layer.  Do not misrepresent an existing PDIC
     # entry as a selectable (or disabled) detection candidate.
     ocr_menu = (
-        self._create_main_ocr_menu(entry, editor, candidate)
+        self._create_main_ocr_menu(entry, editor, self._candidate_for_entry(entry))
         if self._main_ocr_review_option_enabled("review_main_show_ocr_choices")
         else None
     )

@@ -79,19 +79,19 @@ def test_large_head_diagnostic_reuses_saved_ppp_without_writing(
     image.close()
 
 
-def test_large_head_reuse_rejects_missing_path_or_ppp_with_actionable_reason(tmp_path):
-    image = Image.new("RGB", (100, 140), "white")
-    settings = AppSettings(
-        layout_mask_illustrations=True,
-        layout_mask_illustrations_use_existing=True,
-    )
-    with pytest.raises(ValueError, match="图片路径"):
-        diagnostics.build_large_head_diagnostics(image, settings)
-    with pytest.raises(FileNotFoundError, match="PPP"):
-        diagnostics.build_large_head_diagnostics(
-            image, settings, source_image_path=tmp_path / "missing.png",
-        )
-    image.close()
+def test_large_head_reuse_continues_missing_path_or_ppp_with_actionable_reason(tmp_path, monkeypatch):
+    import picture_capture.processing as processing
+    seen = []
+    _stub_heavy_layout(monkeypatch, seen)
+    monkeypatch.setitem(processing.__dict__, "detect_entries", lambda *a, **kw: ([], None))
+    settings = AppSettings(layout_mask_illustrations=True,
+                           layout_mask_illustrations_use_existing=True)
+    with Image.new("RGB", (400, 300), (80, 80, 80)) as image:
+        for path in (None, tmp_path / "missing.png"):
+            report = diagnostics.build_large_head_diagnostics(image, settings, source_image_path=path)
+            assert report["enabled"]
+            assert "PPP" in report["illustration_reuse_skipped_reason"]
+    assert seen == [(80, 80, 80), (80, 80, 80)]
 
 
 def test_auto_illustration_mode_does_not_write_ppp_from_diagnostic(monkeypatch, tmp_path):

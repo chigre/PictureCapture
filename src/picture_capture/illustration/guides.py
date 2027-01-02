@@ -12,8 +12,14 @@ def guide_path(root:Path,page:Path)->Path:
     return entry_root(root)/"guides"/(Path(page).stem+".json")
 
 def guide_ticket(root:Path,page:Path)->str|None:
-    try:return sha256(guide_path(root,page).read_bytes()).hexdigest()
-    except FileNotFoundError:return None
+    try:
+        digest = sha256()
+        with guide_path(root,page).open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+    except FileNotFoundError:
+        return None
 
 def read_guides(root:Path,page:Path)->dict[str,list[int]]:
     path=guide_path(root,page)

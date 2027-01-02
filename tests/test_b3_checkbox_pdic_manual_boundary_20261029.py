@@ -186,3 +186,80 @@ def test_regular_save_quarantines_post_pdic_manual_conflict(tmp_path):
     assert pdic.read_bytes() == b"regular new PDIC"
     assert b"foreign" in manual.read_bytes()
     assert not events
+
+@pytest.mark.parametrize("queued", [False, True])
+@pytest.mark.parametrize("failed_log", ["candidate", "addition"])
+@pytest.mark.parametrize("failure", ["raise", "return"])
+def test_optional_evidence_failure_does_not_veto_committed_deferred_save(
+    tmp_path, queued, failed_log, failure,
+):
+    app, page, pdic, manual, events = _case(tmp_path)
+    if not queued:
+        # The ordinary review can have committed before the parent flushes.
+        _flush(app, pdic, lambda *_: pdic.write_bytes(b"new PDIC"))
+        events.clear()
+    notes = []
+    app.status_var = SimpleNamespace(set=notes.append)
+
+    def evidence(name):
+        events.append(name)
+        if name == failed_log:
+            if failure == "raise":
+                raise RuntimeError("synthetic optional log failure")
+            return False
+
+    app._flush_proofreading_candidate_evidence = lambda: evidence("candidate")
+    app._flush_proofreading_add_evidence = lambda: evidence("addition")
+    writes = []
+
+    def write(*_args):
+        writes.append("PDIC")
+        pdic.write_bytes(b"new PDIC")
+
+    _flush(app, pdic, write)
+    assert writes == (["PDIC"] if queued else [])
+    assert events[-2:] == ["candidate", "addition"]
+    assert pdic.read_bytes() == b"new PDIC"
+    assert json.loads(manual.read_text("utf-8"))["overrides"]["candidate"]["selected"] is True
+    assert app._deferred_save_snapshot is None
+    assert app._pending_manual_override_path is None
+    assert not app.__dict__.get("_deferred_save_uncertain", False)
+    assert notes and "日志" in notes[-1]
+
+
+@pytest.mark.parametrize("failed_log", ["candidate", "addition"])
+@pytest.mark.parametrize("failure", ["raise", "return"])
+def test_optional_evidence_does_not_interrupt_pdic_and_ppp_save(tmp_path, failed_log, failure):
+    from picture_capture.io.formats import read_pdic, write_pdic
+
+    app, page, pdic, manual, events = _regular_app(tmp_path)
+    notes = []
+    app.status_var = SimpleNamespace(set=notes.append)
+    ppp = tmp_path / "page.ppp"
+
+    def evidence(name):
+        assert read_pdic(pdic)[0].word == "new"
+        assert manual.is_file()
+        events.append(name)
+        if name == failed_log:
+            if failure == "raise":
+                raise RuntimeError("optional journal unavailable")
+            return False
+
+    app._flush_proofreading_candidate_evidence = lambda: evidence("candidate")
+    app._flush_proofreading_add_evidence = lambda: evidence("addition")
+    app.guard = lambda: True
+    app._save_normalized_ppp = lambda *, strict: ppp.write_bytes(b"synthetic PPP")
+    app.save_pdic = lambda: regular.save_pdic(
+        app, deps={"tk": SimpleNamespace(TclError=RuntimeError),
+                   "pdic_path": pdic_path, "write_pdic": write_pdic},
+    )
+
+    regular.save_all(app)
+    assert [event for event in events if event in ("candidate", "addition")] == [
+        "candidate", "addition",
+    ]
+    assert read_pdic(pdic)[0].word == "new"
+    assert json.loads(manual.read_text("utf-8"))["overrides"]["candidate"]["selected"]
+    assert ppp.read_bytes() == b"synthetic PPP"
+    assert "已保存" in notes[-1] and "日志写入失败" in notes[-1]

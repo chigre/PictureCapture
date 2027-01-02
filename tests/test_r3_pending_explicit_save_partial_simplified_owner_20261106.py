@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from picture_capture.models import Entry
 from picture_capture.ui import review_page_lifecycle as lifecycle
 
 
@@ -26,7 +27,7 @@ class Value:
 def _case(*, complete=False, with_simplified=True):
     root = Path("/synthetic/r3-pending-review")
     page = root / "page-01.png"
-    row = SimpleNamespace(word="原词", x=10, y=20)
+    row = Entry("原词", 10, 20)
     messages = []
     navigation = []
     claims = []
@@ -59,6 +60,11 @@ def _case(*, complete=False, with_simplified=True):
         review.simplified_vars = [Value("自动简体" if complete else "未确认人工简体")]
         review.simplified_actual_values = ["自动简体"] if complete else []
         review.simplified_manual_flags = [False] if complete else []
+        if not complete:
+            second_row = Entry("第二词", 10, 40)
+            parent.entries.append(second_row)
+            review.row_entries.append(second_row)
+            review.vars.append(Value(second_row.word))
     deps = SimpleNamespace(settings_path=lambda root: root / "settings.json")
     review.save = lambda **kw: lifecycle.save(review, deps, **kw)
     return review, deps, messages, navigation, claims
@@ -117,6 +123,7 @@ def test_pending_retry_refuses_uncertain_write_even_with_complete_rebound_rows()
     review.vars = [Value(review.row_entries[0].word)]
 
     assert lifecycle.save(review, deps, redraw_main=False) is False
+    assert lifecycle.autosave_commit(review, deps) is True
     lifecycle.change_page(review, deps, 1)
     assert review.vars[0].get() == "原词"
     assert review._r3_autosave_unconfirmed is True

@@ -254,3 +254,17 @@ def test_bracket_continuation_guard_respects_oversized_and_weak_layouts():
         image, settings, layout, existing,
     )
     assert len(unchanged) == 2 and events == []
+
+
+def test_local_drift_keeps_lemma_aligned_with_previous_printed_bracket():
+    _, settings, layout, _ = _page(false_per_column=0)
+    image = Image.new("L", (900, 600), 255)
+    paint = ImageDraw.Draw(image)
+    paint.rectangle((69, 200, 94, 225), fill=0)
+    paint.rectangle((70, 240, 123, 265), fill=0)
+    entries = [
+        Entry("", 40, 200, ocr_source="ordinary_bracket_pair"),
+        Entry("", 40, 240, ocr_source="page_understanding:ordinary_layout_role"),
+    ]
+    actual, removed = suppress_proven_bracket_body_continuations(image, settings, layout, entries)
+    assert actual == entries and not removed

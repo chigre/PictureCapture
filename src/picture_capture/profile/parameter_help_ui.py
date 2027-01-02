@@ -246,13 +246,13 @@ def build_profile_parameter_help_wizard(base_class: type[Any]) -> type[Any]:
                 )
                 _bind_profile_help(self, _widgets_on_row(adaptive, 0), *adaptive_help)
                 auto_field_help = {
-                    "分栏数": "勾选后允许当前页重新估计栏数；栏数固定的词典通常不需要逐页变化。",
-                    "正文起始Y": "勾选后允许正文上边界逐页适配，适合页眉位置或裁切上下轻微漂移。",
+                    "分栏数": "总开关开启时允许本页重新估计栏数，即使 Profile 确认的是固定栏数；不会改写项目栏数。栏数稳定的词典通常无需勾选。",
+                    "正文起始Y": "允许本页临时检测正文上边界，适合扫描位置漂移。横排固定页眉模式下，页面模板仍以页眉排除比例解析有效起始Y；自动检测不能改写固定比例。",
                     "首栏X": "勾选后允许整页左右平移时重新估计第一栏起点。",
                     "单栏宽": "勾选后允许当前页重新估计栏宽；版式固定时通常保持项目值更稳定。",
                     "栏间空": "勾选后允许当前页重新估计栏间距。",
                     "普通字/行高": "勾选后允许当前页重新估计普通正文的行高尺度。",
-                    "行间空": "勾选后允许当前页重新估计普通行之间的空白尺度。",
+                    "行间空": "允许本页采用实际测得的行间空白；检测只有占位估计而无测量证据时，保留项目值。",
                 }
                 for widget in _descendants(adaptive):
                     if not isinstance(widget, ttk.Checkbutton):
@@ -266,7 +266,7 @@ def build_profile_parameter_help_wizard(base_class: type[Any]) -> type[Any]:
                             self,
                             [widget],
                             f"逐页适配：{label}",
-                            auto_field_help[label] + " 未勾选时始终使用 Project Profile 的固定值。",
+                            auto_field_help[label] + " 关闭总开关或未勾选时，不采用本项逐页检测结果。",
                         )
 
         def _build_headword_tab(self, tab: ttk.Frame) -> None:

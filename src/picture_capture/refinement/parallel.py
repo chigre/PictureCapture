@@ -103,15 +103,22 @@ def _inputs_for_page(page: Path) -> tuple[Path, ...]:
     return tuple(dict.fromkeys(paths))
 
 
+def _sha256_path(path: Path) -> str:
+    """Hash every source byte without retaining a whole-file buffer."""
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def _fingerprints(paths: tuple[Path, ...]) -> tuple[tuple[str, str | None], ...]:
     result = []
     for path in paths:
         try:
-            payload = path.read_bytes()
+            digest = _sha256_path(path)
         except FileNotFoundError:
             digest = None
-        else:
-            digest = hashlib.sha256(payload).hexdigest()
         result.append((str(path), digest))
     return tuple(result)
 
@@ -258,7 +265,7 @@ def _atomic_bytes(path: Path, payload: bytes, *, expected_sha: str) -> bool:
             file.write(payload)
             file.flush()
             os.fsync(file.fileno())
-        if hashlib.sha256(path.read_bytes()).hexdigest() != expected_sha:
+        if _sha256_path(path) != expected_sha:
             raise ValueError("PDIC 提交前出现并发修改，取消覆盖")
         os.replace(temp, path)
         temp = None

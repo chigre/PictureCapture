@@ -91,8 +91,11 @@ def build_compact_display_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
     def divider() -> None:
         ttk.Separator(panel, orient="horizontal").pack(fill="x", pady=(7, 6))
 
+    # The three font controls are constructed synchronously in the same
+    # interpreter. Share this build's inventory, never a process-wide cache.
+    families = ("自动（系统推荐）", *tuple(sorted((f for f in font.families() if not f.startswith("@")), key=str.casefold)))
+
     def family(row: ttk.Frame, name: str) -> ttk.Combobox:
-        families = ("自动（系统推荐）", *tuple(sorted((f for f in font.families() if not f.startswith("@")), key=str.casefold)))
         combo = ttk.Combobox(
             row, textvariable=qv[name], values=families, state="normal",
             style="PC.Display.TCombobox",
@@ -142,13 +145,13 @@ def build_compact_display_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
     check(row, "栏左垂线", qb["show_column_guides"], app._quick_parameter_changed)
     swatch(row, "guide_color")
     value(row, "宽", "guide_width", 2)
-    value(row, "透%:", "guide_opacity", 3)
+    value(row, "不透明%", "guide_opacity", 3)
 
     row = line()
     check(row, "词头横线", qb["show_headword_markers"], app._quick_parameter_changed)
     swatch(row, "headword_marker_color")
     value(row, "宽", "marker_height", 2)
-    value(row, "透%:", "headword_marker_opacity", 3)
+    value(row, "不透明%", "headword_marker_opacity", 3)
 
     divider()
 
@@ -184,7 +187,7 @@ def build_compact_display_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
     value(row, "宽", "illustration_outline_width", 2)
     label(row, "底")
     swatch(row, "illustration_fill_color")
-    value(row, "透%:", "illustration_fill_opacity", 3)
+    value(row, "不透明%", "illustration_fill_opacity", 3)
 
     row = line()
     check(row, "插图标签:线", qb["show_illustration_labels"],
@@ -220,7 +223,7 @@ def build_compact_display_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
              ("浅色", "深色", "跟随系统"), app._appearance_mode_selected)
     dropdown("显示模式", app.display_mode_var, DISPLAY_MODES, app._apply_display_mode)
     row = line()
-    value(row, "向右比例%", "right_ratio", 4)
+    value(row, "横线显示长度%", "right_ratio", 4)
 
     divider()
 
@@ -237,6 +240,10 @@ def build_compact_display_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
     layout_var = app._layout_visualization_var
 
     def toggle_layout() -> None:
+        from ..proofreading.main_editor_sync import stage_main_only_editor_draft_for_view
+        if not stage_main_only_editor_draft_for_view(app):
+            layout_var.set(not layout_var.get())
+            return
         _set_layout_exclusive_visibility(app, bool(layout_var.get()))
         _invalidate_layout_snapshot(app)
         app.redraw()

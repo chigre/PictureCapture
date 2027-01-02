@@ -10,6 +10,8 @@ from __future__ import annotations
 import os
 from typing import Any
 
+from ..runtime.resource_budget import effective_cpu_count, configure_cpu_worker_threads
+
 
 _FLAG = "PICTURE_CAPTURE_ORDINARY_CPU_POOL"
 _WORKERS = "PICTURE_CAPTURE_ORDINARY_CPU_WORKERS"
@@ -42,7 +44,7 @@ def cpu_pool_config(
     count to exceed available logical CPUs; reserve additional capacity for
     decoding/NumPy/OS work by using <=4 inference threads per process.
     """
-    available = max(1, int(cpus if cpus is not None else os.cpu_count() or 1))
+    available = max(1, int(cpus if cpus is not None else effective_cpu_count()))
     if requested_workers is None:
         from ..runtime.environment import runtime_setting
         requested_workers = (os.environ.get(_WORKERS)
@@ -79,7 +81,9 @@ def cpu_ordinary_page_job(
     os.environ["PICTURE_CAPTURE_PADDLE_DEVICE"] = "cpu"
     # Advisory only: NumPy/Paddle imported during Windows spawn bootstrap may
     # have already initialized BLAS. cpu_threads is the authoritative control.
-    os.environ["OMP_NUM_THREADS"] = str(per)
+    configure_cpu_worker_threads(per)
+    os.environ["PICTURE_CAPTURE_PADDLE_CPU_THREADS"] = str(per)
+    os.environ["PICTURE_CAPTURE_PADDLE_CPU_WORKERS"] = "1"
     from ..runtime.environment import resolve_paddle_device
 
     resolve_paddle_device.cache_clear()

@@ -32,6 +32,8 @@ def detect_current_page(
     with deps["Image"].open(page) as opened:
         image = deps["normalize_page_rgb"](opened)
 
+    from ..ocr.review_manual_selection import guard_pdic_manual_replay, verify_pdic_manual_replay
+    replay = guard_pdic_manual_replay(cache_path, page)
     detected, geometry = deps["detect_entries"](
         image,
         settings,
@@ -61,4 +63,5 @@ def detect_current_page(
         )
         if [(int(entry.x), int(entry.y)) for entry in detected] != original_coords:
             raise RuntimeError("融合画线自动补字不得修改任何画线坐标")
+    verify_pdic_manual_replay(replay)
     return detected, geometry, text_stats

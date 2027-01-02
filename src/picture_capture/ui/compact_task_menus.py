@@ -11,6 +11,7 @@ from typing import Any, Callable
 
 from .compact_layout_profile_menu import LAYOUT_ROWS, build_layout_profile_menu
 from .crop_width_equivalence import CropWidthEquivalence
+from .widgets.event_aliases import bind_event_aliases
 from ..refinement.line_diff_bookmarks import bookmark_modified_line_pages
 
 def _row(panel: ttk.Frame) -> ttk.Frame:
@@ -44,8 +45,7 @@ def _entry(row: ttk.Frame, variable: tk.Variable, width: int = 5,
     widget = ttk.Entry(row, textvariable=variable, width=width, justify="center")
     widget.pack(side="left", padx=(0, 4), pady=0)
     if change is not None:
-        widget.bind("<Return>", change)
-        widget.bind("<FocusOut>", change)
+        bind_event_aliases(widget, ("<Return>", "<FocusOut>"), change)
     return widget
 
 
@@ -104,17 +104,18 @@ def build_preprocess_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
     row = _row(panel)
     _check(row, "统一页面大小", app.preprocess_export_canvas_var,
            app._preprocess_export_settings_changed)
-    _select(row, app.preprocess_export_canvas_mode_var,
+    canvas_mode_control = _select(row, app.preprocess_export_canvas_mode_var,
             ("本批最大裁剪尺寸", "自定义尺寸"),
             command=app._preprocess_export_settings_changed, width=14)
 
     row = _row(panel)
     _label(row, "页面宽×高px:")
-    _entry(row, app.preprocess_export_canvas_width_var, 6,
-           app._preprocess_export_settings_changed)
+    dimension_controls = [_entry(row, app.preprocess_export_canvas_width_var, 6,
+                                 app._preprocess_export_settings_changed)]
     _label(row, "×")
-    _entry(row, app.preprocess_export_canvas_height_var, 6,
-           app._preprocess_export_settings_changed)
+    dimension_controls.append(_entry(row, app.preprocess_export_canvas_height_var, 6,
+                                     app._preprocess_export_settings_changed))
+    margin_controls = []
     _label(_row(panel), "页边空px:")
     margins = (
         (("上", app.preprocess_export_margin_top_var),
@@ -126,22 +127,43 @@ def build_preprocess_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
         row = _row(panel)
         for caption, variable in pair:
             _label(row, caption, width=4)
-            _entry(row, variable, 4, app._preprocess_export_settings_changed)
+            margin_controls.append(_entry(row, variable, 4, app._preprocess_export_settings_changed))
     _separator(panel)
 
     _label(_row(panel), "内容框排版:")
     row = _row(panel)
     _label(row, "水平X:", width=12)
-    _select(row, app.preprocess_export_align_x_var,
+    align_x_control = _select(row, app.preprocess_export_align_x_var,
             ("左对齐", "居中", "右对齐"),
             width=10, command=app._preprocess_export_settings_changed)
     row = _row(panel)
     _label(row, "垂直Y:", width=12)
-    _select(row, app.preprocess_export_align_y_var,
+    align_y_control = _select(row, app.preprocess_export_align_y_var,
             ("顶端对齐", "居中", "底部对齐"),
             width=10, command=app._preprocess_export_settings_changed)
-    ttk.Label(panel, text="内容框在版心内排版；不足部分填白",
-              wraplength=250).pack(anchor="w", pady=(1, 2))
+    canvas_status = tk.StringVar()
+    ttk.Label(panel, textvariable=canvas_status, wraplength=250,
+              justify="left").pack(anchor="w", pady=(1, 2))
+
+    def refresh_canvas_controls(*_args):
+        enabled = bool(app.preprocess_export_canvas_var.get())
+        custom = enabled and app.preprocess_export_canvas_mode_var.get() == "自定义尺寸"
+        canvas_mode_control.configure(state="readonly" if enabled else "disabled")
+        for widget in dimension_controls:
+            widget.configure(state="normal" if custom else "disabled")
+        for widget in margin_controls:
+            widget.configure(state="normal" if enabled else "disabled")
+        for widget in (align_x_control, align_y_control):
+            widget.configure(state="readonly" if enabled else "disabled")
+        canvas_status.set(
+            "关闭：仅导出原分辨率裁剪内容；保留已设置的统一页面参数。" if not enabled else
+            "自定义尺寸不足时自动扩展，原文不缩放；超出画布安全预算时停止导出。" if custom else
+            "本批最大裁剪尺寸加页边留白；原文不缩放，超出画布安全预算时停止导出。"
+        )
+
+    for variable in (app.preprocess_export_canvas_var, app.preprocess_export_canvas_mode_var):
+        variable.trace_add("write", refresh_canvas_controls)
+    refresh_canvas_controls()
 
     _button(_row(panel), "导出检查小图", app.export_preprocess_previews)
     _button(_row(panel), "导出预处理图片", app.export_preprocess_images)
@@ -239,7 +261,7 @@ def build_ocr_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
     _label(row, "识别带宽%")
     _entry(row, app.quick_vars["paddle_band_width_ratio"], 5,
            app._quick_parameter_changed)
-    _label(row, "左缘容差")
+    _label(row, "左缘容差px")
     _entry(row, app.quick_vars["paddle_left_tolerance"], 4,
            app._quick_parameter_changed)
 
@@ -270,11 +292,11 @@ def build_ocr_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
     _button(_row(panel), "环境中心", app.check_ocr_engines)
 
     def open_ocr_line_settings() -> None:
-        # An independent, already-built menu sits directly below OCR参数.
-        from .workspace_tools import choose_workspace_section
+        # Use the same first-use panel lifecycle as the workspace rail.
+        from .workspace_tools import choose_workspace_section, position_workspace_popup
         title = "三之一、OCR画线设置"
-        app.workspace_tools_active = title
-        choose_workspace_section(app, title)
+        if choose_workspace_section(app, title):
+            position_workspace_popup(app)
 
     line_row = _row(panel)
     traditional_only.append(line_row)
@@ -334,7 +356,67 @@ def build_drawing_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
     ordinary = ttk.Frame(panel)
     illustrated = ttk.Frame(panel)
     from ..illustration.profile import effective_page_kind
-    from .illustrated_dictionary_window import open_illustrated_dictionary_editor
+    # The hidden drawing panel is built during every launch because its
+    # editing controls also participate in the existing preprocess lock.
+    # Its optional dialogs, however, are not needed until an action is
+    # invoked. Import them at that boundary, not while building buttons.
+    def open_illustrated(action=None):
+        from .illustrated_dictionary_window import open_illustrated_dictionary_editor
+        if action is None:
+            return open_illustrated_dictionary_editor(app)
+        return open_illustrated_dictionary_editor(app, action=action)
+
+    def open_patterns():
+        from .dictionary_pattern_dialog import open_dictionary_pattern_dialog
+        return open_dictionary_pattern_dialog(app)
+
+    def open_attribute_pair():
+        from .attribute_pair_dialog import open_attribute_pair_dialog
+        return open_attribute_pair_dialog(app)
+
+    def review_adaptive_profile():
+        from .adaptive_profile_review_dialog import open_adaptive_profile_review
+        return open_adaptive_profile_review(app)
+
+    def learn_adaptive_profile():
+        from .adaptive_learning_dialog import open_adaptive_learning
+        return open_adaptive_learning(app)
+
+    def learn_adaptive_archive():
+        from .adaptive_learning_dialog import open_adaptive_archive_learning
+        return open_adaptive_archive_learning(app)
+
+    def preview_ordinary():
+        from .ordinary_preview import preview_current_page
+        return preview_current_page(app)
+
+    def inspect_ocr():
+        from .ocr_detection_inspector import show_ocr_decision_inspector
+        return show_ocr_decision_inspector(app)
+
+    guide_row = _row(ordinary)
+    _check(guide_row, "手动辅助线模式", app.auxiliary_mode_var, app.toggle_auxiliary_mode)
+    _button(guide_row, "撤销辅助线", app._auxiliary_controller.undo)
+    pattern_row = _row(ordinary)
+    _button(pattern_row, "图案样本（画/部）", open_patterns)
+    auto_row = _row(ordinary)
+    auxiliary_button = _button(auto_row, "自动辅助线", app.auto_draw_dictionary_auxiliary_lines)
+    section_button = _button(auto_row, "自动Section线", app.auto_draw_dictionary_section_lines)
+    app._attach_tooltip(auxiliary_button, "匹配每栏画/畫图案，在标题上方添加辅助线；与PDIC词条线分开保存，重复执行会去重。")
+    app._attach_tooltip(section_button, "匹配中间栏第一处部图案，在其上方添加本页Section起始线；已有手工Section不会被覆盖。")
+    auto_both_row = _row(ordinary)
+    both_button = _button(auto_both_row, "一键生成两类线", app.auto_draw_dictionary_markers)
+    _button(auto_both_row, "编辑当前Section", app.toggle_current_page_section_editing)
+    app._attach_tooltip(both_button, "无需OCR，按图案匹配生成各栏辅助线和中间栏Section线；写入前显示候选数量并征求确认。")
+    from .dictionary_marker_workflow import auto_draw_dictionary_markers_selected_scope
+    audit_row = _row(ordinary)
+    _button(audit_row, "只读查辅助线", lambda: auto_draw_dictionary_markers_selected_scope(app, mode="auxiliary", audit_only=True))
+    _button(audit_row, "只读查Section", lambda: auto_draw_dictionary_markers_selected_scope(app, mode="section", audit_only=True))
+    _button(_row(ordinary), "词条版式（双图案）", open_attribute_pair)
+    _button(_row(ordinary), "智能Profile（只读核对）", review_adaptive_profile)
+    _button(_row(ordinary), "智能Profile（学习与验证）", learn_adaptive_profile)
+    _button(_row(ordinary), "智能Profile（训练包学习）", learn_adaptive_archive)
+    _button(_row(ordinary), "普通画线试画（本页只读）", preview_ordinary)
     for group in ACTION_GROUPS:
         if group is None:
             _separator(ordinary)
@@ -367,34 +449,29 @@ def build_drawing_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
                 app._ref_box_edit_button = button
                 if app.ref_box_controller.editing:
                     button.configure(text="结束编辑'REF'", style="PC.EditActive.TButton")
-    from .ocr_detection_inspector import show_ocr_decision_inspector
-    _button(_row(ordinary), "OCR／融合画线决策可视化（只读）", lambda: show_ocr_decision_inspector(app))
-    row = _row(ordinary)
-    _check(row, "辅助线模式", app.auxiliary_mode_var, app.toggle_auxiliary_mode)
-    _button(row, "撤销辅助线", app._auxiliary_controller.undo)
-
+    _button(_row(ordinary), "OCR／融合画线决策可视化（只读）", inspect_ocr)
     # Spatial pages have their own operations and never invoke PDIC separator
     # drawing by accident. Traditional controls remain intact and reversible.
     row = _row(illustrated)
-    _button(row, "选择 V", lambda: open_illustrated_dictionary_editor(app, action="select"))
-    _button(row, "画框 B", lambda: open_illustrated_dictionary_editor(app, action="box"))
+    _button(row, "选择 V", lambda: open_illustrated("select"))
+    _button(row, "画框 B", lambda: open_illustrated("box"))
     row = _row(illustrated)
-    _button(row, "显示/隐藏网格", lambda: open_illustrated_dictionary_editor(app, action="grid"))
-    _button(row, "管理辅助线…", lambda: open_illustrated_dictionary_editor(app, action="guides"))
+    _button(row, "显示/隐藏网格", lambda: open_illustrated("grid"))
+    _button(row, "管理辅助线…", lambda: open_illustrated("guides"))
     row = _row(illustrated)
-    _button(row, "对齐 / 分布…", lambda: open_illustrated_dictionary_editor(app, action="align"))
-    _button(row, "组合 / 取消组合…", lambda: open_illustrated_dictionary_editor(app, action="align"))
+    _button(row, "对齐 / 分布…", lambda: open_illustrated("align"))
+    _button(row, "组合 / 取消组合…", lambda: open_illustrated("align"))
     row = _row(illustrated)
-    _button(row, "撤销", lambda: open_illustrated_dictionary_editor(app, action="undo"))
-    _button(row, "重做", lambda: open_illustrated_dictionary_editor(app, action="redo"))
+    _button(row, "撤销", lambda: open_illustrated("undo"))
+    _button(row, "重做", lambda: open_illustrated("redo"))
     _button(_row(illustrated), "主画布文字框编辑 / 校对",
-            lambda: open_illustrated_dictionary_editor(app))
+            open_illustrated)
     _button(_row(illustrated), "全页 OCR 检测与文字组归并",
-            lambda: open_illustrated_dictionary_editor(app, action="detect"))
+            lambda: open_illustrated("detect"))
     _button(_row(illustrated), "接受本页 OCR 候选",
-            lambda: open_illustrated_dictionary_editor(app, action="accept"))
+            lambda: open_illustrated("accept"))
     _button(_row(illustrated), "图解词典多语言索引导出",
-            lambda: open_illustrated_dictionary_editor(app, action="export"))
+            lambda: open_illustrated("export"))
     ttk.Label(
         illustrated,
         text="图解模式在主界面图片上编辑；Shift 多选、标尺拖出辅助线。"
@@ -449,7 +526,7 @@ def build_postproduction_menu(app: Any, parent: tk.Misc) -> ttk.Frame:
     )
     app._attach_tooltip(
         width_entry,
-        "按当前栏宽百分比控制画线/未画线单行切图；与向右比例%独立。",
+        "按当前栏宽百分比控制画线/未画线单行切图；与横线显示长度%独立。",
     )
     app._crop_width_equivalence = CropWidthEquivalence(app)
     # The shared popup is 280px wide: keep the full label and editable value

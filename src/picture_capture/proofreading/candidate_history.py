@@ -25,8 +25,7 @@ def _owned_delete(
     candidate: dict[str, Any], replay: CandidateReplay, plan: Any,
 ) -> bool:
     cid = replay.candidate_id
-    if (not before.history_complete or not after.history_complete
-            or not cid or replay.selected_before not in (True, None)
+    if (not cid or replay.selected_before not in (True, None)
             or before.page != after.page or not before.image_sha
             or before.image_sha != after.image_sha
             or not tx._valid_manual_path(before.page, before.manual_path)
@@ -230,9 +229,6 @@ class CandidateReviewHistory(tx.ReviewSessionHistory):
         cache = getattr(review, "_simplified_page_cache", None)
         if isinstance(cache, dict):
             cache.pop(expected.page.stem, None)
-        pins = review.__dict__.get("_r3_simplified_source_bytes")
-        if isinstance(pins, dict):
-            pins.pop(expected.page.stem, None)
         getattr(review, "_simplified_dirty_pages", set()).discard(expected.page.stem)
         app._last_pdic_write_changed = True
         # The owned PDIC/manual/simplified bundle and Entry/candidate models

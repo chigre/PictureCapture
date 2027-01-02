@@ -189,3 +189,28 @@ def test_candidate_gap_ink_ratio_controls_three_row_acceptance():
         gray, 50, 50, 28, gap_ink_ratio=0.0,
     )
     assert forbidden == 50 and report["gap_reason"] == "no_three_row_white_gap"
+
+def test_white_gap_respects_original_header_lower_bound(monkeypatch):
+    import picture_capture.refinement.separator_y as shared
+    gray = np.full((110, 55), 255, dtype=np.uint8)
+    gray[48:53, :35] = 45
+    original, _ = refine_to_verified_white_gap(gray, 50, 50, 28)
+    assert original < 48
+    bounded, _ = refine_to_verified_white_gap(gray, 50, 50, 28, lower_bound=48)
+    assert bounded >= 48
+    assert bounded > 52
+    monkeypatch.setattr(shared, "_ENGINE_REFINE_SEPARATOR_Y",
+                        lambda *a, **k: (50, {"reason": "test"}))
+    settings = AppSettings(paddle_refine_separator_y=True)
+    assert shared.refine_separator_y(gray, 50, 28, settings, lower_bound=48)[0] == bounded
+    assert shared.refine_separator_y(gray, 50, 28, settings, 1.0, 48)[0] == bounded
+
+
+def test_white_gap_abstains_if_only_safe_gap_is_outside_body():
+    gray = np.full((100, 55), 45, dtype=np.uint8)
+    gray[:48, :] = 255
+    unbounded, _ = refine_to_verified_white_gap(gray, 50, 50, 28)
+    assert unbounded < 48
+    bounded, evidence = refine_to_verified_white_gap(gray, 50, 50, 28, lower_bound=48)
+    assert bounded == 50
+    assert evidence["gap_reason"] == "no_three_row_white_gap"

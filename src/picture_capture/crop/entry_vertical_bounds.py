@@ -41,6 +41,21 @@ def entry_crop_bounds(
     Crop bounds are literal original-image pixel values. No page-width or display-width conversion is performed.
     """
     geometry = geometry_fn(image, settings)
+    return entry_crop_bounds_from_geometry(
+        image, settings, geometry, top_y=top_y, bottom_y=bottom_y,
+        root=root, page_stem=page_stem, special_bounds_fn=special_bounds_fn,
+        source_px_fn=source_px_fn,
+    )
+
+
+def entry_crop_bounds_from_geometry(
+    image: Image.Image, settings: AppSettings, geometry: Any, *,
+    top_y: int | None = None, bottom_y: int | None = None,
+    root: Path | None = None, page_stem: str = "",
+    special_bounds_fn: Callable[[Path, str, Any], tuple[int, int]],
+    source_px_fn: Callable[[int | float], int],
+) -> tuple[int, int]:
+    """Use the caller's page-local geometry; do not infer column paths again."""
     canonical_width, canonical_height = geometry.transform.canonical_size(image.size)
     if top_y is None and bottom_y is None and root is not None:
         top, bottom = special_bounds_fn(root, page_stem, geometry)

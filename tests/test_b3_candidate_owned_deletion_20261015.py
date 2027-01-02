@@ -820,3 +820,33 @@ def test_candidate_delete_refuses_own_override_with_unknown_human_metadata(
     assert candidate["selected"] is True
     assert review.parent.candidate_check_vars["ocr-id"].get() is True
     assert not storage._marker_present(storage._recovery_path(page))
+
+
+def test_candidate_delete_undo_redo_authorize_only_their_own_repaint(tmp_path):
+    from picture_capture.ui.review_transaction_actions import undo_saved_review, redo_saved_review
+    from picture_capture.ui.review_structural_redraw import committed_baseline
+
+    page, rows, review, candidate, manual, simplified, actions = _case(tmp_path)
+    review._bound_row_entries = lambda: list(review.row_entries)
+    review._simplified_display_from_value = lambda word, actual, manual: actual
+    review.parent.entry_editor_bindings = []
+
+    def rebind():
+        review.row_entries = list(review.parent.entries)
+        review.vars = [Var(e.word) for e in review.row_entries]
+        review.simplified_vars = [Var(e.word) for e in review.row_entries]
+        review.simplified_actual_values = [e.word for e in review.row_entries]
+        review.simplified_manual_flags = [True] * len(review.row_entries)
+
+    rebind()
+    delete_owned_review_candidate(review, 0, review.row_entries)
+    assert len(review.parent.entries) == 1
+    assert committed_baseline(review) is not None
+    for callback, count in ((undo_saved_review, 2), (redo_saved_review, 1)):
+        rebind()
+        assert committed_baseline(review) is None
+        callback(review)
+        assert len(review.parent.entries) == count
+        assert committed_baseline(review) is not None
+        review.simplified_vars[0].set("late")
+        assert committed_baseline(review) is None

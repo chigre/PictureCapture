@@ -14,35 +14,34 @@ def build_reading_tab(self, tab: ttk.Frame, *, deps) -> None:
     info = ttk.LabelFrame(tab, text="词典项目详情", padding=(8, 7))
     info.grid(row=0, column=0, sticky="ew", pady=(0, 10))
     info.columnconfigure(1, weight=1)
-    info.columnconfigure(3, weight=1)
 
     ttk.Label(info, text="词典全称：").grid(
         row=0, column=0, sticky="e", padx=(0, 4), pady=3
     )
     ttk.Entry(
         info, textvariable=self.dictionary_full_name_var, width=24,
-    ).grid(row=0, column=1, sticky="ew", padx=(0, 12), pady=3)
+    ).grid(row=0, column=1, sticky="ew", pady=3)
     ttk.Label(info, text="词典简称(字母)：").grid(
-        row=0, column=2, sticky="e", padx=(0, 4), pady=3
-    )
-    ttk.Entry(
-        info, textvariable=self.dictionary_abbreviation_var, width=16,
-    ).grid(row=0, column=3, sticky="ew", pady=3)
-
-    ttk.Label(info, text="ISBN：").grid(
         row=1, column=0, sticky="e", padx=(0, 4), pady=3
     )
     ttk.Entry(
+        info, textvariable=self.dictionary_abbreviation_var, width=16,
+    ).grid(row=1, column=1, sticky="ew", pady=3)
+
+    ttk.Label(info, text="ISBN：").grid(
+        row=2, column=0, sticky="e", padx=(0, 4), pady=3
+    )
+    ttk.Entry(
         info, textvariable=self.dictionary_isbn_var, width=24,
-    ).grid(row=1, column=1, sticky="ew", padx=(0, 12), pady=3)
+    ).grid(row=2, column=1, sticky="ew", pady=3)
     ttk.Label(info, text="正文页码：").grid(
-        row=1, column=2, sticky="e", padx=(0, 4), pady=3
+        row=3, column=0, sticky="e", padx=(0, 4), pady=3
     )
     self.body_page_range_entry = ttk.Entry(
         info, textvariable=self.dictionary_body_page_range_var, width=16,
     )
     self.body_page_range_entry.grid(
-        row=1, column=3, sticky="ew", pady=3
+        row=3, column=1, sticky="ew", pady=3
     )
     self.body_page_range_entry.bind("<FocusOut>", self._body_page_range_changed)
     self.body_page_range_entry.bind("<Return>", self._body_page_range_changed)
@@ -59,14 +58,14 @@ def build_reading_tab(self, tab: ttk.Frame, *, deps) -> None:
 
     choices = ttk.Frame(tab)
     choices.grid(row=3, column=0, sticky="w")
-    for column, key in enumerate(
+    for index, key in enumerate(
         ("horizontal-ltr", "horizontal-rtl", "vertical-rl", "vertical-lr")
     ):
         ttk.Radiobutton(
             choices, text=READING_LABELS[key],
             variable=self.reading_var, value=key,
             command=self._reading_changed,
-        ).grid(row=0, column=column, sticky="w", padx=(0, 10), pady=3)
+        ).grid(row=index // 2, column=index % 2, sticky="w", padx=(0, 10), pady=3)
 
     self._build_language_section(tab, row=4)
     from ..ui.profile_wizard_illustrated import add_wizard_layout_selector

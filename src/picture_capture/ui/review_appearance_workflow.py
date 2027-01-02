@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     import tkinter as tk
-    from pathlib import Path
 
 
 @dataclass(frozen=True)
@@ -29,9 +28,8 @@ class ReviewAppearanceDeps:
 
 
 def _schedule_review_font_apply(self, deps: ReviewAppearanceDeps) -> None:
-    tk = deps.tk
-    font = deps.font
     """Apply review-font edits quickly while coalescing rapid Spinbox typing."""
+    tk = deps.tk
     if self._review_font_apply_job is not None:
         try:
             self.after_cancel(self._review_font_apply_job)
@@ -298,11 +296,13 @@ def _apply_review_line_height_setting(self, deps: ReviewAppearanceDeps) -> None:
             )
     except (TypeError, ValueError):
         return
+    if self._commit_edits() is False:
+        self._sync_review_height_vars()
+        return
     self.parent.settings.character_height = line_height
     self._sync_review_height_vars()
     self.parent.sync_quick_settings()
     self.parent.save_settings()
-    self._commit_edits()
     active = self.active_index
     self._request_render_rows(focus_index=active)
     self.parent.redraw()
@@ -334,11 +334,13 @@ def _apply_review_row_padding_setting(self, deps: ReviewAppearanceDeps) -> None:
             )
     except (TypeError, ValueError):
         return
+    if self._commit_edits() is False:
+        self._sync_review_height_vars()
+        return
     self.parent.settings.row_padding = padding
     self._sync_review_height_vars()
     self.parent.sync_quick_settings()
     self.parent.save_settings()
-    self._commit_edits()
     self._request_render_rows(focus_index=self.active_index)
     self.parent.redraw()
 
@@ -371,10 +373,12 @@ def _apply_review_regular_crop_height_setting(self, deps: ReviewAppearanceDeps) 
             )
     except (TypeError, ValueError):
         return
+    if self._commit_edits() is False:
+        self._sync_review_height_vars()
+        return
     self.parent.settings.review_regular_crop_height = height
     self._sync_review_height_vars()
     self.parent.save_settings()
-    self._commit_edits()
     self._request_render_rows(focus_index=self.active_index)
 
 
@@ -404,10 +408,12 @@ def _apply_review_single_cjk_height_setting(self, deps: ReviewAppearanceDeps) ->
             )
     except (TypeError, ValueError):
         return
+    if self._commit_edits() is False:
+        self._sync_review_height_vars()
+        return
     self.parent.settings.review_single_cjk_line_height = line_height
     self._sync_review_height_vars()
     self.parent.save_settings()
-    self._commit_edits()
     active = self.active_index
     self._request_render_rows(focus_index=active)
 
@@ -470,7 +476,8 @@ def _apply_review_main_ocr_display_options(self, deps: ReviewAppearanceDeps) -> 
 
 def change_review_zoom(self, deps: ReviewAppearanceDeps, factor: float) -> None:
     _format_layout_percent = deps._format_layout_percent
-    self._commit_edits()
+    if self._commit_edits() is False:
+        return
     self.review_zoom_auto = False
     self.review_zoom = max(0.20, min(2.5, self.review_zoom * factor))
     self.parent.settings.review_zoom_percent = self._stored_review_zoom_percent()
@@ -496,7 +503,12 @@ def apply_review_zoom_text(self, deps: ReviewAppearanceDeps, _event=None) -> Non
             if self.review_zoom_auto else f"{_format_layout_percent(self.review_zoom * 100.0)}%"
         )
         return
-    self._commit_edits()
+    if self._commit_edits() is False:
+        self.review_zoom_var.set(
+            f"自动 {_format_layout_percent(self.review_zoom * 100.0)}%"
+            if self.review_zoom_auto else f"{_format_layout_percent(self.review_zoom * 100.0)}%"
+        )
+        return
     self.review_zoom_auto = False
     self.review_zoom = min(2.5, max(0.20, percent / 100.0))
     self.parent.settings.review_zoom_percent = self._stored_review_zoom_percent()
@@ -507,7 +519,12 @@ def apply_review_zoom_text(self, deps: ReviewAppearanceDeps, _event=None) -> Non
 
 
 def reset_review_zoom(self, deps: ReviewAppearanceDeps) -> None:
-    self._commit_edits()
+    if self._commit_edits() is False:
+        self.review_zoom_var.set(
+            "自动" if self.review_zoom_auto
+            else f"{deps._format_layout_percent(self.review_zoom * 100.0)}%"
+        )
+        return
     self.review_zoom_auto = True
     self.parent.settings.review_zoom_percent = 0.0
     self.parent.save_settings()

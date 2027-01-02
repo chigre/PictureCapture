@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import colorsys
+from contextlib import ExitStack, closing
 import ctypes
 import os
 from pathlib import Path
@@ -11,6 +12,9 @@ import tkinter as tk
 from tkinter import ttk
 
 from PIL import Image
+
+from .rgb_resize import _is_exact_gray_rgb
+from .widgets.vertical_word import VerticalWordText
 
 
 LIGHT_PALETTE = {
@@ -204,6 +208,24 @@ def appearance_palette(mode: object) -> dict[str, str]:
     return dict(source)
 
 
+# Only probe large RGB displays; small strips retain the existing theme path.
+_DARK_GRAY_PROBE_MIN_PIXELS = 4_000_000
+
+# Fixed display-only HSV lookup tables; reuse them across crop renders.
+_DARK_REVERSED_VALUE = tuple(
+    max(0, min(255, 232 - round(204 * level / 255))) for level in range(256)
+)
+_DARK_REVERSAL_STRENGTH = tuple(
+    max(64, 255 - round(191 * level / 255)) for level in range(256)
+)
+
+
+def _dark_grayscale_display_image(gray: Image.Image) -> Image.Image:
+    """Apply the exact zero-saturation theme to a known L-mode display mask."""
+    with closing(gray.point(_DARK_REVERSED_VALUE)) as rendered:
+        return rendered.convert("RGB")
+
+
 def themed_display_image(image: Image.Image, mode: object) -> Image.Image:
     """Return a display-only night-friendly rendering of an image.
 
@@ -215,24 +237,44 @@ def themed_display_image(image: Image.Image, mode: object) -> Image.Image:
     if normalize_appearance_mode(mode) != "dark":
         return image
 
-    alpha = image.getchannel("A") if "A" in image.getbands() else None
-    rgb = image.convert("RGB")
-    hue, saturation, value = rgb.convert("HSV").split()
+    # Zero saturation makes the HSV transform exactly the existing gray LUT.
+    # Only full pixel proof permits the shortcut; a sparse colored pixel,
+    # transparency metadata and alternate image implementations stay native.
+    if (type(image) is Image.Image and image.mode == "RGB"
+            and "transparency" not in image.info
+            and image.width * image.height >= _DARK_GRAY_PROBE_MIN_PIXELS
+            and _is_exact_gray_rgb(image)):
+        with closing(image.getchannel("R")) as gray:
+            return _dark_grayscale_display_image(gray)
 
-    # White paper: 255 -> 28. Black print: 0 -> 232.
-    reversed_value = value.point(
-        [max(0, min(255, 232 - round(204 * level / 255))) for level in range(256)]
-    )
-    # Greyscale text/paper uses the full reversal. Highly saturated pixels keep
-    # 75% of their original brightness, avoiding cyan/magenta-style negative art.
-    reversal_strength = saturation.point(
-        [max(64, 255 - round(191 * level / 255)) for level in range(256)]
-    )
-    night_value = Image.composite(reversed_value, value, reversal_strength)
-    rendered = Image.merge("HSV", (hue, saturation, night_value)).convert("RGB")
-    if alpha is not None:
-        rendered.putalpha(alpha)
-    return rendered
+    # Only private conversions and bands are owned here. Close full-size
+    # intermediates at the phase boundary, including on conversion failure.
+    with ExitStack() as bands:
+        alpha = (bands.enter_context(closing(image.getchannel("A")))
+                 if "A" in image.getbands() else None)
+        with ExitStack() as conversions:
+            rgb = image if image.mode == "RGB" else conversions.enter_context(
+                closing(image.convert("RGB")))
+            hsv = conversions.enter_context(closing(rgb.convert("HSV")))
+            hue, saturation, value = hsv.split()
+            for band in (hue, saturation, value):
+                bands.enter_context(closing(band))
+
+        # White paper: 255 -> 28. Black print: 0 -> 232.
+        # Highly saturated pixels keep progressively more original brightness.
+        with closing(value.point(_DARK_REVERSED_VALUE)) as reversed_value:
+            with closing(saturation.point(_DARK_REVERSAL_STRENGTH)) as strength:
+                night_value = bands.enter_context(
+                    closing(Image.composite(reversed_value, value, strength)))
+        with closing(Image.merge("HSV", (hue, saturation, night_value))) as merged:
+            rendered = merged.convert("RGB")
+        try:
+            if alpha is not None:
+                rendered.putalpha(alpha)
+        except BaseException:
+            rendered.close()
+            raise
+        return rendered
 
 
 def _relative_luminance(rgb: tuple[int, int, int]) -> float:
@@ -252,6 +294,49 @@ def _widget_rgb(widget: tk.Misc, value: object) -> tuple[int, int, int] | None:
     except tk.TclError:
         return None
     return red // 257, green // 257, blue // 257
+
+
+_NATIVE_WIDGET_RGB = _widget_rgb
+_NATIVE_WINFO_RGB = tk.Misc.winfo_rgb
+_NATIVE_WINFO_PARENT = tk.Misc.winfo_parent
+_NATIVE_WINFO_VISUAL = tk.Misc.winfo_visual
+_NATIVE_WINFO_DEPTH = tk.Misc.winfo_depth
+_LITERAL_RGB = re.compile(r"#[0-9a-fA-F]{6}\Z")
+
+
+def _theme_rgb_memos(widget: tk.Misc, sibling_memos: dict):
+    """One paint only: resolve repeated native colors in their Tk context."""
+    if (type(widget) not in (tk.Entry, tk.Text, VerticalWordText)
+            or _widget_rgb is not _NATIVE_WIDGET_RGB
+            or getattr(widget.winfo_rgb, "__func__", None) is not _NATIVE_WINFO_RGB):
+        return None, None
+
+    # Tk's native Entry/Text children inherit the parent's screen, visual,
+    # depth and colormap; neither widget exposes a visual/colormap override.
+    # Tk_GetColor keys its color allocation by name, display/screen and
+    # colormap. Share only six-digit numeric RGB names between exact native
+    # sibling editors of the same actual Canvas and interpreter. Never
+    # share symbolic/system colors or values across different parents.
+    # Limit cross-window reuse to fixed high-depth TrueColor maps: indexed
+    # visuals can approximate/reallocate colors as other options change.
+    parent = widget.master
+    shared = None
+    if (type(parent) is tk.Canvas and widget.tk is parent.tk
+            and getattr(widget.winfo_parent, "__func__", None) is _NATIVE_WINFO_PARENT):
+        try:
+            if widget.winfo_parent() == str(parent):
+                if parent not in sibling_memos:
+                    fixed_colors = (
+                        getattr(parent.winfo_visual, "__func__", None) is _NATIVE_WINFO_VISUAL
+                        and getattr(parent.winfo_depth, "__func__", None) is _NATIVE_WINFO_DEPTH
+                        and parent.winfo_visual() == "truecolor"
+                        and parent.winfo_depth() >= 24
+                    )
+                    sibling_memos[parent] = {} if fixed_colors else None
+                shared = sibling_memos[parent]
+        except tk.TclError:
+            pass
+    return {}, shared
 
 
 def _hex(rgb: tuple[int, int, int]) -> str:
@@ -278,10 +363,40 @@ def _dark_option_value(
     *,
     widget_class: str,
     palette: dict[str, str],
+    memo: dict | None = None,
+    rgb_memo: dict | None = None,
+    sibling_rgb_memo: dict | None = None,
 ) -> str | None:
-    rgb = _widget_rgb(widget, original)
+    if rgb_memo is None:
+        rgb = _widget_rgb(widget, original)
+    else:
+        text = str(original or "").strip()
+        resolved = (sibling_rgb_memo if sibling_rgb_memo is not None
+                    and _LITERAL_RGB.fullmatch(text) else rgb_memo)
+        if text in resolved:
+            rgb = resolved[text]
+        else:
+            rgb = _widget_rgb(widget, original)
+            # A Tcl color lookup error is not a stable color observation.
+            if rgb is not None:
+                resolved[text] = rgb
     if rgb is None:
         return None
+    if memo is None:
+        return _dark_rgb_option_value(rgb, option, original, widget_class=widget_class, palette=palette)
+    # The original spelling matters when an existing color is preserved.
+    # The pure transform is keyed by the actual resolved Tk RGB, not the
+    # color name alone, including for custom or dynamic symbolic providers.
+    key = (rgb, option, str(original), widget_class)
+    if key not in memo:
+        memo[key] = _dark_rgb_option_value(rgb, option, original, widget_class=widget_class, palette=palette)
+    return memo[key]
+
+
+def _dark_rgb_option_value(
+    rgb: tuple[int, int, int], option: str, original: object, *,
+    widget_class: str, palette: dict[str, str],
+) -> str | None:
     luminance = _relative_luminance(rgb)
     red, green, blue = (component / 255.0 for component in rgb)
     _hue, _lightness, saturation = colorsys.rgb_to_hls(red, green, blue)
@@ -351,6 +466,69 @@ _CLASSIC_COLOR_OPTIONS = (
 )
 
 
+def _configure_appearance_options(widget: tk.Misc, options: dict) -> None:
+    """Batch one widget's colors, retaining per-option error isolation."""
+    if not options:
+        return
+    try:
+        widget.configure(**options)
+    except tk.TclError:
+        for option, value in options.items():
+            try:
+                widget.configure(**{option: value})
+            except tk.TclError:
+                pass
+
+
+_NATIVE_COLOR_KEYS = tk.Misc.keys
+_NATIVE_COLOR_CGET = tk.Misc.cget
+_NATIVE_COLOR_CONFIGURE = tk.Misc.configure
+
+
+def _capture_light_theme_options(widget: tk.Misc, *, is_ttk: bool) -> dict:
+    """Read original colors once from a native classic configuration table."""
+    candidate_options = ("foreground",) if is_ttk else _CLASSIC_COLOR_OPTIONS
+    if (type(widget) in (tk.Entry, tk.Text, VerticalWordText, tk.Label, tk.Button)
+            and getattr(widget.keys, "__func__", None) is _NATIVE_COLOR_KEYS
+            and getattr(widget.cget, "__func__", None) is _NATIVE_COLOR_CGET
+            and getattr(widget.configure, "__func__", None) is _NATIVE_COLOR_CONFIGURE):
+        # Tk's keys() already fetches this entire table. The five-element
+        # canonical record contains the current option as its last element;
+        # the two-element aliases contain only a canonical option name.
+        # Read only the color values, in the legacy order, without another
+        # Tcl cget for each. Custom widgets retain their independent reads.
+        try:
+            split = widget.tk.splitlist
+            table = {}
+            for raw in split(widget.tk.call(widget._w, "configure")):
+                row = split(raw)
+                if len(row) == 5:
+                    table[row[0][1:]] = row[4]
+                elif len(row) != 2:
+                    raise ValueError("Unexpected Tk configuration record")
+            return {option: table[option] for option in candidate_options if option in table}
+        except (tk.TclError, TypeError, ValueError, IndexError):
+            pass
+
+    original = {}
+    try:
+        keys = set(widget.keys())
+    except tk.TclError:
+        keys = set()
+    for option in candidate_options:
+        if option not in keys:
+            continue
+        try:
+            value = widget.cget(option)
+        except tk.TclError:
+            continue
+        # Empty ttk colors mean inherit from Style.
+        if is_ttk and not str(value or "").strip():
+            continue
+        original[option] = value
+    return original
+
+
 def apply_classic_widget_appearance(root: tk.Misc, mode: object) -> None:
     """Theme classic Tk descendants while leaving ttk widgets to ttk.Style.
 
@@ -360,6 +538,9 @@ def apply_classic_widget_appearance(root: tk.Misc, mode: object) -> None:
     """
     normalized = normalize_appearance_mode(mode)
     palette = appearance_palette(normalized)
+    # Scope the memo to this palette and traversal; never retain widget state.
+    memo = {}
+    sibling_rgb_memos = {}
     stack: list[tk.Misc] = [root]
     while stack:
         widget = stack.pop()
@@ -373,11 +554,7 @@ def apply_classic_widget_appearance(root: tk.Misc, mode: object) -> None:
         original = getattr(widget, "_pc_light_theme_options", None)
         if normalized == "light":
             if isinstance(original, dict):
-                for option, value in original.items():
-                    try:
-                        widget.configure(**{option: value})
-                    except tk.TclError:
-                        pass
+                _configure_appearance_options(widget, original)
                 try:
                     delattr(widget, "_pc_light_theme_options")
                 except AttributeError:
@@ -385,44 +562,24 @@ def apply_classic_widget_appearance(root: tk.Misc, mode: object) -> None:
             continue
 
         if not isinstance(original, dict):
-            original = {}
-            try:
-                keys = set(widget.keys())
-            except tk.TclError:
-                keys = set()
-            candidate_options = (
-                ("foreground",)
-                if is_ttk
-                else _CLASSIC_COLOR_OPTIONS
-            )
-            for option in candidate_options:
-                if option not in keys:
-                    continue
-                try:
-                    value = widget.cget(option)
-                except tk.TclError:
-                    continue
-                # Empty ttk foreground/background values mean “inherit from
-                # Style”; leave those to the global ttk theme.
-                if is_ttk and not str(value or "").strip():
-                    continue
-                original[option] = value
+            original = _capture_light_theme_options(widget, is_ttk=is_ttk)
             try:
                 setattr(widget, "_pc_light_theme_options", original)
             except Exception:
                 pass
 
         widget_class = str(widget.winfo_class() or "")
+        updates = {}
+        rgb_memo, sibling_rgb_memo = _theme_rgb_memos(widget, sibling_rgb_memos)
         for option, value in original.items():
             themed = _dark_option_value(
-                widget, option, value, widget_class=widget_class, palette=palette,
+                widget, option, value, widget_class=widget_class, palette=palette, memo=memo,
+                rgb_memo=rgb_memo, sibling_rgb_memo=sibling_rgb_memo,
             )
             if themed is None:
                 continue
-            try:
-                widget.configure(**{option: themed})
-            except tk.TclError:
-                pass
+            updates[option] = themed
+        _configure_appearance_options(widget, updates)
 
 
 def apply_native_titlebar_appearance(window: tk.Misc, mode: object) -> None:

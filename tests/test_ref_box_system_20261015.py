@@ -387,3 +387,18 @@ def test_rbox_exif_rotation_percent_uses_displayed_source_width(tmp_path):
     row = ref_box_path(page).read_text(encoding="utf-8").splitlines()[1]
     assert row.split("\t")[5:7] == ["25.00%", "30.00%"]
     assert read_ref_boxes(page)[0].w == 50
+
+@pytest.mark.parametrize("size", [0, 1048575, 1048576, 1048577])
+def test_ref_box_ticket_hashes_complete_file_in_chunks(tmp_path, monkeypatch, size):
+    from hashlib import sha256
+    page = tmp_path / "source.png"
+    target = ref_box_path(page)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    raw = (b"abc123" * ((size + 5) // 6))[:size]
+    target.write_bytes(raw)
+    def forbidden(*args, **kwargs):
+        raise AssertionError("ticket must not read whole file")
+    monkeypatch.setattr(Path, "read_bytes", forbidden)
+    assert ref_box_ticket(page) == sha256(raw).hexdigest()
+    target.unlink()
+    assert ref_box_ticket(page) is None

@@ -187,17 +187,18 @@ def test_single_line_merge_is_output_only_and_page_worker_reads_crop_option():
     assert MERGE_LABEL == "单行切图按页合并"
     assert 'CROP_SETTINGS_FILENAME = "_CropSettings.json"' in merge_source
     assert "SINGLE_LINE_MERGE_KEY" in schema_source
-    assert "save_merge_by_page(project_root, enabled)" in crop_source
+    assert "save_merge_by_page(project_root, enabled)" not in crop_source
+    assert "write_text_atomic(" in crop_source
     assert "variable=dialog.crop_vars[SINGLE_LINE_MERGE_KEY]" in crop_source
     assert "dialog.__init__ =" not in merge_source
     assert "setattr(dialog" not in merge_source
     assert "_trim_white_border(opened)" in merge_source
     assert "split_single_lines(" in worker_source
     assert "write_manifest=False" in worker_source
-    assert "merge_page_line_images(" in worker_source
-    assert worker_source.index("split_single_lines(") < worker_source.index(
-        "merge_page_line_images("
-    )
+    assert "if merge_by_page:" in worker_source
+    assert "_export_single_line_crops(" in worker_source
+    assert "merge=merge" in worker_source
+    assert "merge_page_line_images(" not in worker_source
     assert "load_merge_by_page(project_root)" in worker_source
     assert "character_height" not in merge_source
     assert "row_padding" not in merge_source

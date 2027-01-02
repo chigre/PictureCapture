@@ -22,7 +22,7 @@ def test_main_ui_owners_are_real_and_public_methods_remain_stable():
             assert "return _" in inspect.getsource(getattr(app.PictureCaptureApp, name))
             assert len(inspect.getsource(getattr(owner, name)).splitlines()) >= 7
     assert "self._sync_entry_editor_texts()" in inspect.getsource(main_dialog_lifecycle.open_review)
-    assert "self._save_normalized_ppp()" in inspect.getsource(main_pdic_persistence._save_current_page_files)
+    assert "self._save_normalized_ppp(strict=True)" in inspect.getsource(main_pdic_persistence._save_current_page_files)
 
 
 def test_open_settings_uses_live_monkeypatched_dialog_and_reuses_window(monkeypatch):
@@ -54,12 +54,12 @@ def test_page_navigation_commits_pdic_and_ppp_with_live_path(monkeypatch):
     stub=SimpleNamespace(project=object(),current_page=page,image=object(),current_index=3,
         save_pdic=lambda **kw: calls.append(("pdic",kw)),
         _ppp_write_path=lambda p: Path("/tmp/sample.ppp"),
-        _save_normalized_ppp=lambda: calls.append(("ppp",)),
+        _save_normalized_ppp=lambda *, strict=False: calls.append(("ppp", strict)),
         _update_page_row=lambda i: calls.append(("row",i)))
     result=app.PictureCaptureApp._save_current_page_files(stub,sync_editors=False)
     assert result==(Path("/tmp/sample.pdic"),Path("/tmp/sample.ppp"))
     assert calls==[("pdic",{"silent":True,"sync_editors":False}),
-                   ("ppp",),("row",3),("path",page)]
+                   ("ppp",True),("row",3),("path",page)]
 
 
 def test_page_save_rejects_background_nonowned_page():

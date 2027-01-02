@@ -89,3 +89,47 @@ def test_parallel_settings_saves_publish_only_complete_payloads(tmp_path: Path):
     assert payload["crop_width_percent"] in values
     assert reopened.crop_width_percent == payload["crop_width_percent"]
     assert _temporary_artifacts(path) == []
+
+
+def test_unchanged_settings_skip_physical_publication(tmp_path, monkeypatch):
+    path = tmp_path / "settings.json"
+    settings = AppSettings(crop_width_percent=67.5, guide_opacity=37.0)
+    settings.to_json(path)
+    original = path.read_bytes()
+    stamp = path.stat().st_mtime_ns
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("unchanged settings must not publish again")
+
+    monkeypatch.setattr(models.os, "fsync", unexpected)
+    monkeypatch.setattr(models.os, "replace", unexpected)
+    settings.to_json(path)
+    assert path.read_bytes() == original
+    assert path.stat().st_mtime_ns == stamp
+    assert _temporary_artifacts(path) == []
+
+
+def test_settings_optional_comparison_failure_preserves_write(tmp_path, monkeypatch):
+    path = tmp_path / "settings.json"
+    AppSettings(crop_width_percent=44.0).to_json(path)
+    original_open = Path.open
+
+    def unreadable(self, *args, **kwargs):
+        if self == path and args == ("rb",):
+            raise PermissionError("synthetic comparison failure")
+        return original_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", unreadable)
+    AppSettings(crop_width_percent=61.0).to_json(path)
+    assert AppSettings.from_json(path).crop_width_percent == 61.0
+    assert _temporary_artifacts(path) == []
+
+
+def test_noncanonical_settings_bytes_are_republished(tmp_path):
+    path = tmp_path / "settings.json"
+    settings = AppSettings()
+    settings.to_json(path)
+    original = path.read_bytes()
+    path.write_bytes(original + b"\n")
+    settings.to_json(path)
+    assert path.read_bytes() == original

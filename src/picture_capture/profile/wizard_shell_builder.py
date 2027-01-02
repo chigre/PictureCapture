@@ -148,7 +148,8 @@ def apply_left_wraps(self, *, deps) -> None:
                     else (self._wizard_left_width - 24),
                 )
                 try:
-                    child.configure(wraplength=wrap, justify="left")
+                    if int(child.cget("wraplength")) != wrap or str(child.cget("justify")) != "left":
+                        child.configure(wraplength=wrap, justify="left")
                 except tk.TclError:
                     pass
             visit(child)

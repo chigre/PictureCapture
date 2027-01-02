@@ -19,7 +19,7 @@ invalid width/height (fractional, bool, string, zero, negative and inf),
 malformed/boolean/fractional content_box, external mutable-list drift,
 and the actual output_canvas_info factory as a positive control.
 
-RED CI https://github.com/chigre/Picture_Capture/actions/runs/41407303817:
+RED CI https://github.com/chigre/PictureCapture/actions/runs/41407303817:
 all six platform/Python regression jobs failed the new assertions as intended;
 Ubuntu Python 3.13: 16 failed, 5355 passed, 3 skipped. In particular, changing
 the original list's X offset from 10 to 20 changed a map result from
@@ -50,10 +50,10 @@ scan input was changed.
 
 Exact code/test HEAD: 1e7d054185dd76bad42475396941a6de7d0562d0.
 
-- CI https://github.com/chigre/Picture_Capture/actions/runs/41407552831:
+- CI https://github.com/chigre/PictureCapture/actions/runs/41407552831:
   Windows/macOS/Ubuntu times Python 3.10/3.13 6/6 SUCCESS; Risk-tier and
   Risk-tier CI gate SUCCESS. Ubuntu Python 3.13: 5371 passed, 3 skipped.
-- OCR Platform Smoke https://github.com/chigre/Picture_Capture/actions/runs/41407552811:
+- OCR Platform Smoke https://github.com/chigre/PictureCapture/actions/runs/41407552811:
   Windows/macOS/Ubuntu 3/3 SUCCESS.
 - Documentation architecture check: SKIPPED, **not a pass**.
 - A matching exact-code-HEAD CodeQL Python/Actions run had not been

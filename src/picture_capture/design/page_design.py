@@ -153,6 +153,12 @@ def _indent_type(settings: AppSettings) -> str:
     return "body" if indent_type_label(settings) == "正文缩进" else "headword"
 
 
+_NATIVE_ANALYSIS_NORMALIZER = normalize_page_rgb
+_NATIVE_ANALYSIS_TEMPLATE = page_template_analysis_image
+_NATIVE_ANALYSIS_TRANSFORM = LayoutTransform
+_NATIVE_CANONICAL_IMAGE = LayoutTransform.canonical_image_for_analysis
+
+
 def _analysis_page(
     image: Image.Image,
     settings: AppSettings,
@@ -164,6 +170,23 @@ def _analysis_page(
     transform = LayoutTransform(
         str(getattr(settings, "layout_transform", "identity") or "identity")
     )
+    # The native template helper has already allocated an independent,
+    # writable page. Identity canonicalization would just copy that owned
+    # buffer again. Transfer it rather than borrowing the source or input.
+    # Deliberate custom/injected providers keep their original contract.
+    if (normalize_page_rgb is _NATIVE_ANALYSIS_NORMALIZER
+            and page_template_analysis_image is _NATIVE_ANALYSIS_TEMPLATE
+            and LayoutTransform is _NATIVE_ANALYSIS_TRANSFORM
+            and LayoutTransform.canonical_image_for_analysis is _NATIVE_CANONICAL_IMAGE
+            and type(template) is Image.Image
+            and template is not source and template is not image):
+        if transform.kind == "identity":
+            return source, template, transform, effective
+        try:
+            canonical = transform.canonical_image_for_analysis(template)
+        finally:
+            template.close()
+        return source, canonical, transform, effective
     return source, transform.canonical_image_for_analysis(template), transform, effective
 
 
@@ -214,15 +237,15 @@ def _persistent_rule_mask(body_ink: np.ndarray, reference: float) -> np.ndarray:
 def _robust_first_text_x(region: np.ndarray, reference: float) -> int | None:
     if region.ndim != 2 or region.size == 0:
         return None
-    values: list[int] = []
     minimum_row_ink = max(2, round(reference * 0.16))
-    for row in region:
-        xs = np.flatnonzero(row)
-        if xs.size >= minimum_row_ink:
-            values.append(int(xs[0]))
-    if len(values) < 6:
+    # Exact nonzero count and first nonzero index for each qualifying row.
+    # Retain the original 12th-percentile and rounding semantics.
+    mask = np.asarray(region, dtype=bool)
+    valid = np.count_nonzero(mask, axis=1) >= minimum_row_ink
+    if np.count_nonzero(valid) < 6:
         return None
-    return int(round(float(np.quantile(np.asarray(values, dtype=float), 0.12))))
+    values = np.argmax(mask, axis=1)[valid]
+    return int(round(float(np.quantile(values.astype(float), 0.12))))
 
 
 def _refine_column_geometry(
@@ -311,13 +334,12 @@ def _leading_width(
     if not math.isfinite(requested):
         requested = 42.0
     requested = max(10.0, min(100.0, requested))
-    return max(
-        24,
-        min(column_width, max(
-            round(column_width * requested / 100.0),
-            round(scale * 7.0), 96,
-        )),
-    )
+    # The actual column boundary outranks sampling-width safeguards.
+    # A narrow remnant column must never borrow ink from its neighbor.
+    return max(0, min(column_width, max(
+        24, round(column_width * requested / 100.0),
+        round(scale * 7.0), 96,
+    )))
 
 
 def _line_runs(ink: np.ndarray, scale: float) -> list[tuple[int, int]]:

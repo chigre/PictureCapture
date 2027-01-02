@@ -13,6 +13,8 @@ import json
 import math
 
 import numpy as np
+
+from ..preprocess.gray_histogram import gray_histogram
 from PIL import Image
 
 
@@ -53,10 +55,10 @@ def split_configured_symbols(value: str | None) -> tuple[str, ...]:
 
 
 def _otsu_threshold(gray: np.ndarray) -> int:
-    values = np.asarray(gray, dtype=np.uint8).ravel()
+    values = np.asarray(gray, dtype=np.uint8)
     if values.size == 0:
         return 127
-    hist = np.bincount(values, minlength=256).astype(np.float64)
+    hist = gray_histogram(values)
     total = float(values.size)
     sum_total = float(np.dot(np.arange(256, dtype=np.float64), hist))
     sum_bg = 0.0

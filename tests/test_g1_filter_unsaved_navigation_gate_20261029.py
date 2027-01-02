@@ -208,7 +208,7 @@ def test_shared_autosave_writer_respects_clean_or_unsettled_filtered_review():
             current_page=Path("synthetic.png"),
             review_window=review,
             _last_pdic_write_changed=False,
-            _save_normalized_ppp=lambda: False,
+            _save_normalized_ppp=lambda **kw: False,
             save_pdic=lambda **kwargs: saves.append(kwargs),
             toggle_autosave=lambda: saves.append("rearmed"),
             status_var=SimpleNamespace(set=messages.append),
@@ -242,7 +242,7 @@ def test_polygon_save_never_claims_filtered_human_text_also_saved():
         _batch_active=False, project=object(),
         current_page=Path("synthetic.png"), review_window=review,
         _last_pdic_write_changed=False,
-        _save_normalized_ppp=lambda: True,  # PPP independently succeeded
+        _save_normalized_ppp=lambda **kw: True,  # PPP independently succeeded
         save_pdic=lambda **kw: saves.append(("pdic", kw)),
         toggle_autosave=lambda: saves.append("rearmed"),
         status_var=SimpleNamespace(set=statuses.append),

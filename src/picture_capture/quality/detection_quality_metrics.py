@@ -5,12 +5,56 @@ All rows are (canonical_column, canonical_reading_axis_y) tuples.
 """
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from collections.abc import Sequence
 
 from .ordered_marker_matching import match_ordered_markers
 
 MATCHING_ALGORITHM = "ordered_max_cardinality_min_delta_v1"
 METRIC_CONTRACT = "picture-capture-headword-quality-v1"
+
+
+def match_sorted_marker_rows(
+    predicted: Sequence[tuple[int, int]],
+    reference: Sequence[tuple[int, int]],
+    tolerance: int,
+) -> list[tuple[int, int]]:
+    """Align canonical, already sorted rows without looking at their text."""
+    if tolerance < 0:
+        raise ValueError("matching tolerance must be nonnegative")
+    if not len(predicted) or not len(reference):
+        return []
+    if (type(tolerance) is not int
+            or any(type(col) is not int or type(v) is not int for col, v in predicted)
+            or any(type(col) is not int or type(v) is not int for col, v in reference)):
+        # Keep the historical numeric compatibility path outside the canonical
+        # integer coordinate contract (including fractional tolerances).
+        edges = (
+            (abs(y - ry), pi, ri)
+            for pi, (col, y) in enumerate(predicted)
+            for ri, (rcol, ry) in enumerate(reference)
+            if col == rcol and abs(y - ry) <= tolerance
+        )
+    else:
+        by_column = {}
+        for ri, (col, v) in enumerate(reference):
+            by_column.setdefault(col, []).append((v, ri))
+        for rows in by_column.values():
+            rows.sort()
+
+        def candidate_edges():
+            # Retain original reference indices, including duplicate V values.
+            # Only enumerate the inclusive same-column tolerance window.
+            for pi, (col, y) in enumerate(predicted):
+                rows = by_column.get(col, ())
+                start = bisect_left(rows, (y - tolerance, -1))
+                end = bisect_right(rows, (y + tolerance, len(reference)))
+                for position in range(start, end):
+                    v, ri = rows[position]
+                    yield abs(y - v), pi, ri
+
+        edges = candidate_edges()
+    return match_ordered_markers(len(predicted), len(reference), edges)
 
 
 def marker_metrics(
@@ -28,13 +72,7 @@ def marker_metrics(
         raise ValueError("matching tolerance must be nonnegative")
     pred = sorted((int(col), int(y)) for col, y in predicted)
     ref = sorted((int(col), int(y)) for col, y in reference)
-    edges = [
-        (abs(y - ry), pi, ri)
-        for pi, (col, y) in enumerate(pred)
-        for ri, (rcol, ry) in enumerate(ref)
-        if col == rcol and abs(y - ry) <= tolerance
-    ]
-    pairs = match_ordered_markers(len(pred), len(ref), edges)
+    pairs = match_sorted_marker_rows(pred, ref, tolerance)
     matched_pred = {pi for pi, _ in pairs}
     matched_ref = {ri for _, ri in pairs}
     offsets = sorted(abs(pred[pi][1] - ref[ri][1]) for pi, ri in pairs)

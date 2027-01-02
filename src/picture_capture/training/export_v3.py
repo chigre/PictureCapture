@@ -16,6 +16,7 @@ The resulting manifest records the exported page scope so a user can export a
 small selected range and send only that reproducible experiment package.
 """
 
+from bisect import bisect_left, bisect_right
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable
@@ -37,6 +38,9 @@ from ..persistence.page_sections import read_page_sections
 from ..processing import column_index, derive_geometry, detect_entries
 from ..profile.semantics import effective_page_settings, page_template_analysis_image
 from .baseline import load_automatic_baseline, baseline_path_for_pdic
+from .page_geometry import capture_page_geometry, get_page_geometry
+from .export_session import training_stage_completed
+from .page_pixels import staged_rgb, shared_training_page
 
 
 TRAINING_EXPORT_FORMAT_V3 = "picture-capture-training-v3"
@@ -128,13 +132,38 @@ def compare_automatic_and_final(
     unchanged_tolerance = max(2, round(max(1.0, float(line_height)) * 0.08))
 
     candidates: list[tuple[int, int, int]] = []
-    for ai, auto in enumerate(automatic):
+    # Exported rows use ordinary dicts with integer coordinates. Index only
+    # those rows; keep the permissive historical conversion/error behavior
+    # for callers supplying other representations.
+    if (type(automatic) is list and type(final) is list
+            and all(type(row) is dict and type(row.get("column")) is int
+                    and type(row.get("source_y")) is int
+                    for rows in (automatic, final) for row in rows)):
+        by_column: dict[int, list[tuple[int, int]]] = {}
         for fi, truth in enumerate(final):
-            if int(auto.get("column", -1)) != int(truth.get("column", -2)):
+            by_column.setdefault(truth["column"], []).append((truth["source_y"], fi))
+        for rows in by_column.values():
+            rows.sort()
+        for ai, auto in enumerate(automatic):
+            rows = by_column.get(auto["column"])
+            if not rows:
                 continue
-            delta = abs(int(auto["source_y"]) - int(truth["source_y"]))
-            if delta <= match_tolerance:
-                candidates.append((delta, ai, fi))
+            y = auto["source_y"]
+            start = bisect_left(rows, (y - match_tolerance, -1))
+            stop = bisect_right(rows, (y + match_tolerance, len(final)))
+            for pos in range(start, stop):
+                fy, fi = rows[pos]
+                candidates.append((abs(y - fy), ai, fi))
+    else:
+        for ai, auto in enumerate(automatic):
+            for fi, truth in enumerate(final):
+                if int(auto.get("column", -1)) != int(truth.get("column", -2)):
+                    continue
+                delta = abs(int(auto["source_y"]) - int(truth["source_y"]))
+                if delta <= match_tolerance:
+                    candidates.append((delta, ai, fi))
+    # Preserve the original global (distance, automatic index, final index)
+    # ordering, including deterministic ties and one-to-one greedy matching.
     candidates.sort()
 
     matched_auto: set[int] = set()
@@ -180,17 +209,21 @@ def _ordinary_recompute(
     page: Path,
     settings: AppSettings,
     page_index: int,
+    *,
+    image_path: Path | None = None,
 ) -> tuple[list[Entry], Any]:
     ordinary = replace(settings)
     ordinary.detection_method = "left_edge"
-    with Image.open(page) as opened:
-        image = normalize_page_rgb(opened)
-    return detect_entries(
-        image,
-        ordinary,
-        profile_page_index=page_index,
-        page_sections=read_page_sections(page),
-    )
+    image = staged_rgb(page if image_path is None else image_path, Image.open, normalize_page_rgb)
+    try:
+        return detect_entries(
+            image,
+            ordinary,
+            profile_page_index=page_index,
+            page_sections=read_page_sections(page),
+        )
+    finally:
+        image.close()
 
 
 def _write_baseline_pdic(
@@ -215,6 +248,7 @@ def build_export_training_page(
     original_export_training_page: Callable[..., dict[str, Any]],
 ):
     """Wrap the v2 page exporter with exact/recomputed automatic supervision."""
+    @shared_training_page
     def export_training_page_v3(
         page: Path,
         project_root: Path,
@@ -222,21 +256,38 @@ def build_export_training_page(
         staging_root: Path,
         page_index: int,
     ) -> dict[str, Any]:
-        record = original_export_training_page(
-            page, project_root, settings, staging_root, page_index,
-        )
+        with capture_page_geometry() as captured_geometry:
+            record = original_export_training_page(
+                page, project_root, settings, staging_root, page_index,
+            )
         staging_root = Path(staging_root)
         page = Path(page)
         annotation_path = staging_root / str(record["annotation"])
         annotation = json.loads(annotation_path.read_text(encoding="utf-8"))
+        # Keep original page paths for sidecars, but analyze only the archived scan.
+        image_path = staging_root / str(record["image"])
 
-        with Image.open(page) as opened:
-            image = normalize_page_rgb(opened)
-            effective = effective_page_settings(settings, image.size, page_index)
-            analysis = page_template_analysis_image(image, effective, page_index)
-            geometry = derive_geometry(analysis, effective)
-            image_width = image.width
+        geometry_deps = (Image.open, normalize_page_rgb, effective_page_settings,
+                         page_template_analysis_image, derive_geometry)
+        prepared = get_page_geometry(captured_geometry, image_path, settings,
+                                     page_index, geometry_deps)
+        if prepared is not None:
+            effective, geometry, image_width = prepared
+        else:
+            image = staged_rgb(image_path, Image.open, normalize_page_rgb)
+            try:
+                effective = effective_page_settings(settings, image.size, page_index)
+                analysis = page_template_analysis_image(image, effective, page_index)
+                try:
+                    geometry = derive_geometry(analysis, effective)
+                    image_width = image.width
+                finally:
+                    if analysis is not image:
+                        analysis.close()
+            finally:
+                image.close()
 
+        training_stage_completed("correction_geometry")
         final_rows = list(annotation.get("ground_truth_lines") or [])
         captured = load_automatic_baseline(formats.pdic_path(page))
         baseline_provenance = "captured_at_automatic_draw"
@@ -247,7 +298,7 @@ def build_export_training_page(
             baseline_provenance = "recomputed_at_export"
             baseline_captured_at = None
             automatic_entries, automatic_geometry = _ordinary_recompute(
-                page, settings, page_index,
+                page, settings, page_index, image_path=image_path,
             )
             automatic_rows = _entry_rows(
                 automatic_entries,
@@ -274,19 +325,24 @@ def build_export_training_page(
         auto_pdic = artifacts_dir / f"{page.stem}_auto_baseline.pdic"
         _write_baseline_pdic(auto_pdic, automatic_rows, image_width, page.name)
 
+        training_stage_completed("automatic_baseline_and_corrections")
         page_design = None
         try:
-            with Image.open(page) as opened:
+            image = staged_rgb(image_path, Image.open, normalize_page_rgb)
+            try:
                 result = detect_entries_from_page_design(
-                    normalize_page_rgb(opened), settings,
+                    image, settings,
                     page_index=page_index,
                     page_sections=read_page_sections(page),
                     ops=explicit_physical_layout_ops(),
                 )
-            page_design = layout_diagnostics(result.layout)
+                page_design = layout_diagnostics(result.layout)
+            finally:
+                image.close()
         except Exception as exc:
             page_design = {"available": False, "error": f"{type(exc).__name__}: {exc}"}
 
+        training_stage_completed("page_design_diagnostics")
         annotation["format"] = TRAINING_EXPORT_FORMAT_V3
         annotation["automatic_baseline"] = {
             "provenance": baseline_provenance,
@@ -317,6 +373,7 @@ def build_export_training_page(
             "moved_count": int(summary["moved_count"]),
             "unchanged_count": int(summary["unchanged_count"]),
         })
+        training_stage_completed("v3_annotation_write")
         return record
 
     return export_training_page_v3
@@ -397,7 +454,6 @@ def select_page_range(
     if not pages:
         return []
     ordered = list(pages)
-    names = [page.name for page in ordered]
 
     def resolve(value: str | None, default: int) -> int:
         text = str(value or "").strip()

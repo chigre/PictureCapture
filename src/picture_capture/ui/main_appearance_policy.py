@@ -6,7 +6,9 @@ style functions into these pure-owner UI methods on each invocation.
 from __future__ import annotations
 from typing import Any
 import tkinter as tk
-from tkinter import ttk
+import sys
+
+from .appearance import apply_native_titlebar_appearance as _NATIVE_TITLEBAR_APPEARANCE
 
 
 def configure_global_appearance(self, *, deps: dict[str, Any]) -> None:
@@ -336,14 +338,29 @@ def _maximize_main_window(self, *, deps: dict[str, Any]) -> None:
         return
     except tk.TclError:
         pass
+    # X11 can accept an EWMH zoom request without acknowledging it (for
+    # example under a remote display with no window manager). Prepare the
+    # same work-area geometry as the later maximized preset before the
+    # restore worker observes the canvas; do not wait for a second full
+    # scan resize. Still request native maximization for supporting WMs.
+    fallback_ready = False
+    try:
+        if self.tk.call("tk", "windowingsystem") == "x11":
+            from .workspace_tools import _preset_work_geometry
+            work_x, work_y, work_w, work_h = _preset_work_geometry(self)
+            self.geometry(f"{work_w}x{work_h}+{work_x}+{work_y}")
+            fallback_ready = True
+    except (AttributeError, tk.TclError):
+        pass
     try:
         self.attributes("-zoomed", True)
     except tk.TclError:
-        try:
-            work_x, work_y, work_w, work_h = _screen_work_area(self)
-            self.geometry(f"{work_w}x{work_h}+{work_x}+{work_y}")
-        except tk.TclError:
-            pass
+        if not fallback_ready:
+            try:
+                work_x, work_y, work_w, work_h = _screen_work_area(self)
+                self.geometry(f"{work_w}x{work_h}+{work_x}+{work_y}")
+            except tk.TclError:
+                pass
 
 def _apply_current_appearance(self, root: tk.Misc, *, deps: dict[str, Any]) -> None:
     tk = deps["tk"]
@@ -356,6 +373,12 @@ def _apply_current_appearance(self, root: tk.Misc, *, deps: dict[str, Any]) -> N
         if not isinstance(root, (tk.Tk, tk.Toplevel)):
             return
         apply_native_titlebar_appearance(root, self.appearance_mode)
+        # The native titlebar helper is explicitly Windows-only. Its root
+        # call is retained, but traversing every child to discover additional
+        # Toplevels cannot change anything on macOS or Linux. Keep alternate
+        # providers on the original traversal contract.
+        if sys.platform != "win32" and apply_native_titlebar_appearance is _NATIVE_TITLEBAR_APPEARANCE:
+            return
         # A transient Toplevel can disappear between the existence check
         # and the first child traversal (e.g. a tooltip during startup).
         stack = list(root.winfo_children())
@@ -463,6 +486,9 @@ def set_appearance_mode(self, mode: object, *, persist: bool = True, deps: dict[
     APPEARANCE_MODE_LABELS = deps["APPEARANCE_MODE_LABELS"]
     """Set light/dark/system preference without changing project data."""
     preference = normalize_appearance_preference(mode)
+    if preference != "system" and self._apply_resolved_appearance(preference) is False:
+        self.appearance_mode_var.set(APPEARANCE_MODE_LABELS[self.appearance_preference])
+        return
     self.appearance_preference = preference
     label = APPEARANCE_MODE_LABELS[preference]
     if self.appearance_mode_var.get() != label:
@@ -470,7 +496,5 @@ def set_appearance_mode(self, mode: object, *, persist: bool = True, deps: dict[
     self._cancel_system_appearance_poll()
     if preference == "system":
         self._schedule_system_appearance_poll(delay_ms=0)
-    else:
-        self._apply_resolved_appearance(preference)
     if persist:
         self._save_session_state()

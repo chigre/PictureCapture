@@ -466,3 +466,25 @@ def test_ref_text_label_can_show_without_original_frame_and_select_for_edit(
     assert editor.pointer_action == "label"
     editor.release((x0+x1)//2, (y0+y1)//2)
     assert read_ref_boxes(app.current_page)[0] == BOX
+
+
+def test_ref_overlay_private_buffers_close_after_tk_copy(tmp_path, monkeypatch):
+    import picture_capture.ui.ref_box_controller as ref_ui
+    import picture_capture.ui.compat as fonts
+    app, editor = editor_with_box(tmp_path)
+    app.settings.ref_box_show = True
+    app.settings.ref_box_show_text = True
+    app.settings.ref_box_filled_opacity = 50
+    app.settings.ref_text_label_background_opacity = 95
+    captured = []
+    def copy_pixels(image):
+        captured.append(image)
+        assert image.getpixel((0, 0))[3] > 0
+        return object()
+    monkeypatch.setattr(ref_ui.ImageTk, "PhotoImage", copy_pixels)
+    monkeypatch.setattr(fonts, "resolve_content_font_family", lambda *_: "Arial")
+    editor.render()
+    assert captured
+    for image in captured:
+        with pytest.raises(ValueError):
+            image.getpixel((0, 0))

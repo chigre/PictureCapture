@@ -233,7 +233,19 @@ def _sticky_pairs_from_printed_template(
         bx, by, _x1, _y1 = closing
         predicted_ax = float(bx) - offset
         if abs(predicted_ax - typical_open_x) > max(7.0, pitch * .40):
-            continue
+            # An opening can be joined to a glyph in a longer headword.
+            # Require the same longer width on multiple distinct intact
+            # rows, plus actual opening strokes on this row. A lone close
+            # in the definition must never suffice.
+            distance = bx - typical_open_x
+            peers = {
+                o[1]: c[0] - o[0] for o, c in pairs
+                if abs(o[0] - typical_open_x) <= pitch * .40
+                and abs(c[0] - o[0] - distance) <= pitch * .30
+            }
+            if distance <= offset or len(peers) < 3:
+                continue
+            predicted_ax = bx - float(np.median(list(peers.values())))
         if predicted_ax - column_left > 5.5 * pitch:
             continue
         if _visible_bracket_band(
@@ -242,6 +254,46 @@ def _sticky_pairs_from_printed_template(
         ):
             results.append((int(round(predicted_ax)), int(round(by - typical_y_delta))))
     return results
+
+
+def _embedded_openings(pairs, column, ink, x0, y0, pitch):
+    """Find bracket-like shapes inside a run of indented definition text.
+
+    The pair geometry alone can accept punctuation or a quotation. Only
+    discount an outlier when other intact pairs establish an outer lane,
+    surrounding rows agree on the inset and print precedes the opening.
+    """
+    lines = getattr(column, "lines", ())
+    body = getattr(column, "body_mode", None)
+    if len(lines) < 5 or body is None or body.support < 4:
+        return set()
+    starts = [m.center for m in getattr(column, "entry_modes", ()) if m.support >= 4]
+    if not starts or body.center - min(starts) < .7 * pitch:
+        return set()
+    openings = {op for op, _ in pairs}
+    front = {y for x, y, _, _ in openings if x - column.left < .8 * pitch}
+    if len(front) < 4:
+        return set()
+    embedded = set()
+    for op in openings:
+        x, y, _, bottom = op
+        if x - column.left < 3 * pitch:
+            continue
+        i = min(range(len(lines)), key=lambda k: abs(y0 + lines[k].y0 - y))
+        if not 0 < i < len(lines) - 1:
+            continue
+        before, row, after = lines[i - 1:i + 2]
+        if (abs(y0 + row.y0 - y) > .3 * pitch or row.first_x < .7 * pitch
+                or not .8 * pitch <= row.y0 - before.y0 <= 1.6 * pitch
+                or not .8 * pitch <= after.y0 - row.y0 <= 1.6 * pitch
+                or not all(r.role == "body" and abs(r.first_x - row.first_x) <= .3 * pitch
+                           for r in (before, row, after))):
+            continue
+        prefix = ink[y - y0:bottom - y0, column.left - x0:x - x0 - round(.25 * pitch)]
+        if (prefix.any(axis=0).sum() >= 1.4 * pitch
+                and prefix.any(axis=1).sum() >= .65 * pitch):
+            embedded.add(op)
+    return embedded
 
 
 def recover_bracketed_ordinary_entries(
@@ -255,6 +307,7 @@ def recover_bracketed_ordinary_entries(
     transform=None,
     source_size: tuple[int, int] | None = None,
     candidate_debug: list[dict[str, object]] | None = None,
+    mixed_display: bool = False,
 ) -> list[Entry]:
     """Supplement entries only from matching opening/closing print glyphs.
 
@@ -302,7 +355,18 @@ def recover_bracketed_ordinary_entries(
                 and abs(c[1] - o[1]) <= .5 * pitch
                 and abs((c[3] - c[1]) - (o[3] - o[1])) <= .7 * pitch
             ]
+            embedded = _embedded_openings(paired, col, ink, x0, y0, pitch)
+            if embedded:
+                paired = [(o, c) for o, c in paired if o not in embedded]
+                openings = [o for o in openings if o not in embedded]
             if candidate_debug is not None:
+                for box in sorted(embedded):
+                    source = (transform.canonical_box_to_source(box, source_size)
+                              if transform is not None and source_size is not None else box)
+                    candidate_debug.append({
+                        "source_box": [int(v) for v in source], "status": "embedded",
+                        "bracket_side": "opening", "reason": "括号前已有正文，且与前后缩进行对齐",
+                    })
                 paired_openings = {tuple(o) for o, _c in paired}
                 paired_closings = {tuple(c) for _o, c in paired}
                 for label, boxes, paired_boxes in (
@@ -343,9 +407,21 @@ def recover_bracketed_ordinary_entries(
                         )
                     else:
                         ex, ey = int(entry.x), int(entry.y)
-                    return (
-                        abs(ex - left) <= pitch
-                        and abs(ey - proposed_y) <= max(6.0, pitch * .35)
+                    if abs(ex - left) > pitch:
+                        return False
+                    if abs(ey - proposed_y) <= max(6.0, pitch * .35):
+                        return True
+                    # A pronunciation bracket can sit partway down the
+                    # display row. Its own preceding gap is lower than the
+                    # separator already placed at the top of the label.
+                    if (not mixed_display or ex != left or not 0 < proposed_y - ey <= .6 * pitch
+                            or "ordinary_layout_role" not in str(entry.ocr_source or "")):
+                        return False
+                    return any(
+                        row.role == "entry"
+                        and abs(ey - (body_top + row.y0)) <= .25 * pitch
+                        and body_top + row.y0 <= ay < body_top + row.y1
+                        for row in getattr(col, "lines", ())
                     )
 
                 existing = next((entry for entry in result if at_same_boundary(entry)), None)

@@ -18,7 +18,7 @@ from ..persistence.project_storage import (
     ocr_cache_root, page_sections_read_path_for_image, pdic_path_for_image,
 )
 from .review_risk_queue import ReviewRiskWitness
-from .review_section_provenance import section_key_for_source_point
+from .review_section_provenance import section_key_for_source_point, section_keys_for_source_points
 
 _FORMAT = "picture-capture-review-risk-origin-v1"
 
@@ -132,7 +132,7 @@ def publish_review_risk_witnesses(
     )
     pdic_counts = Counter((int(row.x), int(row.y)) for row in saved)
     saved_by_xy = {(int(row.x), int(row.y)): row for row in saved}
-    witnessed = []
+    eligible = []
     for row in candidates:
         cid = row.get("candidate_id")
         x, y = row.get("source_x"), row.get("source_y")
@@ -149,10 +149,18 @@ def publish_review_risk_witnesses(
             or row["word"].strip() != str(saved_by_xy[x, y].word).strip()
         ):
             continue
-        section_key = (
-            section_key_for_source_point(page, section, x, y)
-            if section_bytes is not None else "whole-page"
-        )
+        eligible.append((cid, x, y))
+    if not eligible:
+        return 0
+    # The strict page resolver already supports multiple original XY points.
+    # Decode and validate SECTION geometry once, not once per candidate.
+    section_keys = (
+        section_keys_for_source_points(page, section, [(x, y) for _, x, y in eligible])
+        if section_bytes is not None else None
+    )
+    witnessed = []
+    for cid, x, y in eligible:
+        section_key = section_keys.get((x, y)) if section_keys is not None else "whole-page"
         if section_key is None:
             continue
         witnessed.append({
@@ -201,7 +209,9 @@ def load_review_risk_witness(
         return None
     cache = Path(cache_path)
     try:
-        record = json.loads(review_risk_witness_path(cache).read_text("utf-8"))
+        origin = review_risk_witness_path(cache)
+        origin_bytes = origin.read_bytes()
+        record = json.loads(origin_bytes.decode("utf-8"))
         if not isinstance(record, dict) or record.get("format") != _FORMAT:
             return None
         project_key = record.get("project_key")
@@ -217,12 +227,15 @@ def load_review_risk_witness(
         if cache.resolve() != (ocr_cache_root(project) / f"{page.stem}.json").resolve():
             return None
         section = page_sections_read_path_for_image(page)
-        if section.exists():
-            if _sha(section.read_bytes()) != record.get("section_sha256"):
-                return None
-        elif record.get("section_sha256") is not None:
-            return None
-        if _sha(page.read_bytes()) != record.get("image_sha256"):
+        # Retain the initially attested snapshots. A late reread must not
+        # silently become the comparison baseline for a changed source.
+        section_bytes = section.read_bytes() if section.exists() else None
+        image_bytes = page.read_bytes()
+        if (
+            (_sha(section_bytes) if section_bytes is not None else None)
+            != record.get("section_sha256")
+            or _sha(image_bytes) != record.get("image_sha256")
+        ):
             return None
         pdic = pdic_path_for_image(page)
         snapshot = _snapshot(cache, pdic)
@@ -244,16 +257,15 @@ def load_review_risk_witness(
         section_key = (
             section_key_for_source_point(
                 page, section, row["source_x"], row["source_y"]
-            ) if section.exists() else "whole-page"
+            ) if section_bytes is not None else "whole-page"
         )
         if section_key is None or section_key != row.get("section_key"):
             return None
         if not _sources_current(
             project_page=page, cache=cache, pdic=pdic, section=section,
             cache_pdic_snapshot=snapshot,
-            image_bytes=page.read_bytes(),
-            section_bytes=section.read_bytes() if section.exists() else None,
-        ):
+            image_bytes=image_bytes, section_bytes=section_bytes,
+        ) or origin.read_bytes() != origin_bytes:
             return None
         return ReviewRiskWitness(
             project_key=str(project), page_key=page_key,

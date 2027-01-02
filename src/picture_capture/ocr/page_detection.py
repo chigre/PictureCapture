@@ -10,17 +10,20 @@ a cyclic core import. GUI and native engines remain lazy.
 """
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TYPE_CHECKING
 import json
+import math
 
 import numpy as np
 from PIL import Image
 
 from ..models import AppSettings, Entry
+from ..preprocess.page_pixels import normalized_rgb_array_snapshot
 from ..persistence.page_sections import PageSection
 from .headword_models import OCRRecord
+from .channel_policy import explicit_engine_selection, page_tesseract_psms
 
 if TYPE_CHECKING:
     from ..processing import Geometry
@@ -74,6 +77,63 @@ class PageDetectionDeps:
     OCRRecord: object
     asdict: object
     _FINAL_LINE_DEDUP_RATIO: object
+
+
+def _load_cached_paddle_columns(cache_path: Path | None, signature: str, force_refresh: bool) -> list[dict[str, Any]] | None:
+    if cache_path is None or force_refresh:
+        return None
+    try:
+        cached = json.loads(cache_path.read_text(encoding="utf-8"))
+        if isinstance(cached, dict) and cached.get("signature") == signature:
+            columns = cached.get("columns")
+            if isinstance(columns, list):
+                return columns
+    except (OSError, ValueError, TypeError, RecursionError):
+        pass
+    return None
+
+
+def _cached_paddle_records(columns, col, record_type):
+    """Return None for a cache miss, distinguishing it from an empty OCR hit."""
+    if columns is None or col >= len(columns):
+        return None
+    column = columns[col]
+    if not isinstance(column, dict) or column.get("column", col) != col:
+        return None
+    rows = column.get("ocr_records")
+    if not isinstance(rows, list):
+        return None
+    records = []
+    for item in rows:
+        if not isinstance(item, dict):
+            return None
+        box = item.get("box")
+        parent_box = item.get("parent_box")
+        if (not isinstance(box, (list, tuple)) or len(box) != 4
+                or (parent_box is not None and (
+                    not isinstance(parent_box, (list, tuple))
+                    or len(parent_box) not in (0, 4)))):
+            return None
+        try:
+            confidence = float(item["confidence"])
+            if not math.isfinite(confidence):
+                return None
+            values = dict(
+                text=str(item["text"]), confidence=confidence,
+                box=tuple(int(value) for value in box),
+                recovery=str(item.get("recovery", "") or ""),
+                recovery_source_text=str(item.get("recovery_source_text", "") or ""),
+                parent_box=tuple(int(value) for value in parent_box) if parent_box else None,
+            )
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return None
+        records.append(record_type(**values))
+    return records
+
+
+def _normalized_rgb_snapshot(image, normalize_page_rgb):
+    """One packed, independently owned array per OCR page."""
+    return normalized_rgb_array_snapshot(image, normalize_page_rgb)
 
 
 def detect_paddle_headwords(
@@ -136,7 +196,6 @@ def detect_paddle_headwords(
     _FINAL_LINE_DEDUP_RATIO = deps._FINAL_LINE_DEDUP_RATIO
     filter_records = record_filter or filter_headword_records
     signature = _cache_signature(image, geometry, settings)
-    runtime_width = geometry.transform.canonical_size(image.size)[0]
     pixel_scale = 1.0
     canonical_character_height = int(settings.character_height)
     user_rules = load_headword_filter_rules(filter_rules_path)
@@ -146,20 +205,12 @@ def detect_paddle_headwords(
         preset=effective_project_profile_id(settings, profile_path),
         language=settings.ocr_language,
     )
-    cached_columns: list[dict[str, Any]] | None = None
-    if cache_path and cache_path.exists() and not force_refresh:
-        try:
-            cached = json.loads(cache_path.read_text(encoding="utf-8"))
-            if cached.get("signature") == signature:
-                cached_columns = list(cached.get("columns") or [])
-        except (OSError, ValueError, TypeError):
-            cached_columns = None
+    cached_columns = _load_cached_paddle_columns(cache_path, signature, force_refresh)
 
     report_columns: list[dict[str, Any]] = []
     # Main-window engine checkboxes are authoritative. Arbitration is applied
     # only among engines that the user explicitly enabled.
-    use_paddle = bool(getattr(settings, "paddle_use_paddleocr", True))
-    use_tesseract = bool(settings.paddle_compare_tesseract or settings.paddle_tesseract_rescue)
+    use_paddle, use_tesseract, lens_mode = explicit_engine_selection(settings)
     tess_language = resolved_tesseract_language(settings)
     tess_availability = tesseract_status(settings.ocr_executable, tess_language) if use_tesseract else {}
     raw_tesseract_cache = None
@@ -167,21 +218,17 @@ def detect_paddle_headwords(
         use_tesseract and cache_path is not None
         and bool(getattr(settings, "ocr_cache_tesseract_raw", False))
     ):
-        from .tesseract_raw_cache import TesseractRawCache
+        from .tesseract_raw_cache import PAGE_BAND_SOURCE, TesseractRawCache
         raw_tesseract_cache = TesseractRawCache(
-            cache_path, signature, language=tess_language,
+            cache_path, PAGE_BAND_SOURCE, language=tess_language,
             executable=str(settings.ocr_executable),
             auto_psm=bool(settings.paddle_tesseract_auto_psm),
             fixed_psm=int(settings.paddle_tesseract_psm),
             vertical=str(getattr(settings, "layout_writing_mode", "")).startswith("vertical"),
             engine_status=tess_availability,
+            line_merge_y_ratio=settings.paddle_line_merge_y_ratio,
             force_refresh=force_refresh,
         )
-    lens_mode = str(settings.paddle_lens_mode or "off").strip().lower()
-    if not bool(getattr(settings, "paddle_enable_lens", False)):
-        lens_mode = "off"
-    if lens_mode not in {"off", "diagnostic", "conflict", "full"}:
-        lens_mode = "off"
     if not (use_paddle or use_tesseract or lens_mode != "off"):
         raise RuntimeError("至少选择一个 OCR 引擎后才能运行 OCR 画线。")
 
@@ -190,8 +237,7 @@ def detect_paddle_headwords(
     # peak memory substantially on high-resolution scans.  This object is local
     # to the current page/call, so zoom changes, page changes, or later parameter
     # edits can never reuse pixels from another page.
-    oriented = normalize_page_rgb(image)
-    shared_source_rgb = np.asarray(oriented)
+    shared_source_rgb = _normalized_rgb_snapshot(image, normalize_page_rgb)
 
     for col, canonical_u in enumerate(geometry.column_starts):
         band, source_top, left_margin = unwrap_column_band(
@@ -206,20 +252,9 @@ def detect_paddle_headwords(
         analysis_band = geometry.transform.canonical_image_for_analysis(band)
         analysis_separator_band = geometry.transform.canonical_image_for_analysis(separator_band)
 
-        if cached_columns is not None and col < len(cached_columns):
-            records = [OCRRecord(
-                text=str(item["text"]),
-                confidence=float(item["confidence"]),
-                box=tuple(int(value) for value in item["box"]),  # type: ignore[arg-type]
-                recovery=str(item.get("recovery", "") or ""),
-                recovery_source_text=str(
-                    item.get("recovery_source_text", "") or ""
-                ),
-                parent_box=(
-                    tuple(int(value) for value in item["parent_box"])
-                    if item.get("parent_box") else None
-                ),
-            ) for item in cached_columns[col].get("ocr_records", [])]
+        cached_records = _cached_paddle_records(cached_columns, col, OCRRecord)
+        if cached_records is not None:
+            records = cached_records
         elif use_paddle:
             source_records = run_paddle_band(band, settings, engine=engine)
             records = _records_to_canonical_band(
@@ -306,17 +341,27 @@ def detect_paddle_headwords(
             tess_payload["skipped"] = True
             tess_payload["skip_reason"] = "diagnostic_only_high_trust_paddle_column"
         if use_tesseract and not skip_secondary_diagnostic:
-            if str(getattr(settings, "layout_writing_mode", "horizontal-tb")).startswith("vertical"):
-                psm_values = [5]
-            else:
-                psm_values = [4, 6] if settings.paddle_tesseract_auto_psm else [max(3, int(settings.paddle_tesseract_psm))]
+            psm_values = page_tesseract_psms(
+                vertical=str(getattr(settings, "layout_writing_mode", "horizontal-tb")).startswith("vertical"),
+                auto_psm=bool(settings.paddle_tesseract_auto_psm),
+                fixed_psm=settings.paddle_tesseract_psm,
+            )
+            band_signature = None
+            if raw_tesseract_cache is not None:
+                from .tesseract_raw_cache import source_band_signature
+                try:
+                    band_signature = source_band_signature(band, transform_kind)
+                except (OSError, ValueError, TypeError, MemoryError):
+                    # Optional caching must not prevent the engine from trying
+                    # recognition. Never reuse or publish unverified records.
+                    pass
             variants: list[tuple[tuple[float, ...], int, list[OCRRecord], str, list[Entry], list[dict[str, Any]]]] = []
             errors: list[str] = []
             for psm in dict.fromkeys(psm_values):
                 try:
                     cached_tess = (
-                        raw_tesseract_cache.read(col, psm)
-                        if raw_tesseract_cache is not None else None
+                        raw_tesseract_cache.read(col, psm, band_signature=band_signature)
+                        if raw_tesseract_cache is not None and band_signature is not None else None
                     )
                     if cached_tess is None:
                         source_candidate_records, candidate_text = run_tesseract_band_records(
@@ -325,10 +370,10 @@ def detect_paddle_headwords(
                         candidate_records = _records_to_canonical_band(
                             source_candidate_records, band.size, transform_kind
                         )
-                        if raw_tesseract_cache is not None:
+                        if raw_tesseract_cache is not None and band_signature is not None:
                             raw_tesseract_cache.record(
                                 col, psm, [asdict(record) for record in candidate_records],
-                                candidate_text,
+                                candidate_text, band_signature=band_signature,
                             )
                     else:
                         raw_records, candidate_text = cached_tess
@@ -478,6 +523,9 @@ def detect_paddle_headwords(
             "review_candidates": [],
         })
 
+    # Column sampling is complete; arbitration and cache writing use records only.
+    del shared_source_rgb
+
     # Alphabetical order remains a weak warning only. It is computed before OCR
     # arbitration so a suspicious engine result can contribute to review issues.
     alphabetical_warnings = _annotate_alphabetical_warnings(
@@ -569,9 +617,14 @@ def detect_paddle_headwords(
     # Manual checkbox/review choices have the highest final-selection priority,
     # while parser/OCR data stays untouched for reproducibility.
     overrides = _load_manual_selection_overrides(cache_path)
+    from .review_manual_selection import preflight_manual_replay, verify_manual_outcomes
+    manual_replay_source = preflight_manual_replay(cache_path, review_candidates, overrides)
+    if manual_replay_source is not None:
+        manual_replay_source.apply_identity_bindings()
     _apply_manual_selection_overrides(review_candidates, overrides)
     _enforce_position_variant_exclusivity(review_candidates)
     cjk_duplicates_merged = _deduplicate_selected_cjk_review_candidates(review_candidates)
+    verify_manual_outcomes(review_candidates, overrides)
     all_entries = _entries_from_review_candidates(review_candidates)
     _apply_alphabetical_warnings_to_entries(report_columns, all_entries)
 
@@ -638,6 +691,8 @@ def detect_paddle_headwords(
         # intentionally runtime-only; historically duplicating them into five
         # text/TSV sidecars made large dictionary projects grow unnecessarily.
         payload = compact_ocr_cache_payload(payload)
+        if manual_replay_source is not None:
+            manual_replay_source.verify()
         _atomic_write_json(cache_path, payload)
         for obsolete in _regenerable_sidecars(cache_path):
             obsolete.unlink(missing_ok=True)

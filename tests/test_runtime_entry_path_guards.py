@@ -342,3 +342,24 @@ def test_spawn_worker_uses_core_owned_sidecar_pdic_composition():
     assert "install_layout_row_recovery_runtime()" not in job
     assert "install_layout_column_drift_runtime()" not in job
     assert "install_layout_rows_persistence_runtime()" not in job
+
+
+def test_lens_only_diagnostic_is_not_a_voting_ocr_selection():
+    app = _app_for_ocr_selection(lens=True, lens_mode="diagnostic")
+    assert _ineffective_lens_only_selection(app)
+    assert not _ineffective_lens_only_selection(
+        _app_for_ocr_selection(paddle=True, lens=True, lens_mode="diagnostic"))
+    assert not _ineffective_lens_only_selection(
+        _app_for_ocr_selection(lens=True, lens_mode="diagnostic", rescue=True))
+
+
+def test_shared_channel_status_explains_inactive_mode_and_rescue():
+    from picture_capture.ocr.action_guard import describe_shared_ocr_selection
+    assert "补漏开启" in describe_shared_ocr_selection(
+        paddle=False, compare=False, rescue=True, lens=False, mode="off")
+    assert "勾选后才生效" in describe_shared_ocr_selection(
+        paddle=True, compare=False, rescue=False, lens=False, mode="conflict")
+    assert "不投票" in describe_shared_ocr_selection(
+        paddle=False, compare=False, rescue=False, lens=True, mode="diagnostic")
+    assert "请启用" in describe_shared_ocr_selection(
+        paddle=False, compare=False, rescue=False, lens=True, mode="diagnostic")

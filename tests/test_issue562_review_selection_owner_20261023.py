@@ -35,11 +35,8 @@ NAMES = [
 ]
 
 
-def test_owner_functions_native_signatures_and_calltime_dependencies(monkeypatch):
-    app_tree = ast.parse((ROOT / "app.py").read_text(encoding="utf-8"))
-    klass = next(n for n in app_tree.body if isinstance(n, ast.ClassDef)
-                 and n.name == "PictureCaptureApp")
-    wrappers = {n.name: n for n in klass.body if isinstance(n, ast.FunctionDef)}
+def test_owner_functions_native_signatures_and_calltime_dependencies(monkeypatch, main_app_adapter_ast):
+    wrappers = main_app_adapter_ast
     owner_ast = ast.parse((ROOT / "ui/review_selection_workflow.py").read_text(encoding="utf-8"))
     owned = {n.name for n in owner_ast.body if isinstance(n, ast.FunctionDef)}
     assert set(NAMES) <= owned
@@ -145,7 +142,11 @@ def test_deferred_save_replaces_pending_timer_without_writing(monkeypatch, tmp_p
                         pdic_path=lambda _page: pdic),
         sync_editors=False,
     )
-    assert cancelled == ["old"] and jobs == [(120, view._flush_deferred_page_save)]
+    assert cancelled == ["old"] and len(jobs) == 1 and jobs[0][0] == 120
+    flushed = []
+    view._flush_deferred_page_save = lambda: flushed.append(view._deferred_save_snapshot)
+    jobs[0][1]()
+    assert flushed == [view._deferred_save_snapshot]
     assert view._deferred_save_job == "new"
     assert view._deferred_save_page == page
     assert view._deferred_save_snapshot[0] == page

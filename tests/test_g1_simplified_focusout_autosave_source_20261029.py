@@ -6,13 +6,11 @@ than assuming that an event was delivered.
 """
 from __future__ import annotations
 
-from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
 from picture_capture.ui import review_page_lifecycle
-from picture_capture.ui import review_transaction_actions
-from picture_capture.proofreading import review_bundle, save_safety
+from picture_capture.proofreading import direct_review_save
 
 
 class Var:
@@ -62,19 +60,8 @@ def make_review(tmp_path: Path, *, manual: bool = False):
 
 
 def fake_commits(monkeypatch, events):
-    monkeypatch.setattr(
-        review_transaction_actions, "capture_review_before", lambda _r: object(),
-    )
-    monkeypatch.setattr(
-        review_transaction_actions, "record_review_after", lambda *_a: None,
-    )
-    monkeypatch.setattr(
-        save_safety, "protect_review_pdic_commit", lambda _r: nullcontext(),
-    )
-    monkeypatch.setattr(
-        review_bundle, "commit_review_bundle",
-        lambda _r, _before: events.append("bundle"),
-    )
+    monkeypatch.setattr(direct_review_save, "direct_save_review",
+                        lambda _r: events.append("direct"))
 
 
 def test_autosave_detects_unreported_simplified_editor_change(tmp_path, monkeypatch):
@@ -87,7 +74,7 @@ def test_autosave_detects_unreported_simplified_editor_change(tmp_path, monkeypa
     visible.set("人工改词")
     assert review._simplified_dirty_pages == set()
     assert review_page_lifecycle.autosave_commit(review, None) is True
-    assert events == ["commit", "bundle"]
+    assert events == ["direct"]
 
 
 def test_autosave_does_not_rewrite_untouched_manual_simplified(tmp_path, monkeypatch):
@@ -104,7 +91,7 @@ def test_pending_page_save_claims_unreported_simplified_change(tmp_path, monkeyp
     visible.set("人工改词")
     deps = SimpleNamespace(settings_path=lambda root: root / "settings.json")
     assert review_page_lifecycle.save(review, deps, redraw_main=False) is True
-    assert events == ["claim", "commit", "bundle"]
+    assert events == ["claim", "direct"]
 
 
 def test_unchanged_manual_focusout_remains_readonly(tmp_path):
@@ -126,7 +113,40 @@ def test_simplified_editor_has_focusout_fallback_binding():
         Path(__file__).resolve().parents[1]
         / "src/picture_capture/ui/review_workspace_workflow.py"
     ).read_text(encoding="utf-8")
-    assert 'simplified_editor.bind("<FocusOut>"' in source
+    import ast
+    from picture_capture.ui.widgets.event_aliases import bind_event_aliases
+
+    # Validate the actual shared binding, not a retired source spelling.
+    bindings = [
+        node for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "bind_event_aliases"
+        and len(node.args) == 3
+        and isinstance(node.args[0], ast.Name)
+        and node.args[0].id == "simplified_editor"
+    ]
+    assert len(bindings) == 1
+    binding = bindings[0]
+    sequences = ast.literal_eval(binding.args[1])
+    assert set(sequences) == {"<KeyRelease>", "<FocusOut>"}
+    assert ast.dump(binding.args[2], include_attributes=False) == ast.dump(
+        ast.parse("lambda e, i=index: self.on_simplified_key(e, i)", mode="eval").body,
+        include_attributes=False,
+    )
+
+    # Exercise the helper's adapter path: both events must reach the same
+    # row-specific callback, including a FocusOut without a KeyRelease.
+    callbacks = {}
+    widget = SimpleNamespace(bind=lambda event, callback: callbacks.__setitem__(event, callback))
+    calls = []
+    callback = lambda event: calls.append((event, 7))
+    bind_event_aliases(widget, sequences, callback)
+    assert set(callbacks) == {"<KeyRelease>", "<FocusOut>"}
+    assert callbacks["<FocusOut>"] is callbacks["<KeyRelease>"]
+    event = object()
+    callbacks["<FocusOut>"](event)
+    assert calls == [(event, 7)]
 
 
 def test_clean_review_autosave_noop_only_after_main_editor_check(tmp_path):
@@ -153,7 +173,7 @@ def test_noop_review_autosave_falls_through_to_main_pdic_writer():
         review_window=review,
         _last_pdic_write_changed=False,
         save_pdic=lambda **kw: calls.append(("pdic", kw)),
-        _save_normalized_ppp=lambda: False,
+        _save_normalized_ppp=lambda **kw: False,
         toggle_autosave=lambda: calls.append(("rearm",)),
         status_var=SimpleNamespace(set=lambda v: calls.append(("status", v))),
     )
@@ -171,7 +191,7 @@ def test_main_editor_text_is_folded_into_clean_review_autosave(tmp_path, monkeyp
     review.parent.entry_editor_bindings = [(main_widget, entry)]
     assert review_page_lifecycle.autosave_commit(review, None) is True
     assert review.vars[0].get() == "主窗口新词"
-    assert events == ["commit", "bundle"]
+    assert events == ["direct"]
 
 
 def test_simultaneously_modified_same_word_refuses_without_losing_either_input(tmp_path, monkeypatch):
@@ -199,4 +219,4 @@ def test_main_and_review_same_new_word_save_once(tmp_path, monkeypatch):
     review.vars[0].set("一致修改")
     assert review_page_lifecycle.autosave_commit(review, None) is True
     assert review.vars[0].get() == "一致修改"
-    assert events == ["commit", "bundle"]
+    assert events == ["direct"]

@@ -218,3 +218,38 @@ def test_runtime_diagnostics_reports_anomalous_missing_projection_stages():
     LayoutStepReplayWindow.show_runtime_diagnostics(fake)
     assert "异常：存在物理行阶段但缺少投影阶段" in shown[0]
     assert "projection_gap_bridge=缺失" in shown[0]
+
+
+def test_page_scope_shares_exact_projection_counts_across_different_pixel_lanes(monkeypatch):
+    from picture_capture.layout import physical_indent as physical
+    from picture_capture.layout.physical_snapshot import physical_snapshot_scope
+
+    ink = _ink_with_gap()
+    shifted = np.roll(ink, 7, axis=1)  # different glyph-X, same row sums
+    assert not np.array_equal(ink, shifted)
+    expected_debug = {}
+    expected = projection_line_runs(ink, 60, debug=expected_debug)
+    original = physical._projection_line_runs_from_counts
+    calls = []
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+    monkeypatch.setattr(physical, "_projection_line_runs_from_counts", counted)
+    with physical_snapshot_scope():
+        first = projection_line_runs(ink, 60)
+        first.append((999, 1000))
+        debug = {}
+        assert projection_line_runs(shifted, 60, debug=debug) == expected
+        assert debug == expected_debug
+        debug["original_runs"].append((999, 1000))
+        fresh = {}
+        assert projection_line_runs(ink, 60, debug=fresh) == expected
+        assert fresh == expected_debug
+        assert len(calls) == 1
+        projection_line_runs(shifted, 61)
+        changed = shifted.copy()
+        changed[0, 0] = True
+        projection_line_runs(changed, 60)
+        assert len(calls) == 3
+    projection_line_runs(ink, 60)
+    assert len(calls) == 4

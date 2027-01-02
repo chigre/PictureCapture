@@ -1,0 +1,175 @@
+name: Dependency remediation candidate
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/dependency-remediation-candidate.yml"
+      - "scripts/validate_dependency_candidate.py"
+      - "scripts/audit_locked_dependencies.py"
+      - "scripts/build_locked_wheel.py"
+      - "scripts/ci_install_ubuntu_packages.py"
+      - "pyproject.toml"
+      - "uv.lock"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    name: Resolve authorized Python 3.13-only lock
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          download-from-astral-mirror: "false"
+          require-checksums: "true"
+          prune-cache: "true"
+          version: "0.13.5"
+          python-version: "3.13"
+          enable-cache: true
+      - name: Prepare candidate only (never commit or publish)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p candidate
+          git rev-parse HEAD > candidate/source-head.txt
+      - name: Resolve targeted upgrades and macOS build-tool candidate with real registry metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Update only the isolated candidate; never publish or push it.
+          uv lock --upgrade-package pyinstaller --upgrade-package pyinstaller-hooks-contrib 2>&1 | tee candidate/packaging-resolution.log
+          uv lock --upgrade-package aiohttp --upgrade-package certifi \
+            --upgrade-package filelock --upgrade-package multidict \
+            --upgrade-package pillow --upgrade-package setuptools 2>&1 | tee candidate/resolution.log
+          uv lock --check
+          cp pyproject.toml candidate/pyproject.toml
+          cp uv.lock candidate/uv.lock
+          git diff -- pyproject.toml uv.lock > candidate/dependency.patch
+      - name: Scan resolved candidate before considering adoption
+        run: python scripts/audit_locked_dependencies.py --lock candidate/uv.lock --output candidate/dependency-audit.json
+      - name: Seal passing Python 3.13 candidate for isolated runtime jobs
+        run: python scripts/validate_dependency_candidate.py seal candidate
+      - name: Keep candidate lock and diagnostics even on failure
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          archive: true
+          name: dependency-remediation-python313
+          path: candidate/
+          if-no-files-found: error
+
+  candidate-runtime:
+    name: Python 3.13 candidate CPU runtime (${{ matrix.os }})
+    needs: resolve
+    # A failed audit or lock generation must block runtime adoption.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      PICTURE_CAPTURE_PADDLE_DEVICE: cpu
+      PICTURE_CAPTURE_PADDLE_MKLDNN: "off"
+      PICTURE_CAPTURE_PADDLE_CPU_THREADS: "2"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          download-from-astral-mirror: "false"
+          require-checksums: "true"
+          prune-cache: "true"
+          version: "0.13.5"
+          python-version: "3.13"
+          enable-cache: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          digest-mismatch: error
+          skip-decompress: false
+          name: dependency-remediation-python313
+          path: candidate
+      - name: Verify source, audit and exact candidate bytes
+        run: python scripts/validate_dependency_candidate.py apply candidate
+      - name: Bind installation build dependencies to locked setuptools
+        run: uv run --no-project --python 3.13 python scripts/build_locked_wheel.py --github-env
+      - name: Install candidate CPU profile without re-resolution
+        run: uv sync --locked --group dev --extra ocr-cpu
+      - name: Verify installed dependency consistency
+        run: uv pip check
+      - name: Verify actual Python version
+        env:
+          EXPECTED_PYTHON: "3.13"
+        run: uv run --no-sync python -c "import os, sys; assert sys.version_info[:2] == tuple(map(int, os.environ['EXPECTED_PYTHON'].split('.'))); print(sys.version)"
+      - name: Verify actual Paddle CPU kernel
+        run: uv run --no-sync python scripts/verify_ocr_environment.py --expect cpu --profile ocr-cpu
+      - name: Run candidate application roundtrip (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a uv run --no-sync python scripts/gui_project_roundtrip_smoke.py
+      - name: Run candidate application roundtrip (Windows and macOS)
+        if: runner.os != 'Linux'
+        run: uv run --no-sync python scripts/gui_project_roundtrip_smoke.py
+      - name: Install synthetic OCR font
+        if: runner.os == 'Linux'
+        run: python scripts/ci_install_ubuntu_packages.py fonts-dejavu-core
+      - name: Run real PaddleOCR inference on Python 3.13
+        if: runner.os == 'Linux'
+        run: uv run --no-sync python scripts/paddle_model_runtime_smoke.py
+      - name: Verify all retained GPU profiles can resolve on Windows/Linux
+        if: runner.os != 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for profile in ocr-gpu-cu118 ocr-gpu-cu126 ocr-gpu-cu129; do
+            uv sync --locked --dry-run --no-dev --extra "$profile"
+          done
+          # Dry-run verifies locked selection, not installation or CUDA hardware.
+
+  macos-build-candidate:
+    name: Audited macOS packaging candidate (${{ matrix.os }})
+    needs: resolve
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          download-from-astral-mirror: "false"
+          require-checksums: "true"
+          prune-cache: "true"
+          version: "0.13.5"
+          python-version: "3.13"
+          enable-cache: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          digest-mismatch: error
+          skip-decompress: false
+          name: dependency-remediation-python313
+          path: candidate
+      - name: Apply exact audited lock
+        run: python scripts/validate_dependency_candidate.py apply candidate
+      - name: Bind installation build dependencies to locked setuptools
+        run: uv run --no-project --python 3.13 python scripts/build_locked_wheel.py --github-env
+      - name: Install locked build tools (no OCR extras)
+        run: uv sync --locked --no-dev --group macos-build
+      - name: Check installed environment
+        run: uv pip check
+      - name: Build candidate app without publication
+        run: |
+          uv run --no-sync pyinstaller --version
+          uv run --no-sync pyinstaller --windowed --name PictureCapture --paths src --collect-all picture_capture run.py
+          test -x dist/PictureCapture.app/Contents/MacOS/PictureCapture

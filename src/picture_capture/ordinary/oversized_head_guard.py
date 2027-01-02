@@ -38,6 +38,40 @@ def _tall_head_components(image: Image.Image, left: int, right: int, pitch: floa
     return heads
 
 
+def _has_isolated_cap(image, left, right, upper, lower, pitch):
+    """Recognize a detached top radical over the rest of one display head.
+
+    Two close baselines alone are insufficient. The upper strip must contain
+    only one wide radical, aligned with ink just below the split, with the
+    definition starting beside the lower part of the glyph.
+    """
+    gap = lower - upper
+    if not .28 * pitch <= gap <= .68 * pitch or upper < 0:
+        return False
+    end = min(right, image.width, left + round(8 * pitch))
+    bottom = min(image.height, lower + round(pitch))
+    if end - left < 6 * pitch or bottom - lower < .9 * pitch:
+        return False
+    with image.crop((left, upper, end, bottom)) as patch:
+        ink = np.asarray(patch.convert("L")) < 155
+    cap = ink[:gap]
+    xs = np.flatnonzero(cap.any(axis=0))
+    if not xs.size or xs[0] > pitch or not 1.5 * pitch <= np.ptp(xs) <= 3 * pitch:
+        return False
+    if cap.sum(axis=1).max() < 1.15 * pitch:
+        return False
+    # Ink on both sides of the split at the same X positions.
+    edge = max(2, round(.20 * pitch))
+    above = cap[-edge:].any(axis=0)
+    below = ink[gap:gap + edge].any(axis=0)
+    if (above & below).sum() < .12 * pitch:
+        return False
+    base = ink[gap:, xs[0]:xs[-1] + 1]
+    text = ink[gap:, xs[-1] + round(.35 * pitch):]
+    return (base.any(axis=1).sum() >= .65 * pitch
+            and text.any(axis=0).sum() >= .50 * pitch)
+
+
 def suppress_oversized_head_fragment_entries(
     entries, image: Image.Image, column_starts, column_widths, line_height: float,
 ):
@@ -66,6 +100,12 @@ def suppress_oversized_head_fragment_entries(
             continue
         left = int(column_starts[index])
         right = left + int(column_widths[index])
+        for upper, lower in zip(ordered, ordered[1:]):
+            if (id(upper) not in removed
+                    and all("ordinary_layout_role" in str(getattr(item, "ocr_source", ""))
+                            and not getattr(item, "ocr_oversized_cjk", False) for item in (upper, lower))
+                    and _has_isolated_cap(image, left, right, upper.y, lower.y, pitch)):
+                removed.add(id(lower))
         for top, bottom in _tall_head_components(image, left, right, pitch):
             within = [
                 item for item in ordered

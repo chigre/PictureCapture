@@ -16,6 +16,7 @@ def test_owners_are_parseable_functions_and_no_root_shims():
     owners = {
         "ui/settings/field_form_runtime.py": {
             "setting_widget", "add_setting_group", "save_settings", "_setting_var",
+            "_content_font_choices",
         },
         "ui/review_style_policy.py": {"configure_review_styles"},
     }
@@ -84,6 +85,7 @@ def test_original_settings_validation_and_review_style_tokens_preserved():
     app = (root / "app.py").read_text(encoding="utf-8")
     forms = (root / "ui/settings/field_form_runtime.py").read_text(encoding="utf-8")
     review = (root / "ui/review_style_policy.py").read_text(encoding="utf-8")
+    refresh = (root / "ui/settings/post_save_refresh.py").read_text(encoding="utf-8")
     assert "_settings_field_form.save_settings(" in app
     assert "_settings_field_form.setting_widget(" in app
     assert "_settings_field_form.add_setting_group(" in app
@@ -93,8 +95,26 @@ def test_original_settings_validation_and_review_style_tokens_preserved():
         "validate_ref_box_controls(", "validate_color_controls(",
         "profile_header_percent", "profile_footer_percent",
         "normalize_content_font_setting(", "parse_headword_filter_rules(",
-        "write_project_profile(", "sync_quick_settings()",
+        "write_project_profile(",
     ):
         assert required in forms
+    # The font inventory remains owned by the form, while post-publication
+    # presentation is now owned by post_save_refresh. Guard both wiring and
+    # actual callback ownership instead of requiring the former inline call.
+    assert "_content_font_choices(self, font, AUTO_FONT_FAMILY)" in forms
+    assert "from .post_save_refresh import finish_saved_settings" in forms
+    save = next(node for node in ast.parse(forms).body
+                if isinstance(node, ast.FunctionDef) and node.name == "save_settings")
+    refresh_returns = [node for node in ast.walk(save)
+                       if isinstance(node, ast.Return) and isinstance(node.value, ast.Call)
+                       and isinstance(node.value.func, ast.Name)
+                       and node.value.func.id == "finish_saved_settings"]
+    # Both confirmed publication and clean refresh retry delegate here.
+    assert len(refresh_returns) == 2
+    refresh_owner = next(node for node in ast.parse(refresh).body
+                         if isinstance(node, ast.FunctionDef) and node.name == "finish_saved_settings")
+    callbacks = {ast.unparse(node.func) for node in ast.walk(refresh_owner)
+                 if isinstance(node, ast.Call)}
+    assert {"dialog.parent.sync_quick_settings", "dialog.parent.redraw"} <= callbacks
     for style in ("PCR.Surface.TFrame", "PCR.Toolbar.TFrame", "PCR.Header.TLabel"):
         assert style in review

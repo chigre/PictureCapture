@@ -51,8 +51,8 @@ def test_windows_released_before_next_directional_window(monkeypatch):
     original = denoise._iter_box_sums
     seen = []
 
-    def observe(*args):
-        for array in original(*args):
+    def observe(*args, **kwargs):
+        for array in original(*args, **kwargs):
             if len(seen) >= 2:
                 assert all(ref() is None for ref in seen[:-1])
             seen.append(weakref.ref(array))
@@ -60,7 +60,10 @@ def test_windows_released_before_next_directional_window(monkeypatch):
             del array
 
     monkeypatch.setattr(denoise, '_iter_box_sums', observe)
-    ink = np.eye(80, dtype=bool)
+    # Widely separated points survive every candidate threshold, so this
+    # fixture exercises all five windows even with the empty-candidate exit.
+    ink = np.zeros((80, 80), dtype=bool)
+    ink[10::30, 10::30] = True
     denoise.adaptive_speck_remove_mask(ink)
     assert len(seen) == 5
     assert all(ref() is None for ref in seen)
@@ -68,7 +71,7 @@ def test_windows_released_before_next_directional_window(monkeypatch):
 
 @pytest.mark.parametrize('shape', [(0, 0), (0, 5), (5, 0), (10, 20)])
 def test_empty_and_disabled_paths_do_not_allocate_integral(monkeypatch, shape):
-    def unexpected(*args):
+    def unexpected(*args, **kwargs):
         pytest.fail('unnecessary integral image')
     monkeypatch.setattr(denoise, '_iter_box_sums', unexpected)
     for ink, strength in ((np.zeros(shape, dtype=bool), 'auto'), (np.ones(shape, dtype=bool), 'off')):
@@ -99,3 +102,31 @@ def test_shared_box_sums_match_individual_zero_padded_sums() -> None:
 def test_shared_box_sums_accepts_empty_radius_list() -> None:
     mask = np.zeros((5, 7), dtype=bool)
     assert denoise._box_sums(mask, ()) == ()
+
+@pytest.mark.parametrize("strength", ["weak", "auto", "strong"])
+def test_dense_page_preserves_profile_without_unused_windows(monkeypatch, strength):
+    original = denoise._iter_box_sums
+    visited = []
+    closed = []
+
+    def observe(ink, radii, **kwargs):
+        generator = original(ink, radii, **kwargs)
+        try:
+            for radius, counts in zip(radii, generator):
+                visited.append(radius)
+                yield counts
+        finally:
+            generator.close()
+            closed.append(True)
+
+    ink = np.ones((80, 90), dtype=bool)
+    expected, profile = denoise.adaptive_speck_remove_mask(ink, strength=strength)
+    monkeypatch.setattr(denoise, "_iter_box_sums", observe)
+    actual, actual_profile = denoise.adaptive_speck_remove_mask(ink, strength=strength)
+    np.testing.assert_array_equal(actual, expected)
+    assert actual_profile == profile
+    assert not actual.any()
+    assert profile.ink_pixels == 7200
+    assert profile.candidate_pixels == profile.removed_pixels == 0
+    assert visited == [(2, 2), (5, 5)]
+    assert closed == [True]

@@ -180,3 +180,77 @@ def test_unmatched_long_headword_requires_template_and_both_strokes():
         40, 670, 35,
     )
     assert result == []
+
+
+def test_joined_opening_uses_repeated_long_width_and_requires_visible_strokes():
+    image = Image.new("L", (680, 1050), 255)
+    for y in range(40, 600, 80):
+        _draw_bracket_pair(image, 44, y, separation=100)
+    for y in (600, 680, 760, 840, 920):
+        _draw_bracket_pair(image, 44, y, separation=180)
+    pen = ImageDraw.Draw(image)
+    pen.rectangle((48, 842, 90, 845), fill=0)
+    pen.rectangle((86, 843, 103, 875), fill=0)
+    pen.rectangle((40, 920, 70, 980), fill=255)
+    found = recover_bracketed_ordinary_entries(
+        [], image, [SimpleNamespace(left=42, right=630)], 0, 1040, 35,
+    )
+    assert any(abs(e.y - 840) <= 8 for e in found)
+    assert not any(abs(e.y - 920) <= 8 for e in found)
+
+
+def test_embedded_pair_needs_established_front_and_matching_surrounding_body_starts():
+    image = Image.new("L", (740, 970), 255)
+    for y in (60, 158, 258, 358):
+        _draw_bracket_pair(image, 24, y)
+    _draw_bracket_pair(image, 160, 600)
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((57, 604, 122, 646), fill=0)
+    lines = [SimpleNamespace(y0=y-20, first_x=37, role="body")
+             for y in (500, 550, 600, 650, 700)]
+    column = SimpleNamespace(left=20, right=700, lines=lines,
+                             entry_modes=[SimpleNamespace(center=3, support=8)],
+                             body_mode=SimpleNamespace(center=37, support=20))
+
+    def detect(debug=None):
+        return recover_bracketed_ordinary_entries(
+            [], image, [column], 20, 950, 35, candidate_debug=debug,
+        )
+
+    details = []
+    assert len(detect(details)) == 4
+    assert [d["source_box"] for d in details if d["status"] == "embedded"] == [
+        [160, 600, 182, 656],
+    ]
+    lines[1].role = "entry"
+    assert len(detect()) == 5
+    lines[1].role = "body"
+    column.body_mode.support = 1
+    assert len(detect()) == 5
+    column.body_mode.support = 20
+    draw.rectangle((57, 604, 122, 646), fill=255)
+    draw.rectangle((62, 605, 71, 643), fill=0)
+    assert len(detect()) == 5  # short printed number before a real pair
+
+
+def test_mixed_display_bracket_and_earlier_layout_gap_require_same_entry_row():
+    image = Image.new("L", (760, 660), 255)
+    _draw_bracket_pair(image, 115, 170)
+    row = SimpleNamespace(y0=119, y1=155, role="entry")
+    column = SimpleNamespace(left=20, right=660, lines=[row])
+
+    def recover(mixed=True, source="page_understanding:ordinary_layout_role"):
+        entries = [Entry("", 20, 151, ocr_source=source)]
+        return recover_bracketed_ordinary_entries(
+            entries, image, [column], 40, 610, 35, mixed_display=mixed,
+        )
+
+    assert len(recover(False)) == 2
+    assert len(recover(source="ordinary_bracket_pair")) == 2
+    result = recover()
+    assert [(e.x, e.y, e.ocr_source) for e in result] == [(20, 151, "ordinary_bracket_pair")]
+    row.role = "body"
+    assert len(recover()) == 2
+    row.role = "entry"
+    row.y1 = 130  # next row begins at bracket top
+    assert len(recover()) == 2

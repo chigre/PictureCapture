@@ -6,6 +6,7 @@ shown page; never persist a second percentage with ambiguous page context.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import math
 import tkinter as tk
 from typing import Any
@@ -64,10 +65,16 @@ def _reference_column_pixels(app: Any) -> tuple[int, int] | None:
     project = getattr(app, "project", None)
     page = getattr(app, "current_page", None)
     if not geometry_draft and project is not None and page is not None:
-        layout = load_layout_rows_cache(
-            project.root, page, int(getattr(app, "current_index", 0)),
-            settings, source_size=tuple(image.size),
-        )
+        try:
+            layout = load_layout_rows_cache(
+                project.root, page, int(getattr(app, "current_index", 0)),
+                settings, source_size=tuple(image.size),
+            )
+        except (OSError, ValueError, TypeError, OverflowError, RecursionError):
+            # This optional display hint must not block page/quick-settings
+            # sync if a partial or malformed layout cache cannot be decoded.
+            # The ordinary Profile geometry is the existing cache-miss path.
+            pass
     if layout is not None:
         columns = list(getattr(layout, "columns", []) or [])
         if columns:
@@ -104,6 +111,8 @@ class CropWidthEquivalence:
             master=app.quick_vars["crop_width_percent"]._root, value="—",
         )
         self._updating = False
+        self._refresh_depth = 0
+        self._view_is_active = None
         # The main column field already has a debounced autosave trace.
         # These additional traces only synchronize the computed second field.
         app.quick_vars["crop_width_percent"].trace_add("write", self.refresh)
@@ -113,11 +122,38 @@ class CropWidthEquivalence:
         self.page_percent_var.trace_add("write", self.from_page)
         self.refresh()
 
+    def refresh_only_when(self, view_is_active) -> None:
+        """Defer derived display work for a hidden native tools view.
+
+        The owner refreshes when it reveals the view. Standalone binders
+        remain eager; primary values and explicit page-field commits are
+        never deferred.
+        """
+        self._view_is_active = view_is_active
+
     def reference(self) -> tuple[int, int] | None:
         return _reference_column_pixels(self.app)
 
-    def refresh(self, *_args: object) -> None:
-        if self._updating:
+    @contextmanager
+    def defer_refresh(self):
+        """Batch the derived display refresh during one settings sync.
+
+        Refresh even when all primary values remain equal: a new page can
+        have a different cached column width. Manual edits outside this
+        scope remain synchronous; an aborted sync must not strand it.
+        """
+        self._refresh_depth += 1
+        try:
+            yield
+        finally:
+            self._refresh_depth -= 1
+        if self._refresh_depth == 0:
+            self.refresh()
+
+    def refresh(self, *_args: object, force: bool = False) -> None:
+        if self._updating or self._refresh_depth:
+            return
+        if not force and self._view_is_active is not None and not self._view_is_active():
             return
         size = self.reference()
         value = _number(self.app.quick_vars["crop_width_percent"].get())
@@ -151,14 +187,12 @@ class CropWidthEquivalence:
             self._updating = False
 
     def commit_page(self, _event: object = None) -> None:
-        """Commit valid drafts; restore canonical value for impossible entries."""
-        size = self.reference()
-        value = _number(self.page_percent_var.get())
-        if size is not None and value is not None:
-            column_percent = page_to_column_percent(value, *size)
-            if 1.0 <= column_percent <= 100.0:
-                self.from_page()
-        self.refresh()
+        """Resolve the view from the primary value after an edit or FocusOut."""
+        # Every valid user write was already applied by from_page's trace.
+        # Replaying the displayed percentage here can change the primary
+        # width without any user edit if a new page or cache changed geometry
+        # before FocusOut (including when its panel is being hidden).
+        self.refresh(force=True)
 
 
 __all__ = [

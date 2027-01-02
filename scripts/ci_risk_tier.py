@@ -9,7 +9,7 @@ import subprocess
 
 FULL, FAST, DOCS = "full", "fast", "docs"
 
-# ABI, data, image coordinate, GPU and worker lifetimes stay six-platform gates.
+# ABI, data, image coordinate, GPU and worker lifetimes stay three-OS Python 3.13 gates.
 ALWAYS_FULL = {
     "src/picture_capture/__init__.py", "src/picture_capture/__main__.py",
     "src/picture_capture/app.py", "src/picture_capture/bootstrap/cli.py",
@@ -36,7 +36,7 @@ ALWAYS_FULL = {
 ALWAYS_FULL_PREFIXES = (
     # Domain paths whose imports may alter coordinate frames, model ownership,
     # GUI callbacks, spawn pickling, or persistent project/editor contracts.
-    # Even AST-equivalent moves here require the complete six-platform matrix.
+    # Even AST-equivalent moves here require the complete three-OS matrix.
     "src/picture_capture/bootstrap/", "src/picture_capture/geometry/",
     "src/picture_capture/crop/", "src/picture_capture/layout/",
     "src/picture_capture/ocr/", "src/picture_capture/ordinary/",
@@ -140,12 +140,11 @@ def select_tier(changes, read_original, read_current):
 
 def build_output(tier: str) -> dict[str, str]:
     systems = ["ubuntu-latest", "windows-latest", "macos-latest"]
-    os313 = systems if tier == FULL else ["ubuntu-latest"]
-    os310 = systems if tier == FULL else ["ubuntu-latest", "windows-latest"]
+    # Retain both operating systems previously covered by fast-tier CI.
+    os313 = systems if tier == FULL else ["ubuntu-latest", "windows-latest"]
     return {
         "tier": tier,
         "os313": json.dumps({"include": [{"os": os} for os in os313]}, separators=(",", ":")),
-        "os310": json.dumps({"include": [{"os": os} for os in os310]}, separators=(",", ":")),
     }
 
 

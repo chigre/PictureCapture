@@ -134,6 +134,14 @@ def ref_action_buttons(
     chip = max(1, min(round(22 / scale), width // 3 or 1, height // 3 or 1))
     gap = max(1, min(round(3 / scale), max(1, chip // 4)))
     count = len(labels)
+    # Even a very small source image must not create an off-page action or
+    # two overlapping hit regions. Prefer the existing spacing when it fits.
+    capacity = height if placement == "right_side" else width
+    if capacity < count:
+        return []
+    if count * chip + (count - 1) * gap > capacity:
+        chip = max(1, min(chip, capacity // count))
+        gap = min(gap, (capacity - count * chip) // max(1, count - 1))
     def clamp(value: int, ceiling: int) -> int:
         return max(0, min(max(0, ceiling), value))
 

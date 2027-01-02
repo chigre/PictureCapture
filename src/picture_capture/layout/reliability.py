@@ -7,24 +7,10 @@ import numpy as np
 from PIL import Image, ImageOps
 
 from ..preprocess.analysis_image import normalize_page_rgb
+from ..preprocess.page_pixels import _iter_box_sums
+from ..preprocess.page_pixels import _box_sum as _box_sum
 from ..geometry.layout_transform import LayoutTransform
 from ..models import AppSettings
-
-
-def _box_sum(mask: np.ndarray, radius_y: int, radius_x: int) -> np.ndarray:
-    """Return a fast local foreground count with the same shape as *mask*."""
-    ry = max(0, int(radius_y))
-    rx = max(0, int(radius_x))
-    src = np.pad(mask.astype(np.uint8, copy=False), ((ry, ry), (rx, rx)), mode="constant")
-    integral = np.pad(src.cumsum(axis=0, dtype=np.int32).cumsum(axis=1, dtype=np.int32), ((1, 0), (1, 0)))
-    height = 2 * ry + 1
-    width = 2 * rx + 1
-    return (
-        integral[height:, width:]
-        - integral[:-height, width:]
-        - integral[height:, :-width]
-        + integral[:-height, :-width]
-    )
 
 
 def clean_layout_speckles(image: Image.Image, settings: AppSettings, backend: Any) -> Image.Image:
@@ -35,47 +21,42 @@ def clean_layout_speckles(image: Image.Image, settings: AppSettings, backend: An
     glyph stems survive even when they are only one or two pixels thick.
     """
     source = normalize_page_rgb(image)
-    gray = np.asarray(ImageOps.grayscale(source), dtype=np.uint8)
-    ink = backend._analysis_ink_mask(gray, settings)
-    if ink.size == 0 or not np.any(ink):
-        return source.copy()
+    try:
+        gray_image = ImageOps.grayscale(source)
+        try:
+            gray = np.asarray(gray_image, dtype=np.uint8)
+        finally:
+            gray_image.close()
+        ink = backend._analysis_ink_mask(gray, settings)
+        if ink.size == 0 or not np.any(ink):
+            result, source = source, None
+            return result
 
-    # All four neighbourhoods share one padded summed-area table.
-    # This avoids four full-page cumulative-sum passes and preserves the
-    # exact inclusive counts and boundary-zero semantics of _box_sum.
-    height, width = ink.shape
-    padded = np.pad(ink.astype(np.uint8, copy=False), ((6, 6), (6, 6)))
-    integral = np.pad(
-        padded.cumsum(axis=0, dtype=np.int32).cumsum(axis=1, dtype=np.int32),
-        ((1, 0), (1, 0)),
-    )
-    def count(ry: int, rx: int) -> np.ndarray:
-        y0, x0 = 6 - ry, 6 - rx
-        y1, x1 = 7 + ry, 7 + rx
-        return (
-            integral[y1:y1 + height, x1:x1 + width]
-            - integral[y0:y0 + height, x1:x1 + width]
-            - integral[y1:y1 + height, x0:x0 + width]
-            + integral[y0:y0 + height, x0:x0 + width]
-        )
+        # Use the same single-allocation integral and streamed windows as
+        # adaptive denoise. Each threshold consumes one independent count.
+        counts = _iter_box_sums(ink, ((2, 2), (5, 5), (6, 0), (0, 6)))
+        try:
+            remove = ink & (next(counts) <= 6)
+            # Thresholds only remove candidates; once none remain, no later
+            # directional window can add any pixels back.
+            if np.any(remove):
+                remove &= next(counts) <= 10
+            if np.any(remove):
+                remove &= next(counts) < 6
+            if np.any(remove):
+                remove &= next(counts) < 6
+        finally:
+            counts.close()
+        if not np.any(remove):
+            result, source = source, None
+            return result
 
-    local5 = count(2, 2)
-    local11 = count(5, 5)
-    vertical13 = count(6, 0)
-    horizontal13 = count(0, 6)
-    remove = (
-        ink
-        & (local5 <= 6)
-        & (local11 <= 10)
-        & (vertical13 < 6)
-        & (horizontal13 < 6)
-    )
-    if not np.any(remove):
-        return source.copy()
-
-    arr = np.asarray(source).copy()
-    arr[remove] = 255
-    return Image.fromarray(arr, mode="RGB")
+        arr = np.asarray(source).copy()
+        arr[remove] = 255
+        return Image.fromarray(arr, mode="RGB")
+    finally:
+        if source is not None:
+            source.close()
 
 
 def _closeness(a: float, b: float, scale: float) -> float:

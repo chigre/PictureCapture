@@ -3,6 +3,25 @@ from __future__ import annotations
 from typing import Any
 import tkinter as tk
 from tkinter import ttk
+from ...proofreading.main_editor_sync import stage_main_only_editor_draft_for_view
+
+
+_RULER_TAGS = "ruler-margin||measurement-ruler"
+
+
+def clear_canvas_for_redraw(app) -> None:
+    """Keep only the existing ruler layer until its geometry is revalidated."""
+    if getattr(app, "_pc_ruler_render_key", None) is not None:
+        app.canvas.delete(f"!({_RULER_TAGS})")
+    else:
+        app.canvas.delete("all")
+
+
+def discard_percentage_rulers(app) -> None:
+    """Remove retained rulers when the next display mode does not draw them."""
+    if getattr(app, "_pc_ruler_render_key", None) is not None:
+        app.canvas.delete(_RULER_TAGS)
+        app._pc_ruler_render_key = None
 
 
 class CanvasController:
@@ -49,6 +68,9 @@ class CanvasController:
             "OCR词头区域预览": (False, False, False),
         }
         mode = str(app.display_mode_var.get() or "原图+标注")
+        if not stage_main_only_editor_draft_for_view(app):
+            self.sync_display_mode_from_flags()
+            return
         binary, hidden, crop_preview = states.get(mode, states["原图+标注"])
         previous_binary = bool(app.binary_preview_var.get())
         try:
@@ -79,6 +101,11 @@ class CanvasController:
 
     def toggle_hide_overlays(self) -> None:
         app = self.app
+        if not stage_main_only_editor_draft_for_view(app):
+            # Checkbutton callbacks run after Tk flips the variable.
+            app.hide_var.set(not app.hide_var.get())
+            self.sync_display_mode_from_flags()
+            return
         if app.hide_var.get() and app.crop_preview_var.get():
             app.crop_preview_var.set(False)
         if getattr(app, "ocr_crop_preview_var", None) is not None:
@@ -118,6 +145,7 @@ class CanvasController:
         _ = geometry
         app = self.app
         if not self.rulers_visible() or app.image is None:
+            discard_percentage_rulers(app)
             return
         display_width = float(max(1, app.image.width - 1)) * app.view_scale
         display_height = float(max(1, app.image.height - 1)) * app.view_scale
@@ -129,15 +157,60 @@ class CanvasController:
                 "#20252b" if app.appearance_mode == "dark" else "#f1f3f6",
             )
         )
-        app.canvas.create_rectangle(
+        key = (id(app.canvas), display_width, display_height, color, margin_color)
+        previous = getattr(app, "_pc_ruler_render_key", None)
+        find = getattr(app.canvas, "find_withtag", None)
+        existing = ()
+        if previous is not None and previous[0] == key[0] and callable(find):
+            existing = find(_RULER_TAGS)
+        # Only publish the new geometry/style key after every update succeeds.
+        # A failed creation or update must not leave a partial ruler layer.
+        try:
+            if len(existing) == 887:
+                if previous[1:3] != key[1:3]:
+                    items = iter(existing)
+
+                    def move(kind, *coords, **options):
+                        app.canvas.coords(next(items), *coords)
+
+                    self._paint_percentage_rulers(
+                        move, display_width, display_height, color, margin_color, margin,
+                    )
+                # The two existing tags own disjoint, uniform fill colors.
+                # One Tcl call per changed group, no coordinate work for a
+                # color-only update, and no per-item color round trips.
+                if previous[3] != color:
+                    app.canvas.itemconfigure("measurement-ruler", fill=color)
+                if previous[4] != margin_color:
+                    app.canvas.itemconfigure("ruler-margin", fill=margin_color)
+                app.canvas.tag_raise(_RULER_TAGS)
+            else:
+                discard_percentage_rulers(app)
+
+                def paint(kind, *coords, **options):
+                    getattr(app.canvas, f"create_{kind}")(*coords, **options)
+
+                self._paint_percentage_rulers(
+                    paint, display_width, display_height, color, margin_color, margin,
+                )
+        except Exception:
+            app.canvas.delete(_RULER_TAGS)
+            app._pc_ruler_render_key = None
+            raise
+        app._pc_ruler_render_key = key
+
+    @staticmethod
+    def _paint_percentage_rulers(paint, display_width, display_height, color, margin_color, margin):
+        """One canonical ordered specification for creation and in-place updates."""
+        paint("rectangle",
             -margin, 0, 0, display_height + margin,
             fill=margin_color, outline="", tags=("ruler-margin",),
         )
-        app.canvas.create_rectangle(
+        paint("rectangle",
             display_width, 0, display_width + margin, display_height + margin,
             fill=margin_color, outline="", tags=("ruler-margin",),
         )
-        app.canvas.create_rectangle(
+        paint("rectangle",
             0, display_height, display_width, display_height + margin,
             fill=margin_color, outline="", tags=("ruler-margin",),
         )
@@ -149,7 +222,7 @@ class CanvasController:
 
         for ruler_id, y in (("top", 0.0), ("bottom", display_height)):
             tags = ("measurement-ruler", "ruler-horizontal", f"ruler-{ruler_id}")
-            app.canvas.create_line(
+            paint("line",
                 0, y, display_width, y,
                 fill=color, width=1, tags=tags,
             )
@@ -157,20 +230,20 @@ class CanvasController:
                 pct = half_percent * 0.5
                 x = display_width * pct / 100.0
                 tick = major_tick if half_percent % 2 == 0 else minor_tick
-                app.canvas.create_line(
+                paint("line",
                     x, y - tick, x, y + tick,
                     fill=color, width=1, tags=tags,
                 )
             for value in range(5, 100, 5):
                 x = display_width * value / 100.0
-                app.canvas.create_text(
+                paint("text",
                     x, y + label_gap, text=str(value), fill=color,
                     anchor="n", font=font_spec, tags=tags,
                 )
 
         for ruler_id, x in (("left", 0.0), ("right", display_width)):
             tags = ("measurement-ruler", "ruler-vertical", f"ruler-{ruler_id}")
-            app.canvas.create_line(
+            paint("line",
                 x, 0, x, display_height,
                 fill=color, width=1, tags=tags,
             )
@@ -178,7 +251,7 @@ class CanvasController:
                 pct = half_percent * 0.5
                 y = display_height * pct / 100.0
                 tick = major_tick if half_percent % 2 == 0 else minor_tick
-                app.canvas.create_line(
+                paint("line",
                     x - tick, y, x + tick, y,
                     fill=color, width=1, tags=tags,
                 )
@@ -186,7 +259,7 @@ class CanvasController:
             anchor = "e" if ruler_id == "left" else "w"
             for value in range(5, 100, 5):
                 y = display_height * value / 100.0
-                app.canvas.create_text(
+                paint("text",
                     label_x, y, text=str(value), fill=color,
                     anchor=anchor, font=font_spec, tags=tags,
                 )
@@ -241,10 +314,7 @@ class CanvasController:
     def zoom(self, factor: float) -> None:
         app = self.app
         if app.image:
-            app.view_scale = min(3.0, max(0.08, app.view_scale * factor))
-            app._update_view_zoom_label()
-            app.redraw()
-            app._set_idle_cursor_status()
+            self._apply_zoom_scale(app.view_scale * factor)
 
     def apply_view_zoom_text(self, _event: Any = None) -> None:
         app = self.app
@@ -255,10 +325,24 @@ class CanvasController:
         except ValueError:
             app._update_view_zoom_label()
             return
-        app.view_scale = min(3.0, max(0.08, percent / 100.0))
+        self._apply_zoom_scale(percent / 100.0)
+
+    def _apply_zoom_scale(self, requested: float) -> bool:
+        app = self.app
+        previous = app.view_scale
+        scale = min(3.0, max(0.08, requested))
+        needs_repaint = previous != scale or getattr(app, "photo", None) is None
+        if needs_repaint and not stage_main_only_editor_draft_for_view(app):
+            app._update_view_zoom_label()
+            return False
+        app.view_scale = scale
         app._update_view_zoom_label()
-        app.redraw()
+        # Wheel events at either zoom limit must not rebuild all annotations
+        # and rulers. A missing photo still requires the normal redraw.
+        if needs_repaint:
+            app.redraw()
         app._set_idle_cursor_status()
+        return True
 
     def fit_page_width(self) -> None:
         app = self.app
@@ -266,11 +350,8 @@ class CanvasController:
             return
         app.update_idletasks()
         available = max(1, app.canvas.winfo_width())
-        app.view_scale = min(3.0, max(0.08, available / app.image.width))
-        app._update_view_zoom_label()
-        app.redraw()
-        app._set_idle_cursor_status()
-        app.canvas.xview_moveto(0.0)
+        if self._apply_zoom_scale(available / app.image.width):
+            app.canvas.xview_moveto(0.0)
 
     def fit_page_height(self) -> None:
         app = self.app
@@ -278,11 +359,8 @@ class CanvasController:
             return
         app.update_idletasks()
         available = max(1, app.canvas.winfo_height())
-        app.view_scale = min(3.0, max(0.08, available / app.image.height))
-        app._update_view_zoom_label()
-        app.redraw()
-        app._set_idle_cursor_status()
-        app.canvas.yview_moveto(0.0)
+        if self._apply_zoom_scale(available / app.image.height):
+            app.canvas.yview_moveto(0.0)
 
     def canvas_mousewheel(self, event: Any) -> str:
         step = -1 if event.delta > 0 else 1
@@ -318,13 +396,25 @@ class CanvasController:
     def draw_cursor_guides(self, canvas_x: float, canvas_y: float) -> None:
         """Draw the blue dashed crosshair in the current canvas view."""
         app = self.app
-        app.canvas.delete("cursor-guide")
         if app.image is None or app._section_editing:
+            app.canvas.delete("cursor-guide")
             return
         width = app.image.width * app.view_scale
         height = app.image.height * app.view_scale
         if not (0 <= canvas_x < width and 0 <= canvas_y < height):
+            app.canvas.delete("cursor-guide")
             return
+        # A full redraw or canvas leave may delete these items at any time.
+        # Query the live tag rather than retaining stale Canvas item IDs.
+        find = getattr(app.canvas, "find_withtag", None)
+        coords = getattr(app.canvas, "coords", None)
+        existing = find("cursor-guide") if callable(find) and callable(coords) else ()
+        if len(existing) == 2:
+            coords(existing[0], 0, canvas_y, width, canvas_y)
+            coords(existing[1], canvas_x, 0, canvas_x, height)
+            app.canvas.tag_raise("cursor-guide")
+            return
+        app.canvas.delete("cursor-guide")
         style = dict(fill="#1976d2", width=1, dash=(4, 4), tags=("cursor-guide",))
         app.canvas.create_line(0, canvas_y, width, canvas_y, **style)
         app.canvas.create_line(canvas_x, 0, canvas_x, height, **style)
@@ -420,6 +510,8 @@ class CanvasController:
             return
         app.update_idletasks()
         available = max(1, app.canvas.winfo_width())
+        if not stage_main_only_editor_draft_for_view(app):
+            return
         app.view_scale = min(3.0, max(0.08, available / fit_width))
         app._update_view_zoom_label()
         app.redraw()

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 import json
 import os
+import stat
 import tempfile
 import threading
 
@@ -23,6 +24,62 @@ PAGE_SECTIONS_COORDINATE_SPACE = SOURCE_COORDINATE_SPACE
 # Serialize same-process sidecar replacement *and* Section=0 removal.
 # The unique staging file prevents different writers sharing a fixed .tmp.
 _PAGE_SECTIONS_WRITE_LOCK = threading.Lock()
+
+
+@dataclass(slots=True)
+class SectionPublishRetry:
+    """Preimage of the first publish, scoped to one pending UI draft."""
+
+    path: Path | None = None
+    expected: bytes | None = None
+    last_intended: bytes | None = None
+    expected_fallback: tuple[Path, bytes] | None = None
+
+    def already_published(
+        self, image_path: Path, path: Path, intended: bytes | None,
+    ) -> bool:
+        # Called under the writer lock. This detects intervening content,
+        # but cannot exclude a different process writing after the read.
+        try:
+            actual = path.read_bytes()
+        except FileNotFoundError:
+            actual = None
+        fallback = None
+        if actual is None:
+            migrated = migrated_page_sections_path_for_image(image_path)
+            if migrated is not None:
+                # A read error aborts before arming the retry or attempting
+                # the publication. A later attempt can capture its preimage.
+                fallback = (migrated, migrated.read_bytes())
+        if self.path is None:
+            self.path = path
+            self.expected = actual
+            self.expected_fallback = fallback
+            self.last_intended = intended
+            return False
+        if path == self.path:
+            if actual == intended and fallback is None:
+                return True
+            if fallback == self.expected_fallback and (
+                actual == self.expected or actual == self.last_intended
+            ):
+                self.expected = actual
+                self.last_intended = intended
+                return False
+            # A previous replace can have succeeded before reporting an
+            # error, making the snapshot of the hidden fallback irrelevant.
+            if actual is not None and actual == self.last_intended:
+                self.expected = actual
+                self.expected_fallback = None
+                self.last_intended = intended
+                return False
+        raise SectionPublishConflict(
+            "SECTION 文件已被其他写入更新；当前草稿已保留。请先备份磁盘上的新版，再处理冲突。"
+        )
+
+
+class SectionPublishConflict(RuntimeError):
+    """Pending SECTION draft no longer matches the canonical preimage."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,7 +194,7 @@ def _point(value: object) -> tuple[int, int] | None:
         return None
     try:
         return int(value[0]), int(value[1])
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -167,10 +224,27 @@ def read_page_sections(image_path: Path) -> list[PageSection]:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, TypeError):
         return []
+    return _parse_page_sections_payload(image_path, payload)
+
+
+def parse_page_sections_bytes(
+    image_path: Path, data: bytes | None, *, source_size: tuple[int, int],
+) -> list[PageSection]:
+    """Parse an observed SECTION snapshot; use its already decoded scan size."""
+    if data is None:
+        return []
+    try:
+        payload = json.loads(data.decode("utf-8"))
+    except (OSError, ValueError, TypeError):
+        return []
+    return _parse_page_sections_payload(image_path, payload, fallback_size=source_size)
+
+
+def _parse_page_sections_payload(image_path: Path, payload, *, fallback_size=None) -> list[PageSection]:
     if not isinstance(payload, dict):
         return []
     rows = payload.get("sections")
-    if not isinstance(rows, list):
+    if not isinstance(rows, list) or not rows:
         return []
 
     coordinate_space = str(payload.get("coordinate_space") or "")
@@ -185,8 +259,11 @@ def read_page_sections(image_path: Path) -> list[PageSection]:
             int(payload.get("source_height") or 0),
         )
         if source_size[0] <= 0 or source_size[1] <= 0:
-            with Image.open(image_path) as opened:
-                source_size = ImageOps.exif_transpose(opened).size
+            if fallback_size is not None:
+                source_size = fallback_size
+            else:
+                with Image.open(image_path) as opened:
+                    source_size = ImageOps.exif_transpose(opened).size
         transform = LayoutTransform(
             str(payload.get("layout_transform_internal") or "identity")
         )
@@ -207,6 +284,24 @@ def read_page_sections(image_path: Path) -> list[PageSection]:
     return sections
 
 
+def _require_section_route(image_path: Path, path: Path) -> None:
+    if page_sections_path_for_image(image_path) != path:
+        raise SectionPublishConflict("SECTION 存储路径已变化；当前草稿已保留。")
+
+
+def _verify_section_publication(image_path: Path, path: Path, intended: bytes | None) -> None:
+    """Check the actual canonical outcome before clearing the caller's draft."""
+    _require_section_route(image_path, path)
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        if intended is None and migrated_page_sections_path_for_image(image_path) is None:
+            return
+        raise RuntimeError("SECTION 保存未确认：目标文件缺失。") from None
+    if intended is None or not stat.S_ISREG(info.st_mode) or path.read_bytes() != intended:
+        raise RuntimeError("SECTION 保存未通过字节核验；请检查磁盘后重试。")
+
+
 def write_page_sections(
     image_path: Path,
     sections: list[PageSection] | tuple[PageSection, ...],
@@ -214,6 +309,7 @@ def write_page_sections(
     canonical_width: int | None = None,
     canonical_height: int | None = None,
     layout_transform: str = "identity",
+    retry: SectionPublishRetry | None = None,
 ) -> Path:
     """Persist SECTION boundaries as original-image X/Y line segments."""
     image_path = Path(image_path)
@@ -229,8 +325,11 @@ def write_page_sections(
         # Do not allow Section=0 unlink to race with a concurrent publisher.
         # Migrated projects still need an explicit empty canonical sidecar.
         with _PAGE_SECTIONS_WRITE_LOCK:
+            _require_section_route(image_path, path)
             if migrated_page_sections_path_for_image(image_path) is None:
-                path.unlink(missing_ok=True)
+                if retry is None or not retry.already_published(image_path, path, None):
+                    path.unlink(missing_ok=True)
+                _verify_section_publication(image_path, path, None)
                 return path
 
     # A migrated QT sidecar is read when the canonical file is absent. For
@@ -269,23 +368,33 @@ def write_page_sections(
         ],
     }
     serialized = json.dumps(payload, ensure_ascii=False, indent=2)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    published_bytes = serialized.replace("\n", os.linesep).encode("utf-8")
     with _PAGE_SECTIONS_WRITE_LOCK:
+        _require_section_route(image_path, path)
+        if retry is not None and retry.already_published(image_path, path, published_bytes):
+            _verify_section_publication(image_path, path, published_bytes)
+            return path
+        path.parent.mkdir(parents=True, exist_ok=True)
         temp: Path | None = None
         try:
             with tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
+                mode="wb",
                 dir=path.parent,
                 prefix=f".{path.name}.",
                 suffix=".tmp",
                 delete=False,
             ) as stream:
                 temp = Path(stream.name)
-                stream.write(serialized)
+                stream.write(published_bytes)
                 stream.flush()
                 os.fsync(stream.fileno())
+            if temp.read_bytes() != published_bytes:
+                raise RuntimeError("SECTION 暂存文件未通过字节核验。")
+            _require_section_route(image_path, path)
             os.replace(temp, path)
+            if temp.exists() or temp.is_symlink():
+                raise RuntimeError("SECTION 文件替换未确认；当前草稿已保留。")
+            _verify_section_publication(image_path, path, published_bytes)
         finally:
             if temp is not None:
                 temp.unlink(missing_ok=True)

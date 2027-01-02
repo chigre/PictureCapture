@@ -114,8 +114,24 @@ def test_review_constructor_keeps_source_geometry_sidebar_and_live_event_binding
 
 
 def test_extracted_review_window_keeps_annotation_only_entry_identity():
-    from pathlib import Path
     owner = (Path(__file__).resolve().parents[1] / "src/picture_capture/ui/review_window_initialization.py").read_text(encoding="utf-8")
-    assert "from ..models import AppSettings, Entry as WordEntry" in owner
+    tree = ast.parse(owner)
+    assert any(isinstance(node, ast.ImportFrom) and node.module == "__future__"
+               and any(alias.name == "annotations" for alias in node.names)
+               for node in tree.body)
+    def binds_word_entry(node):
+        return isinstance(node, ast.ImportFrom) and any(
+            alias.asname == "WordEntry" or (alias.asname is None and alias.name == "WordEntry")
+            for alias in node.names
+        )
+    imports = [node for node in ast.walk(tree) if binds_word_entry(node)]
+    assert len(imports) == 1
+    model_import = imports[0]
+    assert model_import.level == 2 and model_import.module == "models"
+    assert any(alias.name == "Entry" and alias.asname == "WordEntry"
+               for alias in model_import.names)
+    assert any(isinstance(node, ast.If) and isinstance(node.test, ast.Name)
+               and node.test.id == "TYPE_CHECKING" and model_import in node.body
+               for node in tree.body)
     assert "self.row_entries: list[WordEntry] = []" in owner
     assert "from ..app import" not in owner

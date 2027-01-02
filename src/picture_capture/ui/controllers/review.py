@@ -1,12 +1,75 @@
 from __future__ import annotations
 
-import json
+from bisect import bisect_left, bisect_right
+from contextlib import contextmanager
+from contextvars import ContextVar
 import tkinter as tk
 from tkinter import messagebox
 from typing import Any
 
 from ...lexicon.collation import LATIN_ORDER, collation_key, display_key, profile_label
 from ...io.formats import pdic_path, read_pdic
+from ...models import Entry
+from ...proofreading.text_helpers import candidate_source_xy
+from ..page_load_payload import ocr_mapping_rows, read_optional_page_ocr
+
+
+_candidate_selection_state = ContextVar("candidate_selection_state", default=None)
+
+
+@contextmanager
+def candidate_selection_scope(app):
+    """Own an index for one synchronous checkbox render, not across edits."""
+    token = _candidate_selection_state.set([app, None])
+    try:
+        yield
+    finally:
+        _candidate_selection_state.reset(token)
+
+
+def _build_candidate_selection_index(entries):
+    if type(entries) is not list or len(entries) < 64:
+        return None
+    rows, ids = [], {}
+    for ordinal, entry in enumerate(entries):
+        if (type(entry) is not Entry or type(entry.x) is not int
+                or type(entry.y) is not int or type(entry.candidate_id) is not str):
+            return None
+        rows.append((entry.x, ordinal, entry))
+        if entry.candidate_id:
+            ids.setdefault(entry.candidate_id, (ordinal, entry))
+    rows.sort(key=lambda row: (row[0], row[1]))
+    return tuple(row[0] for row in rows), rows, ids
+
+
+def _indexed_candidate_scan(index, cid, x):
+    xs, rows, ids = index
+    hit = ids.get(cid)
+    lo = bisect_left(xs, x - 12)
+    hi = bisect_right(xs, x + 12)
+    # An earlier geometric match must still win over a later exact ID.
+    # Entries after the first matching ID are never visited by the old scan.
+    if hit is None:
+        nearby = [(ordinal, entry) for _, ordinal, entry in rows[lo:hi]]
+    else:
+        nearby = [(ordinal, entry) for _, ordinal, entry in rows[lo:hi] if ordinal < hit[0]]
+    nearby.sort(key=lambda pair: pair[0])
+    if hit is not None:
+        nearby.append(hit)
+    return (entry for _, entry in nearby)
+
+
+def _candidate_entry_scan(app, cid, x):
+    entries = app.entries
+    state = _candidate_selection_state.get()
+    if state is None or state[0] is not app or type(x) is not int or type(entries) is not list:
+        return entries
+    cached = state[1]
+    if cached is None or cached[0] is not entries or cached[1] != len(entries):
+        cached = (entries, len(entries), _build_candidate_selection_index(entries))
+        state[1] = cached
+    index = cached[2]
+    return entries if index is None else _indexed_candidate_scan(index, cid, x)
 
 
 class ReviewController:
@@ -31,10 +94,10 @@ class ReviewController:
             return
         try:
             if preloaded_candidates is None:
-                payload = json.loads(path.read_text(encoding="utf-8"))
-                candidates = list(payload.get("review_candidates") or [])
+                payload = read_optional_page_ocr(path)
+                candidates = payload.get("review_candidates", [])
             else:
-                candidates = list(preloaded_candidates)
+                candidates = ocr_mapping_rows(preloaded_candidates)
             from ...ocr.final_decisions import (
                 apply_final_review_annotations, load_current_final_decisions,
             )
@@ -57,31 +120,24 @@ class ReviewController:
         return None
 
     def candidate_is_selected(self, cand: dict) -> bool:
-        app = self.app
-        cid = str(cand.get("candidate_id", ""))
-        y = int(cand.get("source_y", -99999))
-        x = int(cand.get("source_x", -99999))
-        for entry in app.entries:
-            if cid and entry.candidate_id == cid:
-                return True
-            if abs(entry.x - x) <= 12 and abs(entry.y - y) <= max(
-                5, round(app._quick_geometry_value("character_height") * 0.45)
-            ):
-                return True
-        return False
+        return self.entry_for_candidate(cand) is not None
 
     def entry_for_candidate(self, cand: dict):
         app = self.app
         cid = str(cand.get("candidate_id", ""))
-        y = int(cand.get("source_y", -99999))
-        x = int(cand.get("source_x", -99999))
-        for entry in app.entries:
+        xy = candidate_source_xy(cand, default_x=-99999, default_y=-99999)
+        if xy is None:
+            return None
+        x, y = xy
+        tolerance = None
+        for entry in _candidate_entry_scan(app, cid, x):
             if cid and entry.candidate_id == cid:
                 return entry
-            if abs(entry.x - x) <= 12 and abs(entry.y - y) <= max(
-                5, round(app._quick_geometry_value("character_height") * 0.45)
-            ):
-                return entry
+            if abs(entry.x - x) <= 12:
+                if tolerance is None:
+                    tolerance = max(5, round(app._quick_geometry_value("character_height") * 0.45))
+                if abs(entry.y - y) <= tolerance:
+                    return entry
         return None
 
     def clear_review_entry_highlight(self) -> None:
@@ -109,15 +165,21 @@ class ReviewController:
         app = self.app
         if not app.image:
             return
-        y = int(cand.get("source_y", 0))
+        xy = candidate_source_xy(cand)
+        if xy is None:
+            return
+        x_source, y = xy
+        try:
+            column = int(cand.get("column", 0))
+        except (TypeError, ValueError, OverflowError):
+            return
         canvas_h = max(1, app.canvas.winfo_height())
         target = max(0.0, y * app.view_scale - canvas_h * 0.30)
         total = max(1.0, app.image.height * app.view_scale)
         app.canvas.yview_moveto(min(1.0, target / total))
         app.canvas.delete("review-highlight")
         geometry = app._get_cached_display_geometry()
-        col = max(0, min(len(geometry.column_starts) - 1, int(cand.get("column", 0))))
-        x_source = int(cand.get("source_x", 0))
+        col = max(0, min(len(geometry.column_starts) - 1, column))
         _u, v = geometry.source_to_canonical(x_source, y)
         canonical_box = (
             geometry.x_at(col, v),

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import tkinter as tk
 from typing import Any
+from ..proofreading.main_editor_sync import stage_main_only_editor_draft_for_view
 
 from .layout_visualization_ui_v3 import (
     _invalidate_layout_snapshot, _set_layout_exclusive_visibility,
@@ -140,6 +141,8 @@ def toggle_workspace_auxiliary_editor(app: Any) -> None:
 
 def toggle_workspace_layout(app: Any) -> None:
     """Same visibility/restore logic as the 显示Layout menu checkbox."""
+    if not stage_main_only_editor_draft_for_view(app):
+        return
     variable = app._layout_visualization_var
     enabled = not bool(variable.get())
     variable.set(enabled)

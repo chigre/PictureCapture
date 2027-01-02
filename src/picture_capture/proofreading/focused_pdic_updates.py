@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from operator import index as exact_index
 from typing import TYPE_CHECKING
 
+from ..io.formats import canonical_pdic_word
 from .focused_crop_source_fingerprint import verify_focused_save_source
 
 if TYPE_CHECKING:
@@ -101,10 +102,7 @@ def apply_focused_review_page_updates(
             _exact_page_coordinate(change["y"]),
         )
         original_word = str(change.get("original_word") or "")
-        new_word = (
-            str(change.get("new_word") or "")
-            .replace("\r", " ").replace("\n", " ").replace("#", "＃").strip()
-        )
+        new_word = canonical_pdic_word(str(change.get("new_word") or ""))
         exact = [
             i for i, entry in enumerate(working)
             if i not in used and int(entry.x) == x and int(entry.y) == y
@@ -153,7 +151,7 @@ def apply_focused_review_page_updates(
     # Verify every row's word, source X/Y and order before announcing
     # success to the Tk callback. Never roll back a foreign publication.
     expected_rows = [
-        (str(entry.word), int(entry.x), int(entry.y)) for entry in working
+        (canonical_pdic_word(entry.word), int(entry.x), int(entry.y)) for entry in working
     ]
     verified_rows = [
         (str(entry.word), int(entry.x), int(entry.y)) for entry in verified
@@ -168,10 +166,7 @@ def apply_focused_review_page_updates(
     expected_fields = []
     for entry in working:
         x, y = int(entry.x), int(entry.y)
-        word = (
-            str(entry.word).replace("\r", " ").replace("\n", " ")
-            .replace("#", "＃").strip()
-        )
+        word = canonical_pdic_word(entry.word)
         x_pct = round(x / image_width * 100, 2) if image_width else 0
         y_pct = round(y / image_width * 100, 2) if image_width else 0
         expected_fields.append([

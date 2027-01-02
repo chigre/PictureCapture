@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from types import SimpleNamespace
 
+import pytest
 from PIL import Image
 
 from picture_capture.ui import review_workspace_workflow as workflow
@@ -37,9 +38,15 @@ class Value:
         self.text = value
 
 
-def _case(tmp_path):
+def _case(tmp_path, *, source=None, zoom=1.0, normalizer=None):
     page = tmp_path / "page-01.png"
-    Image.new("RGB", (12, 12), "red").save(page)
+    if source is None:
+        with Image.new("RGB", (12, 12), "red") as default:
+            default.save(page)
+        source_size = (12, 12)
+    else:
+        source.save(page)
+        source_size = source.size
     row = Entry()
     text = Value(row.word)
     observed, rendered, retried = [], [], []
@@ -54,7 +61,7 @@ def _case(tmp_path):
     )
     review = SimpleNamespace(
         parent=parent, vars=[text], row_entries=[row], active_index=0,
-        _filter_rows_active=False, review_zoom_auto=False, review_zoom=1.0,
+        _filter_rows_active=False, review_zoom_auto=False, review_zoom=zoom,
         _prefetch_closed=False, _review_render_worker_key="review-render",
         _bound_row_entries=lambda: [row],
         _review_image_area_width=lambda: 700,
@@ -68,9 +75,9 @@ def _case(tmp_path):
         Image=Image,
         _format_layout_percent=lambda value: str(value),
         _review_crop_context=lambda *args: (None, None),
-        _review_line_box=lambda *args, **kwargs: (0, 0, 12, 12),
+        _review_line_box=lambda *args, **kwargs: (0, 0, *source_size),
         sync_review_entry_classification=lambda _review: None,
-        normalize_page_rgb=lambda opened: opened.convert("RGB"),
+        normalize_page_rgb=normalizer or (lambda opened: opened.convert("RGB")),
         review_auto_fit_zoom=lambda *args: 1.0,
         replace=replace,
     )
@@ -93,22 +100,58 @@ def test_async_crop_with_changed_live_editor_text_is_rejected_and_requeued(tmp_p
 
 def test_async_crop_with_unchanged_live_editor_text_is_accepted(tmp_path):
     _view, _text, rendered, retried, deliver, observed = _case(tmp_path)
-    deliver()
     assert not rendered
-    _, verify, verified, _ = observed[1]
-    verified(verify())
+    deliver()
+    assert len(observed) == 1
     assert len(rendered) == 1
     assert retried == []
 
 
 def test_async_crop_rechecks_live_editor_text_after_source_verification(tmp_path):
     _view, text, rendered, retried, deliver, observed = _case(tmp_path)
-    deliver()
     assert not rendered
-    _, verify, verified, _ = observed[1]
-    result = verify()
-    text.set("new unsaved edit")
-    verified(result)
+    text.set("new unsaved edit after worker verification")
+    deliver()
+    assert len(observed) == 1
     assert rendered == []
     assert len(retried) == 1
-    assert text.get() == "new unsaved edit"
+    assert text.get() == "new unsaved edit after worker verification"
+
+
+
+@pytest.mark.parametrize("kind,expected_mode", [
+    ("L", "L"), ("gray-RGB", "L"), ("sparse-color", "RGB"), ("tinted", "RGB"),
+])
+def test_real_review_worker_resizes_only_proven_gray_crop_channels(tmp_path, monkeypatch, kind, expected_mode):
+    from picture_capture.preprocess.page_pixels import normalize_page_rgb
+
+    with Image.new("L" if kind == "L" else "RGB", (600, 200),
+                   120 if kind == "L" else ((120, 119, 118) if kind == "tinted" else (120, 120, 120))) as source:
+        if kind == "sparse-color":
+            source.putpixel((17, 19), (10, 50, 90))
+        with normalize_page_rgb(source) as normalized:
+            with normalized.resize((300, 100), Image.Resampling.LANCZOS) as expected:
+                expected_pixels = expected.tobytes()
+
+        original_resize = Image.Image.resize
+        seen = []
+        def observe(image, *args, **kwargs):
+            if image.size == (600, 200):
+                seen.append(image.mode)
+            return original_resize(image, *args, **kwargs)
+
+        monkeypatch.setattr(Image.Image, "resize", observe)
+        if kind == "L":
+            monkeypatch.setattr(Image.Image, "getcolors",
+                                lambda *_: pytest.fail("known decoder gray does not need a histogram"))
+        _, _, rendered, _, deliver, _ = _case(tmp_path, source=source, zoom=0.5,
+                                              normalizer=normalize_page_rgb)
+        deliver()
+        assert seen == [expected_mode]
+        assert len(rendered) == 1
+        crop = rendered[0]["preloaded_crops"][0]
+        try:
+            assert crop.mode == "RGB" and crop.size == (300, 100)
+            assert crop.tobytes() == expected_pixels
+        finally:
+            crop.close()

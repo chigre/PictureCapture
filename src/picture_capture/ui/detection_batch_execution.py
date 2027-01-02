@@ -37,6 +37,17 @@ def detect_pages(self, indices: list[int], *, method: str, force_refresh: bool, 
         self.status_var.set("没有需要处理的页面"); return
     if not self._guard_transformed_geometry("批量画线"):
         return
+    if method == "left_edge":
+        from ..ordinary.attribute_pair_workflow import read_attribute_pair_config
+        try:
+            attribute_config = read_attribute_pair_config(self.project.root)
+        except (OSError,ValueError,TypeError,KeyError,RuntimeError) as exc:
+            messagebox.showerror("词条版式配置",str(exc),parent=self)
+            return
+        if attribute_config is not None:
+            from .attribute_pair_batch import run_attribute_pair_batch
+            run_attribute_pair_batch(self,indices,attribute_config)
+            return
     label = {
         "combined": "融合画线",
         "paddleocr": "OCR画线",
@@ -56,12 +67,9 @@ def detect_pages(self, indices: list[int], *, method: str, force_refresh: bool, 
     if missing_ppp:
         names = "、".join(page.name for page in missing_ppp[:4])
         suffix = f" 等 {len(missing_ppp)} 页" if len(missing_ppp) > 4 else ""
-        message = (f"这些页面缺少已保存的 PPP 插图数据：{names}{suffix}。\n"
-                   "请先运行插图识别，或在设置中心→插图关闭‘使用已有的插图数据’。\n"
-                   "本次画线未开始，其他页面的 PDIC 不会被部分覆盖。")
+        message = (f"这些页面缺少已保存的 PPP 插图数据：{names}{suffix}。"
+                   "仅缺失页跳过白化，继续批量画线；不重新识别插图。")
         self.status_var.set(message)
-        messagebox.showerror("Layout 插图复用检查失败", message, parent=self)
-        return
     import time
     batch_started_at = time.time()
     self.save_pdic(silent=True)
@@ -165,6 +173,8 @@ def detect_pages(self, indices: list[int], *, method: str, force_refresh: bool, 
             stages["ocr_image_load"] = time.perf_counter() - trace_tick
             trace_tick = time.perf_counter()
         cache_path = ocr_cache_root(project.root) / f"{page.stem}.json" if method in {"paddleocr", "combined"} else None
+        from ..ocr.review_manual_selection import guard_pdic_manual_replay, verify_pdic_manual_replay
+        replay = guard_pdic_manual_replay(cache_path, page)
         sections = read_page_sections(page)
         entries, _geometry = detect_entries(
             image, settings, paddle_cache_path=cache_path,
@@ -208,6 +218,7 @@ def detect_pages(self, indices: list[int], *, method: str, force_refresh: bool, 
             # Preserve manual PDIC before automated OCR overwrites it.
             from ..ocr.pdic_preservation import preserve_prior_pdic
             preserve_prior_pdic(project.root, page, saved_pdic)
+        verify_pdic_manual_replay(replay)
         write_pdic(saved_pdic, entries, image.width, pages_info[index])
         if tracing:
             stages["ocr_preserve_and_pdic"] = time.perf_counter() - trace_tick

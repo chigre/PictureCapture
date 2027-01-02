@@ -125,7 +125,7 @@ def test_multiple_parallel_waves_complete_and_parent_commits_each_page(monkeypat
     assert maximum == workers
     assert sorted(computed) == sorted(committed) == list(range(total))
     assert set(coordinator_thread_ids) != {main_thread_id}
-    assert app._batch_page_states == {i: "done" for i in range(total)}
+    assert app._batch_page_states == {i: "committed" for i in range(total)}
 
 
 def test_manually_locked_pending_page_still_skips_without_publication(monkeypatch):
@@ -205,7 +205,7 @@ def test_single_gpu_worker_remains_spawn_isolated_across_multiple_pages(monkeypa
     assert not app._batch_thread.is_alive()
     assert created == [(1, "spawn")]
     assert consumed == list(range(8))
-    assert app._batch_page_states == {i: "done" for i in range(8)}
+    assert app._batch_page_states == {i: "committed" for i in range(8)}
     events = []
     while not app._batch_queue.empty():
         events.append(app._batch_queue.get_nowait())

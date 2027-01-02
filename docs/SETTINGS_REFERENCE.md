@@ -6,7 +6,7 @@
 
 > 重要原则：
 > 1. 主界面常用参数改动会短暂 debounce 后自动应用并保存。
-> 2. 【设置中心】按任务分为“常用 / OCR画线 / 普通画线 / 显示/校对 / 项目/批量 / 切图 / 高级 / 排序 / 过滤规则”；推荐/备用语义保留在各页标题与说明中，设置同样自动应用/保存。
+> 2. 【设置中心】提供“项目与版面 / 识别与标注 / 校对与输出 / 诊断与高级”四组导航入口，保留全部原页签与原有快捷入口。逐页版面适配集中在常用页；OCR 输入最大长边在 OCR画线高级区设置。
 > 3. 所有真正影响词条/插图切图输出的参数统一在【设置中心 → 切图】中，不再使用独立切图设置窗口。
 > 4. 主界面与设置中心的高频版面几何以百分比显示/输入，后台仍统一换算为原图 X/Y 像素；内部阅读方向/旋转只影响计算过程，不建立第二套持久坐标。【设置中心 → 切图】仍直接使用原图 X/Y。
 
@@ -69,11 +69,23 @@
 - **普通画线 → 普通分析左边界 / 右边界**：按 `% 图宽` 输入。
 - **OCR画线 → 页眉横线搜索高度**：按 `% 图高` 输入。
 
-诊断值（例如像素行残差、P90 位移、框选区域宽高）仍保留 px，因为这些是测量结果而不是跨页面复用的版面设置。
+诊断值（例如像素行残差、P90 位移、框选区域宽高）仍保留 px，因为这些是测量结果而不是跨页面复用的版面设置。主界面未编辑的几何项不会因其他设置保存而重新换算；设置中心未编辑的几何输入也不会覆盖主界面已更新的原图像素值或固定页眉/页尾比例。设置中心只提交在该窗口中实际改动的普通参数；未改动的切图表单与已存在的过滤规则文件也不会被重复写入。主界面版面区的词典资料、分析图与实验性缩图选项默认折叠，仍可随时展开。Profile 第一页以纵向词典资料和两行阅读方向选项适配窄窗口。
 
 ## 2. Project Profile（推荐入口）
 
 Profile 是一组“版面 + 语言语法 + OCR 判定 + 横线定位”的预设。先选择最接近的版面，再做少量 override，通常比逐个调高级参数稳定。
+
+### 项目基准、页面模板与逐页适配
+
+| 入口或规则 | 生效范围 |
+|---|---|
+| 项目 Profile 确认栏数 | 保存项目级固定栏数。 |
+| 主界面「自动检测」 | 对所选页面测量并更新项目基准，多页取稳健中位数；不改固定页眉/页尾比例。 |
+| 「使用自动版面参数」与各子项 | 允许当前页临时采用所勾选的检测值，不写回项目基准或下一页。栏数可在此路径临时重新检测；行间空白必须有实际测量证据。 |
+| 横排固定页眉/页尾 | 用当前原图高度与保存的排除比例解析页面边界。固定页眉在页面模板解析时决定有效正文起始Y；逐页检测不改变其比例。 |
+| 页边固定或 A/B 交替 | 按原图宽度与当前页变体应用排除比例；主界面保留原始比例精度。 |
+
+关闭逐页适配总开关不清除子项选择。主界面几何数值是项目基准或固定模板解析值，并非所有处理阶段最终使用的自动检测结果。
 
 ### 版面 Profile
 
@@ -146,14 +158,15 @@ Profile 是一组“版面 + 语言语法 + OCR 判定 + 横线定位”的预�
 
 - **标记线高**：词头横线显示高度；主要影响界面显示，不改变词头 Y 数据本身。
 - **垂直线宽**：栏左参考垂线显示宽度；主要是视觉辅助。
+- **不透明度（%）**：栏左垂线、词头横线和插图填色各自独立设置；新项目均为 60%，0% 表示透明，100% 表示完全不透明。设置中心和主界面均保留小数精度，不影响坐标与切图。
 
 ### 主界面词条文本框
 
 - **主界面字体**：词条 Entry 字体。
 - **主界面字号（100%）**：页面缩放 100% 时的字号；随页面缩放同步缩放。
-- **横排词框宽度**：从词框起始 X 到当前栏实际物理边界的距离，减去词头横线 `[X]` 控件的实际请求宽度；隐藏词头横线（同时隐藏 `[X]`）时不再扣除。`[X]` 的右边缘仍对齐实际绘制的横线右端（受向右比例%控制）；文本框尺寸与横线右端坐标独立。
+- **横排词框宽度**：从词框起始 X 到当前栏实际物理边界的距离，减去词头横线 `[X]` 控件的实际请求宽度；隐藏词头横线（同时隐藏 `[X]`）时不再扣除。`[X]` 的右边缘仍对齐实际绘制的横线右端（受横线显示长度%控制）；文本框尺寸与横线右端坐标独立。
 - **竖排词框长度（字符）**：原 `main_entry_width_chars` 保留旧项目设置格式，仅控制竖排文本长度；横排不再使用该字符数限制。
-- **词头横线长度**：按照 `向右比例%` 和每栏实际有效宽度绘制；100% 到达本栏右边界，栏间隔不计入栏宽。与 Y 精修的独立 ROI 范围及栏边安全余量不混用。
+- **词头横线长度**：按照 `横线显示长度%` 和每栏实际有效宽度绘制；100% 到达本栏右边界，栏间隔不计入栏宽。与 Y 精修的独立 ROI 范围及栏边安全余量不混用。
 - **主界面词框横向位置（栏宽比例）**：文本框显示在栏中的相对 X 位置，只影响编辑控件布局，不修改词条坐标。
 - **字体样式：粗体/斜体**：仅界面显示。
 
@@ -420,3 +433,384 @@ texto ◆ referencia  → 不命中（符号不在行首）
 - 插图
 
 显示状态按项目保存。栏头排序是全项目排序，但只改变列表显示顺序，不改变图片/PDIC 的实际页面顺序。
+
+### 切图设置的保存边界
+
+设置中心内的按页合并、未画线过滤、白边阈值及通用切图参数统一经过校验后自动保存，不再由单独的开关直接写盘。无效阈值提示修正，不替换为默认值。未编辑的切图字段及特殊页面范围以保存时的最新配置为准。过滤规则文件独立采用原子写入；这不等于多个项目文件具有统一事务。
+
+### 查找参数
+
+设置中心顶部提供参数查找：输入中文名称、内部字段名或说明中的关键词，选择匹配结果即可切换至对应页签；高级参数组自动展开，并定位到原有输入控件。查找只读取界面元数据，不会修改设置。过滤规则文本编辑也使用统一的自动保存调度；未改动且无需迁移的设置表单不会重复写盘或刷新主界面。
+
+
+### 参数跨界面单位与盘点
+
+- 主界面词框偏移按栏宽百分比（0–125%）编辑，设置中心采用栏宽比（0–1.25），默认66%／0.66。两个入口保存同一小数比例；未编辑的偏移不会因其他快速设置应用而取整。
+- 词头左缘容差：主界面为原图 px，设置中心和 Profile 为项目栏宽百分比，存储为原图像素。注意区分项目栏宽和当前页临时检测栏宽。
+- `python scripts/audit_settings_runtime.py --out docs/audits/generated` 输出全 AppSettings 字段矩阵，包含三类界面的源码引用、静态单位/控件范围、帮助文本以及运行时读取候选。动态控件、真实运行范围、参数依赖、持久化归属和页面优先级仍需逐项核验；不能根据缺少静态引用判定参数无效。
+
+
+### OCR 后端设置与 Y 精修
+
+主界面与设置中心的 Y 精修安全留白采用相同输入校验：原图像素整数0–50，默认2；不改变已有存储值。旧项目若保存过超范围值，不会因无关参数编辑自动重写，应主动修正留白。语言或阅读方向发生主动变化时重新映射 OCR 后端默认值；设置中心同次明确修改的后端字段优先。已配置 Profile 在未改变语言或阅读方向的情况下打开向导、修改其他资料时保留已有后端配置；Lens 仍跟随词头 OCR 语言。这个规则不改变 OCR 算法或既有 PDIC 文件。
+
+词头左缘容差允许0，Profile 的百分比转换不再强制至少1 px，向导初始化也不再把0容差或0候选强度替换成默认值。主界面与设置中心修改已核查的识别、几何或页面模板参数后清除旧代表页验证记录；仅修改显示外观、词典名称不会触发该规则。尚需继续核查其余影响验证结果的字段。
+
+### Y 精修的有效参数范围
+
+搜索半径0.05–0.80倍行高（默认0.30）、最大位移0–1.5倍行高（默认0.45）、横向取样10–100%（新项目默认100%）按实际算法范围校验，不再接受会被后台直接截断的新输入。安全留白0–50px，其中手动精修至少保留1px；部分OCR边界处理允许0px。自动精修及白缝核验由同一开关控制，默认开启；手动精修独立。平滑半径与栏边排除量另受实际局部窗口或取样宽度约束，不能将控件的最大输入值视为推荐值；本轮未改变这些算法或其旧项目兼容策略。
+
+
+### 普通画线与 OCR 候选筛选的输入契约
+
+普通画线固定黑度阈值0–765（RGB和）、候选区域白度上限1–100%、跳步倍率0.5–3按现有算法边界校验；VB白度上下限为0–1000整数，下限不得超过上限，避免后台静默交换。旧项目未修改的逆序阈值保持原行为，主动调整时必须修正顺序。OCR行置信度、跨引擎文本相似度为0–1；字高、粗体倍率0.5–3及候选综合分0–12沿用Profile现有范围，非概率。调整这些参数会影响后续处理，不自动重写已有词条。普通画线视觉样本匹配阈值保留原小数精度，未编辑的失焦事件不保存。重复出现的常用几何字段暂保留为同一值的任务快捷入口，不建立第二份存储。
+
+
+### 项目编辑边界与预处理
+
+设置中心和项目 Profile 持有当前项目的输入及自动保存回调；切换项目之前须先保存并关闭这两个窗口。后台准备目标项目期间若又打开参数窗口，提交阶段同样拒绝切换。设置中心还核对所属项目身份，防止旧表单误写新项目。切图上下边界及固定宽度约束在合并当前项目最新值后判断，SECTION 仍由页面列表负责；切图配置写入成功后才同步并行进程数。未修改的预处理设置不重复写盘或重新分析，非有限输入不会因转换溢出使回调崩溃。本轮不改变已有预处理裁边或统一画布算法，也不扩大其输入范围。
+
+
+### 共享OCR入口与Profile预设的所有权
+
+日常仅OCR和OCR画线统一使用共享PaddleOCR/Tesseract/Lens通道。项目页只保留共享OCR设置的跳转和文本处理规则，旧版单引擎回退字段移至专家区：保留历史项目及非GUI调用兼容，不再把它描述为普通文本OCR的独立引擎。当前页OCR完成状态显示配置的共享通道，不意味着条件式Lens已实际调用。已配置Profile未明确重新选择词头预设且语言、预设标识不变时，向导保留现有高级词头筛选参数；反馈调节仍由可见阈值决定。新建Profile、切换语言或明确选择预设仍执行初始化。已核查的更多识别和分析字段、过滤规则变更将使旧代表页验证记录失效；不删除已有PDIC或原始OCR缓存。
+
+### 共享通道的实际生效状态与编辑窗口交接
+
+设置中心OCR页实时解释配置的共享引擎及Lens模式；关闭或仅诊断的Lens不能独自承担文字决策，OCR动作入口拒绝这种配置。Tesseract补漏本身会启用共享Tesseract，主界面保存不再把该状态误判为无引擎。保留普通画线无需OCR以及旧项目非GUI回退的既有行为，不自动改变用户勾选。Lens关闭时仍可预设下一次启用的运行模式。页眉横线墨迹占比按算法0.05–0.98校验；OCR最大长边按既有控件256–20000px校验（默认2800，不表示建议使用上限）。从设置中心进入模态Profile前，必须成功保存并关闭设置中心，取消已排队的自动保存；无效输入保留并提示，绝不自动丢弃。Profile保存再核对所属项目。预处理资源边界与更多依赖状态仍需单独核查。
+
+### 预处理统一画布与共享去噪
+
+统一页面关闭时，自定义宽高、边距和对齐不生效，保留其值；批次最大尺寸模式不使用自定义宽高。启用时先核查明确的自定义尺寸，再对实际最大裁剪范围加留白后的完整画布做批次前置检查，使用Pillow默认解码警告尺度约89.5百万像素作为人为扩展画布的安全预算（单张RGB核心像素缓冲约341MiB，非总体内存保证）。超过预算在写入任何新图前停止，不缩放原文、不覆盖旧图片或诊断。直接渲染调用也执行同样的分配前检查。原始不扩展裁剪不受新增统一画布预算限制；高分辨率任务可关闭统一页面。共享去噪总开关优先于项目强度，强度关闭也不去噪，Layout专用去噪独立；主界面高级Layout与设置中心共享项目强度字段，环境变量只作为无项目字段的兼容回退。
+
+### 插图与 REF 参数
+
+插图候选宽高为当前分析区域百分比（0–100）或降采样后的分析图像素，并非原图像素。单位选择限制为%或px；改变单位必须同时核查两个最终尺寸，不自动换算。灰度0–255、并行0–8、墨迹占比0–100及两个原图外扩值使用现有控件边界校验。外扩0–5000是旧控件许可范围而非推荐值，右侧实际取通用与右侧外扩的较大者，不相加；后续应继续核查合理上限。Layout白化插图及已有PPP来源的生效关系实时显示。REF尺寸、匹配分、缩放容差、字号、标签间距与透明度控件统一到原有后台校验范围，匹配方向由样本属性决定。原图REF框与文字标签各自独立显示，隐藏不删除数据。未改变PPP/REF匹配算法或存储默认值。
+
+### 参数必要性审计与历史兼容字段
+
+全量审计新增 parameter_necessity_review.json：逐字段区分源代码已核查的兼容/机器级替代/回退、存在运行时静态引用、仅UI或动态访问待查、无直接消费者待查。五个历史项目字段（旧插图面积阈值、独立校对页码、manual_columns、绝对OCR带宽、项目paddle_device）保留JSON读写兼容，不作为日常项目控件重新暴露；设备实际由机器级运行环境选择。旧ocr_engine仍是兼容回退。补全REF与自定义设置的静态路径、动态setattr写入引用和规则文本搜索入口；审计仍不是实际可见控件或行为测试的证明。主界面Profile失焦依据上次显示值识别真实编辑；设置中心预校验仅检查新编辑控件，避免旧版范围值阻止无关修改。插图宽高阈值实际用于单栏检测，独立跨栏补检有自己的几何判据，不承诺全部候选统一过滤。
+
+### 常用与专家参数分层
+
+横线Y精修默认仅展开4项常用参数：搜索半径、安全间距、横向范围、最大位移。平滑半径、栏边排除及四项白缝阈值移入专家折叠组，仍可通过搜索定位；自动开关不会禁用主动精修共用参数。OCR后端模型及Tesseract语言包离开项目日常运行区，与网络参数在高级折叠组统一管理，底层解析正则单独折叠。项目Profile仍是版面语义首选入口。旧独立白缝开关只保留兼容存储，内部变换只读。新编辑的平滑/栏边值按旧控件整数范围验证（不是推荐上限），Lens缺失置信度限制0–1、超时须为正整数秒。所有现有参数默认值与历史存储保持不变；未完成高分辨率实测前不以固定默认页面尺寸作为全局硬上限。
+
+### 普通画线逐页适配和视觉样本边界
+
+逐页适配总开关开启但七项全部未选时，普通画线不再额外运行无消费者的版面检测；保留项目基准及旧manual_columns运行时清零语义。手动自动检测按钮独立，不受此保护影响。设置中心实时显示总开关与已选择字段数量。缩图实验八项开关及复合大字头两个高级数值默认折叠，可搜索展开，保留所有原默认值。视觉样本采集与管理回调核对原项目身份，管理列表被其他窗口更新时拒绝旧列表整体覆盖。等价数值编辑刷新显示基线；缩图及视觉模板处理参数纳入代表页验证失效范围。未更改缩图算法、视觉检测阈值和存储格式。
+
+### 词头结构与证据依赖
+
+主界面词头结构保留常用结构选择，词后结构、固定符号与栏内位置、视觉阈值、CJK附加条件改为独立折叠组。向导和主界面共享依赖提示：入口标记库存开关不控制括号词头；要求普通左缘词后证据但未选类型时提示强前缀及可用补救例外，不自动更改选项。关闭同栏限制或大字右侧辅助检测时保留相关容差/宽度值；明确不生效的数值控件禁用（旧版预设状态保留可编辑）。主界面重复选择当前词头预设不重置参数；新增明确恢复默认值按钮。规范化后完全相同的已版本化符号列表不重复写入。扩展代表页验证失效到已核查词头、词后、符号、CJK及后端参数。未改变解析或识别判定逻辑。
+
+### OCR有效参数：取样、置信度、词头证据与引擎启用（第22阶段）
+
+- OCR识别带比例控制普通全栏取样。实际宽度由有效单栏宽度乘比例、取整后加左余量，再施加24 px最小宽度；显式指定source_width的路径绕过比例。词头左缘容差参与带内位置判定而非OCR带宽；切图宽度独立。新输入应在1–100%范围内，历史项目仍按原运行时处理。
+- OCR最低置信度先于候选评分过滤修复后的行；综合候选分门槛控制普通候选，不是CJK大字专用接受或用户规则的统一门槛。字高、粗度、行前空白是证据而非独立的普遍门槛。
+- 显式词后结构（version>=1）复用可见粗度/置信度阈值，旧版补救开关及三项隐藏下限仅保留版本0兼容路径。旧POS开关不再是显式普通候选的直接结构门槛，但仍可能改变拒绝原因；peer_typography和pairing_arbitration消费拒绝原因（含双引擎视觉补救分支），因此本阶段不修改原因码或删除旧字段，须独立验证最终候选及PDIC差异后再决定。
+- 自动页眉横线开关关闭时，搜索高度、墨迹比例、后余量不参与该横线检测；后余量也只在找到合格横线时生效。不可与Profile页眉处理混同。
+- Tesseract对照和补漏在共享通道的引擎启用上是OR关系，但两者职责不同，不应合并。现代Lens启用同时要求开关及非off模式；diagnostic不投票。所有现代引擎关闭时仍按历史单引擎配置回退（旧Lens回退为full），不能宣传为关闭全部OCR。
+- 审计表增加24项源码审阅分类；新增针对生产取样、自动页眉、视觉补救、共享通道的合成输入回归，以及取样比例输入验证。分类与测试路径不是已通过CI或真实页面验收的证据。保留原默认值、JSON字段和识别算法。
+
+### 多引擎配对与缓存的有效参数（第23阶段）
+
+- 双OCR的精确序列锚点不检查Y容差或最低相似度；替换块以0.72文本相似度+0.28位置分组成综合分，最低分为max(0.34, 配置相似度×0.76)，再检查位置或较高相似度。Lens配对也使用综合分，但远距离相似度门槛与双OCR略有不同。不能把界面相似度解释为所有候选的绝对硬门槛。
+- 同一Y容差字段在双OCR和普通+OCR融合的取值不同：双OCR至少0.35行高和4px，普通+OCR融合限制在0.25–0.55行高及至少4px，单汉字另有0.55行高下限。因此默认0.85在普通+OCR融合中已饱和。保留原阈值和算法，待真实页配对精度评估后决定是否拆分。
+- 冲突复核质量差只控制部分分支；两个引擎都接受却文字冲突时仍需复核。关闭多OCR仲裁只有存在Tesseract候选时才走Paddle主导兼容路径；没有Tesseract候选仍调用仲裁。
+- 原始Paddle签名不包含后处理的候选置信度、粗度、POS规则等，却包含输入尺寸、预处理、语言、方向、模型及历史设备字段。引擎实际设备由本机环境解析，历史设备字段不等于实际设备；需进一步核对机器环境切换及缓存兼容策略，不直接修改旧签名。
+- Tesseract画线自动PSM固定比较4/6，固定PSM仍参与缓存签名，存在不改变识别输入却导致重新推理的情况。Tesseract签名还依赖Paddle原始签名；需先区分共同输入和引擎专属输入，避免误复用。此阶段记录现状，不改变缓存格式。
+- 按需Tesseract诊断仅在两个本地引擎都启用、无补漏/仲裁、Lens关闭，至少两条全部接受且置信度0.92–1.0并具结构证据的候选时才可能跳过；不是一般加速开关。
+- 本阶段修复旧折叠标题测试与Lens帮助文字的精确字符串契约；新增13项源码级参数分类和独立敏感性回归。此前Linux CI为9844通过、303跳过、3失败；不能将新提交视为已通过。
+
+### Tesseract实际PSM与缓存一致性（第24阶段）
+
+- 横排OCR画线：自动PSM比较4/6，固定PSM使用max(3,配置值)；竖排始终使用5。将这三个分支集中到同一策略，运行和缓存签名共用。改变不生效的PSM配置不会再让Tesseract原始缓存失效。
+- Tesseract runner保存的full_text还依赖同行碎片合并比例；此前原始缓存未记录这一依赖，可能在修改合并比例后显示旧合并文本。因缓存保存的是canonical坐标，而原始合并文本来自source band，不假定二次分组一定等价；保守将该比例纳入键，修改时重新识别。
+- 新键首次读取旧派生缓存时安全miss，只有成功重新生成时才按原有原子写入策略更新；不更改项目JSON、PDIC、记录格式、默认值或识别参数。强制刷新、语言、图像、几何、版本检查保留。Tesseract缓存仍依赖Paddle输入签名，另行评估去除引擎专属依赖的安全性。
+- 共享文字OCR允许旧单引擎回退，而OCR画线没有有效引擎时明确报错；无效Lens模式也分别采用conflict与off。修正说明及源码分类，不擅自统一这两条历史策略。
+- 第23阶段最新安全扫描报告Pillow 13.0.0受GHSA-rr9w-vmjp-9cg9影响；候选锁扫描同样失败。未确认正式修复版前不修改锁、白名单或放宽门禁。
+
+### Tesseract栏级实际输入缓存（第25阶段）
+
+- Tesseract实际输入为候选带，经独立RGB归一化后编码PNG；原始记录为栏内canonical坐标，页面坐标在重新评分后由当前几何附加。旧缓存依赖整页Paddle签名，不必要地受到Paddle模型、设备、方向识别、预处理及最大输入尺寸影响。
+- 运行路径现在使用独立Tesseract缓存域，每栏记录存储实际归一化像素哈希、投影使用的源带尺寸和变换种类的组合签名。PSM、语言、可执行程序、版本/可用性、行合并比仍由引擎键保护。相同栏输入可复用；任一栏变化只使对应记录miss，其他栏仍可使用。像素指纹只在实际Tesseract执行且启用原始缓存时计算一次，不在每个PSM重复计算。未能验证栏签名时正常尝试识别，不读写该栏缓存。
+- 旧的整页签名缓存安全miss，不改变PDIC、项目设置、Paddle原始签名及坐标算法。Tesseract派生sidecar增加可选band_signature字段；现有格式标识与文件名保留。旧程序不会认可新的引擎键。
+- 新增真实磁盘sidecar回归覆盖单栏像素变更、方向/尺寸变化、无签名拒绝、强制刷新、语言/行合并变更、旧键miss及空结果复用。尚未实测真实扫描页耗时。Paddle机器级实际设备签名问题仍需单独处理，避免仅为了签名而在Tesseract-only流程初始化Paddle。
+- 第24阶段三平台主CI、OCR smoke、启动与导航检查全部通过；安全检查仍失败，正式耐久性测试未执行。
+
+### Paddle缓存设备与显式词后结构拒绝原因（第26阶段）
+
+- 原始Paddle签名版本升至5：记录同一机器级设备解析器输出，不再读取旧项目paddle_device值；关闭Paddle的画线不探测设备。记录column_starts，因为无对应栏路径时x_at使用栏起始值，非identity取样也直接读取栏起始值。旧原始缓存安全miss，候选规则仍不进入签名。显式注入自定义引擎的设备身份并未另行证明，本轮不宣称覆盖该情形；不改变设备选择本身或推理参数。
+- 显式词后结构的普通接受判断原已不使用旧POS开关，但拒绝原因仍可能被旧开关从score_below_threshold改写为missing_pos_inflection_descriptor_or_symbol；后者可触发仅双引擎视觉共识的补救。将旧拒绝分支限于旧版词后结构，与接受判断使用同一版本门槛。保留新版missing_selected_tail_structure、硬否决、普通得分和旧版行为；新版因此不会仅因切换无效旧开关进入该补救。其他基于独立图像边界的补救保持原策略。
+- 新增核心签名、禁用引擎探测及显式词后结构记录过滤/双引擎仲裁敏感性测试；真实扫描准确性及性能仍待验收。
+
+### 多OCR位置约束及顺序匹配（第27阶段）
+
+- 旧双OCR精确序列锚点无位置检查，重复词头或单侧漏词可导致跨行共识；近似配对及Lens也可由较高文本相似度绕过位置限制。统一使用已有2.5倍基础容差作为硬位置上限，不引入新的用户参数或改变基础容差计算。
+- 双OCR非空精确键先用现有有序一对一匹配器，最大匹配数优先、最小总位移次之。锚点之间近似候选保持原0.72文本+0.28位置综合分与原分数门槛，改为保持阅读顺序的最大匹配数、再最大总分；保留未配对候选，不把空键当成文本共识。Lens匹配同样保留原权重和门槛，使用单调一对一分配且禁止远距离同词投票。
+- 修复配对结果排序将合法Y=0当作缺失的情况。保留公开适配器、既有配对方法标签、坐标映射与后续仲裁/复核策略。真实密排、竖排、CJK/多义词头以及大候选列的精度和计算成本仍需实测；配对修正可能改变候选组合及派生候选ID，未宣称历史人工覆盖全部自动迁移。
+- 新增9个参数化合成用例（重复词、远距精确/近似/CJK、空键、Y=0与边界、顺序/匹配数量、Lens远距及抢占）；修改第23阶段精确远距离旧行为见证以反映新安全约束。第26阶段CI尚未全部完成，本阶段亦需新head三平台CI。
+
+### 人工校对归属保护（第28阶段）
+
+- 候选ID仍使用历史栏号+10像素量化阅读坐标，可能重复或在重新配对后改变。不能将ID视为物理词头身份证明，也不能根据新旧词头文字模糊匹配后自动迁移人工选择。
+- OCR画线发布前，对现有人工选择文件严格核查JSON、版本、页归属、已知字段及类型；与原读取结果不一致即拒绝发布。仅当旧/新候选ID均唯一、栏号及原图标记坐标/位置变体一致、至少一个同引擎的非空原始lemma及原图坐标一致时，允许重放人工决定。校对后的word不作为原始OCR身份。
+- 不可证明归属（含旧候选缓存不存在、ID丢失/重复、位置或原始证据变动）时停止本页OCR结果发布，保留原缓存和人工选择文件，不自动重绑/删除/重写人工决定。直接内存覆盖入口也拒绝重复ID，并在任何覆盖前完成检查。发布前重查来源字节；这是乐观检查，不是跨文件原子事务。
+- 此保守规则可能阻止原本希望保留小幅位置漂移或历史孤立人工记录的强制刷新；暂不提供自动迁移。后续需专门的人机确认/事务方案。没有人工选择的页维持既有识别策略，只检查发布前是否新建人工选择文件。
+- 新增4组磁盘和内存回归，覆盖唯一归属、人工修改文字、缺失/重复/错误ID、坐标/变体/lemma变化、错误页/重复JSON、旧缓存缺失及来源变化。第27阶段Windows/macOS主CI已通过，Linux和OCR smoke尚未确认；Pillow安全阻塞未解除。
+
+### 人工候选ID安全继承（第29阶段）
+
+- 当历史人工ID不再出现在当前候选中，仅允许原图标记、栏号、位置变体及至少一个原始同引擎非空lemma/坐标完全一致且新旧物理归属唯一的候选继承原ID。新ID不得占用其他历史ID，旧ID不得被其他当前候选占用。完整位置组须整体匹配、无拆分/增减或组ID冲突。
+- 只调整本次新生成候选的ID与位置组ID，不移动坐标，不改写人工选择文件，不增加持久化格式。所有计划检查通过且来源字节重核后才应用；后续位置组互斥/CJK去重若反转显式人工选择，拒绝发布。旧ID仍存在但归属变化不尝试迁移。
+- 不允许自动继承物理位置漂移或证据变化；人工选择替代引擎时界面可能改变标记位置，历史缓存不一定反映实际PDIC人工位置，该链路尚需单独证明。当前规则不是跨文件事务，也不是完整人工数据迁移方案。
+- 新增4组回归测试覆盖ID-only继承、完整位置组、冲突/歧义及最终去重保护。第28阶段主CI尚未完整结束；不得视为已验收。
+
+### 第30阶段：跨模块批量实际消费者核查（48→135项）
+
+本批新增87项实际消费者、条件/有效范围及适用证据的源码归属记录；不把静态分类当作真实扫描敏感性或原生GUI验收。
+- 逐页自动适配和缩图实验独立；无子项不运行检测，行留白需要实测来源；缩图受环境、长边、变换门槛限制。
+- 页眉/尾/AB页边、解析版本、词后证据家族、符号库存/模板及CJK结构开关的实际门控；区分旧版本回退、诊断显示、条件生效和源坐标比例。
+- OCR模型与独立语言、Lens回退/超时/置信度、正则和搜索长度。共享Lens调用尊重显式零值；底层仍限制超时最小10秒，置信度夹0–1。
+- 插图宽高单位、占墨比、边缘余量、灰度阈值及并行度；共享降噪、Layout独立清理、PPP白化复用；批处理检查点；Y局部ROI和贴墨顶分支范围。
+- 近Y/CJK去重保留人工候选的完整位置；合法0坐标不再视为缺失。人工最终一致性核验增加明确文字与引擎。尚未从实际PDIC事务证明替代引擎的人工作标来源，未完成跨文件安全迁移。
+- 新增参数化消费者敏感性测试、人工去重回归；仍需exact-head CI、真实扫描和三平台GUI验收。owner是已核对的实际消费者之一，不宣称是全部动态消费者。
+
+### 第31阶段：普通画线、版面几何及Y精修批量核查（135→187项）
+
+新增52项源码实际消费者及依赖记录。名义几何/逐页覆盖/版面检测、栏追踪三比例、传统VB锚点与亮度阈值、独立显示/切图宽度、复合大字头策略、自动Y及四个白缝阈值、Profile种子与迁移标志、普通OCR替换、正文采样范围均区分实际职责。对于paddle_special_symbol_regex仅确认编译消费者，不宣称有效接受或死参数。
+- 修正物理行前缘采样的最小24px下限覆盖实际栏宽的问题，任何采样宽度不得超过当前栏宽；普通宽栏行为不变。
+- 白缝二次核验继承主精修的lower_bound（兼容历史位置参数与关键字参数），避免在页眉边界上方寻找替代Y；没有合格位置时保持原精修位置。保留原墨迹阈值、排序和三行验证，不把lower_bound当全局硬性移动上限。自动开关的旧文档描述同步修正。
+- 贴墨顶位移0与自动Layout入口至少3px窗口仍为不同既有策略，未擅自统一。仍需真实窄栏、页眉邻近密集扫描与三平台原生验收。
+- 上阶段主CI、OCR smoke、启动与导航全部成功；依赖安全仍失败，正式耐久测试跳过。本阶段新增回归需新head CI。
+
+### 第32阶段：REF、插图与预处理/导出批量核查（187→266项）
+
+新增79个已核对字段的实际消费者和条件记录，区分框体/文字显示、模板识别、手动挂靠、图解页面路由、OCR语言和ROI、图解编辑网格吸附、预处理分析/统一画布以及PPP显示与切图并行默认。主索引语言只证明配置校验，不能认定模型或索引选择受其控制；旧图解窗口的审核开关仅证明该入口的保存确认。自动REF识别始终按切片归属挂靠，手动自动挂靠开关仅针对新建手工框，与既有说明一致。
+- 图解智能吸附统一忽略隐藏对象，同时只迭代一次输入对象集合，避免一次性迭代器导致Y轴失去吸附目标；可见锁定对象仍能作为吸附目标，网格与辅助线策略不变。
+- REF操作按钮在极小源图中缩减间距/尺寸，无法容纳时不生成动作按钮，避免越界；正常页按钮大小及位置不变。仍需原生GUI验证，尤其极低缩放的操作可达性。
+- 新增17个参数化合成回归实例；新增字段测试关联包含已有设置往返/验证测试，不视为实际扫描敏感性通过。第31阶段OCR smoke、启动和导航通过，主CI尚未确认；依赖安全失败。
+
+### 第33阶段：全量字段首轮源码分类（266→358项）
+
+新增92项记录，覆盖项目元数据、主画布/缩略图/校对显示、独立校对切片、重点校对筛选/风险队列/计时、词表定位、排序、自动保存、Profile状态及动态键盘滚动。新增完整性断言：所有AppSettings字段必须拥有审计分类，未来新增字段不能无记录地通过该测试。
+- manual_y、paddle_agreement_good、paddle_agreement_warn：本轮搜索未证明当前直接运行消费者，明确标记unproven_runtime_consumer；并非已证明无用，保留旧项目字段，下一轮需全树动态/间接访问复检。
+- page_list_show_lined：已画线列当前强制显示，旧开关为兼容存储，不是有效显示切换。
+- 书名/ISBN/语言元数据、Profile验证状态、诊断/工作流/显示与真正算法输入分别分类。266→358为首轮分类覆盖率，不代表每项实际敏感性、最佳范围或原生UI已验收。
+- 修复旧短数字键映射补齐时默认字符错位：仅按缺失索引补默认，保留显式空字符及用户自定义值，正常10项映射不改变，非法非序列回默认。新增回归见证，未改变PDIC、项目文件格式或OCR阈值。
+- 第31阶段主CI被取消，其他已完成检查仍可单独参考；第32阶段主CI未确认。第33阶段exact-head CI及真实扫描、原生GUI、依赖安全仍待验收。
+
+### 第34阶段：间接访问复检及现代引擎选择统一
+
+- 重新检查special regex从编译到candidate_filter评分的实际调用链：旧词后结构参与structural_cue；新版在marker_prefix_enabled时参与front_structure_cue和评分，并受独立解析/内部符号/接受门槛限制。改为分支实际消费者分类，不删除。
+- 现代引擎选择共享explicit_engine_selection：Paddle独立、Tesseract compare OR rescue、Lens开关且有效模式非off。无效Lens模式统一off，GUI描述与仅Lens预检同步；旧共享文字OCR无现代引擎时保留原单引擎回退，但已勾选Lens且模式损坏时不允许旧Lens值重新启用网络识别。画线仍拒绝无引擎，不新增回退。没有将对照与补漏功能合并。
+- 审计脚本额外输出indirect_setting_access_candidates.json，记录字面映射/hasattr候选、f-string字段模式候选以及无法解析的动态访问；CSV新增每字段候选数量及位置，summary新增总数/未解析数。复用原扫描AST，避免重复全树扫描。保持原直接读取证据独立；并非完整数据流分析，不将候选自动算作已验证消费者或死参数。manual_y与旧agreement阈值仍待运行消融/间接访问清单复检。
+- 新增96种现代开关组合的纯策略循环与异常旧回退、GUI描述及动态访问合成测试。第31/32阶段主CI已取消，第33阶段尚未完成；新提交仍须完整exact-head CI。未改变任何默认数值阈值或持久化格式。
+
+### 第35阶段：评分、仲裁及重复候选阈值首批人工复检
+
+第34阶段exact-head Linux及Windows主CI各发现同一架构守卫失败：初始化模块必须仅有构造入口，第33阶段新增的数字映射辅助函数违反此契约。将纯数字映射函数移至既有review_entry_actions所有者，保留测试和行为，未改动架构守卫。macOS任务取消；OCR smoke的模型及Linux/Windows CPU任务成功，macOS取消；整项workflow未通过。
+
+本批阈值按实际职责复检，暂不做无样本调参：
+- 候选评分12项固定贡献（candidate_scoring）：解析2、左缘2、POS3、屈折2、变体1.5、发音1.5、描述3、前结构1、大字0.75、粗体1、分隔0.5、CJK右侧稀疏0.75。属于经验评分权重，不是概率或独立必要条件；维持现值，已有R5.1精确运算顺序回归；后续需要真实页标注消融，不能把12个权重直接暴露为独立参数。
+- 引擎质量q（engine_quality_scoring）：候选score、2×置信度、接受1、结构1、强视觉0.35、同伴0.30、边界0.20+0.35×强度、强制接受1.2、强制拒绝-5、修复惩罚min(0.9,0.08×次数)。不是校准准确率；接受、结构与候选分可能相关，属于待消融的重复证据而非已经证明的错误。保留R5.2数值顺序，不改变权重或默认margin。
+- 配对窗口2.5×tolerance（至少1）、文本/位置权重0.72/0.28、fuzzy门槛max(0.34,min_similarity×0.76)：是经验配对策略；一对一、读取顺序、非空证据及实际位置约束是独立保护条件，不能以低相似度参数取消。需要密集栏和重复词头真实样本。
+- 0.82相似分类与0.94正字法一致分别用于诊断/远程投票，非同一归一化函数；0.80低置信度标记与按需Lens、0.90/0.85双视觉补救、0.94/0.88双边界补救、0.68/0.82单边界补救各有证据和职责，不自动合并。5.5低分标签是诊断阈值，不等于用户接受分数；尚需单独核查其UI含义。
+- 去重普通约0.22行与单CJK约0.55行，并用同字/包围盒区域证据及人工优先级；为不同字形情境的经验边界，不把所有近Y条目当作同一词头。
+- 修复Lens空归一化键虚假配对、缺失阅读轴被强制写0、空坐标排序异常，以及最终仲裁误将合法0坐标或缺失粗/锚点归属为其他引擎。显式新版词后拒绝原因补齐MISSING_STRUCTURE诊断。未更改候选分或引擎q数值。缺失坐标仍只保留诊断行，不能作为选中输出。真实页面、人工记录与原生GUI验收仍待进行。
+
+### 第36阶段：离线评分消融实验
+
+新增 scripts/evaluate_ocr_score_ablation.py，复用生产纯评分函数，不复制或修改原权重。候选分实验为基线+12单项+2组合移除，在预设0–12阈值网格上报告候选池混淆矩阵、敏感性/特异性/精确率/F1及门槛变化；q实验为基线+10组移除，区分正确/错误排序、平局、双正确/双错误与排序覆盖。两者均非端到端OCR准确率。强制规则加减分保留，不改生产接受、投票或坐标。
+输入严格要求完整原始特征、明确标签、唯一病例ID、项目级开发/验证互斥，拒绝OCR接受状态作为标签；合成与人工标签声明分开。按split/stratum输出，不自动选择阈值。真实数据采集与标签连接尚待完成，详见 docs/audits/ocr_score_ablation_protocol.md。固定5.5分是review_risk风险信号，不等于普通最低接受分（默认1.0）；仅更新说明，保持风险策略及默认值。第35阶段exact-head三平台主CI、启动/导航、Windows/Linux CPU OCR及Paddle模型推理通过；macOS OCR smoke取消导致整体未通过；安全阻塞仍在。
+
+### 第37阶段：离线原始评分采集与人工标签连接
+
+新增 scripts/collect_ocr_score_study.py 的capture、labels-template、join三条命令，连接第36阶段评分实验。仅独立本地OCR画线页；输入图像字节固定，设置/规则/Profile和临时缓存隔离，禁用Lens，不回写项目PDIC。实际评分函数call-through快照按同一运行的普通诊断顺序、数量、分值和对象身份核验；仅保留实际选中的PSM诊断，CJK特殊固定分数单独计数。q快照绑定实际pair对象与引擎；不使用量化候选ID或近邻PDIC推断标签。人工标签模板默认null；严格核对capture字节哈希、完整唯一行ID、人工标签及配对物理身份，排除必须说明原因。跨项目划分、重复图像及特征类型检查衔接现有实验器。原生采集未运行，SECTION/PPP、combined、人工回放及完整页面召回不在本轮范围。详见 docs/audits/ocr_score_capture_protocol.md。第36阶段OCR smoke及启动通过，主CI尚在排队，依赖安全未通过。
+
+### 第38阶段：真实页评分采集链路复检与盲法校对包
+
+基于已提交的第37阶段采集工具继续。实际candidate_filter的普通行逐条评分后，CJK视觉补救可能原地修改已有诊断行，也可能追加独立特殊分行；旧采集器先过滤所有特殊行导致原地修改时普通快照错位/计数失败。现在按真实普通行槽位消耗快照，对改写行不关联旧分数，追加行必须为特殊补救，meta.line_count存在时验证；不变更生产候选评分、CJK路径或持久化。
+- review-packet生成与原标签join兼容的人工校对包，精确绑定原capture字节摘要和图像摘要，只显示原图坐标、栏、OCR文字/词头，不包含评分、置信度、特征、接受状态或引擎名；左右次序未随机化，不能宣称完全双盲。
+- 输出实际保留的分引擎候选数、配对数及跳过Tesseract栏数；重复调用采集汇总不会累计特殊行。join保留每项人工排除ID/原因，并对全排除页面仍执行项目split隔离；严格拒绝重复JSON键/非有限常量。
+- 新增8个测试实例，包括真实生产filter调用（使用人工构造OCR records，未运行原生OCR）、CJK原地/追加槽位、盲法包往返、异常JSON及全排除页面泄漏。未改变生产默认、项目文件格式、OCR缓存或人工记录。
+- 第36阶段OCR smoke、启动/导航通过，主CI取消；第37阶段主CI尚在运行，依赖安全/修复仍失败。第38阶段尚待exact-head CI、真实独立人工标签和扫描页验收。
+
+### 第39阶段：独立页面级端到端评价框架
+
+新增 scripts/evaluate_page_detection_study.py 及 docs/audits/page_detection_study_protocol.md。区别于旧saved-PDIC基准和候选池评分消融：全页人工独立标注、原图SHA256与完整复核声明、独立阅读区域/变换、双轴预设像素容差、一对一最大匹配数/最小V误差；保留全部漏检、误检、疑似重复、栏外预测、真实零候选页和空白页。使用最终detect_entries输出，普通/OCR/combined均可离线采集，输入复制与临时缓存，不写项目。未定义分母输出null；按配置/split/stratum汇总，比较要求同一页集和完全相同的参考文件，拒绝项目泄漏和重复图像。输出原图XY及阅读UV位置误差、词头完全匹配率、计数完全页率、运行耗时。局限：仅独立矩形阅读区域、无SECTION/PPP/人工重放，标注完整性为人工声明；失败页不能静默排除，尚无真实独立人工标注、原生OCR运行或最佳容差验证。第38阶段OCR smoke通过，主CI尚未完成，安全阻塞仍在。
+
+### 第40阶段：冻结批量参数敏感性执行器
+
+新增 scripts/run_parameter_sensitivity_study.py，首批六项数值参数、一因素一变体、用户预声明梯度和U/V容差。原始图片/设置/规则/Profile/人工标注按SHA256冻结；每配置每页独立子进程及临时缓存，检测失败/超时记入尝试账本，任一失败不输出完整比较。开发集全梯度；独立验证需明确选择并冻结精确计划及完整开发报告字节，只跑基准与一个候选，不自动调参。参数覆盖在历史设置迁移后直接应用于检测入口，记录原始值/覆盖值/入口设置摘要，等于基准的覆盖单独记录；不宣称内部自适应已生效。实验范围不等于最佳值；保持生产默认及格式。新增10个测试实例，均为合成/迁移及失败契约测试，未运行真实扫描梯度。第39阶段OCR smoke、启动/导航通过，主CI尚未完成，安全阻塞仍在。
+
+### 第41阶段：实际算法调用及生效阈值证据
+
+新增独立离线study_runtime_evidence.py，以作用域调用代理观察真实filter、local pairing、combined fusion和Layout适配器。普通置信度/接受分/粗体记录实际有普通行的调用输入，视觉补救读取现有报告的舍入阈值及规则来源；CJK/人工规则接受和拒绝原因计数。配对记录实际基础像素容差，由源码公式派生2.5倍窗口和max(0.34,0.76×相似度)分数下限，精确锚点仍不受模糊分数限制；融合记录从实际调用参数派生的0.25–0.55比例及单CJK下限；Layout记录既有诊断的实际max_move、clamp及stroke保护。派生值、报告值和调用输入明确区分，不声称完整数据流。separator_y_max_shift_ratio不统一限制OCR局部谷值、CJK自适应和白隙保护；已有标记对齐不在本页实验范围。批量报告逐页比较基准与变体的已观察阈值集合、站点覆盖及最终原图坐标/词头多重集（保留重复）；无观察不能认定死参数，相同结果不等于通用无效。测量为带诊断的运行耗时。新增7项合成契约测试，未调整生产阈值或项目格式。第39阶段主CI取消，第40阶段主CI尚在执行，安全阻塞仍在。
+
+#### 第41阶段补充复检
+
+基于第41阶段已存在的运行证据代码，进一步记录最终多行修复后的置信度过滤输入池、实际line_count及全过滤/无输入差别（异常调用明确未解析）；通过真实近似评分回调区分精确锚点与实际到达fuzzy门槛；通过视觉补救实际thresholds_fn调用区分显示的门槛与经过语义/开关保护后实际执行的数值门槛。保留原诊断/推导证据，不改变生产算法。新增3个真实函数合成输入回归；仍非真实扫描或参数最优范围验证。
+
+### 第42阶段：扩大运行证据与可实验字段覆盖
+
+首批6项扩大为35项（+29）：普通自动布局主/7子开关、缩放主/7子开关、栏形变主开关/3比例、去噪主/强度、CJK 6开关/上下文宽度。独立实验类型严格校验；实际owner返回证据含自动应用字段、实际缩放比例与缩放结果、栏跟踪分析像素、去噪实际模式/清理剖面、CJK实际可用上下文宽度；CJK候选开关仍仅为相关上下文输入。自动行距未应用、无缩放、无上下文及未观察分支不推断死参数。缓存及环境可能影响证据覆盖；分析像素不等同源坐标。7个新增合成测试实例；无真实扫描梯度、推荐范围或生产默认变更。第41阶段OCR smoke通过，主CI尚未完成，安全阻塞仍在。
+
+### 第43阶段：统一参数有效性证据矩阵
+
+35项实验字段全量矩阵：基准覆盖、未变动字段、每配置页/项目数、逐页输入及上下文/推导/实际返回证据、覆盖及次数变化、坐标/词头多重集合和TP/FP/FN变化。修正自动/缩放子开关勾选变化与实际返回几何混淆，CJK比例与采样像素分开；去噪标签与数值剖面分开。新增自动实际应用映射及栏路径摘要。无效覆盖值但结果变化为复现性警示；未观察、同值及未实验不等于死参数或阈值饱和。矩阵失败禁止完整评价。8个合成测试；第42阶段主CI、OCR smoke、启动/导航均通过，依赖安全/修复失败、耐久跳过。无真实扫描或生产默认修改，下一批算法字段扩展仍待完成。
+
+### 第44阶段：项目级配对效应与重复性证据
+
+在现有35项参数矩阵及完整页面比较之上增加paired_project_effects：按配置/开发验证/stratum计算相同页面的精确率、召回率、F1差值，保留每项目计数及差值，按项目整簇配对bootstrap（固定种子67144、2000次）；少于5项目、点估计无定义或超过5%重采样分母无定义不报告区间。此为探索性区间，不代表样本量充分或参数最优。另记录完整detector-input哈希相同的输出坐标/词头多重集比较，不将不一致归因于参数；尚非独立重复运行试验。严格区分bool与数字的入口回显。9个新增合成测试，不改生产算法和默认值。第43阶段Windows/Linux主CI、CPU OCR与模型推理、启动导航通过；macOS取消，整体验收未通过，安全阻塞仍在。
+
+### 第45阶段：56项参数实验覆盖及几何/墨迹证据
+
+新增21项离线可变参数（名义几何7、bottom/crop/indent、栏策略/分隔线/灰度模式、黑度、共享Y精修、局部ROI两项、白缝四项），总56。实际返回规范阅读几何、自动/缩放返回值、Layout墨迹掩膜哈希/计数、固定灰度阈值派生式、ROI边界、白缝结果分别记录；已安全行不计作三行白缝门槛执行。未观察body_indent或VB专用锚点不代表无效，现有墨顶精修另有路径。新增10合成测试，无生产默认值改动。第44阶段Windows/Linux主CI及CPU OCR、模型推理、启动导航通过；macOS取消致整体验收未通过；安全检查仍未通过。独立重复运行尚待下一批。
+
+### 第46阶段：独立重复运行与输出稳定性
+
+新增 scripts/run_parameter_repeatability_study.py，复用冻结计划与隔离子进程；仅开发集，每组2–10次，默认baseline或显式包含baseline的配置。固定种子67146交错各轮任务，核查同组全输入哈希与值，比较所有重复对的坐标/词头多重集、运行证据及频次、TP/FP/FN变化、耗时范围。不将重复当独立样本，失败或输入不一致不发布完整摘要，不用于验证集选参。11个合成测试，无真实原生结果、无生产设置改动。第45阶段主CI尚排队，安全/remediation未通过。当前56项实验范围不变。
+
+### 第47阶段：74项参数实验入口及VB/OCR/Y精修证据
+
+新增18项（VB6、OCR9、共享精修3），累计74。VB全白直接返回、额外白行探测及白度fallback分别记录；排序后阈值为派生输入，不伪称实际门槛通过。实际OCR候选带宽与显式separator带宽区分，页眉禁用/短窗口不记录墨迹阈值，词头左界记录实际报告值、高度/间隔仅context；普通谷搜索半径、平滑半径与CJK自适应安全像素分开。修复普通画线实验按paddle前缀误拒共享精修字段；现有PDIC贴墨顶仍不在独立页面实验。10个合成测试，未改生产默认值。第46阶段三平台主CI及风险门通过，macOS OCR取消，安全/remediation仍失败。
+
+
+## Phase 62: shared Settings Center edit ownership
+
+The exact-head schema and live initialization calls show three duplicated
+task-page editors: character_height and row_padding in COMMON_FIELDS and
+NORMAL_COMMON_FIELDS, and ocr_language in COMMON_FIELDS and OCR_COMMON_FIELDS.
+Keep the Common page as their sole Settings Center editor; the Normal and
+OCR pages now explicitly direct users there. Existing parameter search
+enumerates actual variable-backed widgets, so no new search index or
+duplicate editor is introduced. Preserve field metadata, storage keys,
+defaults, casts, ranges, Profile groups and main-window quick controls.
+Do not infer these duplicates were independent runtime settings or that
+they caused lost writes. Other controls remain unchanged. The previous
+separator-Y tab already separates common/expert parameters and documents
+automatic vs manual behavior; no speculative pruning of its ten controls.
+
+Static candidate review: 16 entries across the three groups before,
+13 after; same union of 13 keys, no duplicate within those groups.
+The new regression checks ownership across nine numeric/text parameter groups.
+Full Tk interaction and CI are still required. This is a UI-only
+deduplication, not evidence of algorithm sensitivity or optimal defaults.
+
+
+## Phase 64: refinement control scope and live guidance
+
+The Settings Center refinement tab groups four common controls, two shared
+expert controls, and four automatic-only expert white-gap thresholds.
+All original fields and validation ranges remain. Turning automatic Y
+refinement off does not disable active existing-PDIC refinement. The
+automatic-only values remain editable for later activation. Live status
+explains zero movement, 0/1px manual clearance equivalence and positive
+manual smoothing-radius equivalence. These are exact branch semantics,
+not recommended numerical settings. Page-specific effective geometry and
+automatic algorithm behavior still require separate validation.
+
+
+## Phase 65: task-oriented groups and explicit display input validation
+
+Ordinary drawing's sixteen advanced fields are partitioned into three groups
+(analysis and ink, white-band search, and column tracking). OCR's sixteen
+advanced fields and ten switches are partitioned into five groups (input,
+candidate evidence, header, Tesseract/matching, batch/cache/display).
+Display's fourteen fields and six switches are partitioned into four groups.
+Original schema registries remain the source of control identity;
+compatibility additions are retained in a fallback group. No fields removed.
+Live configured-status text explains column tracking, scale allowlist with
+source-size/transform/environment caveats, header switch and drawing-specific
+PSM 5 for vertical or 4/6 for horizontal auto mode. Scale labels no longer
+refer exclusively to 50% (75% is also possible). Additional scope notes
+cover nineteen study fields.
+
+Edited display input validation runs before assigning model fields: seven
+fields whose save path already normalizes/clamps values now reject invalid
+new edits rather than silently changing them. Review zoom accepts exactly
+0 (auto) or 20–250%; the spin arrows skip the invalid interval. Preserve
+existing runtime normalization and historical load behavior, including
+unrelated-save normalization; this is not a migration or full transaction
+rewrite. Font minimums follow existing normalization, not arbitrary new
+upper limits. No OCR/drawing algorithm, production default or lock changes.
+Tests include grouping conservation, extension fallback, scope, validation
+and spin values; actual live Tk and full CI pending.
+
+
+## Phase 66: settings publication integrity and PDIC record boundaries
+
+AppSettings still stages with its existing lock, same-directory temporary
+file and fsync, then verifies that the stage was consumed and the target
+matches the actual staged bytes. A no-op or foreign replacement must not
+be reported as success. Cleanup errors preserve the original publication
+exception. Profile v3 now uses the existing verified atomic text writer
+and skips byte-identical normal-file updates. Legacy v1/v2 read-only handling
+remains before publication. No new disk schema or profile migration.
+
+The Settings Center no longer normalizes the seven display numeric values
+or five font aliases on unrelated saves. New explicit edits use the prior
+preflight bounds, and font aliases normalize only on edit. Save failure
+after entering the disk publication sequence identifies the failed stage
+and warns that independent files may already be committed. This is NOT a
+cross-file transaction or crash recovery protocol; memory rollback remains
+at the lifecycle owner. No blind disk rollback is attempted.
+
+PDIC serialization rejects empty or delimiter-containing current/neighbor
+page identifiers when records are present. Headword normalization is
+unchanged: existing fullwidth-hash and record-break policy remains, Unicode
+words and safe filename stems preserve their actual content. Do not silently
+rename a page token to make an invalid record. Existing valid PDIC format,
+reader and coordinate semantics remain unchanged. This specifically protects
+the serializer; it does not prove the previously reported native GUI
+special-character failure has been reproduced or fixed.
+
+
+## Phase 67: prevent stale Settings Center retries and restore regression coverage
+
+Phase 65 CI failed one historical test on both Linux and Windows: the
+responsive-label regression searched for the removed literal Display group
+title. It now checks actual Display-page group calls using AST, preserving
+the responsive-label and appearance checks rather than skipping the test.
+
+An exception after the Settings Center starts its independent file
+publication sequence now fences that dialog and the same loaded project
+object on its parent. Direct Save and lifecycle retries reject before
+model mutation; automatic scheduling stops and pending callbacks cannot
+publish. The edited input remains in the dialog, with the original
+uncertainty message. A new dialog on the same loaded project is also
+fenced. A new project object can open an editor; a real reload and disk
+inspection are required, not just closing the Settings Center. A validation
+error before publication does not fence retries. This deliberately errs
+toward blocking retry even if a publication-stage exception happened before
+a file changed. It is an in-process Settings Center fence, not an
+authenticated disk journal, a cross-file transaction, a global writer lock
+or a guard for other application processes or settings writers.
+
+Three isolated guard tests passed locally. Linux Tk 8.6 under Xvfb read
+seven synthetic input strings unchanged from real ttk.Entry/StringVar
+(including CJK extension, supplementary characters, combining mark,
+hash, Unicode line separators and tab). This checks the widget readback
+only; it does not establish the native Windows/IME or full ReviewWindow
+save failure is fixed. Repository tests cover the lifecycle, direct save
+retry after an injected Profile failure, and an optional Tk widget-to-PDIC
+roundtrip. Full CI and actual project recovery remain required.
+
+
+## Phase 68: restore literal hash-page compatibility after CI regression
+
+Phase 67 Linux CI reported two failures in the unchanged historical
+`test_pdic_backup_delimiter_guard.py` suite. Phase 66's global page-token
+hash rejection broke existing hash-named projects and otherwise valid
+neighbouring pages. Preserve historical literal '#' serialization instead;
+do not introduce an escaping convention or silently rename a page.
+The original merged-backup ambiguous-current-page rejection remains intact
+and its tests are unchanged. Literal hash metadata remains ambiguous in
+the legacy record format; this is compatibility restoration, not a claim
+that all page-token fields can be round-tripped unambiguously. Continue
+rejecting empty/non-string tokens and actual record line breaks for
+nonempty output, without modifying the target. New explicit byte-parity
+tests cover hash in current, previous and next positions. This supersedes
+the hash prohibition described in Phase 66. Existing word normalization,
+coordinates and sidecar ownership unchanged.

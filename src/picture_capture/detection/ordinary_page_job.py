@@ -6,10 +6,7 @@ its historical function identity, signature and call-time patched IO providers.
 """
 from __future__ import annotations
 
-from dataclasses import replace
-from pathlib import Path
 from typing import Any
-from PIL import Image
 from ..models import AppSettings
 
 def detect_entries_job_impl(
@@ -48,6 +45,12 @@ def detect_entries_job_impl(
         estimate_context = nullcontext(None)
 
     services = build_worker_services()
+    from ..ordinary.attribute_pair_workflow import (
+        read_attribute_pair_config, draw_attribute_pair_page, page_input_revision,
+    )
+    attribute_config = read_attribute_pair_config(Path(image_path).parent)
+    if attribute_config is not None and prepared_layout is not None:
+        raise ValueError("双图案词条版式不使用GPU预分析，请使用普通CPU批处理")
     if profiling:
         stages["bootstrap"] = perf_counter() - tick
         tick = perf_counter()
@@ -55,6 +58,7 @@ def detect_entries_job_impl(
     processing_module = services.processing
 
     page = Path(image_path)
+    expected_input = page_input_revision(page) if attribute_config is not None else None
     with Image.open(page) as opened:
         image = processing_module._core.normalize_page_rgb(opened)
 
@@ -66,6 +70,14 @@ def detect_entries_job_impl(
     try:
         current = replace(settings)
         current.detection_method = "left_edge"
+        if attribute_config is not None:
+            count = draw_attribute_pair_page(page,image,current,pages,profile_page_index,
+                attribute_config,services=services,expected_input=expected_input,verify_config=True)
+            if profiling:
+                stages["attribute_pair"] = perf_counter() - tick
+                stages["total_page"] = perf_counter() - total_start
+                record_page(page,profile_page_index,stages,stage_group="attribute_pair_layout")
+            return count
         sections = processing_module._core.read_page_sections(page)
         if profiling:
             stages["page_sections"] = perf_counter() - tick

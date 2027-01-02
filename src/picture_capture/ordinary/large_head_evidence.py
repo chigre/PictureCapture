@@ -25,10 +25,11 @@ from PIL import Image
 
 from ..models import AppSettings, Entry
 from ..ordinary.large_head_role_guard import (
+    HARD_ROLE_OVERRIDE_RATIO,
     _nearest_row,
     strict_candidate_starts_at_row_front,
 )
-from ..ordinary.visual import _components, _otsu
+from ..ordinary.visual import _components, _otsu, _runs
 
 
 def _uses_cjk_large_heads(settings: AppSettings) -> bool:
@@ -383,6 +384,106 @@ def _candidate_boxes(
     return result
 
 
+def _spans_two_body_rows(
+    ink: np.ndarray, box: tuple[int, int, int, int], reference: float,
+) -> bool:
+    """Reject a grouped pair of text fragments separated across the column.
+
+    A gap inside a disconnected glyph alone is insufficient. Require two
+    ordinary-height pieces, a common whitespace band through the whole
+    column and substantial independent print to the right on both rows.
+    """
+    x0, y0, x1, y1 = box
+    height = y1 - y0
+    if not HARD_ROLE_OVERRIDE_RATIO * reference <= height <= 2.4 * reference:
+        return False
+    glyph = ink[y0:y1, x0:x1]
+    rest = ink[y0:y1, x1:]
+    if rest.shape[1] < 4 * reference:
+        return False
+
+    # Narrow phonetic text and punctuation can leave many internal
+    # spaces. Count its span only if both rows still have dense support.
+    def substantial(part: np.ndarray) -> bool:
+        xs = np.flatnonzero(part.any(axis=0))
+        return xs.size >= 2.5 * reference and xs[-1] - xs[0] + 1 >= 3 * reference
+
+    for start, stop in _runs(~glyph.any(axis=1)):
+        if stop - start < round(.3 * reference):
+            continue
+        # Quantize the upper bound to the nearest raster row. An 18px
+        # body at a 16px reference otherwise fails by four tenths of a pixel.
+        if not all(.5 * reference <= side <= round(1.1 * reference)
+                   for side in (start, height - stop)):
+            continue
+        clear = ~ink[y0 + start:y0 + stop].any(axis=1)
+        gap = max((b - a for a, b in _runs(clear)), default=0)
+        upper, lower = rest[:start], rest[stop:]
+        dense = all(part.any(axis=0).sum() >= 6 * reference for part in (upper, lower))
+        if gap < .16 * reference:
+            # Two long text lines can have ascenders/descenders reaching
+            # into the break. A clear gap through the column is mandatory.
+            if not dense or gap < max(2, round(.12 * reference)):
+                continue
+        if substantial(upper) and substantial(lower):
+            return True
+        # A short wrapped last line may end just after the box. Require
+        # independent ink on BOTH sides of both fragments and a long line.
+        left = ink[y0:y1, max(0, x0 - round(1.5 * reference)):x0]
+        if (upper.any(axis=0).sum() >= 6 * reference
+                and lower.any(axis=0).sum() >= .9 * reference
+                and all(part.any(axis=0).sum() >= .6 * reference
+                        for part in (left[:start], left[stop:]))):
+            return True
+    return False
+
+
+def _isolated_display_glyphs(
+    ink: np.ndarray, origin: int, reference: float,
+) -> list[tuple[int, int, int, int]]:
+    """Recover a separated first glyph on a line of oversized display type.
+
+    On mixed marker pages a shaded heading can fuse into the pronunciation
+    and right-aligned number. Measure the whole row's clearance first, then
+    isolate only the first glyph. Never use a whole title's height to
+    authorize a short leading character.
+    """
+    body = ink[:, origin:]
+    if body.shape[1] < 6 * reference:
+        return []
+    rows = _runs(body.sum(axis=1) >= max(3, round(.14 * reference)))
+    minimum = HARD_ROLE_OVERRIDE_RATIO * reference
+    found = []
+    for i, (top, bottom) in enumerate(rows):
+        # Require observed separation on both sides, including the preceding
+        # printed line. A running title at the top is not an entry.
+        if not i or not minimum - 2 <= bottom - top <= 2.6 * reference:
+            continue
+        following = rows[i + 1][0] if i + 1 < len(rows) else len(body)
+        if top - rows[i - 1][1] < .65 * reference or following - bottom < .28 * reference:
+            continue
+        density = body[top:bottom].sum(axis=0)
+        active = np.flatnonzero(density >= 2)
+        if active.size < 2 * reference or active[0] > .95 * reference:
+            continue
+        left = int(active[0])
+        right = next((a for a, b in _runs(density <= 1)
+                      if 1.1 * reference <= a - left <= 2.2 * reference
+                      and b - a >= max(2, .10 * reference)), None)
+        if right is None or active[-1] - right < reference:
+            continue
+        # Restore thin edge strokes lost by the whole-row noise threshold.
+        glyph = body[top - 1:bottom + 1, left:right]
+        ys = np.flatnonzero(glyph.any(axis=1))
+        if not ys.size or ys[-1] - ys[0] + 1 < minimum:
+            continue
+        if not .09 <= glyph.mean() <= .60 or ys.size < .85 * (bottom - top):
+            continue
+        found.append((origin + left, top - 1 + int(ys[0]),
+                      origin + right, top + int(ys[-1])))
+    return found
+
+
 def observed_body_line_reference(layout: Any) -> float:
     """Return a conservative ordinary-row height for large-head comparison."""
     baseline = max(
@@ -410,6 +511,18 @@ def observed_body_line_reference(layout: Any) -> float:
 
     values = np.asarray(samples, dtype=float)
     center = float(np.median(values))
+    # In an explicitly no-indent layout, the physical "body" role also
+    # includes not-yet-recognized display heads and category titles. A
+    # bimodal mixture must not inflate the ordinary type-size reference.
+    # Retain the historical upward recovery when there is no independently
+    # repeated near-baseline cluster (e.g. a genuinely underestimated scale).
+    if getattr(layout, "indent_type", None) == "none" and center >= baseline * 1.20:
+        ordinary = values[(values >= baseline * 0.85) & (values <= baseline * 1.15)]
+        tall = values[values >= baseline * 1.45]
+        if (ordinary.size >= max(6, round(values.size * 0.30))
+                and tall.size >= max(4, round(values.size * 0.20))
+                and ordinary.size + tall.size >= values.size * 0.80):
+            return float(max(baseline, np.median(ordinary)))
     deviation = np.abs(values - center)
     mad = float(np.median(deviation)) if deviation.size else 0.0
     if mad > 0:
@@ -434,6 +547,7 @@ def detect_ordinary_large_head_entries(
     role mutation; it is only populated when explicitly requested by the UI.
     """
     from ..layout.column_drift import _analysis_left_for_column
+    from .screened_heading import mixed_display_enabled
 
     if not _uses_cjk_large_heads(settings):
         return []
@@ -471,6 +585,19 @@ def detect_ordinary_large_head_entries(
                 [] if diagnostics is not None else None
             )
             candidates = _candidate_boxes(ink, line_height, observed_boxes)
+            separate_rows = set()
+            if mixed_display_enabled(settings, layout):
+                from .circle_lane import stacked_text
+                separate_rows = {
+                    box for box in candidates if _spans_two_body_rows(ink, box, line_height)
+                    or stacked_text(ink, box, -local_shift, line_height)
+                }
+                candidates = [box for box in candidates if box not in separate_rows]
+                for box in _isolated_display_glyphs(ink, -local_shift, line_height):
+                    if box not in candidates and box not in separate_rows:
+                        candidates.append(box)
+                        if observed_boxes is not None:
+                            observed_boxes.append({"box": box, "reason": "geometry_pass"})
             if diagnostics is not None and observed_boxes is not None:
                 for observed in observed_boxes:
                     x0, y0, x1, y1 = observed["box"]
@@ -479,6 +606,8 @@ def detect_ordinary_large_head_entries(
                         analysis_left + int(x1), top + int(y1),
                     )
                     status = str(observed["reason"])
+                    if status == "geometry_pass" and observed["box"] in separate_rows:
+                        status = "separate_body_rows"
                     if status == "geometry_pass":
                         semantic_box = (
                             int(x0 + local_shift), int(y0),

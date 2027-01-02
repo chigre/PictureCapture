@@ -46,3 +46,62 @@ def test_hash_uses_live_core_normalizer(monkeypatch):
     monkeypatch.setattr(core, "normalize_page_rgb", lambda _img: expected)
     digest = hashlib.sha256(b"1x1|RGB|" + expected.tobytes()).hexdigest()
     assert core._image_cache_fingerprint(image) == digest
+
+def test_large_ocr_hash_matches_complete_rgb_bytes_without_full_export(monkeypatch):
+    from picture_capture.preprocess.page_pixels import normalize_page_rgb
+
+    with Image.effect_noise((3000, 2000), 45) as noise:
+        image = noise.convert("RGB")
+    normalized = normalize_page_rgb(image)
+    try:
+        expected = hashlib.sha256(b"3000x2000|RGB|" + normalized.tobytes()).hexdigest()
+        original = Image.Image.tobytes
+        exported = []
+
+        def bounded_export(tile, *args, **kwargs):
+            exported.append(tile.size)
+            assert tile.width * tile.height * 3 <= 1024 * 1024
+            return original(tile, *args, **kwargs)
+
+        monkeypatch.setattr(Image.Image, "tobytes", bounded_export)
+        assert leaf.image_cache_fingerprint(
+            image, normalize_rgb_fn=lambda _: normalized, hash_module=hashlib,
+        ) == expected
+        assert len(exported) > 1
+        assert sum(height for width, height in exported) == image.height
+        assert all(width == image.width for width, height in exported)
+        import pytest
+        with pytest.raises(ValueError):
+            normalized.getpixel((0, 0))
+        assert image.getpixel((0, 0)) is not None
+    finally:
+        normalized.close()
+        image.close()
+
+
+def test_ocr_hash_failure_closes_private_image_but_not_borrowed_image():
+    import pytest
+
+    class BrokenDigest:
+        def update(self, data):
+            raise OSError("injected hash failure")
+
+    class BrokenHash:
+        sha256 = BrokenDigest
+
+    with Image.new("RGB", (20, 20), "red") as source:
+        for alias in (False, True):
+            normalized = source if alias else source.copy()
+            try:
+                with pytest.raises(OSError, match="injected hash failure"):
+                    leaf.image_cache_fingerprint(
+                        source, normalize_rgb_fn=lambda _: normalized,
+                        hash_module=BrokenHash,
+                    )
+                assert source.getpixel((0, 0)) == (255, 0, 0)
+                if not alias:
+                    with pytest.raises(ValueError):
+                        normalized.getpixel((0, 0))
+            finally:
+                if not alias:
+                    normalized.close()

@@ -6,6 +6,7 @@ persistence class collaborators at invocation. No ColumnPath identity is moved.
 from __future__ import annotations
 from typing import Any, TYPE_CHECKING
 from PIL import Image
+from .column_tracking_math import _fill_missing_anchors
 if TYPE_CHECKING:
     from ..models import AppSettings
     from ..processing_core import ColumnPath
@@ -106,20 +107,7 @@ def estimate_column_paths(
             candidate = min(nominal_x + radius, max(nominal_x - radius, candidate))
             raw_x.append(candidate)
 
-        reliable = [value for value in raw_x if value is not None]
-        if not reliable:
-            filled = [nominal_x for _ in raw_x]
-        else:
-            filled: list[int] = []
-            for index, value in enumerate(raw_x):
-                if value is not None:
-                    filled.append(value)
-                    continue
-                nearest = min(
-                    (j for j, candidate in enumerate(raw_x) if candidate is not None),
-                    key=lambda j: abs(j - index),
-                )
-                filled.append(int(raw_x[nearest]))  # type: ignore[arg-type]
+        filled = _fill_missing_anchors(raw_x, nominal_x)
         # Max local movement is a slope-like percentage of the current block
         # height.  This keeps the accepted geometric tilt invariant when the
         # user changes block height or scans at another resolution.

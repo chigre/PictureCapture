@@ -2,7 +2,7 @@
 
 **Date:** 2026-11-02  
 **Repository:** `chigre/Picture_Capture`  
-**Implementation PR:** [#663](https://github.com/chigre/Picture_Capture/pull/663), Draft/Open/Unmerged  
+**Implementation PR:** [#663](https://github.com/chigre/PictureCapture/pull/663), Draft/Open/Unmerged  
 **Exact source/test HEAD:** `d87d83e3dc1dcf9b6ec8c39ff38041a438e90f9b`
 
 ## Scope and safety boundary
@@ -31,7 +31,7 @@ The RED-first tests cover:
 3. Fractional and boolean crop-box bounds.
 4. Existing narrow separator excursions, NumPy polygon inputs, source-size/EXIF consistency, malformed legacy replay snapshots, multi-step orthogonal replay and raster-pixel parity.
 
-RED: test-only commit `a59a904bdbc2c4d2895a77bbc74a7c8490ca326b`, [CI #41344061364](https://github.com/chigre/Picture_Capture/actions/runs/41344061364). All six Windows/macOS/Ubuntu × Python 3.10/3.13 regression jobs failed the three intended crop-box assertions. The canvas+crop reverse-knot regression passed with the preceding stage-frame fix.
+RED: test-only commit `a59a904bdbc2c4d2895a77bbc74a7c8490ca326b`, [CI #41344061364](https://github.com/chigre/PictureCapture/actions/runs/41344061364). All six Windows/macOS/Ubuntu × Python 3.10/3.13 regression jobs failed the three intended crop-box assertions. The canvas+crop reverse-knot regression passed with the preceding stage-frame fix.
 
 Source sequence:
 - `4b2a1cb1be3498452ef03705c77e6750bbd02e8e`: stage-frame knot preimage root finding.
@@ -40,7 +40,7 @@ Source sequence:
 
 ## Exact-head verification
 
-[CI #41344312511](https://github.com/chigre/Picture_Capture/actions/runs/41344312511): **SUCCESS 6/6**, Risk-tier and Risk-tier CI gate SUCCESS.
+[CI #41344312511](https://github.com/chigre/PictureCapture/actions/runs/41344312511): **SUCCESS 6/6**, Risk-tier and Risk-tier CI gate SUCCESS.
 
 | Platform | Python 3.13 | Python 3.10 |
 |---|---:|---:|
@@ -48,8 +48,8 @@ Source sequence:
 | macOS | 5353 passed / 2 skipped | 5353 passed / 2 skipped |
 | Ubuntu | 5352 passed / 3 skipped | 5352 passed / 3 skipped |
 
-[OCR Platform Smoke #41344312514](https://github.com/chigre/Picture_Capture/actions/runs/41344312514): **3/3 SUCCESS**.  
-[CodeQL #41344308665](https://github.com/chigre/Picture_Capture/actions/runs/41344308665): **Analyze Python and Actions 2/2 SUCCESS**.  
+[OCR Platform Smoke #41344312514](https://github.com/chigre/PictureCapture/actions/runs/41344312514): **3/3 SUCCESS**.  
+[CodeQL #41344308665](https://github.com/chigre/PictureCapture/actions/runs/41344308665): **Analyze Python and Actions 2/2 SUCCESS**.  
 Documentation architecture check: **SKIPPED; not counted as a pass**.
 
 ## Limitations and next work
@@ -77,7 +77,7 @@ Both cases require the ROI polygon to fail closed even though all vertices and t
 
 ### Malformed layout-transform contract
 
-RED-first test commit \`04e2e8a6bfa4c735962e6506c616b32abc69c4fe\`, [CI #41433985246](https://github.com/chigre/Picture_Capture/actions/runs/41433985246): all six Windows/macOS/Ubuntu × Python 3.10/3.13 matrix jobs failed on the two unhashable \`list\`/\`dict\` transform-kind cases. Ubuntu Python 3.10 and 3.13 each reported **2 failed, 5417 passed, 3 skipped**. The defect was an unguarded set-membership check in \`LayoutTransform.__post_init__\`, which leaked \`TypeError\` instead of the documented \`ValueError\`.
+RED-first test commit \`04e2e8a6bfa4c735962e6506c616b32abc69c4fe\`, [CI #41433985246](https://github.com/chigre/PictureCapture/actions/runs/41433985246): all six Windows/macOS/Ubuntu × Python 3.10/3.13 matrix jobs failed on the two unhashable \`list\`/\`dict\` transform-kind cases. Ubuntu Python 3.10 and 3.13 each reported **2 failed, 5417 passed, 3 skipped**. The defect was an unguarded set-membership check in \`LayoutTransform.__post_init__\`, which leaked \`TypeError\` instead of the documented \`ValueError\`.
 
 Minimal fix \`39aaa983f858755f8d18ac0a4278c1d05d641f55\` first requires a string before checking the four supported transform literals. The valid identity/mirror/quarter-turn paths and the coordinate-map rejection of non-\`LayoutTransform\` objects remain covered.
 
@@ -93,9 +93,9 @@ Therefore \`PreprocessCoordinateMap.source_size\` is the EXIF-oriented pixel fra
 
 ### Exact-head automated evidence
 
-- [CI #41434426536](https://github.com/chigre/Picture_Capture/actions/runs/41434426536): **6/6 platform/Python jobs SUCCESS**; Risk tier and Risk-tier CI gate SUCCESS.
+- [CI #41434426536](https://github.com/chigre/PictureCapture/actions/runs/41434426536): **6/6 platform/Python jobs SUCCESS**; Risk tier and Risk-tier CI gate SUCCESS.
 - Test counts: Ubuntu 3.13 **5419 passed / 3 skipped**; macOS 3.13 **5420 / 2**; Windows 3.13 **5420 / 2**; Ubuntu 3.10 **5419 / 3**; macOS 3.10 **5420 / 2**; Windows 3.10 **5420 / 2**.
-- [OCR Platform Smoke #41434426792](https://github.com/chigre/Picture_Capture/actions/runs/41434426792): **3/3 SUCCESS**.
+- [OCR Platform Smoke #41434426792](https://github.com/chigre/PictureCapture/actions/runs/41434426792): **3/3 SUCCESS**.
 - Documentation architecture check: **SKIPPED, not PASS**.
 - Exact-head CodeQL Python/Actions result was not independently retrieved; no CodeQL pass is claimed.
 

@@ -24,7 +24,7 @@ class _Image:
         return False
 
 
-def _writer_case(tmp_path, publish):
+def _writer_case(tmp_path, publish, *, word="乙"):
     page = tmp_path / "001.png"
     page.write_bytes(b"source-image-stub")
     pdic = tmp_path / "001.pdic"
@@ -48,7 +48,7 @@ def _writer_case(tmp_path, publish):
         return apply_focused_review_page_updates(
             page, [page], 0,
             [{"page_index": 0, "x": 10, "y": 20,
-              "original_word": "甲", "new_word": "乙"}],
+              "original_word": "甲", "new_word": word}],
             deps=deps,
         )
     return pdic, run, counts
@@ -66,6 +66,17 @@ def test_clean_readback_verifies_full_page_and_reports_saved(tmp_path):
     assert calls == [1]
     assert [(e.word, e.x, e.y) for e in read_pdic(pdic)] == [
         ("乙", 10, 20), ("丙", 30, 40),
+    ]
+
+
+def test_focused_paste_reports_the_canonical_saved_word(tmp_path):
+    pdic, run, calls = _writer_case(tmp_path, _normal, word=" C#\u2028教程\x85词条 ")
+    saved, conflicts = run()
+    assert saved == [(0, 10, 20, "C＃ 教程 词条")]
+    assert conflicts == []
+    assert calls == [1]
+    assert [(e.word, e.x, e.y) for e in read_pdic(pdic)] == [
+        ("C＃ 教程 词条", 10, 20), ("丙", 30, 40),
     ]
 
 

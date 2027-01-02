@@ -61,3 +61,29 @@ def test_output_canvas_info_normalizes_invalid_alignment() -> None:
     assert canvas.align_x == "center"
     assert canvas.align_y == "top"
     assert canvas.content_box == (15, 0, 115, 200)
+
+
+def test_unified_canvas_budget_is_area_based_and_rejects_before_allocation(monkeypatch):
+    import pytest
+    from PIL import Image
+    from picture_capture.preprocess import rendering
+    from picture_capture.preprocess.canvas import validate_unified_canvas_size, MAX_UNIFIED_CANVAS_PIXELS
+    validate_unified_canvas_size(8000, 10000)
+    validate_unified_canvas_size(MAX_UNIFIED_CANVAS_PIXELS, 1)
+    for size in [(100000, 100000), (0, 100), (MAX_UNIFIED_CANVAS_PIXELS + 1, 1)]:
+        with pytest.raises(ValueError):
+            validate_unified_canvas_size(*size)
+    analysis = SimpleNamespace(crop_box=(0, 0, 10, 10))
+    canvas = canvas_helpers.output_canvas_info(analysis, enabled=True,
+                                              canvas_width=100000, canvas_height=100000)
+    with Image.new("RGB", (10, 10)) as source:
+        content = source.copy()
+        monkeypatch.setattr(rendering.Image, "new",
+                            lambda *a, **k: pytest.fail("oversized canvas was allocated"))
+        with pytest.raises(ValueError, match="安全预算"):
+            rendering.processed_image_with_canvas(
+                source, analysis, canvas, content_renderer=lambda *_: content,
+                canvas_info_factory=canvas_helpers.output_canvas_info)
+        with pytest.raises(ValueError):
+            content.getpixel((0, 0))
+        assert source.getpixel((0, 0)) == (0, 0, 0)

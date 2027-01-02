@@ -27,7 +27,8 @@ def test_exact_ui_algorithm_owners_and_retained_app_method_signatures():
         "quick_settings_apply.py": {
             "apply_quick_settings", "_quick_percent_parameter_changed",
             "_quick_pixel_parameter_changed", "_quick_parameter_changed",
-            "_quick_geometry_value",
+            "_quick_geometry_value", "cancel_quick_autosave",
+            "flush_pending_quick_settings",
             "_style_color_button", "choose_overlay_color",
             "_apply_overlay_visibility_toggle", "_run_quick_autosave",
             "_refresh_quick_coordinate_labels",

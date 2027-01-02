@@ -465,7 +465,6 @@ class EnvironmentCenterWindow(tk.Toplevel):
 
     def _show_tesseract_language_help(self) -> None:
         language = resolved_tesseract_language(self.app.settings)
-        plan = tesseract_install_plan(language)
         languages = _language_parts(language)
         if platform.system() == "Darwin" and shutil.which("brew"):
             commands = "brew install tesseract-lang"

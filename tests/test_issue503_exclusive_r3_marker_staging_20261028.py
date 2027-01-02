@@ -1,13 +1,13 @@
 """Issue #503: an R3 recovery journal has exactly one creating writer.
 
-These tests exercise the filesystem O_CREAT|O_EXCL ownership boundary, not a
-mocked Python thread lock. A crashed/partial journal must quarantine the page
+These tests exercise the filesystem no-replace ownership boundary, not a
+mocked Python thread lock. A visible corrupt journal still quarantines the page
 and must never be overwritten by another Undo/candidate-owned transaction.
 """
 from __future__ import annotations
 
+import errno
 import os
-from pathlib import Path
 
 import pytest
 
@@ -31,26 +31,22 @@ def _stage(page):
     return tx._stage_recovery(page, [("pdic", OLD, NEW)])
 
 
-def test_r3_journal_created_with_exclusive_flags_and_regular_compatible_schema(
-    tmp_path, monkeypatch,
-):
+def test_r3_journal_is_complete_and_private_before_exclusive_claim(tmp_path, monkeypatch):
     page, pdic, marker = _page(tmp_path)
-    real_open = os.open
-    opens = []
+    real_claim = tx._claim_marker_without_replace
+    observed = []
 
-    def capture_open(path, flags, mode=0o777, *args, **kwargs):
-        if Path(path) == marker:
-            opens.append((flags, mode))
-        return real_open(path, flags, mode, *args, **kwargs)
+    def record_claim(staged, target):
+        assert target == marker and not marker.exists()
+        assert staged.parent == marker.parent
+        if os.name != "nt":
+            assert staged.stat().st_mode & 0o777 == 0o600
+        observed.append(staged.read_bytes())
+        return real_claim(staged, target)
 
-    monkeypatch.setattr(tx.os, "open", capture_open)
+    monkeypatch.setattr(tx, "_claim_marker_without_replace", record_claim)
     assert _stage(page) == marker
-    assert len(opens) == 1
-    flags, mode = opens[0]
-    assert flags & os.O_EXCL
-    assert flags & os.O_CREAT
-    assert flags & os.O_WRONLY
-    assert mode == 0o600
+    assert observed == [marker.read_bytes()]
     assert tx._verified_recovery(page) is not None
     assert pdic.read_bytes() == OLD
     assert tx.recover_pending_for_page(page)
@@ -62,18 +58,16 @@ def test_competitor_creates_journal_after_preflight_cannot_be_replaced(
 ):
     page, pdic, marker = _page(tmp_path)
     competitor = b'{"foreign":"another pending R3 transaction"}'
-    real_open = os.open
+    real_claim = tx._claim_marker_without_replace
     tries = []
 
-    def competitor_wins(path, flags, mode=0o777, *args, **kwargs):
-        if Path(path) == marker:
-            tries.append(True)
-            # Simulate another process winning exactly between the old
-            # existence check and this process's exclusive creation syscall.
-            marker.write_bytes(competitor)
-        return real_open(path, flags, mode, *args, **kwargs)
+    def competitor_wins(staged, target):
+        tries.append(True)
+        # Another writer wins exactly between preflight and exclusive claim.
+        marker.write_bytes(competitor)
+        return real_claim(staged, target)
 
-    monkeypatch.setattr(tx.os, "open", competitor_wins)
+    monkeypatch.setattr(tx, "_claim_marker_without_replace", competitor_wins)
     with pytest.raises(RuntimeError, match="Unresolved R3 recovery marker") as caught:
         _stage(page)
     assert isinstance(caught.value.__cause__, FileExistsError)
@@ -92,9 +86,10 @@ def test_existing_valid_journal_is_unchanged_by_second_stage(tmp_path):
     assert pdic.read_bytes() == OLD
 
 
-def test_partial_marker_after_fsync_fault_remains_quarantined(
-    tmp_path, monkeypatch,
-):
+@pytest.mark.parametrize("fallback", [False, pytest.param(True, marks=pytest.mark.skipif(
+    os.name == "nt", reason="Windows uses native no-replace rename",
+))])
+def test_fsync_failure_never_publishes_page_data(tmp_path, monkeypatch, fallback):
     page, pdic, marker = _page(tmp_path)
     failure = OSError("journal fsync failed")
     real_fsync = tx.os.fsync
@@ -102,35 +97,38 @@ def test_partial_marker_after_fsync_fault_remains_quarantined(
 
     def fail_journal_fsync(fd):
         attempts.append(fd)
+        if fallback and len(attempts) == 1:
+            return real_fsync(fd)
         raise failure
 
+    if fallback:
+        def unavailable(*_):
+            raise OSError(errno.ENOTSUP, "synthetic unsupported filesystem")
+        monkeypatch.setattr(tx, "_claim_marker_without_replace", unavailable)
     monkeypatch.setattr(tx.os, "fsync", fail_journal_fsync)
     with pytest.raises(OSError) as caught:
         _stage(page)
     assert caught.value is failure
-    assert len(attempts) == 1
-    assert tx._marker_present(marker)
+    assert len(attempts) == (2 if fallback else 1)
+    assert tx._marker_present(marker) is fallback
     assert pdic.read_bytes() == OLD
-    with pytest.raises(RuntimeError, match="Unresolved R3 recovery marker"):
-        _stage(page)
-    # A failed fsync is not a successful durable commit: never silently
-    # delete its marker or proceed with a different recovery plan.
-    monkeypatch.setattr(tx.os, "fsync", real_fsync)
+    if fallback:
+        with pytest.raises(RuntimeError, match="Unresolved R3 recovery marker"):
+            _stage(page)
+    else:
+        assert tx.recover_pending_for_page(page)
 
 
 def test_exclusive_creation_permission_error_cannot_mutate_owned_files(
     tmp_path, monkeypatch,
 ):
     page, pdic, marker = _page(tmp_path)
-    error = PermissionError("journal directory denied")
-    real_open = os.open
+    error = PermissionError(errno.EACCES, "journal directory denied")
 
-    def deny_marker(path, flags, mode=0o777, *args, **kwargs):
-        if Path(path) == marker:
-            raise error
-        return real_open(path, flags, mode, *args, **kwargs)
+    def deny_marker(_staged, _marker):
+        raise error
 
-    monkeypatch.setattr(tx.os, "open", deny_marker)
+    monkeypatch.setattr(tx, "_claim_marker_without_replace", deny_marker)
     with pytest.raises(PermissionError) as caught:
         _stage(page)
     assert caught.value is error

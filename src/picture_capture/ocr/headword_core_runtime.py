@@ -100,8 +100,9 @@ if TYPE_CHECKING:
     from ..processing import Geometry
 
 
-_ENGINE_CACHE: dict[tuple[str, str, str, bool], Any] = {}
+_ENGINE_CACHE: dict[tuple, Any] = {}
 _ENGINE_CACHE_LOCK = threading.RLock()
+_ENGINE_INITIALIZATIONS: dict[tuple, Any] = {}
 _SYLLABLE_SEPARATORS = "·•∙‧.:+"
 _RAW_OCR_THRESHOLD = 0.20
 
@@ -335,7 +336,7 @@ def _paddle_language(settings: AppSettings) -> str:
     """Historical Paddle model-language mapping, preserving a public patch hook."""
     return _language_resolution.paddle_language(settings)
 
-def clear_paddle_engine_cache(*, keep_key: tuple[str, str, str, bool] | None = None) -> None:
+def clear_paddle_engine_cache(*, keep_key: tuple | None = None) -> None:
     """Historical cache eviction; preserve core cache identity and lock."""
     return _paddle_engine_lifecycle.clear_paddle_engine_cache_impl(
         keep_key=keep_key,
@@ -349,6 +350,7 @@ def get_paddle_engine(settings: AppSettings) -> Any:
             "_paddle_language": _paddle_language,
             "resolve_paddle_device": resolve_paddle_device,
             "_ENGINE_CACHE": _ENGINE_CACHE,
+            "initializations": _ENGINE_INITIALIZATIONS,
             "_ENGINE_CACHE_LOCK": _ENGINE_CACHE_LOCK,
             "clear_paddle_engine_cache": clear_paddle_engine_cache,
             "os": os,
@@ -1299,6 +1301,9 @@ def _cache_signature(image: Image.Image, geometry: "Geometry", settings: AppSett
         image_fingerprint=_image_cache_fingerprint,
         paddle_language=_paddle_language,
         raw_threshold=_RAW_OCR_THRESHOLD,
+        # Do not probe/import Paddle in a Tesseract/Lens-only draw. When
+        # enabled, use the same machine-local resolver as get_paddle_engine.
+        resolved_device=resolve_paddle_device() if bool(getattr(settings, "paddle_use_paddleocr", True)) else None,
     )
 
 
@@ -1402,9 +1407,8 @@ def _pair_ocr_candidates(
 ) -> list[dict[str, Any]]:
     """Align Paddle/Tesseract candidate sequences using lemma order + Y.
 
-    SequenceMatcher first anchors stable equal subsequences. Replace blocks are
-    then matched by a combined lemma-similarity/Y score. This prevents a single
-    missing OCR row from shifting every subsequent nearest-Y pairing.
+    Nonempty exact lemma anchors and fuzzy pairs are constrained by reading
+    position and matched in order, preserving unmatched observations.
     """
     return _ocr_pairing._pair_ocr_candidates(_ocr_pairing_deps(), paddle_diagnostics, tess_diagnostics, tolerance, min_similarity=min_similarity)
 

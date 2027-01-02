@@ -180,3 +180,105 @@ def test_training_export_ui_range_accepts_named_numeric_and_reversed_ranges():
     one, error = resolve_export_indices(pages, "000093")
     assert error is None
     assert one == [4]
+
+
+def test_training_diff_index_preserves_global_ties_and_tolerance():
+    import random
+
+    rng = random.Random(1127)
+    for _ in range(120):
+        def rows(count):
+            return [
+                {"source_x": rng.randrange(-20, 200),
+                 "source_y": rng.randrange(-80, 81),
+                 "column": rng.randrange(-1, 4),
+                 "id": i}
+                for i in range(count)
+            ]
+
+        automatic = rows(rng.randrange(0, 30))
+        final = rows(rng.randrange(0, 30))
+        height = rng.choice([0, 1, 8, 60, 1000])
+        # String coordinates intentionally exercise the retained original
+        # exhaustive path. Only those coordinates are converted back below.
+        def legacy_rows(items):
+            return [dict(row, column=str(row["column"]),
+                         source_y=str(row["source_y"])) for row in items]
+
+        indexed = compare_automatic_and_final(automatic, final, line_height=height)
+        exhaustive = compare_automatic_and_final(
+            legacy_rows(automatic), legacy_rows(final), line_height=height,
+        )
+        for key in ("added", "deleted"):
+            for row in exhaustive[key]:
+                row["column"] = int(row["column"])
+                row["source_y"] = int(row["source_y"])
+        for key in ("moved", "unchanged"):
+            for pair in exhaustive[key]:
+                for side in ("automatic", "final"):
+                    row = pair[side]
+                    row["column"] = int(row["column"])
+                    row["source_y"] = int(row["source_y"])
+        assert indexed == exhaustive
+
+
+def test_training_diff_index_keeps_inclusive_bounds_and_original_index_ties():
+    automatic = [
+        {"source_x": 0, "source_y": 0, "column": 1},
+        {"source_x": 1, "source_y": 0, "column": 1},
+        {"source_x": 0, "source_y": 0, "column": 2},
+    ]
+    final = [
+        {"source_x": 9, "source_y": 5, "column": 1},
+        {"source_x": 8, "source_y": -5, "column": 1},
+        {"source_x": 0, "source_y": 6, "column": 2},
+    ]
+    diff = compare_automatic_and_final(automatic, final, line_height=1)
+    assert len(diff["moved"]) == 2
+    assert diff["moved"][0]["automatic"] is automatic[0]
+    assert diff["moved"][0]["final"] is final[0]
+    assert diff["moved"][1]["automatic"] is automatic[1]
+    assert diff["moved"][1]["final"] is final[1]
+    assert diff["added"] == [final[2]]
+    assert diff["deleted"] == [automatic[2]]
+
+def test_ordinary_training_recompute_releases_pixels(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from PIL import Image
+    import pytest
+    from picture_capture.training import export_v3
+    from picture_capture.models import AppSettings
+
+    page = tmp_path / "page.png"
+    with Image.new("RGB", (40, 60), "white") as source:
+        source.save(page)
+    owned = []
+    normalize = export_v3.normalize_page_rgb
+
+    def capture(opened):
+        image = normalize(opened)
+        owned.append(image)
+        return image
+
+    monkeypatch.setattr(export_v3, "normalize_page_rgb", capture)
+    monkeypatch.setattr(export_v3, "read_page_sections", lambda _: [])
+    def detect(image, settings, **kwargs):
+        assert image.getpixel((0, 0)) == (255, 255, 255)
+        assert settings.detection_method == "left_edge"
+        return [], SimpleNamespace()
+    monkeypatch.setattr(export_v3, "detect_entries", detect)
+    try:
+        assert export_v3._ordinary_recompute(page, AppSettings(), 0)[0] == []
+        with pytest.raises(ValueError):
+            owned[-1].getpixel((0, 0))
+
+        def fail(*args, **kwargs):
+            raise RuntimeError("synthetic detection failure")
+        monkeypatch.setattr(export_v3, "detect_entries", fail)
+        with pytest.raises(RuntimeError, match="synthetic detection failure"):
+            export_v3._ordinary_recompute(page, AppSettings(), 0)
+        with pytest.raises(ValueError):
+            owned[-1].getpixel((0, 0))
+    finally:
+        for image in owned:
+            image.close()

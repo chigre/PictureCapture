@@ -18,27 +18,60 @@ def default_recent_projects_path() -> Path:
     return user_config_root() / "recent_projects.json"
 
 
-def load_recent_projects(path: Path | None = None) -> list[dict[str, object]]:
+def _load_recent_projects(path: Path | None, *, include_card_cache: bool) -> list[dict[str, object]]:
     target = path or default_recent_projects_path()
-    candidates = (target,) if path is not None else (
-        target, *legacy_user_config_files("recent_projects.json")
-    )
-    for candidate in candidates:
+    def candidates():
+        # The current registry wins, even when it contains an empty list.
+        # Discover historical locations only on an actual fallback.
+        yield target
+        if path is None:
+            yield from legacy_user_config_files("recent_projects.json")
+
+    for candidate in candidates():
         try:
             value = json.loads(candidate.read_text(encoding="utf-8"))
             if isinstance(value, list):
-                rows = [dict(row) for row in value if isinstance(row, dict) and row.get("path")]
-                # One tiny index read; no scan-directory inventory before first paint.
-                from .metadata_cache import cached_details, read_index
-                index = read_index()
-                for row in rows:
-                    cached = cached_details(Path(str(row["path"])).expanduser(), index)
-                    if cached is not None:
-                        row["card_cache"] = {"version": 1, **cached}
+                rows = []
+                for raw in value:
+                    if not isinstance(raw, dict):
+                        continue
+                    raw_path = raw.get("path")
+                    if not isinstance(raw_path, str) or not raw_path or "\x00" in raw_path:
+                        continue
+                    try:
+                        Path(raw_path).expanduser()
+                    except (ValueError, RuntimeError, OSError):
+                        continue
+                    row = dict(raw)
+                    # Only the independently validated metadata index can
+                    # provide transient first-paint card data.
+                    row.pop("card_cache", None)
+                    rows.append(row)
+                if include_card_cache:
+                    # One tiny index read; no scan-directory inventory before first paint.
+                    from .metadata_cache import cached_details, read_index
+                    index = read_index()
+                    for row in rows:
+                        cached = cached_details(Path(str(row["path"])).expanduser(), index)
+                        if cached is not None:
+                            row["card_cache"] = {"version": 1, **cached}
                 return sorted(rows, key=lambda row: not bool(row.get("pinned", False)))
-        except (OSError, ValueError, TypeError):
+        except FileNotFoundError:
+            continue
+        except OSError:
+            # Mutation callers omit card metadata. An unreadable registry
+            # is not an empty registry and must not be overwritten.
+            if not include_card_cache:
+                raise
+            continue
+        except (ValueError, TypeError):
             continue
     return []
+
+
+def load_recent_projects(path: Path | None = None) -> list[dict[str, object]]:
+    """Read registry rows with transient metadata for the project center."""
+    return _load_recent_projects(path, include_card_cache=True)
 
 
 def save_recent_projects(rows: list[dict[str, object]], path: Path | None = None) -> None:
@@ -66,7 +99,12 @@ def save_recent_projects(rows: list[dict[str, object]], path: Path | None = None
                 time.sleep(0.025 * (attempt + 1))
     finally:
         if temp is not None:
-            temp.unlink(missing_ok=True)
+            try:
+                temp.unlink(missing_ok=True)
+            except OSError:
+                # Cleanup is best effort. Do not hide the actual save error
+                # or report a failure after successful atomic publication.
+                pass
 
 
 def _touch_recent_project_unlocked(
@@ -80,7 +118,7 @@ def _touch_recent_project_unlocked(
     resolved = root.expanduser().resolve()
     existing: dict[str, object] = {}
     remaining: list[dict[str, object]] = []
-    for row in load_recent_projects(path):
+    for row in _load_recent_projects(path, include_card_cache=False):
         if Path(str(row["path"])).expanduser() == resolved:
             existing = dict(row)
         else:
@@ -96,7 +134,18 @@ def _touch_recent_project_unlocked(
         row["last_page"] = str(last_page)
     if last_page_index is not None:
         row["last_page_index"] = int(last_page_index)
-    rows = [row, *remaining][:30]
+    # A recent-history limit must never evict an explicitly pinned project.
+    # Preserve the 30-row limit when possible, with one ordinary slot even
+    # if pinned projects alone fill or exceed that limit.
+    ordered = [row, *remaining]
+    ordinary_slots = max(1, 30 - sum(bool(item.get("pinned", False)) for item in ordered))
+    rows = []
+    for item in ordered:
+        if item.get("pinned", False):
+            rows.append(item)
+        elif ordinary_slots:
+            rows.append(item)
+            ordinary_slots -= 1
     save_recent_projects(rows, path)
     return rows
 
@@ -106,7 +155,7 @@ def _set_recent_project_pinned_unlocked(
 ) -> list[dict[str, object]]:
     """Keep pinned projects above other recent entries without deleting data."""
     resolved = Path(root).expanduser().resolve()
-    rows = load_recent_projects(path)
+    rows = _load_recent_projects(path, include_card_cache=False)
     for row in rows:
         if Path(str(row.get("path", ""))).expanduser() == resolved:
             row["pinned"] = bool(pinned)
@@ -120,7 +169,7 @@ def _set_recent_project_pinned_unlocked(
 def _remove_recent_project_unlocked(root: Path, path: Path | None = None) -> list[dict[str, object]]:
     """Remove only the registry row. No project path is ever unlinked."""
     resolved = root.expanduser().resolve()
-    rows = [row for row in load_recent_projects(path) if Path(str(row["path"])).expanduser() != resolved]
+    rows = [row for row in _load_recent_projects(path, include_card_cache=False) if Path(str(row["path"])).expanduser() != resolved]
     for row in rows:
         row.pop("card_cache", None)
     save_recent_projects(rows, path)
@@ -162,14 +211,19 @@ def _display_recent_timestamp(value: object) -> str:
         return text[:16] if len(text) >= 16 else text
 
 
+def _resume_index(row: dict[str, object]) -> int:
+    value = row.get("last_page_index")
+    try:
+        return max(-1, int(value)) if value is not None and type(value) is not bool else -1
+    except (TypeError, ValueError, OverflowError):
+        return -1
+
+
 def recent_project_stub_details(row: dict[str, object]) -> dict[str, str | int | bool]:
     """Render an immediate card from the user registry, without touching disk."""
     root = Path(str(row.get("path") or "")).expanduser()
     last_page = str(row.get("last_page") or "").strip()
-    try:
-        index = int(row.get("last_page_index")) if row.get("last_page_index") is not None else -1
-    except (TypeError, ValueError, OverflowError):
-        index = -1
+    index = _resume_index(row)
     cached = row.get("card_cache")
     if isinstance(cached, dict) and cached.get("version") == 1:
         detail = {
@@ -210,10 +264,7 @@ def recent_project_details(
     """Read display metadata without initializing or modifying the project."""
     root = Path(str(row.get("path") or "")).expanduser()
     last_page = str(row.get("last_page") or "").strip()
-    try:
-        last_page_index = int(row.get("last_page_index")) if row.get("last_page_index") is not None else -1
-    except (TypeError, ValueError):
-        last_page_index = -1
+    last_page_index = _resume_index(row)
     from .metadata_cache import cached_details
     cached = cached_details(root) if cache_index is None else cached_details(root, cache_index)
     if cached is not None:

@@ -480,3 +480,54 @@ def test_inflight_render_rejects_replaced_project_object_before_scan_terminal(tm
     assert review._filter_scan_complete is False
     assert review._filter_batch_render_cache == {}
     assert "项目会话" in status.get() or "来源" in status.get()
+
+
+def test_native_page_candidate_index_preserves_complete_scan_payload(tmp_path, monkeypatch):
+    """Exercise the production scan worker, not only the standalone matcher."""
+    from picture_capture.proofreading import text_helpers as owner
+
+    review, deps, _initial_call, _status, _indicator, _pdic, cache, _section = _fixture(tmp_path)
+    entries = [SimpleNamespace(word=f"word{i}", x=(i % 3) * 80,
+                               y=i // 3 * 24, candidate_id="")
+               for i in range(120)]
+    rows = [dict(candidate_id=f"c{i}", source_x=entry.x, source_y=entry.y,
+                 word=entry.word, position_variant="refined",
+                 paddle=dict(lemma=entry.word),
+                 tesseract=dict(lemma=f"variant{i}"))
+            for i, entry in enumerate(entries)]
+    rows.reverse()
+    cache.write_text(json.dumps({"review_candidates": rows}), encoding="utf-8")
+    deps.read_pdic = lambda _path: entries
+    deps._candidate_word_for_ocr_source = owner._candidate_word_for_ocr_source
+    deps._review_similarity_key = owner._review_similarity_key
+    native_index = owner.candidate_y_index
+    index_calls = []
+
+    def indexed(candidates):
+        result = native_index(candidates)
+        assert result is not None
+        index_calls.append(len(candidates))
+        return result
+
+    monkeypatch.setattr(owner, "candidate_y_index", indexed)
+
+    def scan(matcher):
+        deps._candidate_for_entry_from_list = matcher
+        calls = []
+        review.parent._start_ui_worker = lambda *args: calls.append(args) or len(calls)
+        workflow.run_focused_filter(review, deps)
+        assert len(calls) == 1
+        _key, worker, _done, _failed = calls[0]
+        return worker()
+
+    optimized = scan(owner._candidate_for_entry_from_list)
+    def legacy(entry, candidates, *, y_tolerance):
+        return owner._candidate_for_entry_from_list(entry, candidates, y_tolerance=y_tolerance)
+
+    reference = scan(legacy)
+    assert index_calls == [120]
+    assert optimized == reference
+    targets, missing, _next_position = optimized
+    assert len(targets) == len(entries) and missing == 0
+    assert [row["ocr_words"]["fusion"] for row in targets] == [entry.word for entry in entries]
+    assert all(row.get("_focused_scan_source_witness") is not None for row in targets)

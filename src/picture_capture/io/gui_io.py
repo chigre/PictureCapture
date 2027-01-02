@@ -27,6 +27,15 @@ def read_pdic(path: Path) -> list[Entry]:
     return _formats.read_pdic(path)
 
 
+def parse_pdic_snapshot(path: Path, data: bytes | None) -> list[Entry]:
+    """Parse bound GUI bytes without reopening PDIC; retain classification."""
+    from ..proofreading.classification import apply_classification_sidecar
+
+    entries = [] if data is None else _formats.parse_pdic_bytes(path, data)
+    apply_classification_sidecar(entries, path)
+    return entries
+
+
 def _write_current_pdic(
     path: Path,
     entries: list[Entry],
@@ -42,6 +51,7 @@ write_pdic = build_write_pdic_capture(_write_current_pdic)
 __all__ = [
     "pdic_path",
     "read_pdic",
+    "parse_pdic_snapshot",
     "read_ppp",
     "write_pdic",
     "write_ppp",

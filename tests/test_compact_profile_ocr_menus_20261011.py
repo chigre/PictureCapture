@@ -22,7 +22,10 @@ def test_menu_placement_and_profile_refresh_owner():
         "OCR画线设置", "▣", "三之一、OCR画线设置",
     )
     source = Path(workspace_tools.__file__).read_text(encoding="utf-8")
-    assert 'sections["三之一、OCR画线设置"] = build_headword_profile_menu(app, content)' in source
+    assert 'sections["三之一、OCR画线设置"] = DeferredWorkspacePanel(' in source
+    assert 'build=lambda parent: build_headword_profile_menu(app, parent)' in source
+    assert "section.ensure_ready()" in source
+    assert "tag_popup_wheel_subtree(panel, app.workspace_tools_wheel_tag)" in source
     assert 'refresh = getattr(section, "refresh_from_settings", None)' in source
 
     layout_src = Path(layout.__file__).read_text(encoding="utf-8")
@@ -59,7 +62,7 @@ def test_ocr_profile_fields_have_single_settings_backend():
     assert all(hasattr(settings, name) for name in fields)
     src = Path(ocr.__file__).read_text(encoding="utf-8")
     for caption in (
-        "词头结构", "词后结构", "词头专属性（当前结构的视觉证据）",
+        "词头结构", "词后结构", "词头专属性与视觉阈值（高级）",
         "CJK单字/括号词附加条件", "使用同栏 marker lane",
         "按OCR语言排除不兼容", "独立入口标记", "括号词头起始",
     ):
@@ -139,3 +142,77 @@ def test_legacy_profile_alias_uses_same_selection_as_wizard():
     assert 'if name == "cjk_visual":' in source
     assert "serialize_visual_marker_samples(samples)" in source
     assert 'settings.paddle_allow_strong_edge_visual_rescue = bool(' in source
+
+
+def test_profile_specificity_zero_and_large_column_round_trip():
+    from picture_capture.models import AppSettings
+    from picture_capture.ui import compact_headword_profile_menu as ocr
+
+    settings = AppSettings(column_width=80001, paddle_left_tolerance=0)
+    assert ocr.read_profile_numeric(settings, "paddle_left_tolerance") == 0.0
+    assert ocr.parse_profile_numeric(settings, "paddle_left_tolerance", "0") == 0
+    for pixels in (1, 123, 54321):
+        settings.paddle_left_tolerance = pixels
+        shown = ocr.read_profile_numeric(settings, "paddle_left_tolerance")
+        assert ocr.parse_profile_numeric(settings, "paddle_left_tolerance", str(shown)) == pixels
+
+
+def test_native_deferred_headword_panel_uses_live_settings_and_real_chooser(monkeypatch):
+    import tkinter as tk
+    from tkinter import ttk
+    from picture_capture.ui.deferred_workspace_panel import DeferredWorkspacePanel
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("native Tk display unavailable")
+    try:
+        content = ttk.Frame(root)
+        content.pack(fill="both", expand=True)
+        old = ttk.Frame(content)
+        old.pack(fill="x")
+        title = "三之一、OCR画线设置"
+        app = SimpleNamespace(settings=AppSettings(column_width=600, paddle_left_tolerance=30),
+                              current_page=None, project=None, workspace_tools_active="old",
+                              workspace_tools_content=content, workspace_tools_heading=tk.StringVar(),
+                              workspace_tools_canvas=tk.Canvas(root), status_var=tk.StringVar(),
+                              workspace_tools_scrollbar_refresh=lambda: None)
+        build_calls = []
+        def build(parent):
+            build_calls.append(app.settings)
+            return ocr.build_headword_profile_menu(app, parent)
+        host = DeferredWorkspacePanel(content, build=build, prepare=lambda panel: None)
+        app.workspace_tools_sections = {"old": old, title: host}
+        host.refresh_from_settings()
+        assert not build_calls and not host.winfo_children()
+        app.settings = AppSettings(column_width=400, paddle_left_tolerance=36,
+                                   dictionary_profile_id="custom", dictionary_custom_profile_name="甲辞典")
+        assert workspace_tools.choose_workspace_section(app, title)
+        assert build_calls == [app.settings] and host.winfo_manager() == "pack"
+        assert old.winfo_manager() == "" and app.workspace_tools_active == title
+        panel = host.ensure_ready()
+        def widgets(parent):
+            for child in parent.winfo_children():
+                yield child
+                yield from widgets(child)
+        entries = [w for w in widgets(panel) if isinstance(w, ttk.Entry)]
+        assert "9" in [w.get() for w in entries]
+        combo = next(w for w in widgets(panel) if isinstance(w, ttk.Combobox))
+        assert "甲辞典" in combo.get()
+        app.settings = AppSettings(column_width=500, paddle_left_tolerance=55,
+                                   dictionary_profile_id="custom", dictionary_custom_profile_name="乙辞典")
+        assert workspace_tools.choose_workspace_section(app, "old")
+        assert workspace_tools.choose_workspace_section(app, title)
+        assert "11" in [w.get() for w in entries]
+        assert "乙辞典" in combo.get() and not any("甲辞典" in v for v in combo.cget("values"))
+        assert len(build_calls) == 1
+
+        def fail(parent):
+            ttk.Frame(parent)
+            raise ValueError("test first-use failure")
+        failed = DeferredWorkspacePanel(content, build=fail, prepare=lambda p: None)
+        app.workspace_tools_sections["failed"] = failed
+        assert not workspace_tools.choose_workspace_section(app, "failed")
+        assert app.workspace_tools_active == title and host.winfo_manager() == "pack"
+        assert not failed.winfo_children() and "test first-use failure" in app.status_var.get()
+    finally:
+        root.destroy()

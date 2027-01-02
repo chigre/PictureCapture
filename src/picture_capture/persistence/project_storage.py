@@ -19,6 +19,7 @@ from functools import lru_cache
 import json
 import os
 import shutil
+import stat as stat_module
 import tempfile
 import threading
 
@@ -58,7 +59,7 @@ def _parse_managed_manifest_cached(path_string: str, identity: tuple[int, ...]) 
             return False
         version = int(payload.get("format_version", 0) or 0)
         return version >= PROJECT_FORMAT_VERSION
-    except (OSError, TypeError, ValueError, OverflowError):
+    except (TypeError, ValueError, OverflowError):
         return False
 
 
@@ -69,14 +70,18 @@ def is_managed_project(project_root: Path) -> bool:
             stat = path.stat()
         except OSError:
             return False
-        if not path.is_file():
+        if not stat_module.S_ISREG(stat.st_mode):
             return False
         # File IDs detect atomic replace. ctime catches edits where mtime was reset.
         identity = (
             int(stat.st_dev), int(stat.st_ino), int(stat.st_size),
             int(stat.st_mtime_ns), int(stat.st_ctime_ns),
         )
-        return _parse_managed_manifest_cached(str(path), identity)
+        try:
+            return _parse_managed_manifest_cached(str(path), identity)
+        except OSError:
+            # A transient read failure is not a property of this file version.
+            return False
 
 
 def clear_managed_manifest_cache() -> None:
@@ -130,13 +135,14 @@ def output_root(project_root: Path) -> Path:
 
 
 def exports_root(project_root: Path) -> Path:
-    path = output_root(project_root) / "exports" if is_managed_project(project_root) else Path(project_root)
+    root = Path(project_root)
+    path = storage_root(root) / "output" / "exports" if is_managed_project(root) else root
     path.mkdir(parents=True, exist_ok=True)
     return path
 
 
 def training_exports_root(project_root: Path) -> Path:
-    path = output_root(project_root) / "TrainingExports" if is_managed_project(project_root) else Path(project_root) / "TrainingExports"
+    path = output_root(project_root) / "TrainingExports"
     path.mkdir(parents=True, exist_ok=True)
     return path
 
@@ -182,13 +188,25 @@ def simplified_review_path_for_image(image_path: Path) -> Path:
     return root / "QT" / "Simplified" / f"{image_path.stem}.json"
 
 
+def _canonical_section_path(image_path: Path, managed: bool) -> Path:
+    root = image_path.parent
+    if managed:
+        return storage_root(root) / "data" / "PageSections" / f"{image_path.stem}.json"
+    return root / "QT" / "PageSections" / f"{image_path.stem}.json"
+
+
 def page_sections_path_for_image(image_path: Path) -> Path:
     """Canonical SECTION write path, independent of migrated legacy sidecars."""
     image_path = Path(image_path)
-    root = image_path.parent
-    if is_managed_project(root):
-        return storage_root(root) / "data" / "PageSections" / f"{image_path.stem}.json"
-    return root / "QT" / "PageSections" / f"{image_path.stem}.json"
+    return _canonical_section_path(image_path, is_managed_project(image_path.parent))
+
+
+def _managed_migrated_section_path(image_path: Path) -> Path | None:
+    legacy_dir = case_insensitive_child(storage_root(image_path.parent) / "QT", "PageSections")
+    if legacy_dir is None:
+        return None
+    legacy = legacy_dir / f"{image_path.stem}.json"
+    return legacy if legacy.is_file() else None
 
 
 def migrated_page_sections_path_for_image(image_path: Path) -> Path | None:
@@ -196,11 +214,7 @@ def migrated_page_sections_path_for_image(image_path: Path) -> Path | None:
     image_path = Path(image_path)
     if not is_managed_project(image_path.parent):
         return None
-    legacy_dir = case_insensitive_child(qt_root(image_path.parent), "PageSections")
-    if legacy_dir is None:
-        return None
-    legacy = legacy_dir / f"{image_path.stem}.json"
-    return legacy if legacy.is_file() else None
+    return _managed_migrated_section_path(image_path)
 
 
 def page_sections_read_path_for_image(image_path: Path) -> Path:
@@ -209,24 +223,49 @@ def page_sections_read_path_for_image(image_path: Path) -> Path:
     Migration preserves the old QT tree; writes must never silently destroy it.
     """
     image_path = Path(image_path)
-    canonical = page_sections_path_for_image(image_path)
-    if canonical.exists():
+    managed = is_managed_project(image_path.parent)
+    canonical = _canonical_section_path(image_path, managed)
+    if not managed or canonical.exists():
         return canonical
-    return migrated_page_sections_path_for_image(image_path) or canonical
+    return _managed_migrated_section_path(image_path) or canonical
+
+
+class PPPWritePathError(RuntimeError):
+    """A legacy PPP target cannot be chosen without risking a user's file."""
+
 
 def ppp_write_path_for_image(image_path: Path) -> Path:
     image_path = Path(image_path)
     root = image_path.parent
     if is_managed_project(root):
         return storage_root(root) / "data" / "PPP" / f"{image_path.stem}.ppp"
-    return image_path.with_suffix(".ppp")
+    target = image_path.with_suffix(".ppp")
+    folded = target.name.casefold()
+    existing = None
+    try:
+        # Enumerate actual entries: differently cased path lookups can all
+        # refer to one file on Windows, or to distinct files on Linux.
+        with os.scandir(root) as children:
+            for child in children:
+                if child.name.casefold() != folded:
+                    continue
+                if existing is not None:
+                    raise PPPWritePathError("存在多个大小写不同的 PPP，请核对原文件；未覆盖")
+                if not child.is_file(follow_symlinks=False):
+                    raise PPPWritePathError("现有 PPP 路径不是普通文件；未覆盖")
+                existing = root / child.name
+    except FileNotFoundError:
+        # Preserve the former destination for a not-yet-created project.
+        if root.exists():
+            raise
+    return existing if existing is not None else target
 
 
 def ppp_read_path_for_image(image_path: Path) -> Path:
     image_path = Path(image_path)
     root = image_path.parent
     if is_managed_project(root):
-        return ppp_write_path_for_image(image_path)
+        return storage_root(root) / "data" / "PPP" / f"{image_path.stem}.ppp"
     lower = image_path.with_suffix(".ppp")
     match = case_insensitive_child(image_path.parent, lower.name)
     return match if match is not None and match.is_file() else lower
@@ -320,11 +359,14 @@ def ensure_project_storage(project_root: Path, software_version: str) -> Path:
     # Otherwise another same-process opener may hold a Windows read handle while
     # os.replace runs, or prepare its payload from an outdated manifest.
     with _MANIFEST_WRITE_LOCK:
+        previous = None
         if manifest.exists():
             try:
                 payload = json.loads(manifest.read_text(encoding="utf-8"))
                 if not isinstance(payload, dict):
                     payload = _manifest_payload(root, software_version)
+                else:
+                    previous = json.dumps(payload, ensure_ascii=False, indent=2)
             except Exception:
                 payload = _manifest_payload(root, software_version)
             payload.update({
@@ -337,8 +379,9 @@ def ensure_project_storage(project_root: Path, software_version: str) -> Path:
             })
         else:
             payload = _manifest_payload(root, software_version)
-        _write_json_atomic(manifest, payload)
-        clear_managed_manifest_cache()
+        if previous != json.dumps(payload, ensure_ascii=False, indent=2):
+            _write_json_atomic(manifest, payload)
+            clear_managed_manifest_cache()
     return target
 
 
@@ -346,7 +389,7 @@ def _legacy_page_artifacts(project_root: Path) -> list[Path]:
     root = Path(project_root)
     found: list[Path] = []
     for path in root.iterdir() if root.is_dir() else ():
-        if path.is_file() and path.suffix.lower() in {".pdic", ".ppp"}:
+        if path.suffix.lower() in {".pdic", ".ppp"} and path.is_file():
             found.append(path)
     return sorted(found, key=lambda p: p.name.casefold())
 
@@ -359,14 +402,30 @@ def has_legacy_project_data(project_root: Path) -> bool:
     fixed = (
         LEGACY_SETTINGS_FILENAME, LEGACY_INI_FILENAME, PROFILE_FILENAME,
         "_Replace.txt", "headword_filter_rules.txt", "QT", "TrainingExports",
+        "attribute_pair_profile.json",
     )
-    if any(case_insensitive_child(root, name) is not None for name in fixed):
+    # Preserve exact-name priority on case-insensitive filesystems as well.
+    if any((root / name).exists() for name in fixed):
         return True
-    if _legacy_page_artifacts(root):
-        return True
-    if any(root.glob("PicDic_index_*.txt")) or any(root.glob("all_pdic_backup_*.txt")):
-        return True
-    return False
+    counts = dict.fromkeys((name.casefold() for name in fixed), 0)
+    for path in root.iterdir() if root.is_dir() else ():
+        folded = path.name.casefold()
+        if path.name.startswith(".settings-profile-publish-") and path.name.endswith(".json"):
+            # A crash may have moved both originals aside. This is not a new
+            # project even when no other legacy artifacts are present.
+            return True
+        if folded in counts:
+            counts[folded] += 1
+        if path.suffix.lower() in {".pdic", ".ppp"} and path.is_file():
+            return True
+        # Both historical patterns require a .txt ending. Reject scans
+        # and unrelated names cheaply; keep Path.match authoritative for
+        # platform-specific casing, directories and wildcard semantics.
+        if path.name.lower().endswith(".txt") and (
+            path.match("PicDic_index_*.txt") or path.match("all_pdic_backup_*.txt")
+        ):
+            return True
+    return 1 in counts.values()
 
 
 @dataclass(slots=True)
@@ -402,6 +461,14 @@ def _same_file_payload(source: Path, target: Path) -> bool:
         return False
 
 
+def _migration_file_witness(path: Path) -> tuple[int, ...] | None:
+    """Do not authorize cleanup through a link or of a changed file."""
+    info = path.lstat()
+    if not stat_module.S_ISREG(info.st_mode) or path.resolve() != path:
+        return None
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
 def migrate_legacy_project(project_root: Path, software_version: str) -> MigrationReport:
     """Safely migrate known legacy Picture Capture files into ``_PictureCapture``.
 
@@ -410,6 +477,18 @@ def migrate_legacy_project(project_root: Path, software_version: str) -> Migrati
     copy leaves the legacy project intact.
     """
     root = Path(project_root).expanduser().resolve()
+    from .configuration_scope import configuration_directory_scope, require_clear_configuration_routes
+    # Coordinate cooperating legacy writers for the whole route change, not
+    # merely the final rename. No GUI dialog is held inside the scope.
+    require_clear_configuration_routes(root)
+    if not root.is_dir():
+        raise NotADirectoryError(root)
+    with configuration_directory_scope(root):
+        require_clear_configuration_routes(root)
+        return _migrate_legacy_project_locked(root, software_version)
+
+
+def _migrate_legacy_project_locked(root: Path, software_version: str) -> MigrationReport:
     final = storage_root(root)
     report = MigrationReport(project_root=root, storage_root=final)
     if is_managed_project(root):
@@ -428,6 +507,7 @@ def migrate_legacy_project(project_root: Path, software_version: str) -> Migrati
     destination_keys: dict[str, Path] = {}
     cleanup_files: list[Path] = []
     cleanup_dirs: list[Path] = []
+    cleanup_subdirs: list[Path] = []
 
     def check_destination(source: Path, destination: Path) -> None:
         # Guard case-folded collisions on Windows/macOS as well as exact collisions on Linux.
@@ -450,6 +530,7 @@ def migrate_legacy_project(project_root: Path, software_version: str) -> Migrati
         # Core project metadata/settings.
         copy_file(case_insensitive_child(root, LEGACY_SETTINGS_FILENAME) or (root / LEGACY_SETTINGS_FILENAME), stage / SETTINGS_FILENAME)
         copy_file(case_insensitive_child(root, PROFILE_FILENAME) or (root / PROFILE_FILENAME), stage / PROFILE_FILENAME)
+        copy_file(case_insensitive_child(root, "attribute_pair_profile.json") or (root / "attribute_pair_profile.json"), stage / "attribute_pair_profile.json")
         copy_file(case_insensitive_child(root, "_Replace.txt") or (root / "_Replace.txt"), stage / "rules" / "_Replace.txt")
         copy_file(case_insensitive_child(root, "headword_filter_rules.txt") or (root / "headword_filter_rules.txt"), stage / "rules" / "headword_filter_rules.txt")
         copy_file(case_insensitive_child(root, LEGACY_INI_FILENAME) or (root / LEGACY_INI_FILENAME), stage / "legacy" / LEGACY_INI_FILENAME)
@@ -473,6 +554,8 @@ def migrate_legacy_project(project_root: Path, software_version: str) -> Migrati
             for source in _iter_files(legacy_qt):
                 rel = source.relative_to(legacy_qt)
                 copied_pairs.append((source, target_qt / rel))
+            cleanup_subdirs.extend(legacy_qt / path.relative_to(target_qt)
+                                   for path in target_qt.rglob("*") if path.is_dir())
             cleanup_dirs.append(legacy_qt)
 
         legacy_training = case_insensitive_child(root, "TrainingExports") or (root / "TrainingExports")
@@ -484,6 +567,8 @@ def migrate_legacy_project(project_root: Path, software_version: str) -> Migrati
             for source in _iter_files(legacy_training):
                 rel = source.relative_to(legacy_training)
                 copied_pairs.append((source, target_training / rel))
+            cleanup_subdirs.extend(legacy_training / path.relative_to(target_training)
+                                   for path in target_training.rglob("*") if path.is_dir())
             cleanup_dirs.append(legacy_training)
 
         # Generated root-level exports are software output, not source material.
@@ -504,36 +589,64 @@ def migrate_legacy_project(project_root: Path, software_version: str) -> Migrati
             sample = ", ".join(s.name for s, _ in bad[:5])
             raise RuntimeError(f"迁移验证失败，以下文件未完整复制：{sample}")
 
+        # A returned rename is not proof that the managed directory was
+        # published. Verify its identity and manifest before deleting anything.
+        staged_identity = stage.lstat()
+        if final.exists() or final.is_symlink():
+            raise RuntimeError("迁移目标已出现，保留原文件。")
         stage.rename(final)
+        published_identity = final.lstat()
+        if (stage.exists() or stage.is_symlink()
+                or not stat_module.S_ISDIR(published_identity.st_mode)
+                or (staged_identity.st_dev, staged_identity.st_ino)
+                != (published_identity.st_dev, published_identity.st_ino)
+                or not is_managed_project(root)):
+            raise RuntimeError("迁移发布未确认，保留原文件。")
+        ensure_project_storage(root, software_version)
         report.files_copied = len(copied_pairs)
 
-        # Cleanup only after the managed storage has been published successfully.
-        # Files already covered by a directory cleanup are skipped here.
-        covered_roots = [p.resolve() for p in cleanup_dirs if p.exists()]
-        for source in cleanup_files:
+        # Delete only the exact copied sources whose published counterparts
+        # are still byte-identical. Never recursively delete a live legacy
+        # directory: it may contain files created after the copy/verify pass.
+        standalone = set(cleanup_files)
+        for source, staged in copied_pairs:
+            destination = final / staged.relative_to(stage)
             try:
-                resolved = source.resolve()
-                if any(parent == resolved or parent in resolved.parents for parent in covered_roots):
+                if not source.exists() and not source.is_symlink():
                     continue
-                if source.exists():
-                    source.unlink()
+                before = _migration_file_witness(source), _migration_file_witness(destination)
+                if (None in before or not _same_file_payload(source, destination)
+                        or before != (_migration_file_witness(source), _migration_file_witness(destination))):
+                    report.warnings.append(f"旧文件或迁移副本已变化，保留旧文件 {source.name}")
+                    continue
+                source.unlink()
+                if source in standalone:
                     report.files_removed += 1
-            except OSError as exc:
+            except (OSError, RuntimeError) as exc:
                 report.warnings.append(f"未能删除旧文件 {source.name}: {exc}")
+        # Remove only known, now-empty directories, deepest first. New files,
+        # unknown subdirectories and linked directories remain for inspection.
+        for directory in sorted(set(cleanup_subdirs), key=lambda p: len(p.parts), reverse=True):
+            try:
+                if directory.resolve() == directory and not directory.is_junction():
+                    directory.rmdir()
+            except (OSError, RuntimeError):
+                pass
         for directory in cleanup_dirs:
             try:
-                if directory.exists():
-                    shutil.rmtree(directory)
+                if directory.exists() or directory.is_symlink():
+                    if directory.resolve() != directory or directory.is_junction():
+                        raise OSError("linked legacy directory")
+                    directory.rmdir()
                     report.directories_removed += 1
-            except OSError as exc:
+            except (OSError, RuntimeError) as exc:
                 report.warnings.append(f"未能删除旧目录 {directory.name}: {exc}")
 
-        ensure_project_storage(root, software_version)
         return report
     except Exception:
-        # If publication has not happened, staging is disposable and the legacy
-        # source remains untouched. If publication succeeded, never remove it.
-        if stage.exists():
+        # If both routes exist, retain the stage as evidence. A failure before
+        # publication may discard our staging copy, never the legacy source.
+        if stage.exists() and not final.exists() and not final.is_symlink():
             shutil.rmtree(stage, ignore_errors=True)
         raise
 

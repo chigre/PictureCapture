@@ -114,7 +114,12 @@ def test_guard_only_grows_for_fast_tier():
 def test_matrix_sizes():
     fast = module.build_output("fast")
     full = module.build_output("full")
-    assert fast["os313"].count('"os"') == 1
-    assert fast["os310"].count('"os"') == 2
-    assert full["os313"].count('"os"') == 3
-    assert full["os310"].count('"os"') == 3
+    import json
+
+    assert set(fast) == set(full) == {"tier", "os313"}
+    assert {row["os"] for row in json.loads(fast["os313"])["include"]} == {
+        "ubuntu-latest", "windows-latest"
+    }
+    assert {row["os"] for row in json.loads(full["os313"])["include"]} == {
+        "ubuntu-latest", "windows-latest", "macos-latest"
+    }

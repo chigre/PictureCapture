@@ -5,7 +5,6 @@ from pathlib import Path
 from typing import Any
 
 from ..runtime.environment import effective_tesseract_configured
-import asyncio
 import os
 import shutil
 import subprocess
@@ -14,6 +13,23 @@ import tempfile
 from PIL import Image
 
 from ..preprocess.analysis_image import normalize_page_rgb
+
+
+def _asyncio_runtime():
+    """Do not initialize the async event-loop stack for ordinary editing."""
+    runtime = globals().get("asyncio")
+    if runtime is None:
+        from importlib import import_module
+        runtime = globals().setdefault("asyncio", import_module("asyncio"))
+    return runtime
+
+
+def __getattr__(name):
+    # Keep the old explicit import / monkeypatch surface without importing
+    # asyncio merely because the OCR facade is imported at GUI startup.
+    if name == "asyncio":
+        return _asyncio_runtime()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def find_tesseract(executable: str = "tesseract") -> str | None:
@@ -221,7 +237,7 @@ def run_google_lens(
                     return converted
             raise RuntimeError("Google Lens 返回了无法解析的结果格式")
 
-        payload = asyncio.run(call())
+        payload = _asyncio_runtime().run(call())
         records, full_text = _lens_payload_records(
             payload, image.width, image.height,
             max(0.0, min(1.0, float(default_confidence))),

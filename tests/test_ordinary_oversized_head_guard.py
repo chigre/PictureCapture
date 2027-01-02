@@ -71,3 +71,24 @@ def test_no_large_head_and_isolated_candidates_are_untouched():
         ) == rows
     finally:
         image.close()
+
+
+def test_detached_display_radical_needs_alignment_and_empty_definition_lane():
+    image = Image.new("L", (400, 200), 255)
+    pen = ImageDraw.Draw(image)
+    pen.rectangle((35, 34, 95, 37), fill=0)
+    pen.rectangle((50, 31, 55, 43), fill=0)
+    pen.rectangle((50, 47, 55, 70), fill=0)
+    pen.rectangle((130, 50, 205, 70), fill=0)
+    rows = [SimpleNamespace(x=20, y=y, ocr_source="ordinary_layout_role")
+            for y in (30, 46, 107)]
+
+    def kept():
+        return suppress_oversized_head_fragment_entries(rows, image, [20], [330], 28)
+
+    assert kept() == [rows[0], rows[2]]
+    rows[1].ocr_source = "ordinary_bracket_pair"
+    assert kept() == rows
+    rows[1].ocr_source = "ordinary_layout_role"
+    pen.rectangle((120, 30, 220, 40), fill=0)
+    assert kept() == rows

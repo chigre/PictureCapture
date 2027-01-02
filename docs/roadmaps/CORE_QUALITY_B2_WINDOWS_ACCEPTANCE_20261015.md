@@ -1,6 +1,6 @@
 # PC-CQ/B2 — Windows 真人校对验收（尚未执行）
 
-关联：[#483](https://github.com/chigre/Picture_Capture/issues/483)、[#498](https://github.com/chigre/Picture_Capture/pull/498)、[#500](https://github.com/chigre/Picture_Capture/pull/500)。本文件是人工验收记录模板，不代表任何步骤已通过。
+关联：[#483](https://github.com/chigre/PictureCapture/issues/483)、[#498](https://github.com/chigre/PictureCapture/pull/498)、[#500](https://github.com/chigre/PictureCapture/pull/500)。本文件是人工验收记录模板，不代表任何步骤已通过。
 
 ## 版本与隐私边界
 

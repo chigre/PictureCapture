@@ -79,16 +79,25 @@ def fuse_detection_entries(
 
     # Max-cardinality monotone pairing avoids stealing the only possible
     # OCR partner from a neighboring real headword on dense dictionary pages.
+    # Canonical rows are already sorted by column, V, then U. Index only
+    # candidates in the inclusive widest alignment window, and apply the
+    # original narrower tolerance to non-CJK heads. Keep original indices
+    # and enumeration order, including duplicate coordinates.
+    from bisect import bisect_left, bisect_right
+
+    ocr_columns = {}
+    for ocr_index, (_ocr, col, _u, v) in enumerate(ocr_rows):
+        ocr_columns.setdefault(col, []).append((v, ocr_index))
+    widest_tolerance = max(base_tolerance, round(line_height * 0.55))
     pair_edges: list[tuple[int, int, int]] = []
     for ordinary_index, (_ordinary, ordinary_col, _ordinary_u, ordinary_v) in enumerate(ordinary_rows):
-        for ocr_index, (ocr, ocr_col, _ocr_u, ocr_v) in enumerate(ocr_rows):
-            if ocr_col != ordinary_col:
-                continue
-            tolerance = base_tolerance
-            if _is_single_cjk_headword(ocr.word):
-                tolerance = max(tolerance, round(line_height * 0.55))
-            delta = abs(int(ocr_v) - int(ordinary_v))
-            if delta <= tolerance:
+        rows = ocr_columns.get(ordinary_col, ())
+        start = bisect_left(rows, (ordinary_v - widest_tolerance, -1))
+        end = bisect_right(rows, (ordinary_v + widest_tolerance, len(ocr_rows)))
+        for position in range(start, end):
+            ocr_v, ocr_index = rows[position]
+            delta = abs(ocr_v - ordinary_v)
+            if delta <= base_tolerance or _is_single_cjk_headword(ocr_rows[ocr_index][0].word):
                 pair_edges.append((delta, ordinary_index, ocr_index))
     from .ordered_marker_matching import match_ordered_markers
 
@@ -102,15 +111,34 @@ def fuse_detection_entries(
     # one-to-one. Without global assignment, one rejected row could enrich or
     # veto two adjacent ordinary boundaries on dense dictionary pages.
     latent_edges: list[tuple[int, int, int]] = []
-    for ordinary_index, (_ordinary, ordinary_col, _ordinary_u, ordinary_v) in enumerate(ordinary_rows):
-        if ordinary_index in ordinary_to_ocr:
-            continue
-        for latent_index, (_candidate, latent_col, latent_v) in enumerate(latent_rows):
-            if latent_col != ordinary_col:
+    if all(type(col) is int and type(v) is int for _, col, v in latent_rows):
+        # Cache insertion order is not reading order. Index exact canonical
+        # integer positions but retain the original candidate identity and
+        # edge enumeration; rank remapping below remains authoritative.
+        latent_columns = {}
+        for latent_index, (_candidate, col, v) in enumerate(latent_rows):
+            latent_columns.setdefault(col, []).append((v, latent_index))
+        for rows in latent_columns.values():
+            rows.sort()
+        for ordinary_index, (_ordinary, col, _u, v) in enumerate(ordinary_rows):
+            if ordinary_index in ordinary_to_ocr:
                 continue
-            delta = abs(int(latent_v) - int(ordinary_v))
-            if delta <= base_tolerance:
-                latent_edges.append((delta, ordinary_index, latent_index))
+            rows = latent_columns.get(col, ())
+            start = bisect_left(rows, (v - base_tolerance, -1))
+            end = bisect_right(rows, (v + base_tolerance, len(latent_rows)))
+            for latent_v, latent_index in sorted(rows[start:end], key=lambda row: row[1]):
+                latent_edges.append((abs(latent_v - v), ordinary_index, latent_index))
+    else:
+        # Preserve the historical conversion semantics of alternate callbacks.
+        for ordinary_index, (_ordinary, ordinary_col, _ordinary_u, ordinary_v) in enumerate(ordinary_rows):
+            if ordinary_index in ordinary_to_ocr:
+                continue
+            for latent_index, (_candidate, latent_col, latent_v) in enumerate(latent_rows):
+                if latent_col != ordinary_col:
+                    continue
+                delta = abs(int(latent_v) - int(ordinary_v))
+                if delta <= base_tolerance:
+                    latent_edges.append((delta, ordinary_index, latent_index))
     # Rejected OCR rows are collected in cache insertion order: sort them by
     # column and canonical reading V before matching, then remap indices.
     latent_order = sorted(range(len(latent_rows)), key=lambda i: (
@@ -126,7 +154,6 @@ def fuse_detection_entries(
         ordinary_index: latent_order[rank]
         for ordinary_index, rank in latent_pairs
     }
-    used_latent = set(ordinary_to_latent.values())
 
     # Oversized single-Han heads are taller than one ordinary text row. The
     # ordinary VB detector can therefore fire twice inside the same physical

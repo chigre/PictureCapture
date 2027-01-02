@@ -3,6 +3,7 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 from types import SimpleNamespace
+import pytest
 
 from picture_capture.ui.controllers.canvas import CanvasController
 
@@ -368,3 +369,308 @@ def test_fit_width_and_height_use_full_canvas_extent() -> None:
     controller.fit_page_height()
     assert app.view_scale == 0.412
     assert app.canvas.ymoves[-1] == 0.0
+
+
+def test_zoom_at_limits_and_same_text_avoid_redundant_redraws():
+    app = _App()
+    controller = CanvasController(app)
+    controller.zoom(10.0)
+    assert app.redraw_calls == 1 and app.view_scale == 3.0
+    for _ in range(20):
+        controller.zoom(1.15)
+    assert app.redraw_calls == 1
+    app.view_zoom_var.set("300.0%")
+    controller.apply_view_zoom_text()
+    assert app.view_zoom_var.get() == "300%"
+    assert app.redraw_calls == 1
+    controller.zoom(0.001)
+    assert app.redraw_calls == 2 and app.view_scale == 0.08
+    for _ in range(20):
+        controller.zoom(0.87)
+    assert app.redraw_calls == 2
+    assert app.view_zoom_var.get() == "8%"
+
+
+def test_unchanged_zoom_still_redraws_if_photo_was_invalidated():
+    app = _App()
+    app.photo = None
+    controller = CanvasController(app)
+    controller.zoom(1.0)
+    assert app.redraw_calls == 1
+    controller.apply_view_zoom_text()
+    assert app.redraw_calls == 2
+
+
+def test_cursor_motion_reuses_live_canvas_lines_and_recovers_after_redraw():
+    class LiveCanvas(_Canvas):
+        def __init__(self):
+            super().__init__()
+            self.live = {}
+            self.updates = []
+
+        def create_line(self, *args, **kwargs):
+            item = super().create_line(*args, **kwargs)
+            self.live[item] = (args, kwargs)
+            return item
+
+        def find_withtag(self, tag):
+            return tuple(item for item, (_, kw) in self.live.items()
+                         if tag in kw.get("tags", ()))
+
+        def coords(self, item, *args):
+            _, kw = self.live[item]
+            self.live[item] = (args, kw)
+            self.updates.append(item)
+
+        def delete(self, tag):
+            super().delete(tag)
+            for item in tuple(self.live):
+                if tag == "all" or tag in self.live[item][1].get("tags", ()):
+                    del self.live[item]
+
+    app = _App()
+    app.canvas = LiveCanvas()
+    controller = CanvasController(app)
+    controller.draw_cursor_guides(10, 20)
+    for index in range(1, 101):
+        controller.draw_cursor_guides(10 + index, 20 + index)
+    assert len(app.canvas.lines) == 2
+    assert len(app.canvas.updates) == 200
+    assert app.canvas.live[1][0] == (0, 120, 1000, 120)
+    assert app.canvas.live[2][0] == (110, 0, 110, 2000)
+    app.canvas.delete("all")
+    controller.draw_cursor_guides(200, 300)
+    assert len(app.canvas.lines) == 4
+    assert app.canvas.find_withtag("cursor-guide") == (3, 4)
+    app._section_editing = True
+    controller.draw_cursor_guides(200, 300)
+    assert not app.canvas.live
+    app._section_editing = False
+    controller.draw_cursor_guides(-1, 0)
+    assert not app.canvas.live
+
+
+def test_percentage_rulers_reuse_same_geometry_and_restore_stacking():
+    from picture_capture.ui.controllers.canvas import (
+        clear_canvas_for_redraw, discard_percentage_rulers,
+    )
+    class LiveCanvas(_Canvas):
+        def __init__(self):
+            super().__init__()
+            self.live = {}
+            self.serial = 0
+            self.coord_calls = []
+            self.configure_calls = []
+
+        def _add(self, args, kwargs):
+            self.serial += 1
+            self.live[self.serial] = (args, kwargs)
+            return self.serial
+
+        create_line = lambda self, *a, **k: self._add(a, k)
+        create_text = create_line
+        create_rectangle = create_line
+
+        def find_withtag(self, tag):
+            assert tag == "ruler-margin||measurement-ruler"
+            return tuple(i for i, (_, kw) in self.live.items()
+                         if set(kw.get("tags", ())) & {"ruler-margin", "measurement-ruler"})
+
+        def delete(self, tag):
+            super().delete(tag)
+            rulers = set(self.find_withtag("ruler-margin||measurement-ruler"))
+            for i in tuple(self.live):
+                if (tag == "all" or (tag == "ruler-margin||measurement-ruler" and i in rulers)
+                        or (tag == "!(ruler-margin||measurement-ruler)" and i not in rulers)):
+                    del self.live[i]
+
+        def coords(self, item, *coords):
+            self.coord_calls.append(item)
+            _, kw = self.live[item]
+            self.live[item] = (coords, kw)
+
+        def itemconfigure(self, tag, **options):
+            self.configure_calls.append((tag, options))
+            for item, (coords, kw) in tuple(self.live.items()):
+                if tag in kw.get("tags", ()):
+                    self.live[item] = (coords, {**kw, **options})
+
+        def tag_raise(self, tag):
+            super().tag_raise(tag)
+            for i in self.find_withtag(tag):
+                self.live[i] = self.live.pop(i)
+
+    app = _App()
+    app.canvas = LiveCanvas()
+    canvas = app.canvas
+    controller = CanvasController(app)
+    controller.draw_percentage_rulers()
+    original = dict(canvas.live)
+    assert len(original) == 887
+    clear_canvas_for_redraw(app)
+    page = canvas.create_rectangle(0, 0, 10, 10, tags=("page",))
+    controller.draw_percentage_rulers()
+    assert canvas.serial == 888
+    assert tuple(canvas.live) == (page, *original)
+    assert all(canvas.live[i] == spec for i, spec in original.items())
+    clear_canvas_for_redraw(app)
+    app.view_scale = 0.5
+    controller.draw_percentage_rulers()
+    assert tuple(canvas.live) == tuple(original)
+    assert canvas.serial == 888
+    assert len(canvas.coord_calls) == 887
+    assert canvas.configure_calls == []
+    app.settings.ruler_color = "#123456"
+    controller.draw_percentage_rulers()
+    assert canvas.configure_calls == [("measurement-ruler", {"fill": "#123456"})]
+    app.appearance_mode = "dark"
+    controller.draw_percentage_rulers()
+    assert canvas.configure_calls == [
+        ("measurement-ruler", {"fill": "#123456"}),
+        ("ruler-margin", {"fill": "#20252b"}),
+    ]
+    assert len(canvas.coord_calls) == 887
+    controller.draw_percentage_rulers()
+    assert len(canvas.configure_calls) == 2
+    assert len(canvas.coord_calls) == 887
+    assert tuple(canvas.live) == tuple(original)
+    fresh = _App()
+    fresh.canvas = LiveCanvas()
+    fresh.view_scale = app.view_scale
+    fresh.settings.ruler_color = app.settings.ruler_color
+    fresh.appearance_mode = app.appearance_mode
+    CanvasController(fresh).draw_percentage_rulers()
+    assert list(canvas.live.values()) == list(fresh.canvas.live.values())
+    # A missing item must force a complete repaint, not a partial ruler.
+    canvas.live.pop(next(iter(canvas.live)))
+    controller.draw_percentage_rulers()
+    assert len(canvas.live) == 887
+    assert not set(original) & set(canvas.live)
+    # Interrupted update must remove the partial layer and invalidate its key.
+    import pytest
+    update = canvas.coords
+    def fail(*args, **kwargs):
+        raise RuntimeError("injected ruler update failure")
+    canvas.coords = fail
+    app.view_scale = 0.75
+    with pytest.raises(RuntimeError, match="injected ruler update failure"):
+        controller.draw_percentage_rulers()
+    assert not canvas.live and app._pc_ruler_render_key is None
+    canvas.coords = update
+    controller.draw_percentage_rulers()
+    assert len(canvas.live) == 887
+    configure = canvas.itemconfigure
+    canvas.itemconfigure = fail
+    app.settings.ruler_color = "#abcdef"
+    with pytest.raises(RuntimeError, match="injected ruler update failure"):
+        controller.draw_percentage_rulers()
+    assert not canvas.live and app._pc_ruler_render_key is None
+    canvas.itemconfigure = configure
+    controller.draw_percentage_rulers()
+    assert len(canvas.live) == 887
+    app.quick_bool_vars["show_rulers"].set(False)
+    controller.draw_percentage_rulers()
+    assert not canvas.live and app._pc_ruler_render_key is None
+    app.quick_bool_vars["show_rulers"].set(True)
+    controller.draw_percentage_rulers()
+    assert len(canvas.live) == 887
+    discard_percentage_rulers(app)
+    assert not canvas.live
+
+
+@pytest.mark.parametrize("op", ["zoom", "fit_page_width", "fit_page_height", "fit_single_column_width"])
+@pytest.mark.parametrize("cannot_read", [False, True])
+def test_view_scale_repaint_stages_draft_before_mutation(op, cannot_read):
+    app = _App()
+    app.settings.column_width = 150
+    app.settings.gutter = 5
+    app.entry_editor_bindings = [(object(), app.entries[0])]
+    app.review_window = None
+    prior = app.view_scale
+    actions = []
+
+    def stage():
+        assert app.view_scale == prior
+        actions.append("stage")
+        if cannot_read:
+            raise RuntimeError("input preserved")
+
+    app._sync_entry_editor_texts = stage
+    app.redraw = lambda: actions.append("redraw")
+    ctrl = CanvasController(app)
+    getattr(ctrl, op)(1.15) if op == "zoom" else getattr(ctrl, op)()
+    if cannot_read:
+        assert actions == ["stage"]
+        assert app.view_scale == prior
+        assert app.status_var.get() == "input preserved"
+    else:
+        assert actions == ["stage", "redraw"]
+        assert app.view_scale != prior
+
+
+def test_review_keeps_text_ownership_during_zoom():
+    app = _App()
+    app.entry_editor_bindings = [(object(), app.entries[0])]
+    app.review_window = object()
+    app._sync_entry_editor_texts = lambda: pytest.fail("Review owns the current editors")
+    CanvasController(app).zoom(1.15)
+    assert app.redraw_calls == 1
+
+
+@pytest.mark.parametrize("cannot_read", [False, True])
+def test_display_menu_preserves_drafts_or_leaves_previous_mode(cannot_read):
+    app = _App()
+    app.review_window = None
+    app.entry_editor_bindings = [(object(), app.entries[0])]
+    app.display_mode_var.set("仅原图")
+    actions = []
+
+    def stage():
+        assert not app.hide_var.get()
+        actions.append("stage")
+        if cannot_read:
+            raise RuntimeError("input preserved")
+
+    app._sync_entry_editor_texts = stage
+    app.redraw = lambda: actions.append("redraw")
+    CanvasController(app).apply_display_mode()
+    assert actions == (["stage"] if cannot_read else ["stage", "redraw"])
+    assert app.hide_var.get() is not cannot_read
+    assert app.display_mode_var.get() == ("原图+标注" if cannot_read else "仅原图")
+
+
+@pytest.mark.parametrize("cannot_read", [False, True])
+def test_hide_checkbox_preserves_text_before_destroying_overlays(cannot_read):
+    app = _App()
+    app.hide_var.set(True)  # Tk checkbutton has already flipped this.
+    app.entry_editor_bindings = [(object(), app.entries[0])]
+    app.review_window = None
+    actions = []
+
+    def stage():
+        actions.append("stage")
+        if cannot_read:
+            raise RuntimeError("input preserved")
+
+    app._sync_entry_editor_texts = stage
+    app.redraw = lambda: actions.append("redraw")
+    CanvasController(app).toggle_hide_overlays()
+    assert actions == (["stage"] if cannot_read else ["stage", "redraw"])
+    assert app.hide_var.get() is not cannot_read
+
+
+def test_fit_preserves_scroll_reset_without_repainting_already_fitted_page():
+    app = _App()
+    controller = CanvasController(app)
+    app.view_scale = 1.024
+    controller.fit_page_width()
+    assert app.redraw_calls == 0
+    assert app.canvas.xmoves == [0.0]
+    app.view_scale = 0.412
+    controller.fit_page_height()
+    assert app.redraw_calls == 0
+    assert app.canvas.ymoves == [0.0]
+    # Missing photo is an invalidated display, not a cache hit.
+    app.photo = None
+    controller.fit_page_height()
+    assert app.redraw_calls == 1

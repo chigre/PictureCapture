@@ -75,7 +75,9 @@ def test_single_line_parallel_source_keeps_page_files_independent_and_log_coordi
     assert 'PARALLEL_WORKERS_KEY = "parallel_workers"' in source
     assert "resolve_crop_worker_count(configured)" in source
     assert "split_single_lines(" in page_job
-    assert "merge_page_line_images(" in page_job
+    assert "if merge_by_page:" in page_job
+    assert "_export_single_line_crops(" in page_job
+    assert "merge=merge" in page_job
     assert "append_crop_log(" not in page_job
     assert "append_crop_log(project_root, records)" in coordinator
     assert "max_workers=workers" in coordinator

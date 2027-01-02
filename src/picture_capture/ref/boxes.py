@@ -82,7 +82,11 @@ def ref_sample_root(project_root: Path) -> Path:
 def ref_box_ticket(image_path: Path) -> str | None:
     path = ref_box_path(image_path)
     try:
-        return sha256(path.read_bytes()).hexdigest()
+        digest = sha256()
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
     except FileNotFoundError:
         return None
 

@@ -115,6 +115,13 @@ def _compare_page_word_sequences(page: str, old_words: list[str], new_words: lis
     unchanged headwords, so a newly inserted row normally appears as an insert
     rather than turning every following row into a false modification.
     """
+    # Identical ordinary text lists need no sequence alignment. Repeated
+    # headwords can otherwise make even an unchanged page expensive.
+    if (type(old_words) is list and type(new_words) is list
+            and len(old_words) == len(new_words)
+            and all(type(a) is str and type(b) is str and a == b
+                    for a, b in zip(old_words, new_words))):
+        return []
     changes: list[dict[str, object]] = []
     matcher = difflib.SequenceMatcher(a=list(old_words), b=list(new_words), autojunk=False)
     for tag, i1, i2, j1, j2 in matcher.get_opcodes():

@@ -33,6 +33,7 @@ def build_illustrated_profile_controls(app: Any, parent: ttk.Frame):
     root = ttk.Frame(parent)
     root.pack(fill="x", padx=2, pady=3)
     values: dict[str, tk.Variable] = {}
+    displayed: dict[str, Any] = {}
 
     def line(label: str) -> ttk.Frame:
         frame = ttk.Frame(root)
@@ -40,12 +41,33 @@ def build_illustrated_profile_controls(app: Any, parent: ttk.Frame):
         ttk.Label(frame, text=label, width=16).pack(side="left")
         return frame
 
+    def refresh_field(field: str) -> None:
+        value = getattr(app.settings, field)
+        if field == "illustrated_grouping_mode":
+            value = GROUP_LABELS.get(value, GROUP_LABELS["auto"])
+        elif isinstance(value, float):
+            # Preserve the exact stored percentage, including values beyond
+            # six significant digits. Merely viewing a Profile is not an edit.
+            value = str(value).removesuffix(".0")
+        var = values[field]
+        var.set(value)
+        displayed[field] = var.get()
+
     def commit(field: str, transform=lambda value: value) -> None:
         if updating[0] or not profile_changes_allowed(app):
             return
+        raw = values[field].get()
+        # FocusOut/Return may arrive without any user edit (even after
+        # another Profile view has changed the canonical setting).
+        if field in displayed and raw == displayed[field]:
+            refresh_field(field)
+            return
         previous = getattr(app.settings, field)
         try:
-            candidate = transform(values[field].get())
+            candidate = transform(raw)
+            if candidate == previous:
+                refresh_field(field)
+                return
             setattr(app.settings, field, candidate)
             validate_illustrated_preferences(app.settings)
         except (TypeError, ValueError) as exc:
@@ -54,6 +76,7 @@ def build_illustrated_profile_controls(app: Any, parent: ttk.Frame):
             refresh()
             return
         persist_profile_changes(app)
+        refresh_field(field)
 
     def text_field(field: str, label: str, *, caster=str) -> None:
         frame = line(label)
@@ -125,13 +148,8 @@ def build_illustrated_profile_controls(app: Any, parent: ttk.Frame):
     def refresh():
         updating[0] = True
         try:
-            for field, var in values.items():
-                value = getattr(app.settings, field)
-                if field == "illustrated_grouping_mode":
-                    value = GROUP_LABELS.get(value, GROUP_LABELS["auto"])
-                elif isinstance(value, float):
-                    value = f"{value:g}"
-                var.set(value)
+            for field in values:
+                refresh_field(field)
         finally:
             updating[0] = False
 
@@ -192,6 +210,8 @@ def build_layout_kind_control(app: Any, parent: ttk.Frame,
         if key not in KINDS:
             return
         old = app.settings.dictionary_layout_kind
+        if key == old:
+            return
         app.settings.dictionary_layout_kind = key
         try:
             validate_illustrated_preferences(app.settings)
@@ -208,6 +228,9 @@ def build_layout_kind_control(app: Any, parent: ttk.Frame,
         page = getattr(app, "current_page", None)
         key = next((kind for kind, text in PAGE_LABELS.items() if text == page_var.get()), None)
         if page is None or key not in (*PAGE_KINDS, "default"):
+            return
+        overrides = getattr(app.settings, "illustrated_page_overrides", {}) or {}
+        if key == overrides.get(page.name, "default"):
             return
         set_page_kind(app.settings, page, key)
         persist_profile_changes(app)

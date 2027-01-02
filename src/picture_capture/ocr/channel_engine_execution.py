@@ -8,6 +8,10 @@ Paddle import occurs here; source-pixel boxes and engine failures are unchanged.
 from __future__ import annotations
 from typing import Any, TYPE_CHECKING
 
+from PIL import Image as _PillowImage
+
+from .tesseract_subprocess import encode_tesseract_png
+
 if TYPE_CHECKING:
     from PIL import Image
     from ..ocr_channel import OcrChannelCandidate, OcrChannelRecord, OcrChannelResult
@@ -32,8 +36,14 @@ def run_paddle_raw(
 
     active = engine or self.get_paddle_engine()
     try:
+        normalized = normalize_page_rgb(image)
+        try:
+            pixels = np.asarray(normalized)
+        finally:
+            if normalized is not image and type(normalized) is _PillowImage.Image:
+                normalized.close()
         results = list(active.predict(
-            np.asarray(normalize_page_rgb(image)),
+            pixels,
             use_doc_orientation_classify=False,
             use_doc_unwarping=False,
             use_textline_orientation=bool(
@@ -67,7 +77,11 @@ def run_paddle_records(
             max_long_side=getattr(self.settings, "paddle_max_input_side", 2800),
             mode=getattr(self.settings, "paddle_preprocessing", "original"),
         )
-        results = self.run_paddle_raw(prepared, engine=engine)
+        try:
+            results = self.run_paddle_raw(prepared, engine=engine)
+        finally:
+            if prepared is not image and isinstance(prepared, _PillowImage.Image):
+                prepared.close()
         records: tuple[OcrChannelRecord, ...] = ()
         if results:
             records = normalize_paddle_result(results[0])
@@ -112,8 +126,9 @@ def run_tesseract_records(
         )
         if not resolved:
             raise RuntimeError("未找到 Tesseract OCR")
-        payload = BytesIO()
-        normalize_page_rgb(image).save(payload, format="PNG")
+        encoded = encode_tesseract_png(
+            image, normalize_rgb=normalize_page_rgb, buffer_factory=BytesIO,
+        )
         effective_psm = max(1, int(psm))
         command = [
             str(resolved),
@@ -127,7 +142,7 @@ def run_tesseract_records(
         ]
         proc = subprocess.run(
             command,
-            input=payload.getvalue(),
+            input=encoded,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             check=False,
@@ -224,14 +239,13 @@ def run_lens_records(
         return self._lens_runner(image)
     participates = self.plan.lens_mode != "diagnostic"
     try:
+        configured_confidence = getattr(self.settings, "paddle_lens_default_confidence", 0.82)
+        # Zero is explicit, not an unset project value.
         confidence_default = float(
-            default_confidence
-            if default_confidence is not None
-            else (
-                getattr(self.settings, "paddle_lens_default_confidence", 0.82)
-                or 0.82
-            )
+            default_confidence if default_confidence is not None
+            else 0.82 if configured_confidence is None else configured_confidence
         )
+        configured_timeout = getattr(self.settings, "paddle_lens_timeout", 60)
         records, text, version = run_google_lens(
             normalize_page_rgb(image),
             language=str(
@@ -246,7 +260,7 @@ def run_lens_records(
             timeout=int(
                 timeout
                 if timeout is not None
-                else (getattr(self.settings, "paddle_lens_timeout", 60) or 60)
+                else 60 if configured_timeout is None else configured_timeout
             ),
             default_confidence=confidence_default,
         )

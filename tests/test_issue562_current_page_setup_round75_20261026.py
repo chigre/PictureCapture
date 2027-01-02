@@ -110,12 +110,13 @@ def test_rejected_guard_never_snapshots_or_checks_mask(tmp_path, failing_guard):
         assert app.events == ["guard", ("geometry", "自动画线")]
 
 
-def test_missing_saved_illustrations_blocks_detection_without_mutation(tmp_path):
+def test_missing_saved_illustrations_continues_detection_without_mutation(tmp_path):
     app = FakeApp(tmp_path, "paddleocr")
     initial_settings = app.settings
     initial_entries = list(app.entries)
     events = []
-    assert prepare_current_page_detection(app, deps=deps(events, missing=True)) is None
+    snapshot = prepare_current_page_detection(app, deps=deps(events, missing=True))
+    assert isinstance(snapshot, CurrentPageDetectionSnapshot)
     assert app.settings is initial_settings
     assert app.entries == initial_entries
     assert "当前页缺少 PPP 插图数据" in app.status_var.value

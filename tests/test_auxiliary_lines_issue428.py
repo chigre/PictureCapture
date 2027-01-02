@@ -2,6 +2,8 @@
 from pathlib import Path
 from types import SimpleNamespace
 
+
+import pytest
 from picture_capture.crop.auxiliary_lines import (
     AuxiliaryLine, AuxiliaryLineEdits, auxiliary_line_path,
     read_auxiliary_lines, write_auxiliary_lines,
@@ -235,8 +237,8 @@ def test_auxiliary_line_add_delete_chip_does_not_create_pdic_entries(monkeypatch
         redraw=lambda: None,
     )
     saves = []
-    monkeypatch.setattr(mod, "write_auxiliary_lines",
-                        lambda _page, lines: saves.append(list(lines)))
+    monkeypatch.setattr(mod, "publish_auxiliary_edit",
+                        lambda _page, lines, _expected: saves.append(list(lines)))
     # This test's minimal geometry intentionally omits real ColumnPath data.
     # The controller's lane-mapping dependency is covered by production tests.
     monkeypatch.setattr(mod, "column_index_for_click",
@@ -396,3 +398,110 @@ def test_auxiliary_preview_gaps_have_no_output_filenames_or_pdic_entries():
     preview_source = (root / "ui/main_canvas_render_workflow.py").read_text(encoding="utf-8")
     assert 'text="【辅助不切】"' in preview_source
     assert '"auxiliary-gap"' in preview_source
+
+
+@pytest.mark.parametrize("bad_lines", [42, None, {"x": 4, "y": 8}, [{"x": 4, "y": 8}, None]])
+def test_auxiliary_corruption_does_not_authorize_overwriting_manual_bytes(tmp_path, bad_lines):
+    import json
+    from types import SimpleNamespace
+
+    from picture_capture.crop.auxiliary_lines import FORMAT, auxiliary_line_path
+    from picture_capture.ui.auxiliary_line_controller import AuxiliaryLineController
+
+    page = tmp_path / "scan.png"
+    sidecar = auxiliary_line_path(page)
+    sidecar.parent.mkdir(parents=True)
+    original = json.dumps({"format": FORMAT, "lines": bad_lines}).encode()
+    sidecar.write_bytes(original)
+    notices = []
+    app = SimpleNamespace(current_page=page, status_var=SimpleNamespace(set=notices.append))
+    controller = AuxiliaryLineController(app)
+    controller.load_page(page)
+    controller._source_line = lambda x, y: AuxiliaryLine(x, y)
+    app.redraw = lambda: None
+    controller.add(12, 34)
+    assert sidecar.read_bytes() == original
+    assert app._auxiliary_edits.lines == []
+    assert notices and "辅助线" in notices[-1]
+    assert isinstance(read_auxiliary_lines(page), list)
+
+    write_auxiliary_lines(page, [AuxiliaryLine(4, 8)])
+    controller.load_page(page)
+    controller.add(12, 34)
+    assert read_auxiliary_lines(page) == [AuxiliaryLine(4, 8), AuxiliaryLine(12, 34)]
+
+
+def test_auxiliary_edit_does_not_overwrite_newer_disk_bytes(tmp_path):
+    from picture_capture.ui.auxiliary_line_controller import AuxiliaryLineController
+
+    page = tmp_path / "page.png"
+    original = [AuxiliaryLine(1, 2)]
+    path = write_auxiliary_lines(page, original)
+    notices = []
+    app = SimpleNamespace(current_page=page, status_var=SimpleNamespace(set=notices.append),
+                          redraw=lambda: None)
+    controller = AuxiliaryLineController(app)
+    controller.load_page(page)
+    controller._source_line = lambda x, y: AuxiliaryLine(x, y)
+    newer = [AuxiliaryLine(3, 4)]
+    write_auxiliary_lines(page, newer)
+    newer_bytes = path.read_bytes()
+    controller.add(12, 34)
+    assert path.read_bytes() == newer_bytes
+    assert app._auxiliary_edits.lines == original
+    assert "重新加载" in notices[-1]
+
+
+def test_auxiliary_failed_replace_keeps_saved_lines_and_undo_history(tmp_path, monkeypatch):
+    from picture_capture.crop import auxiliary_lines as owner
+    from picture_capture.ui.auxiliary_line_controller import AuxiliaryLineController
+
+    page = tmp_path / "page.png"
+    original = [AuxiliaryLine(1, 2)]
+    path = write_auxiliary_lines(page, original)
+    original_bytes = path.read_bytes()
+    notices = []
+    app = SimpleNamespace(current_page=page, status_var=SimpleNamespace(set=notices.append),
+                          redraw=lambda: None, auxiliary_mode_var=SimpleNamespace(get=lambda: True))
+    controller = AuxiliaryLineController(app)
+    controller.load_page(page)
+    controller._source_line = lambda x, y: AuxiliaryLine(x, y)
+
+    def reject(*_):
+        raise PermissionError("test denied publish")
+
+    with monkeypatch.context() as faults:
+        faults.setattr(owner.os, "replace", reject)
+        controller.add(12, 34)
+        assert path.read_bytes() == original_bytes
+        assert app._auxiliary_edits.lines == original
+        assert "未保存" in notices[-1]
+    assert list(path.parent.iterdir()) == [path]
+    controller.add(12, 34)
+    assert read_auxiliary_lines(page) == original + [AuxiliaryLine(12, 34)]
+    controller.undo()
+    assert read_auxiliary_lines(page) == original
+    controller.undo()
+    assert read_auxiliary_lines(page) == original
+
+
+def test_auxiliary_in_section_gap_warns_and_leaves_saved_sidecar_unchanged(tmp_path):
+    from picture_capture.persistence.page_sections import PageSection
+    from picture_capture.ui.auxiliary_line_controller import AuxiliaryLineController
+
+    page = tmp_path / "page.png"
+    saved = [AuxiliaryLine(10, 50)]
+    path = write_auxiliary_lines(page, saved)
+    before = path.read_bytes()
+    notices = []
+    geometry = _Geometry()
+    geometry.top, geometry.bottom = 0, 400
+    app = SimpleNamespace(current_page=page, page_sections=[PageSection(20, 110), PageSection(230, 350)],
+                          _get_cached_display_geometry=lambda: geometry,
+                          status_var=SimpleNamespace(set=notices.append))
+    controller = AuxiliaryLineController(app)
+    controller.load_page(page)
+    controller.add(15, 180)
+    assert "SECTION" in notices[-1]
+    assert app._auxiliary_edits.lines == saved
+    assert path.read_bytes() == before

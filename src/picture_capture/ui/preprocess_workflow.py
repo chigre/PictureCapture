@@ -8,7 +8,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from .settings.publication_guard import publish_project_settings, project_publication_warning
 from ..preprocess.persistence import open_analysis_image
+from ..preprocess.canvas import validate_unified_canvas_size
 from ..preprocess.storage import (
     preprocess_companion_paths,
     publish_processed_page,
@@ -70,7 +72,33 @@ class PreprocessUiDeps:
     AUTO_FONT_FAMILY: object
 
 
-def _preprocess_mode_active(self, deps: PreprocessUiDeps) -> bool:
+def resolve_pipeline_dependency(name: str):
+    """Resolve the closed set of historical app preprocessing exports lazily."""
+    if name == "perspective_from_quad":
+        from ..preprocess.geometry import perspective_from_quad
+        return perspective_from_quad
+    if name in {"preprocess_result_summary", "export_summary_csv"}:
+        # Reporting imports the orthogonal geometry constants; it is not a
+        # dependency of ordinary scanning or proofreading.
+        from ..preprocess import reporting
+        return getattr(reporting, "result_summary" if name == "preprocess_result_summary" else name)
+    alias = {
+        "preprocess_analysis_is_current": "analysis_is_current",
+        "analyze_preprocess_path": "analyze_preprocess_path",
+        "geometry_corrected_image": "geometry_corrected_image",
+        "overlay_excluded_regions": "overlay_excluded_regions",
+        "preprocess_metadata_output_root": "preprocess_metadata_output_root",
+        "save_processed_page": "save_processed_page",
+        "save_review_preview": "save_review_preview",
+        "export_diagnostic_json": "export_diagnostic_json",
+    }.get(name)
+    if alias is None:
+        raise AttributeError(f"unknown application preprocessing dependency: {name}")
+    from ..preprocess import pipeline
+    return getattr(pipeline, alias)
+
+
+def _preprocess_mode_active(self, deps: PreprocessUiDeps | None) -> bool:
     return bool(
         hasattr(self, "preprocess_mode_var") and self.preprocess_mode_var.get()
     )
@@ -79,7 +107,7 @@ def _preprocess_mode_active(self, deps: PreprocessUiDeps) -> bool:
 def _preprocess_config(self, deps: PreprocessUiDeps) -> tuple[int, bool, str]:
     try:
         safety = int(round(float(str(self.preprocess_safety_var.get()).strip())))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         safety = int(getattr(self.settings, "preprocess_safety_margin_px", 20))
     safety = max(0, min(500, safety))
     geometry_label = str(self.preprocess_geometry_var.get() or "").strip()
@@ -105,7 +133,7 @@ def _preprocess_export_config(
     def bounded_int(variable, setting_name: str) -> int:
         try:
             value = int(round(float(str(variable.get()).strip())))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             value = int(getattr(self.settings, setting_name, 0) or 0)
         return max(0, min(100000, value))
 
@@ -152,6 +180,7 @@ def _preprocess_export_config(
 
 def _preprocess_export_settings_changed(self, deps: PreprocessUiDeps, _event=None) -> None:
     settings_path = deps.settings_path
+    settings_failed = False
     (
         enabled, mode, width, height,
         margin_top, margin_bottom, margin_left, margin_right,
@@ -163,6 +192,19 @@ def _preprocess_export_settings_changed(self, deps: PreprocessUiDeps, _event=Non
     self.preprocess_export_margin_bottom_var.set(str(margin_bottom))
     self.preprocess_export_margin_left_var.set(str(margin_left))
     self.preprocess_export_margin_right_var.set(str(margin_right))
+    values = {
+        "preprocess_export_canvas_enabled": enabled, "preprocess_export_canvas_mode": mode,
+        "preprocess_export_canvas_width": width, "preprocess_export_canvas_height": height,
+        "preprocess_export_margin_top": margin_top, "preprocess_export_margin_bottom": margin_bottom,
+        "preprocess_export_margin_left": margin_left, "preprocess_export_margin_right": margin_right,
+        "preprocess_export_align_x": align_x, "preprocess_export_align_y": align_y,
+    }
+    if (all(getattr(self.settings, name, None) == value for name, value in values.items())
+            and (self.project is None or all(
+                getattr(self.project.settings, name, None) == value for name, value in values.items()))):
+        if project_publication_warning(self):
+            self.status_var.set("预处理参数已在当前会话生效，磁盘配置未确认；请核对后重新加载项目。")
+        return
     self.settings.preprocess_export_canvas_enabled = enabled
     self.settings.preprocess_export_canvas_mode = mode
     self.settings.preprocess_export_canvas_width = width
@@ -185,19 +227,31 @@ def _preprocess_export_settings_changed(self, deps: PreprocessUiDeps, _event=Non
         self.project.settings.preprocess_export_align_x = align_x
         self.project.settings.preprocess_export_align_y = align_y
         try:
-            self.settings.to_json(settings_path(self.project.root))
-        except OSError:
-            pass
+            publish_project_settings(self, self.project, self.settings,
+                                     settings_path(self.project.root), label="预处理参数")
+        except (OSError, RuntimeError, ValueError):
+            settings_failed = True
     if self._preprocess_mode_active():
         self._set_current_preprocess_status(
             self._preprocess_result_for_page(self.current_index)
         )
+    if settings_failed:
+        self.status_var.set("预处理参数已在当前会话生效，磁盘配置未确认；请核对后重新加载项目。")
 
 
 def _preprocess_settings_changed(self, deps: PreprocessUiDeps, _event=None) -> None:
     settings_path = deps.settings_path
+    settings_failed = False
     safety, auto_deskew, geometry_mode = self._preprocess_config()
     self.preprocess_safety_var.set(str(safety))
+    values = {"preprocess_safety_margin_px": safety, "preprocess_auto_deskew": auto_deskew,
+              "preprocess_geometry_mode": geometry_mode}
+    if (all(getattr(self.settings, name, None) == value for name, value in values.items())
+            and (self.project is None or all(
+                getattr(self.project.settings, name, None) == value for name, value in values.items()))):
+        if project_publication_warning(self):
+            self.status_var.set("预处理参数已在当前会话生效，磁盘配置未确认；请核对后重新加载项目。")
+        return
     self.settings.preprocess_safety_margin_px = safety
     self.settings.preprocess_auto_deskew = auto_deskew
     self.settings.preprocess_geometry_mode = geometry_mode
@@ -206,14 +260,17 @@ def _preprocess_settings_changed(self, deps: PreprocessUiDeps, _event=None) -> N
         self.project.settings.preprocess_auto_deskew = auto_deskew
         self.project.settings.preprocess_geometry_mode = geometry_mode
         try:
-            self.settings.to_json(settings_path(self.project.root))
-        except OSError:
-            pass
+            publish_project_settings(self, self.project, self.settings,
+                                     settings_path(self.project.root), label="预处理参数")
+        except (OSError, RuntimeError, ValueError):
+            settings_failed = True
     self._preprocess_photo = None
     self._preprocess_photo_cache_key = None
     if self._preprocess_mode_active() and self.project and self.current_page:
         self.preprocess_status_var.set("预处理参数已改变；当前页结果需要重新分析。")
         self.analyze_preprocess_current(silent=True)
+    if settings_failed:
+        self.status_var.set("预处理参数已在当前会话生效，磁盘配置未确认；请核对后重新加载项目。")
 
 
 def _set_workspace_preprocess_locked(self, deps: PreprocessUiDeps, locked: bool) -> None:
@@ -384,7 +441,6 @@ def _default_preprocess_corner_quad(deps: PreprocessUiDeps, image: Image.Image) 
 def edit_preprocess_corners(self, deps: PreprocessUiDeps) -> None:
     AUTO_FONT_FAMILY = deps.AUTO_FONT_FAMILY
     tk = deps.tk
-    font = deps.font
     messagebox = deps.messagebox
     ttk = deps.ttk
     Image = deps.Image
@@ -675,7 +731,6 @@ def _set_current_preprocess_status(self, deps: PreprocessUiDeps, analysis: Prepr
 def analyze_preprocess_current(self, deps: PreprocessUiDeps, *, silent: bool = False) -> None:
     replace = deps.replace
     messagebox = deps.messagebox
-    PreprocessAnalysis = deps.PreprocessAnalysis
     analyze_preprocess_path = deps.analyze_preprocess_path
     load_manual_perspective_quad = deps.load_manual_perspective_quad
     preprocess_result_summary = deps.preprocess_result_summary
@@ -1028,7 +1083,6 @@ def show_preprocess_diagnostics(self, deps: PreprocessUiDeps) -> None:
 
 def promote_preprocessed_working_images(self, deps: PreprocessUiDeps) -> None:
     """Replace root working scans with the verified processed export set."""
-    json = deps.json
     messagebox = deps.messagebox
     pdic_path = deps.pdic_path
     promote_processed_pages = deps.promote_processed_pages
@@ -1265,12 +1319,10 @@ def export_preprocess_images(self, deps: PreprocessUiDeps) -> None:
         align_y,
     ) = self._preprocess_export_config()
     if canvas_enabled and canvas_mode == "custom":
-        if canvas_width <= 0 or canvas_height <= 0:
-            messagebox.showerror(
-                "统一最终页面",
-                "指定页面尺寸时，宽度和高度都必须大于 0 px。",
-                parent=self,
-            )
+        try:
+            validate_unified_canvas_size(canvas_width, canvas_height)
+        except ValueError as exc:
+            messagebox.showerror("统一最终页面", str(exc), parent=self)
             return
 
     output = preprocess_processed_output_root(project.root)
@@ -1326,6 +1378,14 @@ def export_preprocess_images(self, deps: PreprocessUiDeps) -> None:
                 requested_height = canvas_height
             effective_width = max(requested_width, minimum_page_width)
             effective_height = max(requested_height, minimum_page_height)
+            try:
+                validate_unified_canvas_size(effective_width, effective_height)
+            except ValueError as exc:
+                # Validate the resolved batch maximum before scheduling even
+                # the first publication. No existing image/diagnostic changes.
+                self.status_var.set(str(exc))
+                messagebox.showerror("统一最终页面", str(exc), parent=self)
+                return
         else:
             requested_width = 0
             requested_height = 0
@@ -1475,26 +1535,38 @@ def _get_preprocess_display_photo(
                 corrected = geometry_corrected_image(source, analysis)
             self._preprocess_corrected_image = corrected
             self._preprocess_corrected_image_key = corrected_key
-        display = self._preprocess_corrected_image.resize(
-            size, Image.Resampling.LANCZOS
-        )
+        preview_source = self._preprocess_corrected_image
     else:
         self._preprocess_corrected_image = None
         self._preprocess_corrected_image_key = None
-        display = self.image.resize(size, Image.Resampling.LANCZOS)
-    display = themed_display_image(display, self.appearance_mode)
-    if analysis is not None:
-        sx = size[0] / self._preprocess_corrected_image.width
-        sy = size[1] / self._preprocess_corrected_image.height
-        x0, y0, x1, y1 = analysis.crop_box
-        display = overlay_excluded_regions(
-            display,
-            (
-                round(x0 * sx), round(y0 * sy),
-                round(x1 * sx), round(y1 * sy),
-            ),
-        )
-    self._preprocess_photo = ImageTk.PhotoImage(display)
+        preview_source = self.image
+    # Pillow's same-size resize still allocates a full pixel copy. The
+    # theme and crop overlays are read-only, as is the copy into Tk.
+    resized = (preview_source if preview_source.size == size
+               else preview_source.resize(size, Image.Resampling.LANCZOS))
+    themed = display = resized
+    try:
+        themed = display = themed_display_image(resized, self.appearance_mode)
+        if analysis is not None:
+            sx = size[0] / preview_source.width
+            sy = size[1] / preview_source.height
+            x0, y0, x1, y1 = analysis.crop_box
+            display = overlay_excluded_regions(
+                themed,
+                (
+                    round(x0 * sx), round(y0 * sy),
+                    round(x1 * sx), round(y1 * sy),
+                ),
+            )
+        self._preprocess_photo = ImageTk.PhotoImage(display)
+    finally:
+        # Tk has copied the display pixels. Keep only the borrowed sources,
+        # even if the theme, overlay, or Tk upload raised after allocating.
+        owned = {id(image): image for image in (resized, themed, display)
+                 if image is not preview_source and image is not self.image
+                 and isinstance(image, Image.Image)}
+        for image in owned.values():
+            image.close()
     self._preprocess_photo_cache_key = key
     return self._preprocess_photo
 

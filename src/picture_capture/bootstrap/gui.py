@@ -21,7 +21,7 @@ def prepare_gui_application() -> Any:
 
     from .core import build_core_services
 
-    core_services = build_core_services()
+    build_core_services()
 
     # Product UI terminology is source-native; GUI bootstrap no longer mutates
     # Tk/ttk widget constructors or StringVar methods.

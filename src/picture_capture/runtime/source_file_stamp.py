@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import os
-from hashlib import sha256
+from hashlib import file_digest, sha256
+from io import BufferedReader
 from pathlib import Path
 from typing import BinaryIO
 
@@ -39,6 +40,19 @@ def source_file_stamp(stream: BinaryIO) -> tuple[int, ...]:
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, change_time
 
 
+def duplicate_source_reader(source: BinaryIO) -> BinaryIO:
+    """Let the decoder close its stream while the original handle remains a witness."""
+    handle = os.dup(source.fileno())
+    try:
+        return os.fdopen(handle, "rb")
+    except BaseException:
+        try:
+            os.close(handle)
+        except OSError:
+            pass
+        raise
+
+
 def source_file_digest(path: Path, *, stamp=source_file_stamp) -> tuple[tuple[int, ...], bytes]:
     """Stream the complete source and reject metadata changes during the read."""
     with path.open("rb") as stream:
@@ -49,9 +63,14 @@ def source_stream_digest(stream: BinaryIO, *, stamp=source_file_stamp) -> tuple[
     """Hash the same open file a caller will decode, then rewind it."""
     stream.seek(0)
     before = stamp(stream)
-    digest = sha256()
-    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-        digest.update(chunk)
+    if type(stream) is BufferedReader:
+        # Native binary files support reusable readinto storage. Retain the
+        # read contract for custom streams and injected readers.
+        digest = file_digest(stream, sha256)
+    else:
+        digest = sha256()
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
     if stamp(stream) != before:
         raise OSError("源图已变化，请重新加载页面后重试")
     stream.seek(0)

@@ -12,6 +12,8 @@ from tkinter import font as tkfont, ttk
 from typing import Any
 
 from .compat import screen_work_area
+from .page_index_seed import reconcile_native_page_rows
+from .deferred_workspace_panel import DeferredWorkspacePanel, tag_popup_wheel_subtree
 
 from .compact_display_menu import build_compact_display_menu
 from .compact_headword_profile_menu import build_headword_profile_menu
@@ -48,7 +50,7 @@ TASK_GROUPS = (
 )
 
 
-# Approved pastel backgrounds and legible text for 普 / O / 校.
+# Approved pastel backgrounds and legible text for 普 / O / 校 / 禁.
 # Colours in each tuple: (background, foreground, hover/pressed background).
 # Classic Tk.Button avoids native ttk themes ignoring coloured backgrounds.
 MACARON_ACTION_COLORS = {
@@ -64,22 +66,30 @@ MACARON_ACTION_COLORS = {
         "light": ("#C4EAD8", "#245C47", "#AEDFC8"),
         "dark": ("#376A58", "#E9FFF3", "#477B65"),
     },
-    "存": {
-        "light": ("#FFF1B8", "#66501F", "#FFE69B"),
-        "dark": ("#6A5933", "#FFF4D2", "#806C40"),
+    "禁": {
+        "light": ("#E5E7EB", "#374151", "#D1D5DB"),
+        "dark": ("#4B5563", "#F3F4F6", "#5B6777"),
     },
 }
 
 
-def _macaron_action_colors(label: str, mode: str) -> tuple[str, str, str]:
-    return MACARON_ACTION_COLORS[label][
-        "dark" if str(mode).lower() == "dark" else "light"
-    ]
+LINE_LOCK_ACTIVE_COLORS = {
+    "light": ("#F4A6A6", "#6B1F1F", "#E98787"),
+    "dark": ("#8D3434", "#FFF1F1", "#A94747"),
+}
+
+
+def _macaron_action_colors(label: str, mode: str, *, locked: bool = False) -> tuple[str, str, str]:
+    theme = "dark" if str(mode).lower() == "dark" else "light"
+    if label == "禁" and locked:
+        return LINE_LOCK_ACTIVE_COLORS[theme]
+    return MACARON_ACTION_COLORS[label][theme]
 
 
 def _apply_macaron_button_appearance(button: tk.Button, mode: str) -> None:
     background, foreground, hovered = _macaron_action_colors(
         button._pc_macaron_label, mode,
+        locked=bool(getattr(button, "_pc_lock_active", False)),
     )
     button.configure(
         bg=hovered if button._pc_macaron_hovered else background,
@@ -92,6 +102,8 @@ def refresh_macaron_action_buttons(app: Any) -> None:
     for button in getattr(app, "workspace_macaron_buttons", ()):
         try:
             if button.winfo_exists():
+                if getattr(button, "_pc_macaron_label", "") == "禁":
+                    button._pc_lock_active = bool(getattr(app, "_line_edit_locked", False))
                 _apply_macaron_button_appearance(button, app.appearance_mode)
         except (AttributeError, tk.TclError):
             # A previous toolbar may have been destroyed during mode changes.
@@ -102,8 +114,9 @@ def _create_macaron_action_button(
     app: Any, parent: tk.Misc, label: str, command: Any,
 ) -> tk.Button:
     """Build a centred pastel shortcut with reliable native-Tk colours."""
+    locked = label == "禁" and bool(getattr(app, "_line_edit_locked", False))
     background, foreground, hovered = _macaron_action_colors(
-        label, app.appearance_mode,
+        label, app.appearance_mode, locked=locked,
     )
     button = tk.Button(
         parent, text=label, width=2, command=command,
@@ -117,6 +130,7 @@ def _create_macaron_action_button(
     button._pc_skip_classic_appearance = True
     button._pc_macaron_label = label
     button._pc_macaron_hovered = False
+    button._pc_lock_active = locked
 
     def set_hover(hovered: bool) -> None:
         button._pc_macaron_hovered = hovered
@@ -191,6 +205,37 @@ def _draw_rail_icon(canvas: tk.Canvas, kind: str) -> None:
         circle(4, 4, 22, 22)
         canvas.create_text(13, 13, text="?", fill=ink, font=("TkDefaultFont", 12, "bold"))
 
+
+
+def _bind_shared_popup_wheel(popup, handlers):
+    """One Tcl callback per gesture, rather than three per menu descendant.
+
+    Insert the shared tag immediately after the widget's own tag: existing
+    instance handlers still run first, but the shared scroll handler can
+    stop the combobox/spinbox class and global wheel bindings just as before.
+    No user-controlled values are evaluated as Tcl scripts.
+    """
+    tag = f"PCWorkspaceWheel:{popup}"
+    root = popup._root()
+    registrations = []
+    for sequence, handler in handlers:
+        registrations.append((sequence, root.bind_class(tag, sequence, handler, add="+")))
+    tag_popup_wheel_subtree(popup, tag)
+
+    def release(event):
+        if event.widget is not popup:
+            return
+        for sequence, command in registrations:
+            try:
+                root.unbind_class(tag, sequence)
+                if command:
+                    root.deletecommand(command)
+            except (tk.TclError, AttributeError):
+                pass
+        registrations.clear()
+
+    popup.bind("<Destroy>", release, add="+")
+    return tag
 
 
 def install_workspace_tools(app: Any, sidebar: ttk.Frame, sidebar_host: ttk.Frame) -> None:
@@ -322,9 +367,21 @@ def install_workspace_tools(app: Any, sidebar: ttk.Frame, sidebar_host: ttk.Fram
     sections["一、版面参数"] = build_layout_menu(app, content)
     sections["二、显示设置"] = build_compact_display_menu(app, content)
     sections["三、共享 OCR 通道 / OCR画线"] = build_ocr_menu(app, content)
-    sections["三之一、OCR画线设置"] = build_headword_profile_menu(app, content)
+    # This panel owns only its private view of AppSettings. Unlike the
+    # other tools it has no required startup widgets or shared state traces.
+    def prepare_headword_panel(panel):
+        tag_popup_wheel_subtree(panel, app.workspace_tools_wheel_tag)
+        app._apply_current_appearance(panel)
+
+    sections["三之一、OCR画线设置"] = DeferredWorkspacePanel(
+        content, build=lambda parent: build_headword_profile_menu(app, parent),
+        prepare=prepare_headword_panel,
+    )
     sections["四、画线 / OCR / 插图 / 校对"] = build_drawing_menu(app, content)
     sections["五、后期词典制作"] = build_postproduction_menu(app, content)
+    # Only this view presents the derived page-ruler crop percentage. The
+    # authoritative crop width and its original autosave remain eager.
+    app._crop_width_equivalence.refresh_only_when(lambda: _crop_width_view_active(app))
     app.preprocess_panel = sections["图片预处理(前置)"]
     app.workspace_tools_sections = sections
     app.workspace_tools_scrollbar_refresh = refresh_scrollbar
@@ -342,14 +399,11 @@ def install_workspace_tools(app: Any, sidebar: ttk.Frame, sidebar_host: ttk.Fram
     # Give each control a direct wheel binding in addition to bind_all:
     # ttk comboboxes/spinboxes can consume MouseWheel at their class bindtag,
     # which otherwise prevents the event reaching the popup's scroll handler.
-    def bind_popup_wheel(widget: tk.Misc) -> None:
-        widget.bind("<MouseWheel>", scroll_menu_wheel, add="+")
-        widget.bind("<Button-4>", lambda e: scroll_menu(e, -3), add="+")
-        widget.bind("<Button-5>", lambda e: scroll_menu(e, 3), add="+")
-        for child in widget.winfo_children():
-            bind_popup_wheel(child)
-
-    bind_popup_wheel(popup)
+    app.workspace_tools_wheel_tag = _bind_shared_popup_wheel(popup, (
+        ("<MouseWheel>", scroll_menu_wheel),
+        ("<Button-4>", lambda e: scroll_menu(e, -3)),
+        ("<Button-5>", lambda e: scroll_menu(e, 3)),
+    ))
 
     rail_style = ttk.Style(app)
     # Explicit dimensions avoid the Windows light native theme adding several
@@ -715,9 +769,24 @@ def hide_workspace_tools(app: Any) -> str:
     return "break"
 
 
+def _crop_width_view_active(app: Any) -> bool:
+    return (getattr(app, "workspace_tools_visible", False)
+            and getattr(app, "workspace_tools_active", None) == "五、后期词典制作")
+
+
+def _refresh_crop_width_view(app: Any) -> None:
+    # A background layout may have replaced the cache since the last quick
+    # sync. Resolve from current page/settings before revealing its field.
+    if _crop_width_view_active(app):
+        link = getattr(app, "_crop_width_equivalence", None)
+        if link is not None:
+            link.refresh()
+
+
 def show_workspace_tools(app: Any) -> None:
     if not app.workspace_tools_visible:
         app.workspace_tools_visible = True
+        _refresh_crop_width_view(app)
         position_workspace_popup(app)
 
 
@@ -733,10 +802,16 @@ def show_all_sections(app: Any) -> None:
     choose_workspace_section(app, TASK_GROUPS[0][2])
 
 
-def choose_workspace_section(app: Any, title: str) -> None:
+def choose_workspace_section(app: Any, title: str) -> bool:
     section = app.workspace_tools_sections.get(title)
     if section is None:
-        return
+        return False
+    if isinstance(section, DeferredWorkspacePanel):
+        try:
+            section.ensure_ready()
+        except (tk.TclError, RuntimeError, ValueError) as exc:
+            app.status_var.set(f"工具面板打开失败，请重试：{exc}")
+            return False
     # Project Profile may have been edited in its wizard since the last menu
     # opening; re-read canonical settings instead of showing stale copies.
     refresh = getattr(section, "refresh_from_settings", None)
@@ -758,6 +833,8 @@ def choose_workspace_section(app: Any, title: str) -> None:
         if title_label is not None:
             title_label.unbind("<Button-1>")
     section.pack(side="top", fill="x")
+    app.workspace_tools_active = title
+    _refresh_crop_width_view(app)
     from ..illustration.profile import effective_page_kind
     heading = next(
         (label for label, _icon, section_title in TASK_GROUPS
@@ -772,6 +849,7 @@ def choose_workspace_section(app: Any, title: str) -> None:
     app.workspace_tools_canvas.yview_moveto(0)
     app.workspace_tools_content.update_idletasks()
     app.workspace_tools_scrollbar_refresh()
+    return True
 
 
 def show_workspace_task(app: Any, title: str | None) -> None:
@@ -779,8 +857,8 @@ def show_workspace_task(app: Any, title: str | None) -> None:
     if app.workspace_tools_visible and target == app.workspace_tools_active:
         hide_workspace_tools(app)
         return
-    app.workspace_tools_active = target
-    choose_workspace_section(app, target)
+    if not choose_workspace_section(app, target):
+        return
     show_workspace_tools(app)
     position_workspace_popup(app)
 
@@ -813,9 +891,13 @@ def compact_page_column_widths(
     widths: dict[str, int] = {}
     for index, key in enumerate(columns):
         header = max(minima.get(key, 25), int(measure(labels.get(key, key))) + 16)
-        samples = (str(row[index]) for row in rows if index < len(row))
+        if key == "page":
+            # Page names consume the remaining viewport, not their text width.
+            widths[key] = header
+            continue
+        samples = dict.fromkeys(str(row[index]) for row in rows if index < len(row))
         body = max((int(measure(value)) for value in samples), default=0) + 10
-        widths[key] = header if key == "page" else max(header, min(maxima.get(key, 80), body))
+        widths[key] = max(header, min(maxima.get(key, 80), body))
     if "page" in shown:
         remaining = int(rail_width) - sum(widths[key] for key in shown if key != "page")
         widths["page"] = max(widths["page"], remaining)
@@ -851,21 +933,39 @@ def size_compact_page_columns(app: Any) -> None:
 
 
 def refresh_compact_page_index(app: Any) -> None:
-    """Mirror page names and order without creating another page state."""
+    """Reconcile the compact mirror without rebuilding unchanged Tk rows."""
     mini = getattr(app, "workspace_mini_page_list", None)
     source = getattr(app, "page_list", None)
     if mini is None or source is None:
         return
     try:
         selected = source.selection()
-        mini.delete(*mini.get_children())
-        for iid in source.get_children():
-            values = source.item(iid, "values")
-            if len(values) >= 2:
-                mini.insert("", "end", iid=iid, values=values)
+        if not reconcile_native_page_rows(source, mini):
+            # Preserve alternate widgets and injected method behavior.
+            existing = set(mini.get_children())
+            desired = []
+            for iid in source.get_children():
+                values = source.item(iid, "values")
+                if len(values) < 2:
+                    continue
+                desired.append(iid)
+                if iid in existing:
+                    if tuple(map(str, mini.item(iid, "values"))) != tuple(map(str, values)):
+                        mini.item(iid, values=values)
+                else:
+                    mini.insert("", "end", iid=iid, values=values)
+            stale = existing.difference(desired)
+            if stale:
+                mini.delete(*stale)
+            if tuple(desired) != mini.get_children():
+                mini.set_children("", *desired)
+        current_selection = mini.selection()
         if selected and mini.exists(selected[0]):
-            mini.selection_set(selected[0])
-            mini.see(selected[0])
+            if current_selection != (selected[0],):
+                mini.selection_set(selected[0])
+                mini.see(selected[0])
+        elif current_selection:
+            mini.selection_remove(*current_selection)
         size_compact_page_columns(app)
     except tk.TclError:
         pass
@@ -901,8 +1001,8 @@ def enforce_header_min_width(app: Any) -> None:
 def _refresh_header_toolbar(app: Any, width: int) -> None:
     """Fill actually available space, never applying an arbitrary 650px cutoff.
 
-    With room for the whole toolbar, show zoom and 普/O/校/存. With less room,
-    show 普/O/校/存 alone rather than hiding them and leaving a large blank gap.
+    With room for the whole toolbar, show zoom and 普/O/校/禁. With less room,
+    show 普/O/校/禁 alone rather than hiding them and leaving a large blank gap.
     The four permanent left-hand text buttons and window presets never hide.
     """
     shortcuts = getattr(app, "workspace_header_shortcut_buttons", ())
@@ -979,13 +1079,15 @@ def install_header_quick_controls(app: Any) -> None:
         ("普", app.run_normal_draw_action, "普通画线"),
         ("O", app.run_ocr_draw_action, "OCR画线"),
         ("校", app.open_review, "词条校对"),
-        ("存", app.save_current_page, "保存当前页"),
+        ("禁", app.toggle_line_edit_lock, "锁定/解除词条画线：锁定后禁止新增、删除和移动；文字仍可编辑。状态跨页面及重启保留。"),
     )
     from .illustrated_action_router import run_page_quick_action
     for label, callback, tooltip in shortcuts:
-        command = lambda normal=callback, role={"普": "open", "O": "ocr", "校": "open", "存": "save"}[label]: (
-            run_page_quick_action(app, role, normal)
-        )
+        if label == "禁":
+            command = callback
+        else:
+            role = {"普": "open", "O": "ocr", "校": "open"}[label]
+            command = lambda normal=callback, role=role: run_page_quick_action(app, role, normal)
         button = _create_macaron_action_button(app, host, label, command)
         button.pack(side="left", padx=(1, 0))
         app._attach_tooltip(button, tooltip)
@@ -1314,6 +1416,14 @@ def set_sidebar_mode(app: Any, mode: str) -> str:
         mode = "紧凑"
     if mode not in {"极简", "紧凑", "正常", "最大"}:
         return "break"
+    pending_fit = getattr(app, "_workspace_width_fit_job", None)
+    if pending_fit is not None:
+        try:
+            app.after_cancel(pending_fit)
+        except tk.TclError:
+            pass
+        app._workspace_width_fit_job = None
+    same_maximized_preset = mode == "最大" and getattr(app, "workspace_mode", None) == mode
     app.workspace_mode = mode
     previews = app.__dict__.get("_page_thumbnails")
     if previews is not None:
@@ -1369,6 +1479,26 @@ def set_sidebar_mode(app: Any, mode: str) -> str:
                 pass
         app.after_idle(fit_normal)
     elif mode == "最大":
+        # Startup has already requested the saved maximized workspace.
+        # Repeating normal->zoomed causes a new native transition and a
+        # needless 120 ms fit delay. Reuse settled width only when proven;
+        # a real mode/width transition keeps its existing delayed fit.
+        if same_maximized_preset and getattr(app, "image", None) is not None:
+            try:
+                native_state = app.state()
+                if native_state == "zoomed":
+                    app._workspace_width_fit_job = app.after_idle(app.fit_page_width)
+                    return "break"
+                if native_state == "normal" and app.tk.call("tk", "windowingsystem") == "x11":
+                    work_x, work_y, work_w, height = _preset_work_geometry(app)
+                    if int(app.winfo_width()) == work_w:
+                        # X11's geometry fallback may still reconcile usable
+                        # height; the required client width is unchanged.
+                        app.geometry(f"{work_w}x{height}+{work_x}+{work_y}")
+                        app._workspace_width_fit_job = app.after_idle(app.fit_page_width)
+                        return "break"
+            except (AttributeError, TypeError, ValueError, tk.TclError):
+                pass
         try:
             app.state("normal")
             app.geometry("+0+0")
@@ -1376,5 +1506,5 @@ def set_sidebar_mode(app: Any, mode: str) -> str:
         except tk.TclError:
             work_x, work_y, work_w, height = _preset_work_geometry(app)
             app.geometry(f"{work_w}x{height}+{work_x}+{work_y}")
-        app.after(120, app.fit_page_width)
+        app._workspace_width_fit_job = app.after(120, app.fit_page_width)
     return "break"

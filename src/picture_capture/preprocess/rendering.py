@@ -9,6 +9,7 @@ from typing import Callable
 from PIL import Image, ImageDraw
 
 from .models import OutputCanvasInfo, PreprocessAnalysis
+from .canvas import validate_unified_canvas_size
 from .persistence import check_analysis_source_current, open_analysis_image
 from .raster_bounds import validated_crop_box
 
@@ -24,26 +25,48 @@ def overlay_excluded_regions(
     outline: tuple[int, int, int, int] = PREVIEW_OUTLINE,
     normalizer: Callable,
 ) -> Image.Image:
-    base = normalizer(image).convert("RGBA")
-    width, height = base.size
+    normalized = normalizer(image)
+    result = None
+    try:
+        result = _compose_crop_overlay(normalized, image, crop_box, fill, outline)
+        return result
+    finally:
+        if normalized is not image and normalized is not result:
+            normalized.close()
+
+
+def _compose_crop_overlay(normalized, source, crop_box, fill, outline):
+    width, height = normalized.size
     x0, y0, x1, y1 = (
         max(0, min(width, int(crop_box[0]))),
         max(0, min(height, int(crop_box[1]))),
         max(0, min(width, int(crop_box[2]))),
         max(0, min(height, int(crop_box[3]))),
     )
-    overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
-    draw = ImageDraw.Draw(overlay, "RGBA")
-    if y0 > 0:
-        draw.rectangle((0, 0, width, y0), fill=fill)
-    if y1 < height:
-        draw.rectangle((0, y1, width, height), fill=fill)
-    if x0 > 0 and y1 > y0:
-        draw.rectangle((0, y0, x0, y1), fill=fill)
-    if x1 < width and y1 > y0:
-        draw.rectangle((x1, y0, width, y1), fill=fill)
-    draw.rectangle((x0, y0, max(x0, x1 - 1), max(y0, y1 - 1)), outline=outline, width=3)
-    return Image.alpha_composite(base, overlay).convert("RGB")
+    with Image.new("RGBA", normalized.size, (0, 0, 0, 0)) as overlay:
+        draw = ImageDraw.Draw(overlay, "RGBA")
+        if y0 > 0:
+            draw.rectangle((0, 0, width, y0), fill=fill)
+        if y1 < height:
+            draw.rectangle((0, y1, width, height), fill=fill)
+        if x0 > 0 and y1 > y0:
+            draw.rectangle((0, y0, x0, y1), fill=fill)
+        if x1 < width and y1 > y0:
+            draw.rectangle((x1, y0, width, y1), fill=fill)
+        draw.rectangle((x0, y0, max(x0, x1 - 1), max(y0, y1 - 1)), outline=outline, width=3)
+        if normalized.mode != "RGB":
+            with normalized.convert("RGBA") as base, Image.alpha_composite(base, overlay) as rgba:
+                return rgba.convert("RGB")
+        # RGB pixels are opaque. This has the same rounding as source-over,
+        # without converting the base or allocating a full RGBA composite.
+        result = normalized.copy() if normalized is source else normalized
+        try:
+            result.paste(overlay, (0, 0), overlay)
+        except BaseException:
+            if result is not normalized:
+                result.close()
+            raise
+        return result
 
 
 def review_image(
@@ -80,25 +103,36 @@ def processed_image_with_canvas(
         int(canvas.height),
         content.height + canvas.margin_top + canvas.margin_bottom,
     )
-    if width != canvas.width or height != canvas.height:
-        canvas = canvas_info_factory(
-            analysis,
-            enabled=True,
-            mode=canvas.mode,
-            requested_width=canvas.requested_width,
-            requested_height=canvas.requested_height,
-            canvas_width=width,
-            canvas_height=height,
-            margin_top=canvas.margin_top,
-            margin_bottom=canvas.margin_bottom,
-            margin_left=canvas.margin_left,
-            margin_right=canvas.margin_right,
-            align_x=canvas.align_x,
-            align_y=canvas.align_y,
-        )
-    output = Image.new("RGB", (width, height), "white")
-    output.paste(content, (canvas.content_box[0], canvas.content_box[1]))
-    return output
+    # The GUI preflights the whole batch; direct callers must have the
+    # same allocation guard, including a forged or stale canvas descriptor.
+    try:
+        validate_unified_canvas_size(width, height)
+        if width != canvas.width or height != canvas.height:
+            canvas = canvas_info_factory(
+                analysis,
+                enabled=True,
+                mode=canvas.mode,
+                requested_width=canvas.requested_width,
+                requested_height=canvas.requested_height,
+                canvas_width=width,
+                canvas_height=height,
+                margin_top=canvas.margin_top,
+                margin_bottom=canvas.margin_bottom,
+                margin_left=canvas.margin_left,
+                margin_right=canvas.margin_right,
+                align_x=canvas.align_x,
+                align_y=canvas.align_y,
+            )
+        output = Image.new("RGB", (width, height), "white")
+        try:
+            output.paste(content, (canvas.content_box[0], canvas.content_box[1]))
+        except BaseException:
+            output.close()
+            raise
+        return output
+    finally:
+        if content is not image:
+            content.close()
 
 
 def _publish_export_image(

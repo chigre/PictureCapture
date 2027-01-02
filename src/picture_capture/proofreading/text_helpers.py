@@ -2,11 +2,13 @@ from __future__ import annotations
 
 """Pure review text, range, and OCR-candidate presentation helpers."""
 
+from bisect import bisect_left, bisect_right
 import difflib
 import re
 import unicodedata
 
 from ..models import AppSettings, Entry as WordEntry
+from ..ocr.entry_metadata_matching import optional_ocr_number
 
 
 def _review_editor_font_size(settings: AppSettings) -> int:
@@ -24,6 +26,12 @@ def _entry_font_spec(family: str, size: int, bold: bool = False, italic: bool = 
     return (str(family or "TkDefaultFont"), int(size), *styles)
 
 
+_ASCII_REVIEW_DROP = str.maketrans("", "", "".join(
+    ch for ch in map(chr, range(128))
+    if ch.isspace() or unicodedata.category(ch).startswith(("P", "Z"))
+))
+
+
 def _review_similarity_key(value: object) -> str:
     """Normalize a review/OCR string for visual similarity comparison.
 
@@ -31,7 +39,13 @@ def _review_similarity_key(value: object) -> str:
     punctuation are ignored. Letters (including accents), CJK characters and
     digits remain significant.
     """
-    text = unicodedata.normalize("NFKC", str(value or "")).casefold()
+    raw = str(value or "")
+    if raw.isascii():
+        # NFKC is identity for ASCII; casefold is lowercase. Keep symbols
+        # (e.g. +, $, =) that the historical Unicode category filter keeps.
+        text = raw.lower()
+        return text if text.isalnum() else text.translate(_ASCII_REVIEW_DROP)
+    text = unicodedata.normalize("NFKC", raw).casefold()
     kept: list[str] = []
     for ch in text:
         category = unicodedata.category(ch)
@@ -96,14 +110,56 @@ def _focused_review_is_single_character(value: object) -> bool:
     return len([char for char in text if not char.isspace()]) == 1
 
 
+def candidate_source_xy(candidate, *, default_x=0, default_y=0):
+    """Decode optional coordinates without treating corrupt values as positions."""
+    if not isinstance(candidate, dict):
+        return None
+    try:
+        return int(candidate.get("source_x", default_x)), int(candidate.get("source_y", default_y))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+_NATIVE_CANDIDATE_SOURCE_XY = candidate_source_xy
+
+
+def candidate_y_index(candidates):
+    """Build a render-local index only for unambiguous native coordinates.
+
+    Missing coordinates historically default to each queried Entry. Alternate
+    mappings, coordinate types or decoders keep the original full scan.
+    """
+    if (candidate_source_xy is not _NATIVE_CANDIDATE_SOURCE_XY
+            or type(candidates) is not list or len(candidates) < 64):
+        return None
+    rows = []
+    for ordinal, candidate in enumerate(candidates):
+        if (type(candidate) is not dict
+                or type(candidate.get("source_x")) is not int
+                or type(candidate.get("source_y")) is not int):
+            return None
+        rows.append((candidate["source_y"], ordinal, candidate))
+    rows.sort(key=lambda row: (row[0], row[1]))
+    return tuple(row[0] for row in rows), rows
+
+
+def candidates_in_y_range(index, y, tolerance):
+    """Preserve original list order, including exact score ties."""
+    levels, rows = index
+    start = bisect_left(levels, y - tolerance)
+    stop = bisect_right(levels, y + tolerance)
+    selected = sorted(rows[start:stop], key=lambda row: row[1])
+    return (row[2] for row in selected)
+
+
 def _candidate_for_entry_from_list(
     entry: WordEntry, candidates: list[dict], *, y_tolerance: int,
 ) -> dict | None:
     """Match one PDIC row to OCR metadata using original-image X/Y."""
     if entry.candidate_id:
         for candidate in candidates:
-            if str(candidate.get("candidate_id", "")) == entry.candidate_id:
-                return candidate
+            if isinstance(candidate, dict) and str(candidate.get("candidate_id", "")) == entry.candidate_id:
+                return candidate if candidate_source_xy(candidate, default_x=entry.x, default_y=entry.y) is not None else None
     nearby: list[tuple[float, dict]] = []
     tolerance = max(4, int(y_tolerance))
     for candidate in candidates:
@@ -111,14 +167,56 @@ def _candidate_for_entry_from_list(
             continue
         if str(candidate.get("position_variant") or "refined") == "original":
             continue
-        try:
-            dx = abs(int(candidate.get("source_x", entry.x)) - int(entry.x))
-            dy = abs(int(candidate.get("source_y", entry.y)) - int(entry.y))
-        except (TypeError, ValueError):
+        xy = candidate_source_xy(candidate, default_x=entry.x, default_y=entry.y)
+        if xy is None:
             continue
+        dx, dy = abs(xy[0] - int(entry.x)), abs(xy[1] - int(entry.y))
         if dx <= 20 and dy <= tolerance:
             nearby.append((dy + dx * 0.1, candidate))
     return min(nearby, key=lambda item: item[0])[1] if nearby else None
+
+_NATIVE_ENTRY_CANDIDATE_MATCHER = _candidate_for_entry_from_list
+
+
+def prepare_focused_candidate_matcher(candidates, matcher, *, y_tolerance):
+    """Reuse one private page index without changing the legacy match policy.
+
+    Only the native matcher and ordinary integer-coordinate JSON rows qualify.
+    The scan owns its candidate list for the lifetime of this callable. An
+    explicit candidate ID still selects the first original list occurrence,
+    even outside the geometry window. All other cases keep the old scan.
+    """
+    def fallback(entry):
+        return matcher(entry, candidates, y_tolerance=y_tolerance)
+
+    if matcher is not _NATIVE_ENTRY_CANDIDATE_MATCHER or type(y_tolerance) is not int:
+        return fallback
+    index = candidate_y_index(candidates)
+    if index is None:
+        return fallback
+    first_by_id = {}
+    for candidate in candidates:
+        cid = candidate.get("candidate_id", "")
+        if type(cid) is not str:
+            return fallback
+        if cid:
+            first_by_id.setdefault(cid, candidate)
+    tolerance = max(4, y_tolerance)
+
+    def match(entry):
+        if (candidate_source_xy is not _NATIVE_CANDIDATE_SOURCE_XY
+                or type(entry.x) is not int or type(entry.y) is not int
+                or type(entry.candidate_id) is not str):
+            return fallback(entry)
+        if entry.candidate_id in first_by_id:
+            return first_by_id[entry.candidate_id]
+        # Keep original candidate order and delegate all scoring, variant
+        # rejection and tie-breaking to the existing matcher.
+        nearby = list(candidates_in_y_range(index, entry.y, tolerance))
+        return matcher(entry, nearby, y_tolerance=y_tolerance)
+
+    return match
+
 
 def _candidate_word_for_ocr_source(candidate: dict | None, source: str) -> str:
     """Return the OCR lemma for one explicit review comparison source."""
@@ -180,19 +278,17 @@ def _candidate_choice_rows(candidate: dict | None) -> list[tuple[str, str, str, 
     retained even when they recognize the same lemma: seeing agreement between
     PaddleOCR, Tesseract and Lens is useful context when editing on the page.
     """
-    if not candidate:
+    if not isinstance(candidate, dict) or not candidate:
         return []
     rows: list[tuple[str, str, str, float | None, bool]] = []
     for engine, label in (("paddle", "PaddleOCR"), ("tesseract", "Tesseract"), ("lens", "Google Lens")):
         side = candidate.get(engine, {}) or {}
+        if not isinstance(side, dict):
+            continue
         word = str(side.get("lemma") or "").strip()
         if not word:
             continue
-        confidence = side.get("confidence")
-        try:
-            confidence_value = float(confidence) if confidence is not None else None
-        except (TypeError, ValueError):
-            confidence_value = None
+        confidence_value = optional_ocr_number(side.get("confidence"))
         rows.append((engine, label, word, confidence_value, False))
     final_word = str(candidate.get("word") or "").strip()
     if final_word:

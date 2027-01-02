@@ -173,3 +173,13 @@ def test_state_initialization_requires_no_visual_widgets_and_binds_traces_once(m
     calls.clear()
     app.quick_bool_vars["show_rulers"].set(False)
     assert calls == [("plain", None)]
+
+
+def test_single_engine_compatibility_control_is_not_a_daily_project_setting():
+    from pathlib import Path
+    source = (Path(schema.__file__).parent / "dialog_initialization.py").read_text(encoding="utf-8")
+    group = source[source.index("    text_ocr_group = ttk.LabelFrame("):]
+    assert 'advanced, text="旧项目兼容：单引擎回退"' in group
+    assert 'self.vars["ocr_engine"] = ocr_engine_var' in group
+    assert 'command=lambda: self.select_tab("ocr")' in source
+    assert "兼容" in schema.SETTING_LABELS["ocr_engine"]

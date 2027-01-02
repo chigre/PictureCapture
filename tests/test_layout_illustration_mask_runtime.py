@@ -423,18 +423,32 @@ def test_existing_ppp_mask_never_redetects_or_rewrites(tmp_path, monkeypatch):
     assert ppp.read_bytes() == original_bytes
 
 
-def test_existing_ppp_missing_is_error_not_implicit_scan(tmp_path):
+def test_existing_ppp_missing_or_invalid_continues_without_implicit_scan(tmp_path, monkeypatch):
+    from picture_capture.persistence.project_storage import ppp_write_path_for_image
     page = tmp_path / "missing.png"
-    settings = AppSettings(
-        layout_mask_illustrations=True,
-        layout_mask_illustrations_use_existing=True,
-    )
-    import pytest
-    with pytest.raises(FileNotFoundError, match="PPP"):
-        mask_large_illustrations_for_layout(
-            Image.new("RGB", (300, 300), "white"),
-            settings, source_image_path=page,
-        )
+    settings = AppSettings(layout_mask_illustrations=True,
+                           layout_mask_illustrations_use_existing=True)
+    def forbidden(*args, **kwargs):
+        raise AssertionError("must not redetect or write PPP")
+    monkeypatch.setattr("picture_capture.processing_core.detect_illustration_regions_from_image", forbidden)
+    monkeypatch.setattr("picture_capture.processing_core.detect_illustrations_to_ppp", forbidden)
+    ppp = ppp_write_path_for_image(page)
+    with Image.new("RGB", (300, 300), "white") as image:
+        for path in (None, page):
+            debug = []
+            masked, stats = mask_large_illustrations_for_layout(
+                image, settings, source_image_path=path, candidate_debug=debug)
+            assert masked is image
+            assert stats.masked == 0 and stats.reuse_skipped_reason
+            assert debug[0]["status"] == "skipped_existing_ppp"
+        assert not ppp.exists()
+        ppp.parent.mkdir(parents=True, exist_ok=True)
+        ppp.write_text("1\tbad\t|abc,10|20,20|30,30\n", encoding="utf-8")
+        before = ppp.read_bytes()
+        masked, stats = mask_large_illustrations_for_layout(image, settings, source_image_path=page)
+        assert masked is image and stats.reuse_skipped_reason
+        assert ppp.read_bytes() == before
+        assert settings.layout_mask_illustrations and settings.layout_mask_illustrations_use_existing
 
 
 def test_automatic_layout_mask_persists_detected_regions_once(tmp_path, monkeypatch):

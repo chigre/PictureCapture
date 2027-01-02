@@ -213,3 +213,75 @@ def test_tk_tcl_obj_show_values_include_thumbnail_tree_column():
     )
     borders = [x for x, _y, w, _h in page_grid_segments(tree) if w == 1]
     assert borders == [90, 135, 265]
+
+
+def test_grid_repaint_only_places_changed_segments_and_hides_active_tail(monkeypatch):
+    from picture_capture.ui import page_list_grid as grid_owner
+
+    class Frame:
+        def __init__(self, tree, *, background, **kwargs):
+            self.background = background
+            self.placements = []
+            self.hides = 0
+            self.colors = []
+            self.bindings = {}
+
+        def bind(self, event, callback):
+            self.bindings[event] = callback
+
+        def cget(self, option):
+            return self.background
+
+        def configure(self, *, background):
+            self.background = background
+            self.colors.append(background)
+
+        def place(self, **geometry):
+            self.placements.append(geometry)
+
+        def place_forget(self):
+            self.hides += 1
+
+    monkeypatch.setattr(grid_owner.tk, "Frame", Frame)
+    segments = [(0, 20, 100, 1), (0, 40, 100, 1), (25, 10, 1, 90)]
+    monkeypatch.setattr(grid_owner, "page_grid_segments", lambda tree: list(segments))
+    grid = grid_owner.PageListGrid(object())
+    grid.repaint()
+    first, second, third = grid._lines
+    for _ in range(200):
+        grid.repaint()
+    assert [len(line.placements) for line in grid._lines] == [1, 1, 1]
+    assert all(len(line.bindings) == 3 for line in grid._lines)
+    grid.repaint(dark=True)
+    assert all(line.colors == [DARK_GRID] for line in grid._lines)
+    assert [len(line.placements) for line in grid._lines] == [1, 1, 1]
+    segments[1] = (0, 50, 100, 1)
+    grid.repaint(dark=True)
+    assert [len(line.placements) for line in grid._lines] == [1, 2, 1]
+    tail = segments.pop()
+    grid.repaint(dark=True)
+    grid.repaint(dark=True)
+    assert grid.visible_segment_count == 2
+    assert third.hides == 1
+    segments.append(tail)
+    grid.repaint(dark=True)
+    assert grid._lines == [first, second, third]
+    assert len(third.placements) == 2
+    grid.clear()
+    assert grid.visible_segment_count == 0
+    grid.repaint()
+    assert [len(line.placements) for line in grid._lines] == [2, 3, 3]
+    assert all(line.background == LIGHT_GRID for line in grid._lines)
+
+    def fail(**kwargs):
+        raise grid_owner.tk.TclError("injected place failure")
+
+    original = second.place
+    second.place = fail
+    segments[1] = (0, 60, 100, 1)
+    grid.repaint()
+    assert grid.visible_segment_count == 0
+    second.place = original
+    grid.repaint()
+    assert grid.visible_segment_count == 3
+    assert second.placements[-1]["y"] == 60

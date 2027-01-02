@@ -56,6 +56,7 @@ def modified_line_page_stems(project_root: Path, pages) -> tuple[set[str], int]:
 def bookmark_modified_line_pages(app) -> None:
     """Replace bookmarks with pages whose stored automated lines differ."""
     from tkinter import messagebox
+    from ..ui.settings.publication_guard import publish_page_bookmarks, project_publication_warning
 
     if app.project is None or getattr(app, "_batch_active", False):
         app.status_var.set("请先打开项目，并等待画线或批处理任务结束。")
@@ -63,13 +64,19 @@ def bookmark_modified_line_pages(app) -> None:
     if app._preprocess_mode_active():
         app.status_var.set("预处理模式中不可修改书签。")
         return
+    project = app.project
+    settings = app.settings
+    original_bookmarks = tuple(settings.page_bookmarks)
+    if warning := project_publication_warning(app):
+        app.status_var.set(warning)
+        return
     try:
         indices = app.selected_page_indices()
         if not indices:
             app.status_var.set("所选范围没有页面；书签未改变。")
             return
-        pages = [app.project.images[i] for i in indices]
-        changed, unknown = modified_line_page_stems(app.project.root, pages)
+        pages = [project.images[i] for i in indices]
+        changed, unknown = modified_line_page_stems(project.root, pages)
     except (ValueError, OSError, IndexError, TypeError) as exc:
         app.show_error("比较原始与人工画线失败；书签未改变", exc)
         return
@@ -89,11 +96,19 @@ def bookmark_modified_line_pages(app) -> None:
         parent=app,
     ):
         return
-    # Compute and validate everything before destructive replacement.
-    app.settings.page_bookmarks = sorted(changed)
-    app.project.settings.page_bookmarks = list(app.settings.page_bookmarks)
-    app.settings.to_json(settings_path(app.project.root))
-    for i in range(len(app.project.images)):
+    # The native confirmation dialog runs a nested event loop. Recheck
+    # project, live settings and bookmarks before replacing any of them.
+    if (app.project is not project or app.settings is not settings
+            or tuple(settings.page_bookmarks) != original_bookmarks
+            or getattr(app, "_batch_active", False) or app._preprocess_mode_active()):
+        app.status_var.set("确认期间项目或书签状态已变化；书签未改变，请重新比较。")
+        return
+    try:
+        publish_page_bookmarks(app, project, sorted(changed), settings_path(project.root))
+    except (OSError, RuntimeError, ValueError):
+        app.status_var.set("画线差异书签未确认保存；保留原书签，请核对磁盘配置。")
+        return
+    for i in range(len(project.images)):
         app._update_page_row(i)
     app.status_var.set(
         f"画线差异书签已更新：标记 {len(changed)} 页；"

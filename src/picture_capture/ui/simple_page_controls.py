@@ -8,6 +8,7 @@ from __future__ import annotations
 import tkinter as tk
 from tkinter import ttk
 from typing import Any
+from .settings.publication_guard import publish_page_bookmarks
 
 
 def refresh_compact_range_appearance(app: Any) -> None:
@@ -173,9 +174,12 @@ def install_simple_page_tree_actions(app: Any, tree: ttk.Treeview) -> None:
             bookmarked.remove(stem)
         else:
             bookmarked.add(stem)
-        app.settings.page_bookmarks = sorted(bookmarked)
-        app.project.settings.page_bookmarks = list(app.settings.page_bookmarks)
-        app.settings.to_json(settings_path(app.project.root))
+        project = app.project
+        try:
+            publish_page_bookmarks(app, project, sorted(bookmarked), settings_path(project.root))
+        except (OSError, RuntimeError, ValueError):
+            app.status_var.set("页面书签未确认保存；保留原书签，请核对磁盘配置。")
+            return "break"
         app._update_page_row(index)
         return "break"
 

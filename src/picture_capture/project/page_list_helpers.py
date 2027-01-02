@@ -26,6 +26,10 @@ def _natural_text_key(value: object) -> tuple:
     return natural_text_key(value)
 
 
+_NATIVE_SORT_KEY = _natural_text_key
+_NATIVE_MODEL_SORT_KEY = natural_text_key
+
+
 def _sorted_page_list_rows(rows: list[tuple[str, tuple]], column: str, descending: bool = False) -> list[tuple[str, tuple]]:
     """Sort Treeview-like page rows without changing their stable page iids.
 
@@ -52,10 +56,29 @@ def _sorted_page_list_rows(rows: list[tuple[str, tuple]], column: str, descendin
         values = row[1]
         value = values[column_index] if column_index < len(values) else ""
         (populated if str(value).strip() else empty).append(row)
-    populated.sort(
-        key=lambda row: _natural_text_key(row[1][column_index] if column_index < len(row[1]) else ""),
-        reverse=descending,
-    )
+    def ordinary_key(row):
+        return _natural_text_key(row[1][column_index] if column_index < len(row[1]) else "")
+
+    # Status columns contain many repeated values; page filenames usually
+    # do not. Bound the cache to this one sort and native immutable strings.
+    # Preserve injected sort-key behavior and stable ordering on equal keys.
+    cache = {}
+
+    def status_key(row):
+        value = row[1][column_index]
+        if type(value) is not str:
+            return ordinary_key(row)
+        if value in cache:
+            return cache[value]
+        result = ordinary_key(row)
+        if len(cache) < 512:
+            cache[value] = result
+        return result
+
+    reuse_keys = (column_index != (1 if has_bookmark else 0)
+                  and _natural_text_key is _NATIVE_SORT_KEY
+                  and natural_text_key is _NATIVE_MODEL_SORT_KEY)
+    populated.sort(key=status_key if reuse_keys else ordinary_key, reverse=descending)
     return populated + empty
 
 def _fill_status_cell_style(status_text: object) -> tuple[str, str] | None:

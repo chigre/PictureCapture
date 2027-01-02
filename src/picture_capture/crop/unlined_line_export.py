@@ -23,7 +23,6 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass
 from multiprocessing import get_context
 from pathlib import Path
-import os
 from typing import Any, Callable
 
 import numpy as np
@@ -36,6 +35,8 @@ from ..refinement.analysis import whiten_illustrations_for_export
 from ..layout.core_understanding import understand_layout_core
 from ..persistence.page_sections import read_page_sections, section_index_for_v, v_is_inside_sections
 from ..persistence.project_storage import qt_root
+from .output_ownership import stale_page_crops
+from .publish import _publish_file_transaction, _publish_temp_path
 from .single_line_merge_settings import _trim_white_border, load_merge_by_page
 from .single_line_parallel import configured_single_line_workers
 from .unlined_export_filter_settings import (
@@ -262,14 +263,8 @@ def left_contiguous_white_percent(image: Image.Image) -> float:
     from ..unlined.blank_detection import noise_tolerant_left_white_percent
     return noise_tolerant_left_white_percent(image)
 
-def _atomic_text(path: Path, text: str) -> None:
-    temp = path.with_name(f".{path.name}.tmp")
-    try:
-        temp.write_text(text, encoding="utf-8")
-        os.replace(temp, path)
-    except Exception:
-        temp.unlink(missing_ok=True)
-        raise
+def _retired_manifest(path: Path) -> list[Path]:
+    return [path] if path.exists() or path.is_symlink() else []
 
 
 def _save_unlined_rows(
@@ -293,8 +288,11 @@ def _save_unlined_rows(
     output_dir.mkdir(parents=True, exist_ok=True)
     stem = image_path.stem
     manifest = output_dir / f"{stem}{MANIFEST_SUFFIX}"
-    stale = list(output_dir.glob(f"{stem}_UL_*.png"))
     images: list[Image.Image] = []
+    replacements: list[tuple[Path, Path]] = []
+
+    def stale():
+        return stale_page_crops(output_dir, stem, "_UL_") + _retired_manifest(manifest)
     blank_rows = 0
     filtered_out = 0
     blank_filter_active = bool(filter_enabled and filter_blank)
@@ -327,18 +325,12 @@ def _save_unlined_rows(
             finally:
                 crop.close()
 
-        if not images:
-            manifest.unlink(missing_ok=True)
-            for path in stale:
-                path.unlink(missing_ok=True)
-            return 0, blank_rows, filtered_out, False
-
-        replacements: list[tuple[Path, Path]] = []
         merged = False
-        if merge_by_page:
+        if images and merge_by_page:
             name = f"{stem}_UL_PAGE.png"
             target = output_dir / name
-            temp = output_dir / f".{name}.tmp"
+            temp = _publish_temp_path(target)
+            replacements.append((temp, target))
             width = max(image.width for image in images)
             height = sum(image.height for image in images)
             canvas = Image.new("RGB", (max(1, width), max(1, height)), "white")
@@ -350,34 +342,25 @@ def _save_unlined_rows(
                 canvas.save(temp, format="PNG")
             finally:
                 canvas.close()
-            replacements.append((temp, target))
             merged = True
         else:
             for index, image in enumerate(images):
                 name = f"{stem}_UL_{index:03d}.png"
                 target = output_dir / name
-                temp = output_dir / f".{name}.tmp"
-                image.save(temp, format="PNG")
+                temp = _publish_temp_path(target)
                 replacements.append((temp, target))
+                image.save(temp, format="PNG")
 
-        try:
-            for temp, target in replacements:
-                os.replace(temp, target)
-            # A legacy diagnostic list must not survive a PNG-only export.
-            manifest.unlink(missing_ok=True)
-        except Exception:
-            for temp, _target in replacements:
-                temp.unlink(missing_ok=True)
-            raise
-
-        keep = {target.resolve() for _temp, target in replacements}
-        for path in stale:
-            if path.resolve() not in keep:
-                path.unlink(missing_ok=True)
+        _publish_file_transaction(
+            replacements, stale_paths=stale, project_root=image_path.parent,
+            page_stem=stem, cleanup_directory=output_dir,
+        )
         return len(images) if not merged else 1, blank_rows, filtered_out, merged
     finally:
         for image in images:
             image.close()
+        for temp, _target in replacements:
+            temp.unlink(missing_ok=True)
 
 
 def export_unlined_page_job(
@@ -415,7 +398,13 @@ def export_unlined_page_job(
         )
         if layout is None:
             # Even a skipped page must not retain the retired diagnostic list.
-            (output_dir / f"{image_path.stem}{MANIFEST_SUFFIX}").unlink(missing_ok=True)
+            if output_dir.is_dir():
+                manifest = output_dir / f"{image_path.stem}{MANIFEST_SUFFIX}"
+                _publish_file_transaction(
+                    [], stale_paths=lambda: _retired_manifest(manifest),
+                    project_root=project_root, page_stem=image_path.stem,
+                    cleanup_directory=output_dir,
+                )
             return UnlinedPageResult(
                 int(page_index), image_path.name, 0, 0, 0, 0, 0, 0, False, False
             )

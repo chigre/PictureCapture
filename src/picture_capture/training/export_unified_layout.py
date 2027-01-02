@@ -15,6 +15,7 @@ from PIL import Image
 
 from ..preprocess.analysis_image import normalize_page_rgb
 from ..persistence.page_sections import read_page_sections
+from .page_pixels import staged_rgb
 
 
 def write_training_unified_layout_diagnostic(
@@ -45,8 +46,7 @@ def write_training_unified_layout_diagnostic(
 
     image_size: list[int] | None = None
     try:
-        with Image.open(staged_image) as opened:
-            image = normalize_page_rgb(opened)
+        image = staged_rgb(staged_image, Image.open, normalize_page_rgb)
         try:
             image_size = [int(image.width), int(image.height)]
             snapshot = build_large_head_diagnostics(
