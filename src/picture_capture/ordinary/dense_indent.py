@@ -235,3 +235,89 @@ def repeated_outer_words(
                     found.extend(top + r.y0 - 1 for r in lines[i:end])
                     break
     return found
+
+
+def _inset_text(image: Image.Image, col: ColumnDesign, row: LayoutLine, top: int, scale: float) -> bool:
+    """Reject empty or clipped inset lanes before consulting the other column."""
+    left = col.left + row.first_x
+    right = left + round(2 * scale)
+    start, end = top + row.y0, top + row.y1
+    if not (0 <= left < right <= min(col.right, image.width) and 0 <= start < end <= image.height):
+        return False
+    with image.crop((left, start, right, end)) as patch:
+        ink = np.asarray(patch.convert("L")) < 160
+    return bool(ink[:, :round(.15 * scale)].any() and ink.any(axis=1).sum() >= .45 * scale)
+
+
+def depleted_starts(
+    image: Image.Image, col: ColumnDesign, peer: ColumnDesign, top: int, scale: float,
+    entries: list[Entry],
+) -> list[int]:
+    """Use the facing column only when a dense lane lost every entry role.
+
+    A repeated initial can dominate the body-mode estimate. Require two
+    separate physical alignments, agreement with the other column's indent,
+    and actual headword ink from that column for each restored line.
+    """
+    lines = col.lines
+    if (len(lines) < 30 or col.entry_modes or not peer.body_mode
+            or col.body_mode.support < .65 * len(lines)
+            or abs(col.body_mode.center) > .35 * scale
+            or abs((peer.right - peer.left) - (col.right - col.left)) > scale
+            or any(r.role != "body" for r in lines)
+            or any(b.y0 < a.y1 for a, b in zip(lines, lines[1:]))
+            or any(col.left - .35 * scale <= e.x < col.right for e in entries)):
+        return []
+    modes = [m for m in peer.entry_modes if m.support >= 10]
+    if len(modes) != 1 or peer.body_mode.support < 10:
+        return []
+    step = peer.body_mode.center - modes[0].center
+    if not .8 * scale <= step <= 1.35 * scale:
+        return []
+    outer = []
+    inner = []
+    for row in lines:
+        dx = row.first_x - col.body_mode.center
+        if abs(dx) <= .16 * scale:
+            outer.append(row)
+        elif abs(dx - step) <= .18 * scale:
+            inner.append(row)
+        else:
+            return []
+    if (len(inner) < 5 or len(outer) < .65 * len(lines)
+            or sum(r.has_small_prefix for r in outer) < .7 * len(outer)):
+        return []
+    confirmed = _confirmed_starts([e for e in entries if e.x == peer.left])
+    samples = []
+    for r in peer.lines:
+        if (r.role == "entry" and abs(r.first_x - modes[0].center) <= .3 * scale
+                and any(abs(top + r.y0 - y) <= .26 * scale for y in confirmed)):
+            mask = _sample(image, peer.left, r, top, scale)
+            if mask is not None:
+                samples.append(mask)
+    if len(samples) < 10:
+        return []
+    # Bound comparisons for unusually long scanned columns.
+    samples = samples[::1 + (len(samples) - 1) // 48]
+
+    def votes(row: LayoutLine) -> int:
+        if not .8 * scale <= row.y1 - row.y0 <= 1.25 * scale:
+            return 0
+        candidate = _sample(image, col.left, row, top, scale)
+        if candidate is None:
+            return 0
+        count = 0
+        for mask in samples:
+            if _same_print(candidate, mask, round(.22 * scale)):
+                count += 1
+                if count >= 3:
+                    break
+        return count
+
+    # A shared prefix on inset lines suggests a list or repeated prose.
+    if any(not _inset_text(image, col, r, top, scale) or votes(r) for r in inner):
+        return []
+    support = [votes(r) for r in outer]
+    if sum(v == 3 for v in support) < .65 * len(outer):
+        return []
+    return [top + r.y0 - 1 for r, v in zip(outer, support) if v]

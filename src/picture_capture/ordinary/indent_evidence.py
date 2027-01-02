@@ -9,7 +9,7 @@ from PIL import Image
 from ..illustration.detection import _rle_components
 from ..models import Entry
 from ..proofreading.classification import get_entry_classification
-from .dense_indent import dense_starts, repeated_outer_words, wrapped_initials
+from .dense_indent import dense_starts, depleted_starts, repeated_outer_words, wrapped_initials
 from .indent_run import (
     continuation_end, continuation_noise, inset_fragments, isolated_indent_debris, outlying_flecks, repeated_start,
 )
@@ -333,6 +333,9 @@ def reconcile_indent_entries(
         missing = _missing_starts(image, col, top, scale, existing)
         extra = _interrupted_heads(image, col, top, scale, existing)
         extra.extend(dense_starts(image, col, top, scale, local))
+        if not local and len(layout.columns) == 2:
+            peer = layout.columns[1 - col_index]
+            extra.extend(depleted_starts(image, col, peer, top, scale, entries))
         extra.extend(wrapped_initials(image, col, top, scale, local))
         extra.extend(repeated_outer_words(image, col, top, scale, local))
         for y in extra:

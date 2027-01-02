@@ -1,4 +1,5 @@
 """Do not confuse repeated printed initials with detachable markers."""
+from copy import deepcopy
 from types import SimpleNamespace
 
 import numpy as np
@@ -341,3 +342,94 @@ def test_tiny_margin_fragment_needs_body_alignment_and_clean_surroundings(positi
         assert result == entries[:12] + entries[13:]
     else:
         assert result is entries
+
+
+@pytest.mark.parametrize("case", [
+    "match", "all_prose", "no_inset", "no_prefix", "no_print", "sparse", "misaligned",
+    "shift", "mixed_font", "manual", "text", "override", "wrong_source", "body_only",
+    "inset_ink", "repeated_prose", "overlaid", "damaged", "ambiguous", "rotated", "bad_width", "partial", "edge", "overlap",
+])
+def test_depleted_column_requires_two_lanes_and_repeated_adjacent_print(case):
+    starts = [34 if i % 5 == 0 else 0 for i in range(40)]
+    heads = {i for i in range(40) if starts[i] == 0}
+    gray, layout, markers = _column(starts, heads, 34)
+    source = layout.columns[0]
+    target = deepcopy(source)
+    target.left += 650
+    target.right += 650
+    target.body_mode.center = 0
+    target.body_mode.support = len(heads)
+    target.entry_modes = []
+    layout.columns.append(target)
+    for row in target.lines:
+        row.role = "body"
+    gray = np.tile(gray, (1, 2))
+    for i, x in enumerate(starts):
+        if x:
+            gray[50 + 40 * i:80 + 40 * i, 650:] = 255
+            gray[52 + 40 * i:78 + 40 * i, 784:920:6] = 0
+    if case == "all_prose":
+        for r in target.lines:
+            r.first_x = 34
+    elif case == "no_inset":
+        for r in target.lines:
+            r.first_x = 0
+    elif case == "no_prefix":
+        for r in target.lines:
+            r.has_small_prefix = False
+    elif case == "no_print":
+        gray[:, 650:] = 255
+    elif case == "sparse":
+        target.lines = target.lines[:14]
+    elif case == "misaligned":
+        target.body_mode.center = 34
+    elif case == "shift":
+        gray[:, 650:] = np.roll(gray[:, 650:], 4, axis=1)
+    elif case == "mixed_font":
+        for i in sorted(heads)[:18]:
+            y = 50 + 40 * i
+            gray[y:y + 30, 650:] = np.roll(gray[y:y + 30, 650:], 4, axis=1)
+    elif case in ("manual", "text", "override", "wrong_source"):
+        for e in markers[2:]:
+            if case == "manual":
+                e.manually_selected = True
+            elif case == "text":
+                e.word = "preserve"
+            elif case == "override":
+                register_entry_classification(e, manual_override=True)
+            else:
+                e.ocr_source = "manual"
+    elif case == "body_only":
+        source.entry_modes = []
+    elif case == "inset_ink":
+        source.body_mode.center = 20
+    elif case == "repeated_prose":
+        gray[50:80, 650:] = gray[90:120, 650:]
+        gray[50:80, 650:] = np.roll(gray[50:80, 650:], 34, axis=1)
+    elif case == "overlaid":
+        target.lines[6].y1 += 14
+    elif case == "damaged":
+        gray[50:80, 650:] = 255
+    elif case == "ambiguous":
+        target.entry_modes = source.entry_modes
+    elif case == "rotated":
+        layout.transform.kind = "vertical"
+    elif case == "bad_width":
+        target.right -= 200
+    elif case == "partial":
+        markers.append(Entry("edited", target.left, 90))
+    elif case == "edge":
+        target.left += 500
+        target.right += 500
+    elif case == "overlap":
+        markers.append(Entry("edited", target.left + 8, 90))
+    image = Image.fromarray(gray)
+    result = reconcile_indent_entries(image, layout, markers)
+    if case == "match":
+        assert result[:len(markers)] == markers
+        assert [(e.x, e.y) for e in result[len(markers):]] == [
+            (target.left, 49 + i * 40) for i in sorted(heads)
+        ]
+        assert reconcile_indent_entries(image, layout, result) is result
+    else:
+        assert result is markers
