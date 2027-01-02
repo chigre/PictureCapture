@@ -14,7 +14,11 @@ import pytest
     "main-after-replace", "review-after-replace", "race-pdic", "race-manual",
     "main-other", "review-equal", "stale-candidate", "retry-dirty", "missing-owner-exact",
     "ambiguous-owner", "review-simplified", "review-simplified-failure",
-    "deferred-old", "race-after-pdic", "race-after-manual", "reopen-repeat", "reopen-issues", "review-reopen-repeat", "stale-redraw"])
+    "deferred-old", "race-after-pdic", "race-after-manual", "reopen-repeat", "reopen-issues", "review-reopen-repeat", "stale-redraw",
+    *[name + "-redraw-after-action" for name in ("review-repeat", "review-other",
+        "review-write-failure", "review-manual-failure", "review-after-replace",
+        "review-equal", "retry-dirty", "review-simplified", "review-simplified-failure",
+        "review-reopen-repeat")]])
 def test_native_choice_transaction(tmp_path, scenario):
     env = {**os.environ, **dict.fromkeys(("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
         "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"), str(tmp_path))}
@@ -38,6 +42,10 @@ def _exercise(home, scenario):
     from picture_capture.persistence.project_storage import ensure_project_storage, settings_path, ocr_cache_root
     from picture_capture.ui import review_selection_workflow as selection
     from picture_capture.proofreading import direct_review_save
+
+    force_redraw = scenario.endswith("-redraw-after-action")
+    if force_redraw:
+        scenario = scenario.removesuffix("-redraw-after-action")
 
     root = home / "dictionary"
     root.mkdir()
@@ -100,7 +108,18 @@ def _exercise(home, scenario):
         raise AssertionError((app.status_var.get(), errors))
 
     def bound():
-        return next((w, e) for w, e in app.entry_editor_bindings if e.x == 80)
+        matches = [(w, e) for w, e in app.entry_editor_bindings
+                   if (e.x, e.y) == (80, 76) and w.winfo_exists()]
+        assert len(matches) == 1, matches
+        return matches[0]
+
+    def visible_word():
+        # After Review processing Tk may replace a canvas Entry. Observe
+        # the current unique physical row, but require the same model
+        # identity; a redraw must not hide a wrong-row replacement.
+        live_editor, live_entry = bound()
+        assert live_entry is entry
+        return live_editor.get()
 
     def actual_menu(editor, entry, cand):
         button = next((w for w in app._entry_visuals[id(entry)]["widgets"]
@@ -129,12 +148,31 @@ def _exercise(home, scenario):
         return json.loads(path.read_text(encoding="utf8"))["overrides"]["c0"] if path.exists() else None
 
     def invoke(menu, index=1):
+        previous_editor = bound()[0] if force_redraw else None
         menu.invoke(index)
+        if force_redraw:
+            # Deliver the actual canvas repaint on the event loop before
+            # observing the result, independent of platform timing.
+            app.after_idle(app.redraw)
         app.update()
+        if force_redraw:
+            assert not previous_editor.winfo_exists()
+            assert bound()[0] is not previous_editor
 
     def assert_saved(expected, other="第二"):
         assert disk() == [(expected, 80, 76), (other, 85, 182)], (disk(), app.status_var.get())
-        assert entry.word == editor.get() == cand["word"] == expected
+        assert entry.word == visible_word() == cand["word"] == expected
+        assert app._candidate_for_entry(entry) is cand
+        other_rows = [(w, e) for w, e in app.entry_editor_bindings
+                      if (e.x, e.y) == (85, 182) and w.winfo_exists()]
+        assert len(other_rows) == 1
+        other_editor, other_entry = other_rows[0]
+        assert other_entry.word == other_editor.get() == other
+        if review is not None and review.winfo_exists():
+            assert [(row.word, var.get(), row.x, row.y)
+                    for row, var in zip(review.row_entries, review.vars)] == [
+                        (expected, expected, 80, 76), (other, other, 85, 182)]
+
         assert manual()["word"] == expected
         assert (entry.x, entry.y) == (80, 76)
         assert not errors, (errors, app.status_var.get())
@@ -167,7 +205,7 @@ def _exercise(home, scenario):
             invoke(menu)
             assert_old()
             assert review.vars[0].get() == old_word + "尾"
-            assert editor.get() == old_word + "尾"
+            assert visible_word() == old_word + "尾"
             assert "未保存" in app.status_var.get()
             assert review.save()
             assert disk()[0][0] == old_word + "尾"
@@ -176,7 +214,7 @@ def _exercise(home, scenario):
             editor.insert("end", "尾")
             invoke(menu)
             assert_old()
-            assert editor.get() == old_word + "尾"
+            assert visible_word() == old_word + "尾"
             assert app.save_pdic(silent=True) is not False
             assert disk()[0][0] == old_word + "尾"
             return 0
@@ -225,7 +263,7 @@ def _exercise(home, scenario):
             manual_path.write_bytes(foreign)
             invoke(menu)
             assert disk() == originals and manual_path.read_bytes() == foreign
-            assert entry.word == editor.get() == cand["word"] == old_word
+            assert entry.word == visible_word() == cand["word"] == old_word
             assert not errors
             return 0
         if scenario == "foreign-pdic":
@@ -233,7 +271,7 @@ def _exercise(home, scenario):
             assert write_pdic(pdic_path(pages[0]), [Entry(*r) for r in foreign], 640, ("001", "@", "002"))
             invoke(menu)
             assert disk() == foreign and manual() is None
-            assert entry.word == editor.get() == cand["word"] == old_word
+            assert entry.word == visible_word() == cand["word"] == old_word
             assert not errors
             return 0
         if scenario in ("race-pdic", "race-manual"):
@@ -292,7 +330,7 @@ def _exercise(home, scenario):
             with patch.object(app_module, "write_pdic", fail_after):
                 invoke(menu)
             assert disk()[0][0] == persisted and manual() is None
-            assert editor.get() == persisted and not errors
+            assert visible_word() == persisted and not errors
             frozen = pdic_path(pages[0]).stat().st_mtime_ns
             editor, entry, cand, menu = current_choice_menu()
             invoke(menu)
@@ -302,7 +340,7 @@ def _exercise(home, scenario):
             with patch.object(app_module, "write_pdic", side_effect=OSError("test disk write denied")):
                 invoke(menu)
             assert_old()
-            assert editor.get() == old_word
+            assert visible_word() == old_word
             editor, entry, cand, menu = current_choice_menu()
             invoke(menu)
             assert_saved(persisted)
@@ -310,6 +348,7 @@ def _exercise(home, scenario):
             if scenario == "review-simplified-failure":
                 review.simplified_vars[0].set("人工简体")
                 app.update()
+                editor, entry, cand, menu = current_choice_menu()
             if scenario == "review-after-replace":
                 real = direct_review_save._publish
                 attempted = []
@@ -324,7 +363,7 @@ def _exercise(home, scenario):
             with patch.object(direct_review_save, "_publish", failing_writer):
                 invoke(menu)
             assert_old()
-            assert review.vars[0].get() == editor.get() == old_word
+            assert review.vars[0].get() == visible_word() == old_word
             if scenario == "review-simplified-failure":
                 assert review.simplified_vars[0].get() == "人工简体"
                 assert review.save()
@@ -347,7 +386,7 @@ def _exercise(home, scenario):
                 return real(path, data)
             with patch.object(selection, "_atomic_bytes", fail):
                 invoke(menu)
-            assert disk()[0][0] == persisted and editor.get() == persisted
+            assert disk()[0][0] == persisted and visible_word() == persisted
             assert not errors
             assert not (app.status_var.get().startswith("已填入 OCR 结果"))
             if scenario != "manual-after-replace":
