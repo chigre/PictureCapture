@@ -512,8 +512,9 @@ def bridge_main_canvas_text_into_review(review: Any) -> int:
         restore_review_word_previews(app)
     return len(changes)
 
-def commit_proofread_entries(review: Any) -> None:
-    """Commit current text to the in-memory model for layout changes."""
+def commit_proofread_entries(review: Any) -> bool:
+    """Stage current human text for layout changes without discarding either editor."""
+    app = review.parent
     from .transactions import _recovery_path, _marker_present
     page = getattr(review.parent, "current_page", None)
     if page is not None and _marker_present(_recovery_path(page)):
@@ -524,15 +525,37 @@ def commit_proofread_entries(review: Any) -> None:
     live_ids = {id(entry) for entry in review.parent.entries}
     if any(id(entry) not in live_ids for entry in bound):
         raise RuntimeError("校对行正在刷新")
+    # Appearance changes used to overwrite a distinct Main draft before
+    # ordinary Save could detect it. Use the very same live-editor bridge
+    # as direct review publication, before mutating the model or repainting.
+    try:
+        bridge_main_canvas_text_into_review(review)
+    except ReviewEditorTextConflict as exc:
+        status = getattr(app, "status_var", None)
+        if status is not None:
+            status.set(f"校对显示调整暂缓：{exc}")
+        return False
+    before = capture_review_main_editor_witness(app, bound)
     stem = getattr(review, "_rendered_page_stem", "")
     review._capture_simplified_edits(stem)
+    from .typed_word_save import note_typed_word
     for entry, variable in zip(bound, review.vars):
         new = variable.get().strip()
         if new != entry.word:
+            # The later canonical Save sees an already updated Entry;
+            # preserve the actual old word now, not a synthesized OCR guess.
+            note_typed_word(app, entry, new)
             entry.word = new
             if stem and hasattr(review, "_simplified_dirty_pages"):
                 review._simplified_dirty_pages.add(stem)
-    reconcile_main_editors_after_review(review.parent, bound)
+    try:
+        reconcile_main_editors_after_review(app, bound, before=before)
+    except ReviewEditorTextConflict as exc:
+        status = getattr(app, "status_var", None)
+        if status is not None:
+            status.set(f"校对显示调整暂缓：{exc}")
+        return False
+    return True
 
 
 def bind_main_word_preview(app, editor, entry) -> None:

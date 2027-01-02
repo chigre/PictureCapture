@@ -23,7 +23,10 @@ import pytest
     "review-typed-repeat", "typed-coalesce", "review-typed-coalesce", "typed-foreign",
     "typed-sidecar-failure", "review-typed-sidecar-failure", "typed-pdic-failure",
     "typed-sidecar-newer", "typed-sidecar-after-replace", "typed-deferred", "typed-reopen",
-    "typed-other-menu", "review-typed-other-menu"])
+    "typed-other-menu", "review-typed-other-menu",
+    *[f"review-typed-appearance-{mode}-{action}" for mode in ("edit", "conflict")
+      for action in ("zoom", "zoom-text", "reset", "line", "padding", "regular", "single")],
+    "review-typed-appearance-main-zoom", "review-typed-appearance-first-zoom"])
 def test_native_choice_transaction(tmp_path, scenario):
     env = {**os.environ, **dict.fromkeys(("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
         "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"), str(tmp_path))}
@@ -227,10 +230,12 @@ def _exercise(home, scenario):
             assert all(p.read_bytes() == data for p, data in source.items())
             return 0
         if scenario.startswith("typed-") or scenario.startswith("review-typed-"):
-            fresh = scenario in ("typed-first-focus", "review-typed-first")
+            fresh = scenario in ("typed-first-focus", "review-typed-first", "review-typed-appearance-first-zoom")
             if not fresh:
                 invoke(menu)
                 assert_saved(persisted)
+            if scenario.startswith("review-typed-appearance-"):
+                wait(lambda: getattr(review, "_review_render_cancel", None) is None)
             before = disk()
             manual_path = app._manual_selection_path()
             before_manual = manual_path.read_bytes() if manual_path.exists() else None
@@ -250,10 +255,79 @@ def _exercise(home, scenario):
                     if scenario in ("typed-first-focus", "typed-repeat-focus", "typed-coalesce"):
                         live_editor.event_generate("<FocusOut>")
                 # Explicit Save cases deliberately do not deliver FocusOut.
-            type_word("人工𠯩")
+            if scenario == "review-typed-appearance-main-zoom":
+                live_editor, _ = bound()
+                live_editor.delete(0, "end")
+                live_editor.insert(0, "人工𠯩")
+            else:
+                type_word("人工𠯩")
             if "coalesce" in scenario:
                 type_word("最终𠯩")
             expected = "最终𠯩" if "coalesce" in scenario else "人工𠯩"
+            if scenario.startswith("review-typed-appearance-"):
+                mode, action = scenario.removeprefix("review-typed-appearance-").split("-", 1)
+
+                def appearance():
+                    if action == "zoom":
+                        review.change_review_zoom(1.10)
+                    elif action == "zoom-text":
+                        review.review_zoom_var.set("120%")
+                        review.apply_review_zoom_text()
+                    elif action == "reset":
+                        review.reset_review_zoom()
+                    else:
+                        source, variable, job, apply = {
+                            "line": ("line_height", "review_line_height_px_var",
+                                     "_review_line_height_apply_job", "_apply_review_line_height_setting"),
+                            "padding": ("row_padding", "review_row_padding_px_var",
+                                        "_review_row_padding_apply_job", "_apply_review_row_padding_setting"),
+                            "regular": ("regular_crop_height", "review_regular_crop_height_px_var",
+                                        "_review_regular_crop_height_apply_job", "_apply_review_regular_crop_height_setting"),
+                            "single": ("single_cjk_height", "review_single_cjk_line_height_px_var",
+                                       "_review_single_cjk_height_apply_job", "_apply_review_single_cjk_height_setting"),
+                        }[action]
+                        getattr(review, variable).set("23")
+                        timer = getattr(review, job)
+                        if timer is not None:
+                            review.after_cancel(timer)
+                            setattr(review, job, None)
+                        review._review_height_edit_source[source] = "pixel"
+                        getattr(review, apply)()
+
+                if mode == "conflict":
+                    live_editor, _ = bound()
+                    live_editor.delete(0, "end")
+                    live_editor.insert(0, "主界面𠯩")
+                    assert live_editor.get() == "主界面𠯩" and review.vars[0].get() == expected
+                    settings_before = settings_path(root).read_bytes()
+                    old_zoom = review.review_zoom
+                    old_review_editor = review.editors[0]
+                    appearance()
+                    # Refuse only the unsafe repaint, not the operator's
+                    # text; no layout/settings write before conflict check.
+                    assert live_editor.winfo_exists() and old_review_editor.winfo_exists()
+                    assert live_editor.get() == "主界面𠯩"
+                    assert review.vars[0].get() == expected
+                    assert disk() == before and entry.word == before[0][0]
+                    assert manual_path.read_bytes() == before_manual
+                    assert settings_path(root).read_bytes() == settings_before
+                    assert review.review_zoom == old_zoom
+                    assert "暂缓" in app.status_var.get() and "同时修改" in app.status_var.get()
+                    # Explicitly resolve both buffers to the same word, then
+                    # retry the very same appearance action and normal save.
+                    live_editor.delete(0, "end")
+                    live_editor.insert(0, expected)
+                prior_render = getattr(review, "_review_render_cancel", None)
+                appearance()
+                assert (getattr(review, "_review_render_cancel", None) is not None
+                        and review._review_render_cancel is not prior_render)
+                wait(lambda: getattr(review, "_review_render_cancel", None) is None
+                     and len(review.editors) == 2 and review.vars[0].get() == expected)
+                assert visible_word() == expected and entry.word == expected
+                # The setting can stage model text, but must not publish
+                # either file ahead of the explicit canonical Save below.
+                assert disk() == before
+                assert (manual_path.read_bytes() if manual_path.exists() else None) == before_manual
             assert disk() == before
             assert (manual_path.read_bytes() if manual_path.exists() else None) == before_manual
             assert not errors

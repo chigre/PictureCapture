@@ -1591,6 +1591,9 @@ def _queue_focused_change(self, deps: FocusedFilterDeps, target: dict, value: st
         source_witness = target.get("_focused_save_source_witness")
         if source_witness is not None:
             change["_focused_save_source_witness"] = source_witness
+        scan_witness = target.get("_focused_scan_source_witness")
+        if scan_witness is not None:
+            change["_focused_scan_source_witness"] = scan_witness
         self._filter_pending_changes.setdefault(page_index, {})[key] = change
     if self._filter_save_job is not None:
         try:
@@ -1792,6 +1795,9 @@ def _flush_focused_changes(self, deps: FocusedFilterDeps) -> None:
                 source_witness = target.get("_focused_save_source_witness")
                 if source_witness is not None:
                     replacement["_focused_save_source_witness"] = source_witness
+                scan_witness = target.get("_focused_scan_source_witness")
+                if scan_witness is not None:
+                    replacement["_focused_scan_source_witness"] = scan_witness
                 self._filter_pending_changes.setdefault(page_index, {})[row_key] = replacement
 
         canvas_conflicts = []
@@ -1804,10 +1810,14 @@ def _flush_focused_changes(self, deps: FocusedFilterDeps) -> None:
 
     saved: list[tuple[int, int, int, str]] = []
     page_outcomes: dict[int, str] = {}
+    provenance_warnings: set[int] = set()
+    project_root = getattr(project, "root", None)
 
     def worker():
         started = perf_counter() if timing_session is not None else None
         conflicts: list[str] = []
+        from ..proofreading.focused_word_provenance import prepare_focused_words, finish_focused_words
+        from ..proofreading.save_notices import manual_selection_pending
         # Preflight every page before any PDIC write: a stale page among
         # several edited pages must not allow a partial first-page save.
         # Actual ReviewWindow filter mode has _filter_rows_active=True.
@@ -1833,6 +1843,10 @@ def _flush_focused_changes(self, deps: FocusedFilterDeps) -> None:
                 and not save_session_is_current()
             ):
                 raise RuntimeError("筛选校对项目会话已变化，拒绝保存")
+            provenance = (prepare_focused_words(project_root, pages, page_index, changes)
+                          if project_root is not None and getattr(self, "_filter_rows_active", False) else None)
+            if getattr(self, "_filter_rows_active", False) and not save_session_is_current():
+                raise RuntimeError("筛选校对项目会话已变化，拒绝保存")
             page_outcomes[page_index] = "uncertain"
             try:
                 page_saved, page_conflicts = _apply_focused_review_page_updates(
@@ -1846,6 +1860,11 @@ def _flush_focused_changes(self, deps: FocusedFilterDeps) -> None:
                     if int(later_index) > int(page_index):
                         page_outcomes[int(later_index)] = "not_attempted"
                 raise
+            if page_saved and not page_conflicts and finish_focused_words(
+                pages[page_index], provenance, page_saved,
+                session_current=lambda: save_session_is_current() and not manual_selection_pending(self.parent),
+            ):
+                provenance_warnings.add(page_index)
             saved.extend(page_saved)
             conflicts.extend(page_conflicts)
             page_outcomes[page_index] = (
@@ -1930,7 +1949,15 @@ def _flush_focused_changes(self, deps: FocusedFilterDeps) -> None:
             + ("；尚有未确认修改，请核对后重试" if recovered else "")
             + ("；主窗口存在较新编辑，未覆盖" if canvas_conflicts else "")
             + ("；仍有页面写入未确认，请核对后显式重试" if unresolved else "")
+            + (f"；{len(provenance_warnings)} 页OCR人工文字记录未确认，重新识别前请核对"
+               if provenance_warnings else "")
         )
+        if provenance_warnings:
+            messagebox.showwarning(
+                "OCR人工文字记录未确认",
+                f"{len(provenance_warnings)} 页原词 PDIC 已保存，但 OCR 人工文字记录未确认。\n"
+                "请在重新识别前核对人工选择记录；现有原词不会回退。", parent=self,
+            )
         if unresolved:
             return
         if self._filter_pending_changes and not conflicts and not recovered and not canvas_conflicts:

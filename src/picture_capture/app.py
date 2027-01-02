@@ -1053,9 +1053,9 @@ class ReviewWindow(tk.Toplevel):
     # Thin class-level UI delegation; the transaction service owns decisions.
     from .ui.review_transaction_actions import undo_saved_review, redo_saved_review
 
-    def _commit_edits(self) -> None:
+    def _commit_edits(self) -> bool:
         from .proofreading.main_editor_sync import commit_proofread_entries
-        commit_proofread_entries(self)
+        return commit_proofread_entries(self)
 
     def _open_proofreading_visual_verification(self) -> None:
         """User-initiated scan preview and independent judgment, never OCR."""
