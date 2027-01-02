@@ -3,6 +3,8 @@ from pathlib import Path
 from types import SimpleNamespace
 import tkinter as tk
 
+import pytest
+
 from PIL import Image
 
 from picture_capture.models import AppSettings
@@ -210,5 +212,90 @@ def test_crop_equivalence_defer_scope_nested_and_failure_safe(monkeypatch):
         assert calls == [True] and link._refresh_depth == 0
         app.quick_vars["crop_width_percent"].set("50")
         assert calls == [True, True] and link.page_percent_var.get() == "20"
+    finally:
+        app.image.close()
+
+
+def test_focusout_never_replays_stale_derived_display_into_primary(monkeypatch):
+    """A new layout receipt must not change persisted crop intent on FocusOut."""
+    _root, app = make_app()
+    link = width_link.CropWidthEquivalence(app)
+    column = [800]
+    monkeypatch.setattr(link, "reference", lambda: (2000, column[0]))
+    try:
+        link.refresh()
+        assert link.page_percent_var.get() == "4"
+        column[0] = 600  # Background layout changed, no user edit.
+        link.commit_page()
+        assert app.quick_vars["crop_width_percent"].get() == "10.0"
+        assert link.page_percent_var.get() == "3"
+        # A valid user write already updates the primary synchronously.
+        link.page_percent_var.set("6")
+        assert app.quick_vars["crop_width_percent"].get() == "20"
+        column[0] = 500  # The cache changed again before the input loses focus.
+        link.commit_page()
+        assert app.quick_vars["crop_width_percent"].get() == "20"
+        assert link.page_percent_var.get() == "5"
+        # Invalid text still returns to the canonical derived value.
+        link.page_percent_var.set("999")
+        link.commit_page()
+        assert app.quick_vars["crop_width_percent"].get() == "20"
+        assert link.page_percent_var.get() == "5"
+        assert app.settings.crop_width_percent == 10.0
+    finally:
+        app.image.close()
+
+
+def test_hidden_view_does_not_read_geometry_until_owner_reveals_it(monkeypatch):
+    _root, app = make_app()
+    link = width_link.CropWidthEquivalence(app)
+    active = [False]
+    column = [800]
+    calls = []
+    def reference():
+        calls.append(column[0])
+        return (2000, column[0])
+    monkeypatch.setattr(link, "reference", reference)
+    link.refresh_only_when(lambda: active[0])
+    try:
+        with link.defer_refresh():
+            app.quick_vars["crop_width_percent"].set("20")
+            app.quick_vars["column_width"].set("30")
+        assert calls == [] and link.page_percent_var.get() == "4"
+        column[0] = 600
+        active[0] = True
+        link.refresh()
+        assert calls == [600] and link.page_percent_var.get() == "6"
+        app.quick_vars["crop_width_percent"].set("40")
+        assert calls == [600, 600] and link.page_percent_var.get() == "12"
+        active[0] = False
+        column[0] = 500
+        link.refresh()
+        assert calls == [600, 600]
+        # FocusOut can be delivered during the hide transition. It must not
+        # replay the old 12% page display against the new 25% column width.
+        link.commit_page()
+        assert calls == [600, 600, 500]
+        assert app.quick_vars["crop_width_percent"].get() == "40"
+        assert link.page_percent_var.get() == "10"
+    finally:
+        app.image.close()
+
+
+@pytest.mark.parametrize("error", [TypeError, ValueError, OverflowError, OSError, RecursionError])
+def test_invalid_optional_layout_hint_does_not_block_primary_settings(tmp_path, monkeypatch, error):
+    _root, app = make_app()
+    app.project = SimpleNamespace(root=tmp_path)
+    app.current_page = tmp_path / "001.png"
+    def malformed(*args, **kwargs):
+        raise error("optional layout cache cannot be read")
+    monkeypatch.setattr(width_link, "load_layout_rows_cache", malformed)
+    try:
+        link = width_link.CropWidthEquivalence(app)
+        assert link.page_percent_var.get() == "4"
+        link.page_percent_var.set("8")
+        link.commit_page()
+        assert app.quick_vars["crop_width_percent"].get() == "20"
+        assert app.settings.crop_width_percent == 10
     finally:
         app.image.close()

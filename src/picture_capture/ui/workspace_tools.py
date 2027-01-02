@@ -379,6 +379,9 @@ def install_workspace_tools(app: Any, sidebar: ttk.Frame, sidebar_host: ttk.Fram
     )
     sections["四、画线 / OCR / 插图 / 校对"] = build_drawing_menu(app, content)
     sections["五、后期词典制作"] = build_postproduction_menu(app, content)
+    # Only this view presents the derived page-ruler crop percentage. The
+    # authoritative crop width and its original autosave remain eager.
+    app._crop_width_equivalence.refresh_only_when(lambda: _crop_width_view_active(app))
     app.preprocess_panel = sections["图片预处理(前置)"]
     app.workspace_tools_sections = sections
     app.workspace_tools_scrollbar_refresh = refresh_scrollbar
@@ -766,9 +769,24 @@ def hide_workspace_tools(app: Any) -> str:
     return "break"
 
 
+def _crop_width_view_active(app: Any) -> bool:
+    return (getattr(app, "workspace_tools_visible", False)
+            and getattr(app, "workspace_tools_active", None) == "五、后期词典制作")
+
+
+def _refresh_crop_width_view(app: Any) -> None:
+    # A background layout may have replaced the cache since the last quick
+    # sync. Resolve from current page/settings before revealing its field.
+    if _crop_width_view_active(app):
+        link = getattr(app, "_crop_width_equivalence", None)
+        if link is not None:
+            link.refresh()
+
+
 def show_workspace_tools(app: Any) -> None:
     if not app.workspace_tools_visible:
         app.workspace_tools_visible = True
+        _refresh_crop_width_view(app)
         position_workspace_popup(app)
 
 
@@ -816,6 +834,7 @@ def choose_workspace_section(app: Any, title: str) -> bool:
             title_label.unbind("<Button-1>")
     section.pack(side="top", fill="x")
     app.workspace_tools_active = title
+    _refresh_crop_width_view(app)
     from ..illustration.profile import effective_page_kind
     heading = next(
         (label for label, _icon, section_title in TASK_GROUPS
